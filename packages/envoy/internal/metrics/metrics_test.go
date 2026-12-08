@@ -197,3 +197,25 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 		t.Fatalf("the scrape reads\n%s\nwant\n%s", body, want)
 	}
 }
+
+// A declared series reads zero from the moment it is declared, before anything counts it, and
+// then counts as any other; declaring it again keeps its value, and a nil counter declares
+// nothing.
+func TestADeclaredSeriesReadsZeroUntilItCounts(t *testing.T) {
+	r := New()
+	loads := r.NewCounter("envoy_test_loads_total", "Loads the test counts")
+	finished := [][2]string{{"cause", "initial"}, {"result", "success"}}
+	loads.Declare(finished...)
+	const zero = `envoy_test_loads_total{cause="initial",result="success"} 0` + "\n"
+	if body := scrape(t, r); !strings.Contains(body, zero) {
+		t.Fatalf("the declared series is missing at zero:\n%s", body)
+	}
+	loads.Inc(finished...)
+	loads.Declare(finished...)
+	const one = `envoy_test_loads_total{cause="initial",result="success"} 1` + "\n"
+	if body := scrape(t, r); !strings.Contains(body, one) {
+		t.Fatalf("a declaration again moved the counted series:\n%s", body)
+	}
+	var none *Counter
+	none.Declare(finished...)
+}

@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  Brokers sharing a database now share one successful scheduled full policy load per
+  epoch-aligned 300-second period. Durable claims prevent staggered or restarted replicas
+  from repeating a served period. Attempts have a 120-second deadline and a 135-second
+  lease, both capped at period end. Known failures release their claim and set shared
+  15/30/60/120-second retry delays by attempt number. Expired attempts cannot publish,
+  and a lost commit acknowledgment is reconciled from durable served state without
+  another listing. Initialization and boot catch-up remain separate full loads.
+
+  Committed-head hints share the broker's existing listener with name rereads.
+  Matching whole candidates adopt without listing. A differing follower's automatic
+  verification can validate only that same head, never commit another observation.
+  Operation and reread catch-up keep their committing semantics. Policy authority,
+  the revision fence, the 600-second age refusal and held proxy-value checks are unchanged.
+
+  The broker declares all seven cause/result series of broker_policy_full_loads_total
+  from startup, exports each process's own last served-period start, and logs each
+  committed claim before store I/O without UUID metric labels. The standard-library
+  policy-loader-observation.py command judges saved raw Cloud Monitoring pages against
+  saved pod inventory. It reports per-period claimants and counts, refuses missing or
+  ambiguous evidence, and rejects duplicate or inconsistent successes and stale ages.
+  Its synthetic fixture controls include finite ages exactly 600 seconds and above 600.
+  The operator guide documents capture, retry, metric and invalid-window procedures.
+  These fixtures do not establish a production observation.
+time: 2026-12-08T08:14:05Z
+custom:
+  Issue: pr7898

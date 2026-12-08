@@ -302,8 +302,8 @@ it reads no group and every group admits nobody: each read logs
 API's base URL, `https://admin.googleapis.com` when unset; a test sets it to a stand-in. It must be
 an https URL, or http to a loopback host for a run on one machine, since the reader account's token
 goes to it; the broker refuses to start on any other. The Directory and IAM calls follow no
-redirect. At start, the pod waits up to 15 seconds for its first group reads before it serves, and
-a group whose first read failed is read again at the next five-minute read of the namespace.
+redirect. At start, the pod waits up to 15 seconds for its first group reads before it serves.
+Its next five-minute policy check retries a group whose first read failed.
 Whoever may change a group's members in Workspace decides who decides that group's secrets, so an
 owner group moves that power from the secret's tags to the group.
 
@@ -1619,9 +1619,9 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 | Rolling back past the project tags | Never roll back past the release that reads `dispatch-project` and `project-channels` while any secret carries either tag without its rollback guard ([Rolling back past the project tags](#rolling-back-past-the-project-tags)). |
 | The secret store | The agent secrets: every secret whose name starts with `BROKER_SECRETS_PREFIX`, carrying `owner` and `tier` (AWS tags, or Secret Manager annotations), encrypted with the agent-secrets key, and holding a current value. A `type` tag makes the broker mint a release from that value. [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) describes the tags, the name each secret is asked for by, and how often the broker rereads them. `BROKER_SECRETS_STORE` names which store, and the two rows below say what each needs. |
 | AWS Secrets Manager (`aws-secrets-manager`) | The broker calls AWS with the SDK's default credential chain (environment, shared config, or the workload's role), in a region (`AWS_REGION`, `AWS_DEFAULT_REGION` or the shared config). It needs `secretsmanager:ListSecrets` (which takes no resource, so on `*`), `secretsmanager:DescribeSecret` (to reread one secret) and `secretsmanager:GetSecretValue` on the namespace's secrets, `kms:Decrypt` on the agent-secrets key (`BROKER_SECRETS_KMS_KEY_ARN`), `kms:ListAliases` (on `*`, called only when a secret names its key by an alias), and, when it signs in to RDS by IAM token, `rds-db:connect` on its database user; nothing else. |
-| Google Cloud Secret Manager (`gcp-secret-manager`) | The broker calls Secret Manager under [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials): on GKE, Workload Identity Federation for the pod's Kubernetes ServiceAccount, with no key file and no Google service account; the boot log's `secret store … credentials=application-default` line says so. Its principal needs `secretmanager.secrets.list` on the project (the listing takes the project as its parent) and `secretmanager.secrets.get`, `secretmanager.versions.get` and `secretmanager.versions.access` on the namespace's secrets: `roles/secretmanager.viewer` on the project and `roles/secretmanager.secretAccessor` with an IAM condition `resource.name.startsWith("projects/<number>/secrets/<id prefix>")` cover them. The condition narrows only the accessor binding, so the broker reads values from the namespace alone; the viewer role reaches every secret's metadata in the project (its annotations, its versions' state and its IAM policy), never a value. A secret is served while its `versions/latest` is `ENABLED`, encrypted with the key `BROKER_SECRETS_KMS_KEY_NAME` names (`replication.automatic.customerManagedEncryption`; a secret on Google's default encryption is refused `not-on-agent-secrets-key`); one with an `expire_time` is scheduled for deletion and left out, as a Secrets Manager secret in its recovery window is, and a grant made before it no longer reads its value, though Secret Manager still would until that time. Every Secret Manager call but reading a value counts against the project's read quota, [600 a minute, shared by everything in the project](https://docs.cloud.google.com/secret-manager/quotas) (reading a value has its own 90,000). The broker's worst case against it is the sum of: a reload every five minutes, one listing plus one call per secret (a 200-secret namespace, about 40 a minute); the public reread route, two each, bounded across all callers of **each process** at one reread every `N² × 1 second`, where `N` is the pods that process counted at its last beat and never fewer than two — one every 4 seconds at two pods, one every 9 at three, one every 16 at four — which holds the whole fleet at the same 120 metadata reads a minute whatever `N` is (see [Running more than one pod](#running-more-than-one-pod)); each session's rereads for names it was not served, two each, at most one per session every ten seconds; and value releases, a type secret's among them, one per distinct secret per 30 seconds (two for a secret whose latest version is disabled), since the broker trusts its last check of a secret, readable or not, for that long (so a delete made outside `agent-secrets secret` stops releases at most 30 seconds after Secret Manager's own metadata shows it, which Google documents as eventually consistent; `agent-secrets secret delete` rereads the name, and the broker then releases nothing more). A busy fleet of sessions requesting unknown names can still spend the quota, and other workloads in the same project draw on it too, so give the agent secrets a project of their own. On the metadata calls the broker retries an `UNAVAILABLE` answer and never a `RESOURCE_EXHAUSTED` one, which would only spend more of that quota; reading a value keeps the client library's own retry of both, against its separate quota. On Secret Manager the agent-secrets key gates no caller: Secret Manager's service agent makes the KMS calls, so writing a secret onto the key and reading it need no KMS permission, and being on the key is the namespace's convention, not a second permission check as it is on AWS. Secret Manager makes the KMS calls itself, so the broker needs no KMS permission; the Secret Manager service agent needs `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the key. |
+| Google Cloud Secret Manager (`gcp-secret-manager`) | The broker calls Secret Manager under [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials): on GKE, Workload Identity Federation for the pod's Kubernetes ServiceAccount, with no key file and no Google service account; the boot log's `secret store … credentials=application-default` line says so. Its principal needs `secretmanager.secrets.list` on the project (the listing takes the project as its parent) and `secretmanager.secrets.get`, `secretmanager.versions.get` and `secretmanager.versions.access` on the namespace's secrets: `roles/secretmanager.viewer` on the project and `roles/secretmanager.secretAccessor` with an IAM condition `resource.name.startsWith("projects/<number>/secrets/<id prefix>")` cover them. The condition narrows only the accessor binding, so the broker reads values from the namespace alone; the viewer role reaches every secret's metadata in the project (its annotations, its versions' state and its IAM policy), never a value. A secret is served while its `versions/latest` is `ENABLED`, encrypted with the key `BROKER_SECRETS_KMS_KEY_NAME` names (`replication.automatic.customerManagedEncryption`; a secret on Google's default encryption is refused `not-on-agent-secrets-key`); one with an `expire_time` is scheduled for deletion and left out, as a Secrets Manager secret in its recovery window is, and a grant made before it no longer reads its value, though Secret Manager still would until that time. Every Secret Manager call but reading a value counts against the project's read quota, [600 a minute, shared by everything in the project](https://docs.cloud.google.com/secret-manager/quotas) (reading a value has its own 90,000). Healthy unchanged scheduled work is one shared full load per five-minute period: one listing call per page plus one call per secret (a 200-secret namespace, about 40 a minute fleet-wide). Initialization, boot catch-up, changed-head verification, ordinary catch-up and failed-attempt retries add separate full loads. A full load also describes its anchored or head-differing sources, at two metadata calls each. Other traffic includes the public reread route, two calls per reread, bounded across all callers of **each process** at one reread every `N² × 1 second`, where `N` is the pods that process counted at its last beat and never fewer than two — one every 4 seconds at two pods, one every 9 at three, one every 16 at four — which holds that route's whole fleet at the same 120 metadata reads a minute whatever `N` is (see [Running more than one pod](#running-more-than-one-pod)); each session's rereads for names it was not served, two each, at most one per session every ten seconds; and value releases, a type secret's among them, one per distinct secret per 30 seconds (two for a secret whose latest version is disabled), since the broker trusts its last check of a secret, readable or not, for that long (so a delete made outside `agent-secrets secret` stops releases at most 30 seconds after Secret Manager's own metadata shows it, which Google documents as eventually consistent; `agent-secrets secret delete` rereads the name, and the broker then releases nothing more). A busy fleet of sessions requesting unknown names can still spend the quota, and other workloads in the same project draw on it too, so give the agent secrets a project of their own. On the metadata calls the broker retries an `UNAVAILABLE` answer and never a `RESOURCE_EXHAUSTED` one, which would only spend more of that quota; reading a value keeps the client library's own retry of both, against its separate quota. On Secret Manager the agent-secrets key gates no caller: Secret Manager's service agent makes the KMS calls, so writing a secret onto the key and reading it need no KMS permission, and being on the key is the namespace's convention, not a second permission check as it is on AWS. Secret Manager makes the KMS calls itself, so the broker needs no KMS permission; the Secret Manager service agent needs `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the key. |
 | Type secrets | A `github-app` secret needs outbound HTTPS access to `api.github.com`, and a `github-owners` tag naming the GitHub accounts it mints for, which the deployment sets when it creates the secret. A `github-installations` secret needs no outbound access and no setting: it needs the same `github-owners` tag and a minter outside the broker that stores new installation tokens in it more often than every 40 minutes (every ten minutes leaves three runs in a row to fail), since the broker hands a stored token over only while more than 20 minutes of it are left ([Requests and grants](/legion/broker/concepts/#requests-and-grants)). A `google-login` secret needs outbound HTTPS access to `oauth2.googleapis.com`. A `google-service-account` secret needs outbound HTTPS access to `iamcredentials.googleapis.com`, an entry in `BROKER_SERVICE_ACCOUNT_SECRETS` binding it to one account, and the broker's own Google identity holding `roles/iam.serviceAccountTokenCreator` on each bound account, on the reader account `BROKER_DIRECTORY_ACCOUNT` names where the deployment reads groups (Google Workspace groups, below), and on no other, since the broker mints the token by impersonating that account; without the role Google refuses the mint and the session is answered `502 MINT_FAILED`. An `anthropic-federation` secret needs outbound HTTPS access to `iamcredentials.googleapis.com` and `api.anthropic.com`, an entry in `BROKER_SERVICE_ACCOUNT_SECRETS` binding it to one account, the broker's own Google identity holding `iam.serviceAccounts.getOpenIdToken` on that account (`roles/iam.serviceAccountOpenIdTokenCreator`, or Token Creator, which holds it too), since the broker mints that account's identity token for the audience `https://api.anthropic.com`, and an Anthropic federation rule that admits that account's token for the organization and service account its value names, with a `token_lifetime_seconds` of 3600 or less ([Anthropic's reference](https://platform.claude.com/docs/en/manage-claude/wif-reference)). **The deployment's binding, not the secret's stored value, chooses which account the broker impersonates.** A secret bound to no account, and a stored value naming an account other than the bound one, release nothing and are logged `class=binding`, so a secret someone writes with another person's account in it mints no token, and a secret the deployment never bound mints none either. What the secret's own tags still decide is who may ask for it (`requesters`) and what the token can do (`scopes`, on a `google-service-account` secret), so the write access to a bound secret is an administrator's ([People who manage secrets](#people-who-manage-secrets)). The broker reads the stored value for each release, as it reads any secret, and returns only the minted token. It also reads each type secret's value once for each version and type a pod lists, to check it, and refuses a secret whose value its type's minter could not mint from ([the value read](#the-value-read)). It needs no IAM permission to mint a GitHub App or a Google login value, and `BROKER_SERVICE_ACCOUNT_SECRETS` is the one `BROKER_*` setting any of these types needs. A mint GitHub, Google or Anthropic refuses answers the session `502 MINT_FAILED`, naming their reason, and logs `broker: mint failed` (below); so does a `github-installations` token with 20 minutes or less left (`class=upstream`). A call to GitHub or Google that answered a 5xx or a rate limit, or got no answer, is attempted up to three times before that ([the mint retry](#the-mint-retry)); an Anthropic federation exchange is sent once. A GitHub profile the installation cannot serve, because its permissions cut to what the installation holds leave none or because GitHub refuses a repository it names, answers `422 PROFILE_MINT_REFUSED` instead and logs `broker: narrowing refused`; so does a `github-installations` profile whose stored token holds a permission past the profile's, holds none of its permissions but `metadata`, or reaches other repositories than the profile names. A target outside the profile answers `400 TARGET_REFUSED`, naming the profile's accounts and repositories, and a target naming a repository of a `github-installations` profile answers `400 TARGET_REPOSITORIES_REFUSED`. |
-| Google Workspace groups (optional) | To serve a secret whose `owner` or `requesters` names a group, outbound HTTPS access to `admin.googleapis.com` (or the base URL `BROKER_DIRECTORY_URL` names) and to `iamcredentials.googleapis.com`, and the reader account `BROKER_DIRECTORY_ACCOUNT` names, with Workspace's Groups Reader admin role assigned to it, `roles/iam.serviceAccountTokenCreator` on it for the broker's own Google identity, and the IAM Service Account Credentials API turned on in its project. The broker reads each group a served secret names when a five-minute read of the namespace first names it and once an hour after that, and a group it has not read for 2 hours admits nobody. So a Directory or IAM outage, a missing grant or a missing role leaves every group's requests with nobody to decide them, and every grant that rests on a group without a release, within 2 hours; each read's `group members read` line names the cause ([Health and logs](#health-and-logs)). |
+| Google Workspace groups (optional) | To serve a secret whose `owner` or `requesters` names a group, outbound HTTPS access to `admin.googleapis.com` (or the base URL `BROKER_DIRECTORY_URL` names) and to `iamcredentials.googleapis.com`, and the reader account `BROKER_DIRECTORY_ACCOUNT` names, with Workspace's Groups Reader admin role assigned to it, `roles/iam.serviceAccountTokenCreator` on it for the broker's own Google identity, and the IAM Service Account Credentials API turned on in its project. Each pod's five-minute policy check names its policy's groups to its group reader, with no listing of its own. Each pod reads a newly named group and retries a failed first read within that policy-check schedule. It reads known groups once an hour after that, and a group it has not read for 2 hours admits nobody. So a Directory or IAM outage, a missing grant or a missing role leaves every group's requests with nobody to decide them, and every grant that rests on a group without a release, within 2 hours; each read's `group members read` line names the cause ([Health and logs](#health-and-logs)). |
 | The memory store (`memory`, development only) | `BROKER_SECRETS_STORE=memory` holds the agent secrets in the process, read from the JSON file `BROKER_MEMORY_SECRETS_FILE` names: each secret's `name`, `tags` and `value`, with `off_key: true` for one the policy must refuse as off the agent-secrets key, and no key of its own, since nothing here calls a cloud. The broker reads the file again on every call it makes of the store, so an edit is a write. It is the one development store: a start that sets a local-only setting (a port-0 `BROKER_PUBLIC_URL`, an `http` edge URL, the airlock's test settings) is refused with any other store. The [configuration reference](/legion/broker/reference/config/#variables-the-broker-reads) gives the file's format. |
 | Dispatch | Dispatch's server calls the broker's account routes as its own ServiceAccount: it lists the requests and machine logins waiting on the signed-in person, each secret request with its page on the broker (`approve_url`), which its Inbox links to, and relays a person's machine-login decisions and revokes. Set Dispatch's `DISPATCH_AGENT_SECRETS_URL` to the broker's URL and `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` to the path of its projected token of an audience `BROKER_K8S_OIDC_AUDIENCE` lists, and list that account in the broker's `BROKER_API_ACCOUNTS`. Without the URL, Dispatch hides its credential pages. Deploy a broker with the approval page before a Dispatch whose Inbox links it ([Approval sign-in](#approval-sign-in)). |
 | The sign-in provider | A person's browser signs in to the broker at the provider (Google, under the Workspace's internal consent screen), and the broker reaches its token endpoint and keys over HTTPS at a sign-in, and its discovery document at the first sign-in each process serves (kept once a read succeeds) and at the client check it takes at startup and every hour after. A discovery that could not be read, a code exchange the token endpoint answers `408`, `429` or `5xx`, answers with a body cut off before it arrives whole, or does not answer, or a key set to check the ID token against that could not be read, answers the page `503` with `Retry-After: 5`, naming the issuer, and logs `approval sign-in: reach the provider`; machines are served as before, and `GET /signin/status` reports `issuer_unreachable`: in `last_failed_sign_in_reason` for a failure at the sign-in's callback, and in `client_check` once a client check finds the provider down, which is the only field that shows a failure at the sign-in's start ([What the sign-in is doing](#what-the-sign-in-is-doing)). |
@@ -2222,8 +2222,9 @@ that the store holds the tag, not that the broker serves the secret as that type
 key or login in the secret until a retag run where the CLI has a broker identity exits 0 with
 `broker: serving NAME from … (type …)`. A signed reread that ran and failed (`500`, `503
 REQUEST_ENDED`), a spent reread limit (`429`) and a name no secret can carry (`400`) are not sent
-again: the form exits 1 saying the broker could not be asked to reread, and the broker serves the
-write from its next reload.
+again: the form exits 1 saying the broker could not be asked to reread.
+A later successful shared scheduled load can commit the write, and followers then verify or adopt
+that head through their head checks or fenced catch-up.
 
 The CLI and the broker ship in one legion-envoy release, so move the broker's pin to that release
 before people use its CLI. An `agent-secrets` from an earlier release still writes `kind`, which
@@ -2402,6 +2403,11 @@ identity); exits 2 and 3 print an error and no such line. A consumer decides by 
 or by `result` and `differs`, and defines no digest or canonicalizer of its own. Run it, as
 `policy-config`, from the released image the broker ships, never from a build of a branch.
 
+Use this database command only in an authorized administrative procedure or a disposable fixture.
+The production shared-loader observation uses saved Monitoring pages and inventory instead.
+It reads no production database or broker log
+([Observing the shared load in production](#observing-the-shared-load-in-production)).
+
 ### The revision fence
 
 Each pod serves the policy of the revision it last adopted, and every person, judge and automatic
@@ -2458,6 +2464,87 @@ file unchanged at generation 0, on every pod; only once no older image runs, a p
 generation 1. A new pod checks its generation and its first complete load against the head before
 it serves, and an equal generation with other bytes fails its start; recover by deploying the
 corrected content, or the earlier content, at a greater generation. No pod ever lowers the head.
+
+### The shared scheduled policy load
+
+Brokers on one database share one scheduled full load in each 300-second period.
+The periods start at UTC multiples of 300 seconds since the Unix epoch.
+With unchanged policy and no failures, the fleet makes one scheduled `List`, not one per pod.
+A pod's initialization and its boot's post-`LISTEN` full `catch_up` load are separate.
+Neither serves a scheduled period.
+A restarted pod still takes both boot loads, but does not repeat a period another pod served.
+
+Before a scheduled load, a pod claims that period in a short transaction under the database's
+`policy-loader` advisory-lock class.
+The transaction commits before the first store call.
+The durable period row contains the period, the attempt and claimant identities, expiry, attempt
+number, retry time and served flag.
+It contains no policy, digest, revision or validation time, and it is not policy authority.
+A late tick cannot replace a newer period, and a served period cannot be claimed again.
+
+The complete attempt, from its claim through listing, reconstruction, validation and commit, has
+120 seconds, or the time left in its period if less.
+Its claim expires after 135 seconds, also capped at period end.
+PostgreSQL's clock decides expiry, retry eligibility and the guarded completion.
+The guarded policy transaction rechecks the period, attempt, unexpired claim and listing's start
+head, and marks the period served only with a successful full validation.
+The pod publishes its snapshot only after commit.
+Validation uses that attempt's listing-start time, not completion time or another operation's read.
+No database transaction or database lock spans store I/O.
+The per-pod `Current` writer lock orders its metadata writers; the scheduler holds no other lock
+across that I/O.
+
+A known failure releases its matching claim.
+The shared retry time is PostgreSQL's time plus 15, 30, 60 or 120 seconds after attempt 1, 2, 3 or
+4 and later, capped at period end.
+The attempt number includes abandoned attempts, not only failures whose outcome was known.
+Peers recheck a held claim at most every five seconds, so an early release reaches them without
+waiting for expiry.
+Peers may claim at `retry_at`; the failed claimant waits five seconds more.
+Expiry permits immediate takeover, with the same five-second recheck.
+The period is retried within itself, not left until the next five-minute boundary.
+
+| Failure | What the loader does |
+| --- | --- |
+| `List` fails | Releases the claim, sets the shared backoff and retries in the same period. The failed `List` still counts as a store read. |
+| The attempt passes 120 seconds | Cancels it and releases the claim at its deadline. A store call that ignores cancellation can finish late, but its old attempt cannot commit. |
+| The guarded commit fails, including a moved start head | Publishes and validates nothing, serves no period, releases its claim and retries in the same period. |
+| The claimant is killed or disconnected | Leaves an unserved claim. A survivor can take over after its 135-second expiry, or period end if earlier. |
+| An expired or replaced attempt resumes | Its attempt identity fails the completion guard. It changes no head, snapshot, validation or served flag. |
+| The commit's acknowledgment is lost | Reads the durable period row. A served row naming its own attempt confirms success without a second listing. An unreadable row leaves the outcome unknown and publishes nothing until reconciliation; it is never an assumed failure or permission to list again. |
+
+One unknown first attempt, a five-second recheck and a 120-second retry fit in 260 seconds.
+A known 120-second timeout, 15-second backoff, five-second recheck and 120-second retry fit in the
+same bound.
+With a healthy survivor and store, one such failure leaves recovery time below the 600-second age
+refusal.
+Persistent failures never synthesize success or extend that bound.
+
+Between scheduled loads, a pod reads the committed head after a head-change hint, after each
+successful `LISTEN` including a reconnect, and at a period boundary where its own scheduled load
+did not run.
+A matching whole configured candidate adopts that head with no listing, commit or validation.
+The comparison uses the candidate before local value refusals.
+A partial-read head without matching full validation starts no hint-only listing; the ordinary
+name-reread path keeps its equal-candidate shortcut and its anchored catch-up semantics.
+Every operation has its fenced head read and its one catch-up load.
+
+For a fully validated changed head, a differing pod can make one verification load for that wake,
+bounded by 120 seconds and any shorter caller deadline.
+One captured complete head supplies classification, snapshot comparison and the load's start head.
+Only an equal reconstructed complete identity can validate that same head and be adopted.
+A different view, moved head or failed read commits, publishes and validates nothing and keeps its
+reread anchors.
+A hint, reconnect or periodic check cannot publish a competing different observation.
+Ordinary scheduled, explicit full, operation-driven and peer-reread catch-up loads keep their
+guarded committing semantics and can still publish another complete observation.
+
+Matching followers use the head's shared validation without a validation `List` of their own.
+Partial rereads, head reads, hints, held claims and failed attempts refresh no validation.
+The 600-second refusal and the proxy's held-value admission and committed-revocation checks stay
+as [The revision fence](#the-revision-fence) describes them.
+The database orders committed observations, not provider writes: there is no provider-order
+guarantee or freeze.
 
 ## Changing the proxy's hosts
 
@@ -2572,6 +2659,12 @@ readiness probe and never as a liveness probe: a liveness probe reads a draining
 one, so the kubelet would kill the container in the middle of the drain and drop the requests the
 drain exists to finish ([Running more than one pod](#running-more-than-one-pod)).
 
+A health 200 does not establish policy freshness.
+A pod can pass readiness while its policy is behind the head or its matching validation is unknown
+or 600 seconds old.
+Use `broker_policy_revision`, `broker_policy_age_seconds` and the saved-evidence procedure below
+to judge policy state.
+
 The broker writes its log to stderr as one JSON object per line, in the shape Cloud Logging reads
 as a structured entry with a severity of its own. Each object carries `time` (RFC 3339 with
 nanoseconds, in UTC), `severity` (`INFO`, `WARNING` or `ERROR`: the broker writes nothing below
@@ -2583,11 +2676,12 @@ the [local stack](/legion/broker/guides/run-locally/):
 {"time":"2026-11-14T02:26:30.105447105Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:46052"}
 ```
 
-A line records a change of state, not a pass of a loop. The five-minute policy reload, each of
-the request sweeper's sweeps, the hourly sign-in client check and the read of a type secret's
-value each write one line when they start to fail and one when they succeed again. The policy
-writes a line when a secret's state changes, not at each load. A standing state is what the
-metrics hold ([Metrics](#metrics)).
+Most recurring log lines record a change of state, not a pass of a loop.
+This pod's claimed scheduled loads, the request sweeper's sweeps, the hourly sign-in client check
+and type-secret value reads log the first failure and the first success after it.
+The policy logs each secret's state change, not each load.
+The claim line is different: each committed scheduled attempt logs its claim before store I/O.
+The metrics hold the standing state and count load outcomes ([Metrics](#metrics)).
 
 The table names each line by its `message`, then its fields as `field=<value>`, and says the
 severity it is written at (WARN is written `WARNING`). These are the lines worth searching on; an
@@ -2622,8 +2716,8 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: answered the github_app field of an earlier agent-secrets at=<request or release> name=<stored secret> profile=<profile served> request=… state=… grant=… enrollment=… kind=… person=… service=… claimed_service=… owner=… repositories=[…] read_only=<true or false>` | At INFO, once for each request and each release that answered the `github_app` field of an `agent-secrets` of a release before `--target` ([Earlier clients' github_app field](#earlier-clients-github_app-field)). A release line names the grant and no request or state. `service` is the service the requester asked as, which the policy decided under, and `claimed_service` the service its launcher's login claims; the two differ for a pod a login enrolled under a `BROKER_SERVICE_ENROLLERS` pair, and `service` is empty where the account proves no service. When none has been written for long enough that no released client still runs, set `BROKER_GITHUB_APP_FIELD=off`. |
 | `agent secret policy no longer refused name=<secret's name in the store> reason=<the reason it had> owner=<owner tag> now=<servable, pending or absent>` | At INFO, when a secret the broker refused is refused no longer: `now=servable` when the broker serves it, `now=pending` when it is a new secret of that name waiting for its value (the line below), and `now=absent` when the store no longer holds it (deleted, or scheduled for deletion). |
 | `agent secret policy waiting for a value name=<secret's name in the store> reason=pending-value owner=<owner tag> first_load=<true or false>` | At INFO, once, when the broker first finds a secret that `agent-secrets secret create` made and has not yet filled: it carries the `agent-secrets-create` label the create gives a Google Secret Manager secret it makes before the value, holds no version at all, and the store created it less than ten minutes ago, while the person types or pipes the value. On AWS Secrets Manager the create makes the secret with its value and writes no such tag, so a secret there waits only where another writer gave it a tag of that name and no value. The broker serves it to nobody, a request for it is refused `PENDING_VALUE`, with no request recorded and no approver asked, and a reread answers `reason=pending-value`, but it is no refusal: `broker_unservable_secrets` holds no series for it, and the loads that find it still waiting write nothing. Its value landing serves it and writes no line, as does its leaving the store. Ten minutes after its creation the create that made it gives up and deletes it, or, where the person was still typing or pasting then, deletes it when that entry ends: at Enter, or at a signal that ends the process, such as a hang-up, or Ctrl-C typed outside a paste where it still sends SIGINT. One still there without a value past the ten minutes is refused `no-current-value` (the `agent secret policy refused` line, and a `broker_unservable_secrets` series until the create deletes it). The broker itself deletes nothing: a create that was killed leaves its secret in the store with no version, refused from then on, until its owner frees the name with `gcloud secrets delete <id> --project <project number>` or stores its value; `agent-secrets secret delete NAME` only schedules the deletion 30 days out, and the name stays taken until then. A secret without that label, one holding any version, and one whose listing names no creation time are never waiting: one without a value is refused `no-current-value` at once. |
-| `agent secret policy load failed; previous policy kept error=…` | At ERROR, in two cases. The five-minute reload of the namespace failed (the secret store out of reach, or refusing the broker; a Secret Manager failure names its gRPC status code alone, never the status message), and the broker keeps serving the policy from its last good read: the first failed reload of a run writes the line, and the reloads after it write nothing until one succeeds, which writes `agent secret policy load succeeded again`. Or, with `name=<NAME>` (the name a request asked for), the request named a secret the broker did not serve and the broker's reread of that one secret failed: one line for each such failed name reread, which can be several for one request. A read in flight when the broker shuts down, and a request's reread its own caller abandoned, are not one of these and log nothing. |
-| `agent secret policy load succeeded again` | At INFO: the first reload that succeeds after the line above began a run of failed ones. |
+| `agent secret policy load failed; previous policy kept error=…` | At ERROR, in two cases. This pod's claimed scheduled load failed, and its previous policy remains published. The first failure of a run logs this line. Later failures in that process log nothing until a successful scheduled load writes `agent secret policy load succeeded again`. A Secret Manager error names its gRPC status code, never its status message. With `name=<NAME>`, the line instead records each failed miss-path reread of a requested name. A read that ends after shutdown and a request's reread whose caller abandoned it log nothing. |
+| `agent secret policy load succeeded again` | At INFO: this process's first successful scheduled load after its run of failures. The full-load counter counts every completed attempt, not only these state changes. |
 | `agent secret value read failed; its state kept name=<secret's name in the store> version=<version> error=…` | At WARN: the broker could not read a type secret's stored value to check it ([the value read](#the-value-read)), for a permission, a timeout or the store's own failure, which `error` names by its call and its class and never by a byte of the value. A stored value that is not text is no failed read: it is refused `value-malformed`. The secret keeps the state it had, but for a `value-malformed` refusal of an older version: a failed read of a version the store listed since ends that refusal, which writes `agent secret policy no longer refused`. Each load after it reads the value again and writes nothing more until a read succeeds. |
 | `agent secret value read succeeded again name=<secret's name in the store> version=<version>` | At INFO: the first read of that secret's value that succeeds after the line above. |
 | `agent secret uses legacy classifier tag; retag it with --type name=<secret's name in the store> old_tag=kind tag=type` | At WARN, once per secret for as long as the broker process runs, the first time a load or a reread reads a secret's type from the old `kind` tag because the secret carries no `type` tag. The broker serves the secret as that type. `agent-secrets secret retag NAME --type <type>` writes `type`, after which the line is not written again for that secret. |
@@ -2651,7 +2745,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: grant log …` | At INFO, once for each request decision, each `request.judged` row and each grant end. Every line carries the event's `kind`, its `actor`, whichever of the enrollment, request and grant ids the row names, and `raw`, the audit row's own detail; it carries no audit id and no timestamp, since the line is written once the row has committed and the log keeps its own time. The rest is what the writer of that line had in hand, which differs by line: a `request.created` line adds the session and its person, the service the broker verified, the service the session's credential claims (`claimed_service`), the secrets and how each was decided, the state, the approver, the lifetime, the reason and the detail, whose `raw` holds the request's target (`target`, empty for none), its GitHub narrowing (`github_narrowing`, null for none) and, for a request that waits for a decision, its deadline (`pending_expires_at`); a `request.granted` or `request.denied` line adds the session and its person, the claimed service, the state, the approver, who decided, the lifetime, the reason and the detail, and neither the verified service nor the secrets; a `request.created`, `request.granted` or `request.denied` line written under a committed policy revision also carries that revision (`policy_revision`, an exact decimal string, in the line and in its `raw`); a `request.cancelled` or `request.expired` line adds the state, the detail and, for a cancel, who decided; a `request.judged` line, written for every judge run that reached a verdict, its hand-overs to a person and its failed checks included, adds the session and its person, the claimed service, and the grant where the verdict granted one; a `grant.revoked` or `grant.withheld` line adds nothing more, except the session's person when a person's revoke ended it. A reader joins a line to its request's own `request.created` line by `request_id` for the rest, or reads that row from `GET /v1/grant-log`, which joins the tables and holds every field. The line is the copy a deployment's log pipeline keeps of the rows that route answers from the `audit` table, so a closed period's decisions can be read without the database ([the audit record](/legion/broker/concepts/#the-audit-record)). A release (`grant.used`) writes the line below instead, and an enrollment row writes none. |
 | `broker: a pending request's record is signed for another broker address; it is ended, and its session's new request replaces it request=… record_id=… new_request=… enrollment=…` | At INFO, once for each pending request the broker ended because its record is signed for another broker address: its session asked a broker at another `BROKER_PUBLIC_URL` that shares this database, or this broker before its public URL changed, and then asked this broker again for one of its names, where no person and no judge could decide the request it left waiting. The broker cancelled that request, recording itself as the one who decided it, with a detail that says the broker moved, and wrote the `broker: grant log` line of its `request.cancelled` row beside this one. `request` is the ended request, `record_id` its record, `new_request` the request the session is referred to now (the one its ask made, pending, granted or denied; the pending request of this broker the ask joined or was refused `REQUEST_PENDING` for; or the request of the live grant the ask was answered with), and `enrollment` the enrollment that asked. The line is written once the end has committed, so an ask whose transaction failed writes none; each value is an id, and the line holds no secret value, no token and no request object. It needs no action: the broker cleared a request its session left behind when it moved. |
 | `broker: a grant's approval chain does not verify; it releases nothing grant=… record_id=… enrollment=… at=<values, airlock or reuse> reason=…` | At WARN, each time a release finds that a grant's whole approval chain no longer verifies. `at` says where: `values`, the session's own release, answered `403 GRANT_CHAIN_INVALID`; `airlock`, the airlock proxy's read of the values it swaps in, which the proxy answers the same; or `reuse`, the broker's check of a live grant it would hand back to a new request for the same names, which passes that grant over for the next newest and, with none left, asks afresh. `grant` is the grant, `record_id` the record its chain rests on, `enrollment` the enrollment that holds it, and `reason` the refusal's text, which names the link that failed. Most often that is `aud does not match`: the grant's record was signed for another `BROKER_PUBLIC_URL`, by a broker at another address that shares this database or by this broker before its public URL changed, and the grant's session, which asks here now, still holds it. A database failure during the check writes no such line, and the line holds no secret value, no token and no request object. |
-| `group members read group=<address> members=<n> result=<result>` | At INFO with `result=ok`, and at WARN otherwise: one line for each read of a group a served secret names, when a five-minute read of the namespace first names the group and once an hour after that ([A group's secret](/legion/broker/concepts/#a-groups-secret)). `members` is how many members the broker holds for the group after the read, since a failed read keeps the last good read's members. `result` names what refused a read: `no directory account` (`BROKER_DIRECTORY_ACCOUNT` is unset), `the token mint for <account> answered <code> …` with IAM's status and reason (`IAM_PERMISSION_DENIED` where the broker's identity holds no Token Creator on the reader account), or `the Directory answered <code> …` with Google's status and reason (where the reader account holds no Groups Reader role, among other causes). A group whose last `result=ok` line is more than 2 hours old admits nobody. |
+| `group members read group=<address> members=<n> result=<result>` | At INFO with `result=ok`, and at WARN otherwise: each group read, when a policy load or five-minute policy check first names the group, when a failed first read is retried, and hourly after success ([A group's secret](/legion/broker/concepts/#a-groups-secret)). `members` is how many members the pod holds after the read. A failed read keeps its last good members. `result` names what refused a read: `no directory account` (`BROKER_DIRECTORY_ACCOUNT` is unset), `the token mint for <account> answered <code> …` with IAM's status and reason (`IAM_PERMISSION_DENIED` where the broker's identity holds no Token Creator on the reader account), or `the Directory answered <code> …` with Google's status and reason (where the reader account holds no Groups Reader role, among other causes). A group whose last `result=ok` line is more than 2 hours old admits nobody. |
 | `group approval lapsed grant=… record_id=… secret=<NAME>,… decider=<login> group=<address> reason="decider is not a member now" at=<values, airlock or reuse>` | At WARN, each time a release or a reuse refuses a grant that a member of a group approver decided, because the group does not admit that member now. Where the group is stale or was never read, it is a lapsed grant: the session is answered `GRANT_NOT_LIVE`, and no other line is written. Where the group was read in the last 2 hours and does not list the member, the approval chain is broken: `broker: a grant's approval chain does not verify` is written beside this line, and the session is answered `403 GRANT_CHAIN_INVALID`. `at` says where, as on that line. |
 | `broker: released a grant grant=… request=… enrollment=… names=[<NAME> …] reason=<reason> call_reason=<reason> command=[<argument> …]` | At INFO, once for each release of a grant, after its `grant.used` audit row is written: what each grant was spent on, and why. `reason` is the reason the grant's request gave. A session's release adds `call_reason`, the `--reason` its own call gave, where that differs from the grant's: a session that asks again for secrets it holds a live grant of gets that grant back, and its new reason is in no request. The broker drops the characters a request's reason may not hold and cuts it to 400 characters. A session's release also adds `command`, the argument vector the `agent-secrets NAME -- <command>` form said the release starts: its first 32 arguments, each cut to 256 bytes. What the cut of a GitHub profile's permissions left out is not in this line: each entry has a line of its own (`broker: a profile's permission was left out …`, above). In the cut command the broker replaces with `[redacted]` each secret it can name: each value of eight bytes or more that the release handed out, each string of eight bytes or more inside a stored JSON value, each token inside a document a minter made, each placeholder of a name the airlock holds back, and every GitHub token, AWS access key id, Google OAuth access token, Slack token of any `xox` prefix and PEM private key, wherever it came from; an argument the cut ended loses any end that starts one of them. **A secret of no such kind — a value from another store, a password typed in, a value shorter than eight bytes — is logged as the session typed it, so pass secrets in the command's environment, as the exec form does, and never on its command line.** `call_reason` and `command` are the session's own word, which the broker records and does not check, and a client from before the fields names neither, which logs an empty `command`. The airlock proxy's release of a grant writes `airlock=true` in their place, since it starts no command. The `grant.used` row's `detail` holds the same fields, and `GET /v1/grant-log` answers that detail to every account with the power to read the grant log. While a client of this version meets a broker from before these fields, that broker refuses each release once with `400 INVALID_NARROWING` naming the unknown field, and the client sends it again without them: the older broker writes a `broker: answer refused … code=INVALID_NARROWING` line and counts `broker_answers_total{outcome="refused",code="INVALID_NARROWING"}` for each, which is expected until the broker is rolled. |
 | `broker: an enrollment took a session name from the account paired with its own session=<session> from=<principal> to=<principal> enrollment=<id>` | At WARN, once the enrollment has committed: a pod of an account `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the name's holder enrolled under that name while the holder's claim on it had not run out (90 days past its last lease or token), and took the name. `from` is the holder and `to` the enrolling pod's account, each a principal, `account:` and the service account. Where a login of the same account enrolled both pods, the enrollment also took what the holder's enrollments of that name held: their grants, pending requests and withheld names ([Concepts](/legion/broker/concepts/#requests-and-grants)). The line alone does not say that anything moved: where another daemon's login enrolled the new pod, the line is written and nothing moves, and the old enrollment keeps what it holds, dormant, until `BROKER_SESSION_CARRY_SECONDS` runs out or a pod its own daemon's login enrols takes it. It is expected while a deployment moves its pods to another account; outside such a move it is a pod of one account of a pair taking a session of the other's. |
@@ -2679,15 +2773,22 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: sign-in session renewal refused: its sign-in credential has ended enrollment=…` | At WARN: a session enrolled under a person's sign-in on a machine asked to renew while the launcher credential that sign-in holds there was no longer live — revoked, past the expiry the person's last traded Google identity token gave it, or the machine's account no longer listed for its service in `BROKER_VM_SERVICES`. The renewal is answered `401 ENROLLMENT_NOT_LIVE` ("the sign-in that enrolled this session has ended") and the session lapses within one `BROKER_LEASE_SECONDS`. It is expected for a person who can no longer be traded (a suspended or deleted Google account, a grant revoked at Google), after a fleet is taken out of the settings, and on a machine whose sign-in client is not set. For a person still employed on a machine still listed, it means that machine stopped trading the sign-in. An `agent-secrets-helper` from before this rule trades only when it enrols. A plain `agent-secrets renew` (without `--sign-in` or `--pod-token-file`) renews the enrollment and never trades when the sign-in is the first source of its chain, in every release before the first one that holds its refusal; from that release on, it refuses the sign-in. A client that cannot reach the broker or Google also cannot trade ([Holding a sign-in's sessions to its credential](#holding-a-sign-ins-sessions-to-its-credential)). |
 | `broker draining drain=<drain>` | SIGTERM or SIGINT: from here on `GET /healthz` answers `503 SHUTTING_DOWN` while every other route is served and the listener stays open, for `BROKER_DRAIN_SECONDS`. A second signal ends the wait at once, logged as `broker: a second signal ended the drain early`. |
 | `broker shutting down` | The drain is over: the broker stops accepting, and the requests still in flight get 60 seconds to finish. That is the server's own `WriteTimeout` — the 45-second request deadline plus the 15 seconds a handler needs to write its answer — because it is the longest exchange the broker allows a request past its headers: one admitted in the drain's last instant still gets its whole deadline. Shutdown closes idle connections at once, and one that has gone five seconds without sending its headers counts as idle, so the budget covers the requests in flight rather than every connection open. |
-| `broker: listening for the other pods' secret rereads channel=…` | The reread fan-out's receiving half has its `LISTEN` connection. The boot waits up to five seconds for this line before it binds, so on a healthy pod it comes just before `broker listening`; after that it reappears on every redial. |
-| `broker: a Postgres listener has no connection; redialing channels=… error=… attempt=… wait_ms=…` | At WARN, from `pglisten`: this pod has lost its `LISTEN` connection and is redialing with a backoff that reaches thirty seconds. **A pod logging this is outside the fan-out for every name** — losing the `LISTEN` does not by itself fail readiness, so the pod can go on passing `/healthz` and serving the whole time while a retag another pod rereads does not reach it until its own five-minute reload. It often does fail readiness at the same time, since `/healthz` pings Postgres and a database the pod cannot reach is the commonest reason the `LISTEN` went: a 200 beside this line is the case to worry about, not the normal one. It is not the only way a pod falls outside: the three rows below leave one behind for at least one name, and of the four only `the other pods were not told to reread a secret` and `a notification's reread of a secret did not run` can be matched to a secret. Repeating lines mean the database is not carrying `LISTEN` sessions for this pod; one or two around a failover are expected. |
-| `broker: binding before the reread listener has had an answer waited=5s` | At WARN: the boot's five-second wait for that `LISTEN` ran out, so this pod began serving before it could hear its peers. It serves normally and the listener keeps redialing; what it loses is the notifications sent in the gap, with its own five-minute reload as the backstop. A pod that logs this takes no catch-up load either, there being no subscription to order a read after. |
-| `broker: serving without the boot's catch-up policy load, so a retag another pod served while this one was starting may not be in force here until its five-minute reload error=…` | At WARN: once its `LISTEN` is in place a booting pod reads the namespace a second time, so that a retag a peer served while it was still loading is in force before it binds. That read failed. The pod serves what its first load gave it and catches up at its five-minute reload; the first load succeeded, so this is never a pod with no policy at all. |
-| `broker: the other pods were not told to reread a secret secret=… error=…` | At WARN, **not a failed request**: the reread this pod was asked for read the secret's tags and answered a session 200, or `503 REQUEST_ENDED` when its request ended during the value read alone, or ran after the `202` a call with no proof is answered, and only the Postgres `NOTIFY` that tells the other pods failed. The retag is in force here and reaches the others at their own next reload. |
-| `broker: a notification's reread of a secret did not run secret=… sender=… error=…` | At WARN, on no request at all: another pod told this one to reread a secret and the reread failed. This pod goes on serving the tags it last read until its own five-minute reload. |
-| `broker: reread a secret a peer fanned out secret=… sender=… cause=fan-out` | At INFO, on no request at all: another pod told this one to reread a secret, and the reread ran. It is written for a name the policy refuses, or that the store does not hold, as well, since the reread ran all the same. A reread asked of this pod through `POST /v1/secrets/{name}/reread`, and its own five-minute reload, write no line when they run, so this line is how to tell the reads a peer fanned out to this pod from its own; each reread counts as a `describe` in `broker_policy_store_reads_total` ([Metrics](#metrics)). It says the reread ran, not which tags it read: on Secret Manager a reread can succeed while still reading the old tags. |
+| `broker: listening for the other pods' secret rereads channel=…` | The pod's shared `LISTEN` connection carries both name-reread notifications and committed-head hints. The boot waits up to five seconds for its first successful subscription before binding. Each successful subscription, including a reconnect, also requests a head check. |
+| `broker: a Postgres listener has no connection; redialing channels=… error=… attempt=… wait_ms=…` | At WARN: the pod hears neither channel while its listener redials, with backoff up to thirty seconds. Notifications are not replayed. Reconnection requests a head check, not an unconditional full load. Periodic head checks, operation-driven fenced catch-up and the fleet's shared scheduled load remain active. Losing only `LISTEN` does not fail readiness. A database outage often fails `/healthz` as well. Repeated lines mean this pod cannot hold its subscription. |
+| `broker: binding before the reread listener has had an answer waited=5s` | At WARN: the boot's subscription wait expired. This pod binds with its successful initial policy and the listener continues redialing. It skips the boot's second full load because no subscription precedes it. A later successful subscription requests a head check. Fenced catch-up and shared scheduled loads remain active. |
+| `broker: serving without the boot's catch-up policy load. A retag served during startup may not yet be in force. Head checks, fenced catch-up and the shared scheduled load remain active error=…` | At WARN: the separate full load after the first `LISTEN` failed. The pod serves its initial policy. Head checks, fenced catch-up and the shared scheduled load remain active. The failed load is `catch_up,failure`, not a scheduled attempt. |
+| `broker: the other pods were not told to reread a secret secret=… error=…` | At WARN, not a failed request: the local reread ran, but its name-reread notification failed. Its caller's answer stands. Peers retain their head checks, fenced catch-up and the shared scheduled load. |
+| `broker: a notification's reread of a secret did not run secret=… sender=… error=…` | At WARN, on no request: the serialized worker failed a peer's name reread. It drops that notification. Head checks, fenced catch-up and shared scheduled loads remain active. |
+| `broker: reread a secret a peer fanned out secret=… sender=… cause=fan-out` | At INFO: a queued peer reread ran, including one that found a refused or absent name. It counts as `read="describe"` in `broker_policy_store_reads_total`. It says the reread ran, not which tags it read. Secret Manager can still return older tags. |
+| `broker: secret-reread queue is full. The notification was dropped. Fenced catch-up and shared scheduled loads remain active secret=… sender=… queued=256` | At WARN: the nonblocking listener callback found 256 name rereads waiting for the serialized worker. It dropped this notification without blocking either listener channel. Fenced catch-up and shared scheduled loads remain active. |
 | `broker: policy revision identity=<RFC 8785 object>` | At INFO, when a pod first adopts a committed policy revision and each time its revision changes, never for a later validation of the same revision. `identity` is the head identity of [The committed policy head](#the-committed-policy-head) as one string, its validation pair the one in force at the adoption; copy it whole into the file `envoy-broker policy-head --against` reads. `broker_policy_revision` holds the same revision ([Metrics](#metrics)). |
-| `broker: policy head moved during load error=…` | At INFO, from the five-minute reload: the committed head moved after this load began listing, so this load committed nothing and the pod adopts the head at its catch-up or next load. It is no store failure, and the reload writes no `agent secret policy load failed; previous policy kept` line for it. |
+| `broker: policy head moved during load error=…` | At INFO: the head moved after this scheduled load began listing. The load committed and published nothing. It counts as `scheduled,failure`, releases its matching claim and permits a same-period retry. This line neither starts nor ends the per-process run of load-failure log lines. |
+| `broker: policy loader claim period_seconds=300 period_start=… attempt_id=… claimant_id=… claim_until=… attempt_number=…` | At INFO, after the claim transaction commits and before store I/O. `period_seconds` and `attempt_number` are integers. `period_start` and `claim_until` are RFC 3339 UTC strings. `attempt_id` identifies this attempt and `claimant_id` this process, both UUID strings. The claimant is also the reread sender. Each field matches the committed claim. Failed claim transactions log no claim. Neither UUID is a metric label. |
+| `broker: policy loader claim failed period_start=… error=…` | At WARN: the claim transaction failed. This pod lists nothing for it and rechecks within five seconds. |
+| `broker: policy loader release failed; its claim lapses at its expiry attempt_id=… error=…` | At WARN: the failure path could not release its claim. The durable claim still expires, permitting takeover. |
+| `broker: the scheduled policy load committed nothing of its own: its claim is gone, or its commit's outcome unread attempt_id=… error=…` | At WARN: the attempt lost its claim, or a lost commit acknowledgment could not be reconciled. The pod reads the durable period again. It neither assumes failure nor publishes an unconfirmed candidate. |
+| `broker: the scheduled policy load served its period, and the head moved past its commit before this process adopted it attempt_id=… error=…` | At INFO: reconciliation confirmed this attempt's served row, but the head moved or could not be read. The success counter and own served gauge record its confirmed commit. The old candidate does not replace a later head, and no second listing repeats the period. |
+| `broker: the policy head follower changed nothing error=…` | At INFO: a hint, reconnect or periodic head-following attempt failed. A differing reconstructed view, moved head, failed read or timeout commits, validates and publishes nothing. A verification load counts `catch_up,failure`. A head read alone counts no full load. |
 | `broker: reread secret deferred until the policy catches up name=… error=…` | At WARN, after `POST /v1/secrets/{name}/reread` answered `202`: the reread found this pod behind the committed head and could not adopt the head in this call, because its profile generation or configuration cannot reach the head or the head moved again during its catch-up load, so it changed nothing. The pod adopts the head at its next load that can reach it. |
 | `broker: <operation>: the policy is behind the committed revision error=…` | At WARN, with each `503 POLICY_STALE` the API answers ([The revision fence](#the-revision-fence)): the pod was still behind the head after its one catch-up load. The judge writes its own lines for an approval or a refusal it did not apply for this reason, and the request then waits for its person. |
 | `broker: a second signal arrived while the broker was still starting up, so it is stopping without a drain: it had not begun serving when that signal was read` | At ERROR: two signals reached a process that had not finished booting, so it exited non-zero without draining. The line says what was true when the second signal was read, which is what the process can observe; a boot that bound its socket in the two statements after that read logs it too. The lines above it say how far the boot got. Expected only when someone or something stopped a pod twice during startup. |
@@ -3209,6 +3310,8 @@ own listing.
 | `broker_mint_attempts_total` | counter | `type`, `outcome`, `attempt` | Each attempt of each call a minter makes to GitHub or Google ([the mint retry](#the-mint-retry)). `type` is the secret's type. `outcome` is `ok`, `upstream` (an answer of 500 or above, a `408`, no answer, an answer it could not use, or no answer before the caller's deadline, such as the broker's bound on the request, [Request bounds](#request-bounds)), `rate_limited`, `refused` (a `4xx` that is no `408` and no rate limit) or `cancelled` (the caller went away). `attempt` is `1`, `2` or `3`. |
 | `broker_unservable_secrets` | gauge | `secret`, `reason`, `owner` | One series of value 1 for each secret the broker refuses to serve now. `secret` is the secret's whole name in the store, or `profile:<NAME>` for a refused profile, as the `agent secret policy refused` line names it, `reason` is that line's reason, and `owner` its owner tag, empty for `owner-tag-missing` and `owner-tag-malformed`. A secret that becomes servable, or leaves the store, is gone from the next scrape, and a reread of a name nobody created adds no series. Nor does a secret waiting for its value in the ten minutes after its creation (`agent secret policy waiting for a value`), which is no refusal, nor a source served only through its profiles. |
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
+| `broker_policy_full_loads_total` | counter | `cause`, `result` | Finished full loads in this process. The seven series are `initial` with `success` or `failure`, `scheduled` with `success`, `failure` or `lost_claim`, and `catch_up` with `success` or `failure`. All seven are declared at zero from process startup. A missing series is not zero. Initialization counts as `initial`. Boot's separate post-`LISTEN` load, explicit refresh, operation or reread catch-up and automatic head verification count as `catch_up`. A head read or an adoption with no listing counts no load. Success follows the guarded commit. A scheduled success confirms that attempt's durable served mark. A differing automatic verification counts as failure and commits nothing. `lost_claim` is scheduled-only. A killed process has no invented terminal outcome. |
+| `broker_policy_loader_served_period_start_seconds` | gauge | | Unix seconds of the last scheduled period this process's own attempt confirmed served. It is NaN before its first own success. It never copies a peer's period and never moves back. Together with scheduled-success deltas, it identifies each served period without database or log access. It supplies neither policy authority nor validation age. |
 | `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |
 | `broker_policy_age_seconds` | gauge | | The age, read from the database at each scrape with a two-second limit, of the shared full validation of the head, when that validation's revision is this pod's adopted revision; `NaN` when it is not, when no full load validated the head, or when the read fails. At 600 seconds or older, approvals and releases answer `503 POLICY_STALE` at once, with no load; at `NaN` because this pod is behind a head it can reach or no full load validated the head, each takes one catch-up load and refuses only if the head is still unvalidated or moved again after it ([The revision fence](#the-revision-fence)). |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, or `hold_unknown` for a client other than the operator refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only). |
@@ -3219,6 +3322,135 @@ own listing.
 Each pod counts its own answers, attempts and reads, from zero at its start.
 [Run the broker locally](/legion/broker/guides/run-locally/#read-the-log-and-the-metrics) shows a
 scrape.
+
+Keep initialization, boot catch-up and scheduled work separate when comparing List counts.
+`broker_policy_store_reads_total{read="list"}` counts every actual List, including failed calls and
+every full-load cause.
+One healthy unchanged scheduled period has one fleet-wide List and one scheduled success.
+Retries and catch-up add calls rather than disappearing from that raw counter.
+No attempt or claimant UUID is a metric label.
+
+### Observing the shared load in production
+
+Run this procedure on a window after every broker pod runs a release that exports
+`broker_policy_full_loads_total` and the served gauge.
+Synthetic fixture results do not prove a production observation.
+Do not read production SQL, broker logs, private metrics ports, `exec` or `port-forward` for this procedure.
+
+1. Find the image of the release you are observing in authorized CI inventory.
+   Record its immutable image identity and the successful apply run.
+   Confirm that every workload pod runs that image before selecting the window.
+2. Confirm the public health route:
+
+   ```sh
+   curl -fsS "${BROKER_URL:?set the broker public URL}/healthz"
+   ```
+
+   A health 200 is not a policy-freshness result.
+3. Select a UTC window after rollout.
+   Include at least two whole epoch-aligned 300-second periods.
+   Start before their baseline scrapes and end after their end scrapes.
+   Use the same `START` and `END` for every Monitoring request and the evaluator.
+4. Save the workload pod inventory after `END` through the authorized inventory route.
+   For Kubernetes access, use the deployment's context, namespace and broker selector:
+
+   ```sh
+   kubectl --context "${KUBE_CONTEXT:?set the authorized context}" \
+     --namespace "${NAMESPACE:?set the broker namespace}" get pods \
+     --selector "${BROKER_SELECTOR:?set the broker workload selector}" \
+     -o json >"${POD_INVENTORY:?set the private inventory output path}"
+   ```
+
+   Keep every active broker pod in the inventory, including a pod with no metric samples.
+   Do not narrow the denominator to pods Monitoring returned.
+5. Read the live metric descriptors through the authorized Monitoring route.
+   Save each descriptor and the exact query in private evidence.
+   Use these metric types when those are the descriptor's actual types:
+
+   ```text
+   prometheus.googleapis.com/broker_policy_store_reads_total/counter
+   prometheus.googleapis.com/broker_policy_full_loads_total/counter
+   prometheus.googleapis.com/broker_policy_loader_served_period_start_seconds/gauge
+   prometheus.googleapis.com/broker_policy_revision/gauge
+   prometheus.googleapis.com/broker_policy_age_seconds/gauge
+   ```
+
+   If the exporter uses another suffix, use the descriptor's type.
+   Do not guess a suffix.
+   Prove an authorized live Monitoring read in the deployment's current project before capturing the window.
+6. Save every raw `projects.timeSeries.list` response page with `view=FULL`.
+   Use no alignment or aggregation.
+   Scope each filter to that metric type and this workload's project, cluster and namespace.
+   Use `metric.labels.pod` and `resource.labels.namespace` to preserve pod identity.
+   Save files under `RAW_MONITORING_RESPONSES/<metric-name>/page-1.json`, `page-2.json` and so on.
+   The directory name omits `prometheus.googleapis.com/` and the suffix.
+   Keep capture commands and descriptors outside that directory.
+
+   This request uses required deployment inputs, not public infrastructure names.
+   `MONITORING_FILTER` is the complete saved filter, including `metric.type` and workload scope.
+   `PAGE_CURSOR` is the path of a file that holds this page's cursor.
+   For page 1, make it an empty file: `: > "$PAGE_CURSOR"`.
+   For each later page, write the previous page's `nextPageToken` into it:
+   `jq -j '.nextPageToken // ""' "$PREVIOUS_PAGE_FILE" > "$PAGE_CURSOR"`.
+   curl reads the cursor from that file, so the cursor is not on curl's command line.
+   Change `PAGE_FILE` and `PAGE_CURSOR` for each page.
+   Keep each cursor file with the capture commands, outside `RAW_MONITORING_RESPONSES`.
+   Stop only when the response has no `nextPageToken`.
+
+   ```sh
+   : "${PROJECT:?set the current Monitoring project}"
+   : "${MONITORING_READER:?set the authorized reader service account}"
+   : "${MONITORING_FILTER:?set the complete metric and workload filter}"
+   : "${START:?set the UTC capture start}"
+   : "${END:?set the UTC capture end}"
+   : "${PAGE_FILE:?set this page output path}"
+   : "${PAGE_CURSOR:?set the file that holds this page's cursor, empty for page 1}"
+   (
+     set -o pipefail
+     gcloud auth print-access-token --impersonate-service-account="$MONITORING_READER" |
+       { IFS= read -r token; printf 'Authorization: Bearer %s\n' "$token"; } |
+       curl --fail-with-body -sS -G -H @- \
+         --data-urlencode "filter=$MONITORING_FILTER" \
+         --data-urlencode "interval.startTime=$START" \
+         --data-urlencode "interval.endTime=$END" \
+         --data-urlencode view=FULL \
+         --data-urlencode pageSize=100000 \
+         --data-urlencode "pageToken@$PAGE_CURSOR" \
+         --output "$PAGE_FILE" \
+         "https://monitoring.googleapis.com/v3/projects/$PROJECT/timeSeries"
+   )
+   ```
+
+   The pipe passes the access token directly to curl's header input.
+   Do not print or save the token.
+   Repeat the complete page sequence for all five metrics.
+7. Run the evaluator from the repository root:
+
+   ```sh
+   python3 packages/envoy/scripts/policy-loader-observation.py --start "$START" --end "$END" \
+     --pods "$POD_INVENTORY" --series-dir "$RAW_MONITORING_RESPONSES"
+   ```
+
+   Its inputs, encodings and diagnostics are documented in `packages/envoy/scripts/README.md`.
+   It fetches nothing.
+   Exit 0 is PASS, 1 FAIL, 2 unreadable input or usage, and 3 INCOMPLETE.
+   It prints each period's claimant pod, raw List delta and scheduled-success total.
+8. Keep the image, apply run, interval, inventory, raw pages and evaluator output together.
+
+PASS needs every pod's complete evidence, one own claimant per period and agreeing raw List and
+scheduled-success deltas.
+All revision samples must match across the window and pods.
+Every age sample must be finite and strictly below 600 seconds.
+The served gauge may be NaN before a process's first own success.
+An absent served series is still missing evidence, including when an exporter drops NaN samples.
+
+A restart, reset, revision change, initial or catch-up load, failed attempt, missing sample series
+or gap that can hide a served value invalidates this healthy unchanged window.
+Replace an INCOMPLETE window.
+Never substitute zero for missing data or divide an aggregate List count between periods.
+The evaluator reports FAIL for duplicate own claimants or inconsistent committed-success counts
+when the evidence can establish them.
+It judges no build that does not export these metrics.
 
 ### What to alert on
 
@@ -3255,14 +3487,22 @@ the broker.
   for itself, so take the largest value across pods and alert while it is 1. A broker whose
   `BROKER_NATS_HOLD_READ` is false reads no row and reports 0. Every client but the operator is
   refused while it stands, so this alert is a page rather than a ticket.
-- **A policy nobody validates:** `broker_policy_age_seconds`, the age of the head's last shared
-  full validation as each pod sees it. At 600 seconds or more, that pod's approvals and releases
-  refuse with `503 POLICY_STALE` at once, with no load; at `NaN`, because the pod is behind a head
-  it can reach or no full load validated the head, each takes one catch-up load and refuses only if
-  the head is still unvalidated or moved again after it. Take the smallest value across pods, since
-  one pod's full load validates the head for every pod at that revision, and alert when it stays at
-  or above 600 seconds, or `NaN` on every pod, for a few minutes. Approvals and releases stop while
-  it stands at 600 seconds or more, so this alert is a page rather than a ticket.
+- **A policy nobody validates:** `broker_policy_age_seconds` reports the head's matching shared
+  validation age. Approvals and releases refuse at 600 seconds or older.
+  A matching follower uses shared validation without its own validation List.
+  Group samples by `broker_policy_revision` before comparing pods.
+  Within the matching revision, the smallest finite age describes the shared observation.
+  Treat missing or non-finite ages as unknown, not fresh zero.
+  An old or unknown age on every pod warrants a page.
+  Also monitor each expected pod: a fresh peer must not hide a pod stuck behind another revision.
+- **Failed shared loads:** use the rate or deltas of
+  `broker_policy_full_loads_total{cause="scheduled",result="failure"}` and `result="lost_claim"`.
+  Keep initial and catch-up outcomes separate.
+  Use the own served gauges to identify stalled or duplicate periods, not their sum as a counter.
+  Correlate failures with raw List traffic, expected pod inventory, revision and age.
+  One failed attempt can recover within its period and does not itself establish stale policy.
+  A missing declared series or a reset is unknown evidence, not a successful zero-failure window.
+  These are alert-design guidelines, not deployed alert rules.
 
 ## Running more than one pod
 
@@ -3304,33 +3544,46 @@ address answers on the pod alone), every five seconds with three failures before
 the `/livez` of `envoy-dispatch` and `envoy-listener`, which answer `204` reading nothing, this one
 reads the service's own heartbeat, which a decision that never ends stops.
 
-**One more Postgres connection per pod, on a session-mode path.** The fan-out below listens on a
-connection of its own, held for as long as the process runs and outside whatever `pool_max_conns`
-sizes, since a `LISTEN` ends when a pooled connection is recycled. Count one extra connection per
-pod against the database's connection limit, and give the broker a session-mode path to Postgres:
-a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
-backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the connection still
-boots and still serves; its listener redials for as long as it runs.
+**One extra Postgres connection per pod, on a session-mode path.**
+One shared listener hub carries both name-reread notifications and committed-head hints.
+It holds that connection outside the pool that `pool_max_conns` sizes.
+A transaction-mode pooler cannot carry the long-lived `LISTEN`.
+Count one extra connection per pod against the database limit.
+The hub callbacks do not read the store or database and never wait for a policy lock.
+They queue name rereads for one serialized worker or wake the head follower.
+A pod that cannot hold the connection still boots and serves while its listener redials.
 
 **A reread that reaches every pod, draining ones included.** `POST /v1/secrets/{name}/reread`
 rereads the secret on the pod the load balancer picked and then, once that pod has put the tags it
 read in force (a session's `200` answer, a `503 REQUEST_ENDED` whose request ended during the value
 read alone, or the reread that runs after the `202` a call with no proof is answered), tells every
 other pod serving the same database to reread the same name, over
-Postgres `LISTEN`/`NOTIFY` on a channel of its own. So one call puts a retag in force across the
-fleet within seconds rather than at each pod's own next five-minute reload, and it needs no
-infrastructure beyond the database the broker already has. A pod that is draining is still one of
-those pods: it goes on being sent requests for the whole drain, so its listener and its
-five-minute reload both run until the shutdown has answered the last request or spent its 60
-seconds, not until the signal. A pod waits for its first successful `LISTEN`
-before it binds, up to five seconds, so an address the load balancer can reach is normally an
-address a retag can reach; a pod whose `LISTEN` has not succeeded by then logs a warning and
-serves anyway, its listener still redialing.
-The exception, plainly: while a pod's listener is redialing it hears nothing, and nothing is
-caught up when it reconnects, so that pod goes on serving what it last read until its own
-five-minute reload. The promise is therefore "within seconds, except while a pod's listener is
-redialing, where the next five-minute reload is the backstop". A reread a notification drives
-spends no rate-limit token: the pod that served the original call already paid for it.
+Postgres `LISTEN`/`NOTIFY`.
+With working listeners, the fan-out puts a retag in force across the fleet within seconds.
+A draining pod remains in that fleet: its listener, head follower and scheduled-loader participation
+continue until shutdown answers the last request or spends its 60 seconds, not merely until the signal.
+A boot waits up to five seconds for its first successful `LISTEN`.
+When that succeeds before binding, the boot takes a separate complete catch-up load before it binds.
+That load does not mark a scheduled period served.
+A timed-out subscription wait or failed boot catch-up logs the corresponding warning described
+under [Health and logs](#health-and-logs).
+
+While a listener redials, it hears neither channel and PostgreSQL replays no missed notification.
+Each successful reconnect requests a head check.
+Equal whole candidates adopt without listing, and a fully validated changed head permits only
+verification of that same identity.
+A partial-read head starts no hint-only listing.
+Fenced operations retain their ordinary catch-up, and period checks and shared scheduled loads
+remain the backstop.
+A notification-driven reread spends no rate-limit token because the originating call already paid for it.
+
+**One scheduled full load per shared period, not per pod.**
+The durable schedule and same-period retry rules are described in
+[The shared scheduled policy load](#the-shared-scheduled-policy-load).
+Extra pods do not multiply healthy unchanged scheduled Lists.
+Initial loads, boot catch-up, changed-head verification and ordinary catch-up are separate work.
+Each pod still names its policy's groups to its group reader at each five-minute policy check,
+retrying failed first group reads, with no listing of its own.
 
 **The reread limits are three numbers each pod derives from one budget, not one number halved.**
 One reread the broker accepts costs the secret store one read on every pod — the pod that served

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -210,11 +211,9 @@ func TestAPodWhosePolicyIsTenMinutesOldRefusesApprovalsAndReleases(t *testing.T)
 			fake, view := onAFakeClock(t, m, "")
 			pending := askDeel(t, m, enr, key)
 			fake.Advance(specAge)
+			var drop func()
 			if failure == "failed_commit" {
-				if _, err := m.Store.Pool.Exec(t.Context(), `create function refuse_head_stamp() returns trigger language plpgsql as $$ begin raise exception 'fixture: the head''s update is refused'; end $$;
-					create trigger refuse_head_stamp before update on policy_head for each row execute function refuse_head_stamp()`); err != nil {
-					t.Fatal(err)
-				}
+				drop = storetest.RefuseHeadUpdates(t, m.Store)
 			} else {
 				fixtureStore(m).FailNext("list", errors.New("fixture: the listing failed"))
 			}
@@ -232,10 +231,8 @@ func TestAPodWhosePolicyIsTenMinutesOldRefusesApprovalsAndReleases(t *testing.T)
 			if got := view.ListCount.Load() - lists; got != 0 {
 				t.Fatalf("the refused approval listed the store %d times; want no load", got)
 			}
-			if failure == "failed_commit" {
-				if _, err := m.Store.Pool.Exec(t.Context(), `drop trigger refuse_head_stamp on policy_head`); err != nil {
-					t.Fatal(err)
-				}
+			if drop != nil {
+				drop()
 			}
 			if err := m.Policy.Refresh(t.Context()); err != nil {
 				t.Fatalf("the successful full load: %v", err)

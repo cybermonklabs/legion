@@ -2152,6 +2152,10 @@ ENV_ALLOWED = frozenset({
     "LEGION_ENVOY_STACK_BIN",
     "LEGION_KEPT_PROPERTY_RUNS",
     "LEGION_RUN_FUZZ_ITERS", "LEGION_TEST_NATS_URL", "LEGION_TEST_PG_DSN",
+    # The merge group's base commit, which broker-multiprocess's baseline step reads to choose the
+    # lock/schema compatibility baseline it writes for the tagged step. That step runs no go
+    # command, and go reads it nowhere.
+    "MERGE_GROUP_BASE",
     # The commit a bypass run's tree is compared with on a workflow_dispatch of main:
     # envoy-go-build's migration-base step (for its edited-migrations check and pmdoc differential)
     # and text-checks' origin/main step (for TestRegistryMoves) each set it for

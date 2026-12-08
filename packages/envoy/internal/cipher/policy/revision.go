@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -27,8 +28,19 @@ type Revisions interface {
 	// validation pair alone.
 	PolicyIdentity(context.Context) (policyrev.Head, error)
 	// CommitPolicyRevision commits candidate over the head it names as Base, or refuses it
-	// (policyrev.ErrHeadMoved, ErrConfiguration, ErrIncomplete), and answers the head it left.
+	// (policyrev.ErrHeadMoved, ErrConfiguration, ErrIncomplete, ErrClaimLost), and answers the
+	// head it left. A candidate carrying a scheduled claim marks that claim's period served in the
+	// same transaction.
 	CommitPolicyRevision(context.Context, policyrev.Candidate) (policyrev.Head, error)
+	// ClaimPolicyLoad decides a scheduled period claim in a short transaction of its own and
+	// commits the attempt it admits before answering (policyrev.DecideClaim).
+	ClaimPolicyLoad(context.Context, policyrev.LoaderRequest) (policyrev.LoaderAnswer, error)
+	// ReleasePolicyLoad ends a known failure of a claimed attempt that is still the period's and
+	// unserved, setting the period's shared retry time, and answers how long until the failed
+	// process may claim again; zero where it released nothing.
+	ReleasePolicyLoad(context.Context, policyrev.LoaderClaim) (time.Duration, error)
+	// PolicyLoaderPeriod reads the period row of one period length as stored.
+	PolicyLoaderPeriod(context.Context, int64) (policyrev.LoaderPeriod, error)
 }
 
 // ErrPolicyStale is a process that cannot use the committed head: a partial reread that cannot
@@ -144,11 +156,35 @@ func (c *Current) older(head policyrev.Head) bool {
 	return c.base != nil && head.Revision < c.base.Head.Revision
 }
 
-func (c *Current) commit(ctx context.Context, set *Set, base int64, start time.Time) (policyrev.Head, error) {
+// commit is the guarded commit of a full load's set, built over head, the head the load read
+// before it listed (Candidate.Base), its observation stamped at start, its listing start. mode's
+// claim rides on the candidate, so the commit marks that period served or refuses the whole
+// commit. In mode's verify the candidate commits only where its complete identity is the head's,
+// which leaves the commit nothing to do but validate that same head; a candidate of another
+// identity commits nothing (errViewDiffers). A scheduled commit whose answer did not say it was
+// refused is reconciled against the durable period and the head before anything is published
+// (reconcile).
+func (c *Current) commit(ctx context.Context, set *Set, head policyrev.Head, start time.Time, mode fullLoad) (policyrev.Head, error) {
 	candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
 	if err != nil {
 		return policyrev.Head{}, err
 	}
-	candidate.Base, candidate.Full, candidate.Started = base, true, start
-	return c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
+	candidate.Base, candidate.Full, candidate.Started, candidate.Claim = head.Revision, true, start, mode.claim
+	if mode.verify && !candidate.SameIdentity(head) {
+		return policyrev.Head{}, fmt.Errorf("%w: its snapshot %s at generation %d (file %s, configuration %s, descriptor %d); the head's, revision %d, %s at generation %d (file %s, configuration %s, descriptor %d)",
+			errViewDiffers, candidate.SnapshotDigest, candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest, candidate.DescriptorVersion,
+			head.Revision, head.SnapshotDigest, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest, head.DescriptorVersion)
+	}
+	committed, err := c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
+	if err == nil || mode.claim == nil || refusedCommit(err) {
+		return committed, err
+	}
+	return c.reconcile(ctx, candidate, *mode.claim, err)
+}
+
+// refusedCommit reports whether err is one of the guarded commit's own refusals, each a commit
+// that rolled back before it answered, and so no answer a lost acknowledgment could hide.
+func refusedCommit(err error) bool {
+	return errors.Is(err, policyrev.ErrHeadMoved) || errors.Is(err, policyrev.ErrConfiguration) ||
+		errors.Is(err, policyrev.ErrIncomplete) || errors.Is(err, policyrev.ErrClaimLost)
 }

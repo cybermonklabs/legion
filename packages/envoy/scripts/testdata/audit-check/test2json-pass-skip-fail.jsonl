@@ -1,0 +1,19 @@
+{"Time":"2026-12-06T16:48:21.828968529Z","Action":"start","Package":"audit-fixture"}
+{"Time":"2026-12-06T16:48:21.839421577Z","Action":"run","Package":"audit-fixture","Test":"TestPasses"}
+{"Time":"2026-12-06T16:48:21.839613528Z","Action":"output","Package":"audit-fixture","Test":"TestPasses","Output":"=== RUN   TestPasses\n","OutputType":"frame"}
+{"Time":"2026-12-06T16:48:21.839706667Z","Action":"output","Package":"audit-fixture","Test":"TestPasses","Output":"    fixture_test.go:5: fixture passes\n"}
+{"Time":"2026-12-06T16:48:21.839728947Z","Action":"output","Package":"audit-fixture","Test":"TestPasses","Output":"--- PASS: TestPasses (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-06T16:48:21.839742847Z","Action":"pass","Package":"audit-fixture","Test":"TestPasses","Elapsed":0}
+{"Time":"2026-12-06T16:48:21.839792098Z","Action":"run","Package":"audit-fixture","Test":"TestSkips"}
+{"Time":"2026-12-06T16:48:21.839800908Z","Action":"output","Package":"audit-fixture","Test":"TestSkips","Output":"=== RUN   TestSkips\n","OutputType":"frame"}
+{"Time":"2026-12-06T16:48:21.839808548Z","Action":"output","Package":"audit-fixture","Test":"TestSkips","Output":"    fixture_test.go:6: fixture skips\n"}
+{"Time":"2026-12-06T16:48:21.839819588Z","Action":"output","Package":"audit-fixture","Test":"TestSkips","Output":"--- SKIP: TestSkips (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-06T16:48:21.839827357Z","Action":"skip","Package":"audit-fixture","Test":"TestSkips","Elapsed":0}
+{"Time":"2026-12-06T16:48:21.839834237Z","Action":"run","Package":"audit-fixture","Test":"TestFails"}
+{"Time":"2026-12-06T16:48:21.839841128Z","Action":"output","Package":"audit-fixture","Test":"TestFails","Output":"=== RUN   TestFails\n","OutputType":"frame"}
+{"Time":"2026-12-06T16:48:21.839848588Z","Action":"output","Package":"audit-fixture","Test":"TestFails","Output":"    fixture_test.go:7: fixture fails\n","OutputType":"error"}
+{"Time":"2026-12-06T16:48:21.839859377Z","Action":"output","Package":"audit-fixture","Test":"TestFails","Output":"--- FAIL: TestFails (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-06T16:48:21.839870248Z","Action":"fail","Package":"audit-fixture","Test":"TestFails","Elapsed":0}
+{"Time":"2026-12-06T16:48:21.839883968Z","Action":"output","Package":"audit-fixture","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-06T16:48:21.861577506Z","Action":"output","Package":"audit-fixture","Output":"FAIL\taudit-fixture\t0.032s\n","OutputType":"frame"}
+{"Time":"2026-12-06T16:48:21.861638675Z","Action":"fail","Package":"audit-fixture","Elapsed":0.033}

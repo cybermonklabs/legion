@@ -271,7 +271,7 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	var podA, podB podclient.Pod
 	var requestA, requestB, recordA, recordB string
 	newBrowser := func(t *testing.T) *ciphertest.Browser {
-		return ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
+		return ciphertest.NewBrowser(t, base, nil, f.issuer)
 	}
 
 	t.Run("a pod's request for ada's secret waits on its record's page", func(t *testing.T) {
@@ -679,7 +679,7 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		}
 		recordC := *reply.RecordID
 
-		b := ciphertest.NewBrowser(t, replicas.URL, http.DefaultTransport, f.issuer)
+		b := ciphertest.NewBrowser(t, replicas.URL, nil, f.issuer)
 		res := b.Get(t, "/approve/"+recordC)
 		if res.Status != http.StatusFound || res.Cookie(signInCookieName) == nil {
 			t.Fatalf("process #1's page = %d (sign-in cookie %v), want 302 setting the sign-in in progress:\n%s", res.Status, res.Cookie(signInCookieName), res.Body)
@@ -743,7 +743,7 @@ func TestTheBinaryEndSessionsEndsAMixedCaseLogin(t *testing.T) {
 	}
 	recordID := *reply.RecordID
 
-	b := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
+	b := ciphertest.NewBrowser(t, base, nil, f.issuer)
 	b.SignIn(t, recordID, ciphertest.Person(ada))
 	b.Page(t, recordID)
 

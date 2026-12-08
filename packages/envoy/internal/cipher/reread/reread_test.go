@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,7 +39,6 @@ func listener(t *testing.T, sender string) (*store.Store, <-chan string) {
 	listening := make(chan struct{})
 	l := &Listener{
 		Sender: sender,
-		Dial:   st.Listener,
 		Refresh: func(_ context.Context, name string) error {
 			refreshed <- name
 			return nil
@@ -46,11 +46,14 @@ func listener(t *testing.T, sender string) (*store.Store, <-chan string) {
 		OnConnected: sync.OnceFunc(func() { close(listening) }),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() { defer close(stopped); l.Run(ctx) }()
+	hub := &pglisten.Hub{Owner: "broker", Dial: st.Listener}
+	stopped := l.Register(ctx, hub)
+	ran := make(chan struct{})
+	go func() { defer close(ran); hub.Run(ctx) }()
 	t.Cleanup(func() {
 		cancel()
-		testwait.Receive(t, "the listener to return once its context ended", stopped)
+		testwait.Receive(t, "the listener hub to return once its context ended", ran)
+		testwait.Receive(t, "the reread worker to stop once its context ended", stopped)
 	})
 
 	testwait.Receive(t, "the listener to listen on its channel", listening)

@@ -23,6 +23,9 @@ const cipherdTestParallelism = 4
 // TestMain sets the package's default -parallel (cipherdTestParallelism) and removes the binaries
 // the package's tests built (cmdtest.Main).
 func TestMain(m *testing.M) {
+	if code, target := migrationDisposalRole(); target {
+		os.Exit(code)
+	}
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}

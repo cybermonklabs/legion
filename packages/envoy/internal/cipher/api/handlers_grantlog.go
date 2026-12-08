@@ -95,7 +95,7 @@ func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) 
 	// The audit table is the request machine's own store, and this route only reads it, so it
 	// reaches it through the machine the broker already wires rather than through a dependency
 	// of its own.
-	events, err := store.ReadGrantLog(r.Context(), s.deps.Machine.Store.Pool, store.GrantLogQuery{
+	events, err := store.ReadGrantLog(r.Context(), s.deps.Machine.Store, store.GrantLogQuery{
 		Since: since, Until: until, After: after, Limit: int(limit),
 	})
 	if err != nil {

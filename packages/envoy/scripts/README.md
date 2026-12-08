@@ -1,5 +1,210 @@
 # Envoy diagnostic scripts
 
+## audit-check.sh
+
+Builds the maintenance and advisory-registry runtime inputs once, then runs the real-process
+driver against the head and each declared causal control.
+Its modes are `build`, `maintenance`, `locks` and `schema`.
+
+```bash
+bash packages/envoy/scripts/audit-check.sh build \
+  --source-root "$PWD" --head "$(git rev-parse HEAD)" --out "$TMPDIR/audit-build"
+bash packages/envoy/scripts/audit-check.sh maintenance \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
+```
+
+Run from a checkout that holds `BASELINE_SHA` and set `BROKER_TEST_DATABASE_URL` to PostgreSQL 18.
+`DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
+All path arguments are absolute.
+The full build, cross-release rows, two-command proof, long build and control runs belong in
+`broker-multiprocess` CI, not an issue pod.
+`build --broker-only` builds the broker and agent-secrets without a driver or controls.
+
+`maintenance` proves preserved migration history and bigint/timestamp order, a serving boot
+that leaves a pending concurrent-index file unexecuted and unrecorded, a failed or interrupted
+build left unrecorded, a real concurrent build active beyond 300 seconds while the previous
+serving broker serves within its unchanged startup bound, interruption/INVALID-index repair,
+real grant-log work-pool saturation and connection hooks, work redial after a
+password-authenticated role's token changes (the first token refused with 28P01 on the work
+pool's route, each of two held new work backends minting and signing in with the changed one),
+two explicit runners with idle context-aware retries, and uncertain-unlock backend disposal.
+The previous serving broker starts once the builder's `pg_stat_progress_create_index` row shows
+the scan phase; one 300-second bound covers its health 200 and an authenticated route, with the
+route's login and enrollment.
+Each of those requests runs under that bound, and a failed request is a recorded status or
+failure kind, so the scenario still reaches its final index, version, process and SQLSTATE checks.
+`old-boot-lock-observations` samples `pg_locks` and `pg_stat_activity` every 20 ms from the
+builder's start until the concurrent statement ends, at its version record or by an end of its
+own a sample sees (an error, a deadlock among them, or the builder's backend gone), which the
+evidence records as `statement_end`: a gap above 100 ms, a failed sample query or a monitor that
+stopped while the statement still ran is UNKNOWN.
+While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old
+boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and
+a `55P03` other than a retried version-table step that later succeeds.
+A gap, a failed sample query or no sample of the concurrent statement makes both race properties
+UNKNOWN, even beside such a failure, so that run never catches a control.
+The disposal target is a compiled test executable of the actual command source.
+It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
+cannot hide a backend incorrectly returned to a pool.
+Runner A of the two-command proof is the same kind of target, compiled from the probe source.
+Its writer holds it after it reports every migration applied, which it does only after
+PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without
+the runner class before the connection closes.
+Every mutant gets its own compiled target from its retained source, never the head driver's Store.
+The previous serving broker is the one production runs during the roll: `build` extracts it from
+the image `testdata/audit-previous-broker-image` pins, records the image and digest in
+`previous/manifest.json`, and the scenario takes it as `--previous-broker`.
+Without it, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN, never a pass.
+
+`locks` drives each release's actual flow for all eight legacy advisory classes and proves
+`TryHold` is nonblocking on real PostgreSQL.
+The storetest-template row runs that release's real bootstrap on `postgres` under a fresh login.
+`schema` runs the merge-base broker's health, enrollment, request and renewal on the head schema.
+Both use the one `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
+CI selects `BASELINE_SHA` through `.github/scripts/edited-migrations-base.sh`.
+A dispatch on main must supply `migration-base`; without it, selection fails rather than comparing HEAD with itself.
+This lock/schema identity is separate from the shared audit harness's pinned previous-serving
+image, whose exact digest remains in `testdata/audit-previous-broker-image`.
+
+The build records each binary's digest, flags and actual source root.
+The generic runner passes head `.broker.source_root` or the control's `.binary.source_root`
+as `AUDIT_SOURCE_ROOT`; controls read their own retained source, not the driver's checkout.
+Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends.
+Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
+Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does,
+and keep each symbolic link as a link.
+Head runs every required property of its mode.
+A control runs the same driver for its literal `must_fail` and `must_pass` properties, so an
+unrelated control does not repeat the 305-second observation.
+Each required named test must emit its own terminal event and every required property must
+have evidence; missing input, a skip or a package-only pass is unjudged.
+An unrelated failure or an unfinished scenario cannot count as a caught control.
+The uploaded evidence contains identities, counts, statuses and non-Output test2json events,
+not raw process logs, requests or credentials.
+The one Output line kept is the work-pool redial test's structured observation, and only its
+allowlisted fields: backend process ids, the SQLSTATE that refused the first token, and each new
+backend's fresh mints and sign-in method.
+A passing redial row without that line is UNKNOWN.
+
+Exit codes: 0 means all required observations passed and causal controls were caught;
+1 means failure; 2 means usage; 3 means unjudged work.
+`audit-check.test.sh` tests the shared parsers against the original real test2json captures
+without a broker, database or build.
+
+## policy-loader-observation.py
+
+Judges one production window of the broker's shared policy loader from saved evidence alone.
+It reads the raw Cloud Monitoring pages of the five policy metrics and the Kubernetes inventory of
+the broker pods, and nothing else: no database, broker log, metrics port, `exec` or `port-forward`.
+It fetches no data itself.
+`docs/site/src/content/docs/broker/operate.md` ("Observing the shared load in production") says
+how to capture the inputs.
+
+```bash
+python3 packages/envoy/scripts/policy-loader-observation.py --start "$START" --end "$END" \
+  --pods "$POD_INVENTORY" --series-dir "$RAW_MONITORING_RESPONSES"
+```
+
+`--start` and `--end` are RFC 3339 UTC times (`Z` or `+00:00`, up to nine fractional digits): the
+`interval.startTime` and `interval.endTime` of every saved request.
+`--pods` is what `kubectl get pods -o json` wrote for the broker pods after `END`: a `List` of
+pods, or one `Pod`.
+Every pod in it counts: a pod with no series stays in the count and makes the window INCOMPLETE.
+
+`--series-dir` holds one directory for each metric, named by the metric, and nothing else:
+
+```text
+broker_policy_store_reads_total/page-1.json, page-2.json, ...
+broker_policy_full_loads_total/page-1.json, ...
+broker_policy_loader_served_period_start_seconds/page-1.json, ...
+broker_policy_revision/page-1.json, ...
+broker_policy_age_seconds/page-1.json, ...
+```
+
+Each `page-<n>.json` is one whole answer of `projects.timeSeries.list`, saved unchanged and
+numbered from 1 in the order of the requests.
+Each request names one metric type, `view=FULL`, the window's interval, and no alignment or
+aggregation; each request after the first names the previous answer's `nextPageToken`.
+Every page but the last has a `nextPageToken`, and the last has none.
+Numbering and continuation fields detect missing or extra pages, but a response does not echo its
+request token: retain the capture requests to establish which token each page answered.
+A metric type is `prometheus.googleapis.com/<metric>/<suffix>`, where the suffix is the one the
+live metric descriptor names (`counter` or `gauge` through Managed Service for Prometheus): read the
+descriptor, and do not guess the suffix.
+All series of one directory have one metric type.
+The two counters are `CUMULATIVE` and the three gauges `GAUGE`.
+A value is a `doubleValue` (a number, `"NaN"`, `"Infinity"` or `"-Infinity"`) or an `int64Value`.
+The command joins the parts of one series that a page break split, and adds no two series
+together.
+Identical copies of one timestamp's point count once.
+Different values or counter start times at the same timestamp make the window INCOMPLETE.
+A series belongs to the pod that its `metric.labels.pod` and `resource.labels.namespace` name.
+
+The window's periods are the 300-second periods aligned to the Unix epoch that lie wholly inside
+it, and a judgement needs two.
+Each pod must have eleven series in the window, each with a sample before the first period's start
+and a sample at or after the last period's end:
+`broker_policy_store_reads_total{read="list"}`, the seven `broker_policy_full_loads_total` series
+(`initial` with `success` and `failure`; `scheduled` with `success`, `failure` and `lost_claim`;
+`catch_up` with `success` and `failure`) and the three gauges.
+The command does not read the `describe` and `value` reads.
+
+PASS (exit 0) needs all of these:
+
+- Every pod in the inventory is Running and Ready and not terminating, and each of its containers
+  started before `START`.
+- No counter resets, and no counter starts counting inside the window.
+- No `initial` or `catch_up` count, and no `scheduled` `failure` or `lost_claim` count, rises inside
+  the window.
+- Every `broker_policy_revision` sample of every pod has the same value.
+- Every `broker_policy_age_seconds` sample is finite and below 600.
+- No pod's own served gauge moves back. NaN before its process's first own success is valid.
+- Exactly one pod's own served gauge reports each period's start.
+- For each pod, the scheduled-success count rises by the number of new periods its served gauge
+  reports, and the List count rises by the same number.
+- The scheduled successes of all pods add up to the number of periods, and each period holds one
+  List and one scheduled success.
+
+The command measures each count between a pod's own samples: from its last sample before a
+period's start to its last sample before the period's end.
+It never splits one count between periods, and it never reads a missing series as zero.
+
+FAIL (exit 1) is evidence that the shared load broke its rule:
+two pods' own served gauges report one period's start, whatever else the window shows.
+Where no INCOMPLETE finding can explain it, FAIL is also a skipped period, a scheduled-success
+count that is not the number of served periods, a List count that is not the scheduled-success
+count, or a finite age of 600 seconds or more.
+
+INCOMPLETE (exit 3) is evidence that is missing, ambiguous or not of an unchanged window:
+a missing directory, page, pod or series; a last page with a `nextPageToken`; a page that is an API
+error; a series of a pod outside the inventory or without a pod label; two raw series for one pod's
+series; a counter reset or a restart; a revision change; a failed attempt, a lost claim, an initial
+load or a catch-up load inside the window; an age that is NaN or not finite; and a gap between a
+pod's samples that can hide a served period its counter counted.
+A paginated inventory with `metadata.continue`, conflicting timestamped points and a served gauge
+that moves back or names no aligned period are also INCOMPLETE.
+An INCOMPLETE window is not a pass and not a zero: replace it with another complete window.
+Where the exporter drops NaN samples, a pod whose served gauge stayed NaN has no series, and the
+window is INCOMPLETE: choose a window after each pod has served one period.
+
+Exit 2 is a usage error, or an input the command cannot read: a file that is not unambiguous JSON
+(including duplicate object members), a stray file, a page of another metric, metric kind or
+value type, a reversed point interval, or a time that is not RFC 3339 UTC.
+
+The output has one line for each period,
+`period <start> claimant=<namespace>/<pod> lists=<n> scheduled_successes=<n>`, with `unknown` for a
+count that a pod's missing or reset series hides; one line for each finding,
+`<FAIL|INCOMPLETE|UNJUDGED> <code>: <what>`, where UNJUDGED is a FAIL condition that an INCOMPLETE
+finding can explain; and, last, `verdict: <PASS|FAIL|INCOMPLETE>`.
+
+`policy-loader-observation.test.py` drives the command over synthetic windows: the complete
+two-period window and one row for each negative control.
+`envoy-go-checks` runs its one named test,
+`python3 packages/envoy/scripts/policy-loader-observation.test.py LoaderObservationTests.test_windows -v`.
+A pass proves the command's arithmetic on synthetic data, and no production window.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs

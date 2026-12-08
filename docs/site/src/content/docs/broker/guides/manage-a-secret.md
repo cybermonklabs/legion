@@ -819,9 +819,9 @@ uses a retag to end every session's automatic access to a secret.
 
 A retag that names a group no served secret named before, as `--owner group:<address>` or as a
 `group:` entry in `--requesters`, admits nobody at first. The reread after the write serves the
-new tags, but the broker reads a group's members only once its five-minute read of the namespace
-names the group, and a reread of one secret names none. Until that read and the group's first read
-have finished, within about five minutes, no member decides the secret's requests or gets its
+new tags, but the broker reads a group's members only once its five-minute policy check names the
+group, and a reread of one secret names none. Until that check and the group's first read have
+finished, within about five minutes, no member decides the secret's requests or gets its
 agent-tier secret at once, and a `requesters` entry naming the group refuses every session
 `requester-group-unread`. A group another served secret already names admits its members from the
 reread on ([A group's secret](/legion/broker/concepts/#a-groups-secret)).

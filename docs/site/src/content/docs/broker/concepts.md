@@ -843,9 +843,13 @@ session asks before it gets the secret again. Only the session's own person with
 who revokes one of its grants, the person who approved it, ends that grant alone. Other sessions,
 the person's own included, still get the secrets at once.
 
-The broker reads the namespace when it starts, and refuses to start when it cannot, then again every
-five minutes, a fixed time rather than a setting (`policyRefresh` in
-`packages/envoy/cmd/cipherd/main.go`). A change is served at once when something asks the broker to
+The broker reads the namespace when it starts, and refuses to start when it cannot. After that, the
+broker processes on one database share one scheduled read of the whole namespace in each five-minute
+period, a fixed time rather than a setting (`policyRefresh` in `packages/envoy/cmd/cipherd/main.go`).
+The other processes adopt the head that read commits, with no read of their own when their own view
+matches it, and otherwise verify it with one read of the namespace
+([The shared scheduled policy load](/legion/broker/operate/#the-shared-scheduled-policy-load)).
+A change is served at once when something asks the broker to
 reread it: `POST /v1/secrets/{name}/reread`, which `agent-secrets secret` sends after each write it
 makes and any caller may send right after writing a secret, and a request naming a secret the
 broker does not serve yet, which makes it reread that one name before refusing it (up to ten such
@@ -865,12 +869,14 @@ A reread asked for over `POST /v1/secrets/{name}/reread` is the whole broker's, 
 A deployment may run several broker processes against one database, and the one such a reread
 reaches tells the others to read that same name again,
 so a retag that narrows who may have a secret is in force everywhere within seconds rather than at
-each process's own next five-minute read. The miss-path reread above is the other way round: it
+the next five-minute scheduled read. The miss-path reread above is the other way round: it
 stays in the process that served the request, deliberately, since fanning it out would spend every
 peer a store read for a name that peer may never be asked for. One exception is worth stating: a process whose
 connection to the database has dropped hears nothing while it is reconnecting, and nothing is
-replayed to it when it reconnects, so until its own five-minute read it goes on serving what it
-last read. That read is the backstop for everything the telling can miss.
+replayed to it when it reconnects. When it reconnects, and at each period boundary, it reads the
+committed policy head and adopts or verifies it, and every approval and release still checks that
+head first. Those checks and the shared scheduled read are the backstop for everything the telling
+can miss.
 
 A reread reads the one secret from
 the store (on AWS, `DescribeSecret`, which shows a write at once; on Google Secret Manager,
@@ -1255,14 +1261,19 @@ group itself as its approver, rather than a member, is refused
 `400 APPROVER_IS_GROUP`.
 
 The broker reads who is a member from Google Workspace, with the Directory API's `members.list`,
-the members of nested groups included (`packages/envoy/internal/cipher/groups`). It reads a group
-as soon as the five-minute read of the namespace names one it has not read yet, a group whose first
-read failed included, and every group a served secret names once an hour after that; a broker that
-starts waits up to 15 seconds for its first reads before it serves. A reread of one secret, such as
-the one `agent-secrets secret` asks for after a write, names no group, so a `retag` that names a
-group no served secret named before admits nobody until the next five-minute read has named it and
-its first read of the group has finished. A read that fails keeps the members of the last one that
-succeeded. A group whose last good read is more than 2 hours old, or that was never read, admits
+the members of nested groups included (`packages/envoy/internal/cipher/groups`). Each broker
+process names the groups of its own policy to its group reader at each five-minute policy check: in
+the five-minute read of the namespace when that process makes the read, and otherwise when it
+checks the committed policy at the period's boundary, which needs no read of the namespace to name
+them ([The shared scheduled policy load](/legion/broker/operate/#the-shared-scheduled-policy-load)).
+The process reads at once each group a check names that it has not read yet, a group whose first
+read failed included, and every group a served secret names once an hour after that; a broker
+that starts waits up to 15 seconds for its first reads before it serves. A reread of one secret,
+such as the one `agent-secrets secret` asks for after a write, names no group, so a `retag` that
+names a group no served secret named before admits nobody until the next five-minute policy check
+has named it and its first read of the group has finished. A read that fails keeps the members of
+the last one that succeeded. A group whose last good read is more than 2 hours old, or that was
+never read, admits
 nobody: no member's session gets its agent-tier secret at once, no member may decide its requests,
 no Inbox lists them, and its `requesters` entry admits no session. The broker reads as a reader
 account the deployment names (`BROKER_DIRECTORY_ACCOUNT`); with none, it reads no group, and every

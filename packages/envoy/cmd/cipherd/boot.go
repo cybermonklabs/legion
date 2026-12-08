@@ -19,17 +19,18 @@ import (
 // fills every field from the configuration it has loaded; boot calls each one exactly where main
 // used to do that work itself.
 type brokerBoot struct {
-	// LoadPolicy takes the first whole-namespace policy load and starts the five-minute reload
-	// behind it, on the serving context boot hands it. In production:
-	// policy.NewCurrent(serving, loader, policyRefresh).
+	// LoadPolicy takes the first whole-namespace policy load and starts the shared scheduled
+	// load and the head follower behind it, on the serving context boot hands it. In
+	// production: policy.NewCurrent(serving, loader, policyRefresh).
 	LoadPolicy func(ctx context.Context) (*policy.Current, error)
-	// StartListener starts the receiving half of the reread fan-out on ctx and returns at once,
-	// the listener redialing behind it for the life of the process. current is the live policy
-	// LoadPolicy answered, the one a reread refreshes a single name in: boot hands it over
-	// rather than leaving a caller to carry it out of its own LoadPolicy, so nothing here
-	// depends on the order boot calls these in. onConnected is what it calls once each LISTEN
-	// statement has returned; the first of those calls is what the wait below is for. In
-	// production: go (&reread.Listener{...}).Run(serving).
+	// StartListener starts the broker's one LISTEN connection on ctx and returns at once, the
+	// listener redialing behind it for the life of the process: the receiving half of the reread
+	// fan-out and the policy head's hints. current is the live policy LoadPolicy answered, the
+	// one a reread refreshes a single name in and a hint wakes: boot hands it over rather than
+	// leaving a caller to carry it out of its own LoadPolicy, so nothing here depends on the
+	// order boot calls these in. onConnected is what it calls once each LISTEN statement has
+	// returned; the first of those calls is what the wait below is for. In production:
+	// go policyListener(...).Run(serving).
 	StartListener func(ctx context.Context, current *policy.Current, onConnected func())
 	// Listen binds the address callers reach this broker on. In production:
 	// net.Listen("tcp", cfg.ListenAddr).
@@ -154,24 +155,18 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 	// keeps a Postgres that takes the connection and never answers from holding one.
 	select {
 	case <-firstListen:
-		// The catch-up: one more whole-namespace load into the live policy, taken now that the
-		// LISTEN is in place, so that the subscription exists before the read whose result it is
-		// meant to invalidate. Postgres delivers nothing to a session for a NOTIFY committed before
-		// that session's LISTEN, and the listener's onConnected deliberately catches nothing up, so
-		// without this load the following is lost on this pod until its five-minute reload, with
-		// nothing logged: B starts and begins its first load; A serves a reread of a narrowing
-		// retag and commits its notification, which no session of B's is listening for; B's
-		// LISTEN succeeds. With this load, B then reads the namespace again here and binds with
-		// the retag in force. A notification committed after the LISTEN is delivered instead; the
-		// RefreshOne it drives and this Refresh take the policy's one writer lock, and Refresh
-		// re-describes every name a reread changed within the store's ListLag (Current's recent
-		// anchors), so a reread that lands first is not undone by this load's listing. What this
-		// load reads is the store's listing, as every whole-namespace load does, so a store whose
-		// listing lags a write by up to its ListLag (Store.ListLag) can still show it the tags
-		// from before the retag. That exposure is the store's rather than this ordering's - the
-		// alternative shapes of this fix all share it, since a retag committed before any
-		// subscription is only ever visible through a listing - and it is tracked, with the two
-		// ways to close it and their costs, at dispatch://INFRA-375.
+		// Take one complete catch-up load after LISTEN and before binding. Postgres does not
+		// replay notifications committed before this subscription. The hub also requests a head
+		// check after each successful LISTEN, but that asynchronous check is not a substitute for
+		// this full load: it adopts a matching local candidate or verifies the current validated
+		// head, and does not order the bind after a new observation of the namespace.
+		//
+		// Notifications committed after LISTEN drive rereads that serialize with this Refresh on
+		// the policy's writer lock. Refresh re-describes every name a reread changed within the
+		// store's ListLag (Current's recent anchors), so this load does not undo a recent reread
+		// with a stale listing. The store can still return pre-retag listing data within its
+		// ListLag (Store.ListLag); putting the subscription before the load does not remove that
+		// store-consistency window.
 		//
 		// It costs one extra namespace read per boot, and nothing after: the whole listing - on
 		// Secrets Manager its ListSecrets pages and at most one KMS alias lookup, on Secret
@@ -184,7 +179,7 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 		// what the first load's comment writes down about one signal holds here too: a store
 		// that never answers holds the boot until a second signal or the kubelet's SIGKILL.
 		if err := b.Catchup(serving, current); err != nil {
-			b.Log.Warn("broker: serving without the boot's catch-up policy load, so a retag another pod served while this one was starting may not be in force here until its five-minute reload", "error", err)
+			b.Log.Warn("broker: serving without the boot's catch-up policy load. A retag served during startup may not yet be in force. Head checks, fenced catch-up and the shared scheduled load remain active", "error", err)
 		}
 		// The same check as the one after the first load, for the same reason: a process
 		// signalled before it has bound anything has nothing to drain.
@@ -194,10 +189,10 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 			return booted{}, nil
 		}
 	case <-time.After(b.ListenWait):
-		// No catch-up here. With no LISTEN in place there is no subscription to order a read
-		// after, so a second namespace read would not close the window, only move where it
-		// starts: a notification sent before the listener connects is lost on this pod whatever
-		// is read now, as this warning says, and its five-minute reload is what catches it up.
+		// No second full load without LISTEN: there is no subscription to put before it, so it
+		// cannot close the missed-notification window. Each later successful LISTEN requests a
+		// head check, not an unconditional full reload. Operations' fenced catch-up and the
+		// fleet's shared scheduled load remain active on serving.
 		b.Log.Warn("broker: binding before the reread listener has had an answer", "waited", b.ListenWait)
 	}
 

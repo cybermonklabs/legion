@@ -1,8 +1,10 @@
 // Package policy decides who may have an agent secret from two tags on the secret itself in the
 // secret store (AWS Secrets Manager's tags, or Google Secret Manager's annotations): owner
-// (shared, a person's email, or a registered service) and tier (agent or human). Loader reads every secret under the namespace prefix into a Set, refusing by name each one
-// whose tags or key the policy cannot serve, or reads one name alone (LoadOne); Current keeps the
-// latest Set, rereads it on a ticker, and merges a single name's reread into it (RefreshOne);
+// (shared, a person's email, or a registered service) and tier (agent or human). Loader reads every
+// secret under the namespace prefix into a Set, refusing by name each one whose tags or key the
+// policy cannot serve, or reads one name alone (LoadOne). Current keeps the latest Set and merges
+// a single name's reread into it (RefreshOne). A bound Current shares scheduled full loads with
+// the other processes on its database; an unbound parser or fixture reloads on its own ticker.
 // Set.Evaluate answers one requester's ask for one name.
 //
 // Who may ask follows from owner and tier, except where a secret's requesters tag names the only
@@ -37,6 +39,10 @@
 // each flip writing change rows and costing other replicas a full inline listing. The shared
 // validation pair records only a successful full load's listing start for its resulting revision.
 // Partial rereads, matching follower reads and failed or conflicting commits refresh no observation.
+//
+// A bound Current shares one scheduled full load per period with the other processes on its
+// database, and follows the committed head between those loads (loader_lease.go). Its metrics are
+// NewFullLoads, NewStoreReads and NewPolicyGauges.
 package policy
 
 import (

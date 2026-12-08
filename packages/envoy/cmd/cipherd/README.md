@@ -47,7 +47,7 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
-It takes seven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+It takes eight subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
@@ -58,6 +58,43 @@ sign-in issued, and prints how many it revoked: step 3 of rolling `BROKER_DISPAT
 the operate page's "What to run".
 It reads no broker setting but `BROKER_DATABASE_URL`, signs in to the database as the broker does,
 binds no listener and applies no migration.
+`envoy-broker migrate` applies every pending database migration, in version order.
+It reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs, binds no listener,
+and reads no serving settings.
+Exit codes are 0 for success (including nothing pending), 1 for connection or migration failure,
+and 2 for usage or configuration errors.
+SIGINT and SIGTERM cancel the run.
+
+New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
+the 57 numbered files keep their ids, names and identities.
+The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
+version-table transaction, without changing applied history.
+Serving boot still applies transactional migrations, but stops at the first pending file marked
+`-- pgmigrate:non-transactional` and leaves that file and every later pending file for `migrate`.
+It logs the first pending file rather than executing later files ahead of it.
+Run `migrate` before rolling out a release with such files.
+The explicit command uses `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
+dedicated connection; it holds no boot key `8330001` across the build.
+A failed build records no version; a retry removes its own invalid index before rebuilding it.
+Explicit commands serialize before any version-table write on the canonical advisory registry's
+`MigrationRunner()` session class, `hashtextextended('cipher-migration-runner:', 0)`.
+Each attempt uses nonblocking `TryHold`, then waits on the runner's context-aware clock outside
+PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advisory waiter open.
+The holder keeps the class through every concurrent build and version record, then explicitly
+unlocks before resetting its dedicated connection.
+An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
+The eight deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
+the storetest template still uses blocking `Hold` on the server's `postgres` database.
+
+Serving also opens one Store-owned work pool, capped at four connections, alongside its request
+pool and dedicated LISTEN connection.
+Grant-log reads use only the work pool; saturation or connection failure never borrows request
+capacity.
+Both pools keep the configured connection hooks and the 30-second idle-in-transaction default,
+which a database-URL `idle_in_transaction_session_timeout` overrides.
+The existing metrics endpoint exposes `broker_db_pool_max_connections{pool="request|work"}`
+from the actual pool configurations.
+
 `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--config <descriptor> --against-config <old descriptor>]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the
@@ -319,12 +356,15 @@ A group in `requesters` admits its members' sessions. A list, revoke or dismissa
 group as its approver, rather than a member, is refused `400 APPROVER_IS_GROUP`.
 
 The broker reads the members of each group a served secret names with the Directory API's
-`members.list`, nested members included (`internal/cipher/groups`): a group the five-minute policy
-load names that it has not read yet, at once, a group whose first read failed included, and every
-group once an hour after that. At start, the pod waits up to 15 seconds for its first reads before
-it serves. A reread of one secret names no group to read, so a `retag` that names a new group
-admits nobody until the next five-minute load reads it. A read that fails keeps the last good
-members. A group whose last good read is more than 2 hours old, or that was never read, admits
+`members.list`, nested members included (`internal/cipher/groups`). Each pod names the groups of
+its own policy to its group reader at each five-minute policy check: in the scheduled load when the
+pod runs that load, and otherwise in its head check at the period's boundary, with no listing for
+this. The reader reads at once a group it has not read yet, a group whose first read failed
+included, and every group once an hour after that. At start, the pod waits up to 15 seconds for its
+first reads before it serves. A reread of one secret names no group to read, so a `retag` that
+names a new group admits nobody until the pod's next five-minute policy check names it and that
+read finishes. A read that fails keeps the last good members. A group whose last good read is more
+than 2 hours old, or that was never read, admits
 nobody: no member decides, no session gets its agent-tier secret at once, and a grant a member
 approved, or an automatic grant of a member's session, releases nothing from its next release. A
 grant the model judge approved for a group's secret rests on no member, so it keeps releasing, and

@@ -578,7 +578,14 @@ func noAWSEnv(t *testing.T) []string {
 // buildBroker builds cmd/cipherd into a temporary directory and returns its path.
 func buildBroker(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
+	if dir := os.Getenv("AUDIT_BINARIES"); dir != "" {
+		binary := filepath.Join(dir, "broker")
+		if info, err := os.Stat(binary); err != nil || info.Mode()&0o111 == 0 {
+			t.Fatalf("AUDIT_BINARIES has no executable head broker: %v", err)
+		}
+		return binary
+	}
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3", "GOWORK=off")})
 }
 
 // buildBrokerWithTestTimeUnit builds cmd/cipherd with the cipher_test_time_unit tag so tests that
@@ -940,6 +947,13 @@ func (p *brokerProcess) MetricsAddr(t *testing.T) string {
 // Prometheus text format writes it. It fails t unless the port answers 200.
 func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	t.Helper()
+	return metricSamples(t, addr, scrapeMetrics(t, addr), metric)
+}
+
+// scrapeMetrics GETs /metrics at addr, a broker's metrics port, and answers the scrape's text. It
+// fails t unless the port answers 200.
+func scrapeMetrics(t *testing.T, addr string) string {
+	t.Helper()
 	resp, err := http.Get("http://" + addr + "/metrics")
 	if err != nil {
 		t.Fatalf("GET http://%s/metrics: %v", addr, err)
@@ -949,8 +963,15 @@ func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET http://%s/metrics = %d, %v; want 200:\n%s", addr, resp.StatusCode, err, body)
 	}
+	return string(body)
+}
+
+// metricSamples answers each sample of metric in body, a scrape of addr's /metrics
+// (scrapeMetrics), by the label text between its braces, as scrapeMetric does.
+func metricSamples(t *testing.T, addr, body, metric string) map[string]float64 {
+	t.Helper()
 	samples := map[string]float64{}
-	for line := range strings.Lines(string(body)) {
+	for line := range strings.Lines(body) {
 		line = strings.TrimSuffix(line, "\n")
 		// The value is the line's last field: a label value may hold a space, never a line's end.
 		cut := strings.LastIndexByte(line, ' ')

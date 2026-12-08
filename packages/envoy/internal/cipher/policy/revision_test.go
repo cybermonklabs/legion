@@ -57,8 +57,18 @@ func newRevisionRig(t *testing.T) *revisionRig {
 	return &revisionRig{t: t, st: st, clock: clk, secrets: secrets, loader: loader}
 }
 
+// start is loader's Current on the rig's clock with a day's scheduled period (startOn).
 func (r *revisionRig) start(loader policy.Loader) (*policy.Current, error) {
-	return policy.NewCurrentOn(r.t.Context(), loader, 24*time.Hour, r.clock)
+	return r.startOn(loader, 24*time.Hour)
+}
+
+// startOn is loader's Current on the rig's clock, on the scheduled period every, a process of its
+// own: a loader that names no claimant gets a fresh UUID (policytest.Bind's rule).
+func (r *revisionRig) startOn(loader policy.Loader, every time.Duration) (*policy.Current, error) {
+	if loader.Revisions != nil && loader.Claimant == "" {
+		loader.Claimant = uuid.NewString()
+	}
+	return policy.NewCurrentOn(r.t.Context(), loader, every, r.clock)
 }
 func (r *revisionRig) current() *policy.Current {
 	r.t.Helper()
