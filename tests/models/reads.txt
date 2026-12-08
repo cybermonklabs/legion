@@ -12,6 +12,7 @@ packages/envoy/internal/dispatch/api/server.go
 packages/envoy/internal/dispatch/legion/fence.go
 packages/envoy/internal/dispatch/processes/processes.go
 packages/envoy/internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql
+packages/envoy/internal/dispatch/store/migrations/20261208055908_server_processes_legion_fence_trigger.up.sql
 packages/envoy/internal/dispatch/store/pool.go
 packages/envoy/internal/fold/**
 packages/envoy/modelreplay/fixturelock/**
