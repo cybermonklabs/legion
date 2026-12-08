@@ -544,11 +544,11 @@ func quotedEvidence(evidence []string) string {
 // path of the pod that can read the workspace (noReader): reason pods.DeclineWorkspaceNoReader, the
 // pod the error names, no work and no message of its own, and the record of that read with its two
 // notices (store.WorkspaceNoReader), one to the issue's owning architect and one to the project's
-// controller, both of kind record.WorkspaceNoReaderNotice and both in noReaderNotice's words, with
-// facts said before what makes the daemon read the pod again. kept is the work the decline on
-// record holds for that pod (store.Store.DeclinedWorkOf), which the store keeps on the row (store's
-// recordDecline) and the notices name. It is read before the decline's own transaction, so a
-// decline written or deleted between the two can make the notices' words stale; the store's
+// controller, both of kind record.WorkspaceNoReaderNotice and both in noReaderNotice's words.
+// kept is the work the decline on record holds for that pod (store.Store.DeclinedWorkOf), which
+// the store keeps on the row (store's recordDecline) and the notices name. It is read before the
+// decline's own transaction, so a decline written or deleted between the two can make the notices'
+// words stale; the store's
 // refusal of a confirmation (store.Store.ConfirmPodRelease, and at an act's decision
 // store.Store.PodReleaseConfirmationNow) reads the row itself. The record keeps each line of the
 // evidence as the store keeps a far side's text (storetext.FarSideErrorEnds), the bound the notices
@@ -583,19 +583,17 @@ func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, rea
 // The architect and controller read this text and tell a person, so it follows ASD-STE100.
 func noReaderNotice(issue string, act store.PodReleaseAct, noReader *runtime.NoWorkspaceReaderError, kept store.DeclinedWork, facts ...string) string {
 	parts := []string{
-		fmt.Sprintf("The daemon did not delete pod %s of %s. Before %s deletes the disk of the pod, the daemon reads the issue workspace on that disk.",
+		fmt.Sprintf("The daemon did not delete pod %s of %s. The workspace check for %s found no reader.",
 			noReader.PodUID, issue, podReleaseActWords(act)),
 		noReaderFinding(noReader),
 		"The readers that the daemon tried, each in quotes, are: " + quotedEvidence(noReader.Evidence) + ".",
 		"So the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds.",
 	}
 	parts = append(parts, facts...)
-	parts = append(parts, "The daemon does not read this pod again on a timer, because the same read of the same pod gets the same answer. "+
-		fmt.Sprintf("The daemon reads the workspace again after a role of %s starts or runs a turn, and it reads another pod of %s as a new pod.", issue, issue))
 	if kept.Holds() {
 		parts = append(parts, keptWorkWords(kept))
 	}
-	return strings.Join(append(parts, "The daemon tells the issue's architect and the project's controller this once for this pod.", noReaderSteps(kept.Holds())), " ")
+	return strings.Join(append(parts, noReaderSteps(kept.Holds())), " ")
 }
 
 // noReaderFinding is what the evidence of a read that found no reader shows, in the sentence of
@@ -621,8 +619,8 @@ func keptWorkWords(kept store.DeclinedWork) string {
 	if kept.Changed {
 		found = append(found, "a change in the working copy")
 	}
-	return fmt.Sprintf("An earlier read of this pod, at working-copy commit %s, found work that no branch or tag on origin holds: %s. "+
-		"The daemon keeps the pod for that work.", kept.Head, strings.Join(found, ", and "))
+	return fmt.Sprintf("An earlier read of this pod, at working-copy commit %s, found work that no branch or tag on origin holds: %s.",
+		kept.Head, strings.Join(found, ", and "))
 }
 
 // noReaderControllerSteps is the controller's home for no-reader rules and procedures.

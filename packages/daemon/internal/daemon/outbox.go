@@ -6417,6 +6417,13 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 // The controller agent reads it in its session and people read it in its history, so it follows
 // ASD-STE100.
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold) string {
+	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
+		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
+			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
+			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
+			"The workspace-no-reader notice of this pod says what the read found. %s",
+			role, issue, pod, issue, made, noReaderSteps(false))
+	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
 	then := "Then the idle release reads the workspace again before it releases the pod. " +
@@ -6425,11 +6432,6 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 	case workflow.IdleHoldUnownedWorkspaceUnread:
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
-	case workflow.IdleHoldUnownedWorkspaceNoReader:
-		found = "No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. " +
-			"The daemon does not read the pod again on a timer."
-		ends = fmt.Sprintf("The daemon reads the workspace again after a role of %s starts or runs a turn.", issue)
-		then = "The workspace-no-reader notice of this pod says what the read found. " + noReaderSteps(false)
 	}
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. %s "+
 		"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. %s %s You are told this once.",

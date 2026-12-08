@@ -4667,24 +4667,13 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
 // replacement that still took a disk that may hold work.
 //
-// `workspace-no-reader` (WorkspaceNoReaderNotice) is an issue pod that no path can read: an idle
-// release, the close of a left pod or an update round over a drift that does not break the pod
-// read the issue's workspace before it deleted the pod's disk, and found no role shim that answers
-// the read and no launcher that makes it (runtime.ErrNoWorkspaceReader). The daemon keeps the pod
-// and reads it on no timer, and tells the issue's architect and the project's controller once for
-// the pod, in two rows written with the store's record of that read (store's
-// workspace_no_reader_observations): a Notice to the owning architect and a ControllerNotice of the
-// same kind and words, and no copy of either to anyone else. Its Reason says the facts of that read
-// and no rule (internal/daemon's noReaderNotice): the issue, the pod, the act, which of two cases
-// the evidence shows, a role's shim that refused the read or no role shim asked, and the evidence
-// of each reader; where the decline on record keeps work an earlier read of the pod found, that
-// work; that the daemon reads the pod on no timer, and again after a start or a turn of a role of
-// the issue; and that both are told once. It then names where the rules of such a pod and the
-// steps of each reader are written: skill://legion-controller/references/workspace-notices.md for
-// the controller, and docs/kubernetes.md, "A pod no reader can read", for an operator. When each
-// row ends, the daemon writes how on that record: delivered, or why not (internal/daemon's
-// noReaderNoticeEnded). No earlier release decodes it, so the way back of migration 20261207034849
-// deletes its unsent rows.
+// `workspace-no-reader` (WorkspaceNoReaderNotice) reports a read of an issue pod that found no
+// reader, before an idle release, a left pod's close or a nonbreaking update round. Its Reason
+// names the issue, pod, act, each reader's quoted evidence and whether a role shim refused or
+// none was asked. It includes work an earlier read found and an update round's reason and waiting
+// launches, where present, followed by links to the controller's and operator's procedures
+// (internal/daemon's noReaderSteps). No earlier release decodes it, so the way back of migration
+// 20261207034849 deletes its unsent rows.
 //
 // `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
 // that role handed it: the role's claim failed or was retired, or no session of it held the role
@@ -4759,13 +4748,8 @@ var validNoticeKinds = []NoticeKind{
 // (validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
-// WorkspaceNoReaderNotice is the notice of an issue pod that no path can read, which the daemon
-// keeps (validNoticeKinds says when it is written). It says which of two cases the evidence shows, a
-// role's shim that refused the read or no role shim asked, and the work an earlier read of the pod
-// found, where the decline keeps such work. It goes to the owning architect as a Notice and to the
-// project's controller as a ControllerNotice, one row each, and it is no notice of a pod's disk
-// that a controller copy follows (internal/daemon's diskNotice): the controller has its own row. No
-// earlier release decodes it, so the way back of migration 20261207034849 deletes its unsent rows.
+// WorkspaceNoReaderNotice carries no-reader facts in Notice.Reason or ControllerNotice.Reason.
+// See validNoticeKinds for the payload.
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),

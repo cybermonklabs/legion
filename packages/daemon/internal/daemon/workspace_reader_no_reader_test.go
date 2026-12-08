@@ -77,8 +77,7 @@ func wantToldOnceEach(t *testing.T, published []outboxPublish, tree, issue, pod 
 		t.Fatalf("workspace-no-reader notices published = %d to the architect and %d to the controller, want one each", len(architect), len(controller))
 	}
 	for _, notice := range []record.Notice{architect[0], controller[0]} {
-		for _, want := range append([]string{issue, pod, podReleaseActWords(act), "does not read this pod again on a timer",
-			"starts or runs a turn", "tells the issue's architect and the project's controller this once for this pod"}, noReaderStepLinks...) {
+		for _, want := range append([]string{issue, pod, podReleaseActWords(act)}, noReaderStepLinks...) {
 			if !strings.Contains(notice.Reason, want) {
 				t.Fatalf("the notice reads %q, want it to name %q", notice.Reason, want)
 			}
@@ -474,11 +473,10 @@ func noReaderNoticesTold(t *testing.T, rig *idleRig, publisher *outboxPublisher)
 // found commit C before its claim stopped, so the decline is unpushed_work with one commit; a turn
 // of the planner, which pushes nothing, ends that hold; the release's read through the pod's
 // launcher then finds no reader. That decline keeps C and one commit, so the next passes hold the
-// pod unowned_unpushed_work and read nothing more. The notices name the pod and C, say that the
-// daemon keeps the pod for that work, name the homes of the rules and the steps and the runbook
-// that carries the work out, and give no step themselves (noReaderSteps); the store refuses a
-// person's confirmation (store.ErrPodReleaseNotNoReader) and records none; and no pass asks a
-// teardown.
+// pod unowned_unpushed_work and read nothing more. The notices name the pod and C, name the homes
+// of the rules and the steps and the runbook that carries the work out, and give no step
+// themselves (noReaderSteps); the store refuses a person's confirmation
+// (store.ErrPodReleaseNotNoReader) and records none; and no pass asks a teardown.
 func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -515,7 +513,7 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 	for _, notice := range noReaderNoticesTold(t, rig, publisher) {
 		for _, want := range append([]string{rig.issue.Key, readerPod, idleRigUnpushed.Head, "one commit on a working copy or a bookmark that origin does not hold",
 			"No role shim of this pod was asked", "did not say in its hello that it reads a workspace",
-			"The daemon keeps the pod for that work.", "“Carrying unpushed work out of an issue's pod” in docs/kubernetes.md"}, noReaderStepLinks...) {
+			"“Carrying unpushed work out of an issue's pod” in docs/kubernetes.md"}, noReaderStepLinks...) {
 			if !strings.Contains(notice.Reason, want) {
 				t.Fatalf("the notice reads %q, want it to say %q", notice.Reason, want)
 			}
