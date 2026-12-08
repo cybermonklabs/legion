@@ -770,7 +770,7 @@ describe("dispatch results: an answer that names no state", () => {
       )
     );
     const block = checkBlock(lines, "k1");
-    expect(block[0]).toStartWith("- k1 (before_merge).");
+    expect(block[0]).toContain("heads of 1 open pull request.");
     expect(block.some((line) => line.includes("The words of k1."))).toBe(true);
     expect(resultIds(block)).toEqual([fail, pass]);
     expect(lines.filter(statesSomething)).toEqual([]);
@@ -799,7 +799,7 @@ describe("dispatch results: an answer that names no state", () => {
       )
     );
     const block = checkBlock(lines, "c1");
-    expect(block[0]).toStartWith("- c1 (before_merge).");
+    expect(block[0]).toContain("heads of 2 open pull requests.");
     expect(block.some((line) => line.includes("The words of c1."))).toBe(true);
     expect(resultIds(block)).toEqual(["ci-run:9001"]);
     expect(lines.filter(statesSomething)).toEqual([]);
