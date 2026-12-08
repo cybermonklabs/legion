@@ -1426,7 +1426,9 @@ function emittedInput(
     if (words[0] === "--") start++;
     // Split conversions before decoding escapes: \045s prints a literal %s.
     const format = Array.from(
-      (words[start++] ?? "").matchAll(/(%[%sb])|((?:\\[\s\S]|[^%\\]|%(?![%sb]))+|\\$)/g),
+      (words[start++] ?? "").matchAll(
+        /(%[%sb])|((?:\\(?:[0-7]{1,3}|x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[abeEfnrtv\\'"?])|[^%\\]|%(?![%sb])|\\)+)/g
+      ),
       ([, conversion, literal]) => ({
         conversion,
         text: literal === undefined ? "" : printedText(literal, "printf").text,
@@ -1502,6 +1504,7 @@ function plainTargets({ targets }: ShellCommand, output: ShellOutput): boolean {
   for (const redirection of targets) {
     const { word, descriptor, fd, stdout, stderr } = redirection;
     const inherited = redirectedDescriptor(redirection);
+    if (fd === 0 && !stdout && !stderr && !redirection.writes && inherited === 0) continue;
     let target =
       !/^[<>]\(/.test(word.raw) &&
       !/^\/dev\/(?:tcp|udp|fd)\//.test(word.value) &&
@@ -1568,7 +1571,8 @@ function sentText(source: string): string {
       )
         parts.push(word.value, word.raw);
     });
-    // A known shell's code inputs were inspected recursively; its other inputs send no request.
+    // A known shell's code inputs were inspected recursively; its other inputs and /dev/stdin
+    // script operands are not read by this bounded inspection.
     if (!text) for (const input of run.data) parts.push(input.text);
   }
   return parts.join("\n");

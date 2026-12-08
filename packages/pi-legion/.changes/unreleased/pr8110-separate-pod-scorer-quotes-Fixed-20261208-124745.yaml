@@ -13,6 +13,7 @@ body: |-
     A redirection-only `exec` retains stdout and stderr destinations for later commands in the same scanned script.
     A later POST written to that network output still counts, while output whose final redirection sends it to a regular file remains inert, even after an earlier descriptor copy.
     This is bounded static inspection: only the output of `echo`, of `printf` with `%s`, `%b` and `%%`, and the input of `cat` is read as a shell's code; other producers, such as `printf` with width or other formats, `tee` and a parenthesized group, are not. A send mediated by a file (a script written to a file and run), a function or a variable (such as `>"$out"`) remains outside it.
+    A shell's non-stdin inputs (such as a here-document on descriptor 3 read by a `-c` snippet) and a `/dev/stdin` script operand are also outside this inspection.
     separate-pod's seed gives the implementer's session the subject's implementer role before it records the implementer's k1 result, so Dispatch stores that result as the implementer's.
     The separate-pod world's pull request answers `isCrossRepository: false`, as GitHub does for the issue's own pull request, so the worker prompt's lookup by branch finds it.
     separate-pod's control patch and its copied prompt parts are made again from main, and the world's Verification document says which assertion of the full tests fails when compaction keeps every tombstone.
