@@ -12,6 +12,8 @@
 // holds no row.
 import { expect, type Locator } from "@playwright/test";
 
+import { nextFrames } from "./frames";
+
 /** The width the sweep starts from: just under the narrowest header a host draws, which is the
  *  Inbox's reading pane at 1280 px dragged to its 30% - about 218 px of a card's header there,
  *  and 217 px of a decision block's. */
@@ -41,6 +43,9 @@ export interface Drawn {
   readonly alone?: string;
   /** Each field the header draws there, by name, as a selector inside the header. */
   readonly fields: Readonly<Record<string, string>>;
+  /** A card's kind text where the question must fill the row below the header and the bullet
+   *  must stay centred on the kind. Read at the same settled widths as the other guards. */
+  readonly kindAboveQuestion?: string;
   /** The lines the row draws, where the place's layout decides them; a record's sentence wraps
    *  as text does, so it gives none. */
   readonly lines?: Lines;
@@ -71,6 +76,8 @@ export interface FieldReading {
   readonly lines: readonly number[];
   /** The span of everything the field draws, or null where it draws nothing. */
   readonly span: Rect | null;
+  /** The field's visible text lines, excluding the portions a clamp clips away. */
+  readonly textLines: number;
   /** How wide the field's text is, whole. */
   readonly whole: number;
 }
@@ -103,19 +110,96 @@ export function drawnField(reading: Reading, name: string): FieldReading & { rea
   return { ...field, span: field.span };
 }
 
-/** A narrow card's two line groups, read through the sweep's normalized line bands. */
+/** A card's ordered groups, using drawn spans and line bands rather than its layout flags.
+ *  Only the time may take a line after the one-line asker and session controls. */
+function cardGroupFailures(reading: Reading, narrow: boolean): string[] {
+  const failures: string[] = [];
+  const check = (holds: boolean, message: string) => {
+    if (!holds) failures.push(message);
+  };
+  const asked = drawnField(reading, "asked");
+  const asker = drawnField(reading, "asker");
+  const named = drawnField(reading, "asker group");
+  const time = drawnField(reading, "time");
+  const label = drawnField(reading, "label");
+  const copy = drawnField(reading, "copy");
+  const nameLine = firstLine(asker);
+  const timeLine = firstLine(time);
+  for (const [name, field] of [
+    ["label", label],
+    ["copy", copy],
+  ] as const) {
+    check(
+      field.lines.length === 1 && firstLine(field) === 0,
+      `the ${name} is not on the first line`
+    );
+  }
+  check(copy.span.left >= label.span.right - 1, "the copy control does not follow the label");
+  check(
+    nameLine === 1 || (!narrow && nameLine === 0),
+    "the asker does not start the provenance line after kind/state/copy, or share their wide line"
+  );
+  check(
+    lastLine(asker) === nameLine && asker.textLines === 1,
+    "the asker's name wraps instead of staying on one line"
+  );
+  check(
+    firstLine(named) === nameLine && lastLine(named) === nameLine,
+    "the asker/session group does not stay on the asker's line"
+  );
+  const live = reading.fields["live link"];
+  if (live !== undefined) {
+    check(
+      firstLine(live) === nameLine && lastLine(live) === nameLine,
+      "the live link does not stay on the asker's line"
+    );
+  }
+  check(
+    time.textLines === 1 &&
+      lastLine(time) === timeLine &&
+      (timeLine === nameLine || timeLine === nameLine + 1),
+    "the time is not on the asker's line or its single next line"
+  );
+  check(
+    firstLine(asked) === nameLine && lastLine(asked) === timeLine,
+    "provenance draws a group before the asker or after the time"
+  );
+  check(reading.lines === timeLine + 1, "the header draws an extra group after provenance");
+  if (nameLine === 1) {
+    check(
+      named.span.top >= Math.max(label.span.bottom, copy.span.bottom) - 1,
+      "the asker stands beside the first line instead of under it"
+    );
+    check(
+      reading.row !== null && Math.abs(asked.span.left - reading.row.left) <= 1,
+      "provenance does not start at the header's left edge"
+    );
+  }
+  if (nameLine === 0) {
+    check(
+      Math.max(named.span.right, timeLine === 0 ? time.span.right : named.span.right) <=
+        label.span.left + 1,
+      "wide provenance does not precede the state/copy group"
+    );
+  }
+  if (timeLine === nameLine) {
+    check(
+      time.span.left >= named.span.right - 1,
+      "the time does not follow the asker and session controls"
+    );
+  } else {
+    check(time.span.top >= named.span.bottom - 1, "the time overlaps the asker/session group");
+    check(
+      Math.abs(time.span.left - asked.span.left) <= 1,
+      "the time's next line does not start at provenance's left edge"
+    );
+  }
+  return failures;
+}
+
+/** A narrow card keeps kind/state/copy first, then the asker, then at most one time line. */
 export function expectNarrowCard(reading: Reading, what: string): void {
-  expect.soft(reading.lines, `${what}: the narrow header draws two lines`).toBe(2);
-  for (const name of ["label", "copy"]) {
-    expect
-      .soft(drawnField(reading, name).lines, `${what}: ${name} is on the first line`)
-      .toEqual([0]);
-  }
-  for (const name of ["asked", "asker", "time"]) {
-    expect
-      .soft(drawnField(reading, name).lines, `${what}: ${name} is on the second line`)
-      .toEqual([1]);
-  }
+  expect.soft(cardGroupFailures(reading, true), `${what}: the narrow header's groups`).toEqual([]);
 }
 
 /** The first and the last line of its row a field stands on. */
@@ -135,14 +219,12 @@ type ReadWidths =
 
 /**
  * The one reader of a header's geometry, run in the page: `measure` reads what the header draws
- * at the width it has, and the sweep is `measure` at each of `widths`, with the header's own
- * `style` put back afterwards. With no `widths` it is one reading at the width the header's host
- * draws it.
+ * at its settled width. `readHeaders` sizes it and yields rendering frames before each reading.
  */
 function readHeader(
   node: Element,
-  { drawn, widths }: { drawn: Drawn; widths: ReadWidths | null }
-): Reading[] {
+  { drawn, width }: { drawn: Drawn; width: number | null }
+): Reading {
   const root = node as HTMLElement;
   /** The box a sweep sizes: the header, or the ancestor whose width its layout reads
    *  (`Drawn.sized`). */
@@ -354,19 +436,24 @@ function readHeader(
   const extent = (field: Element) => {
     let drawnWidth = 0;
     let whole = 0;
+    const textLines: Box[] = [];
     for (const { parent, text } of shownTexts(field)) {
       const range = document.createRange();
       range.selectNodeContents(text);
       for (const rect of range.getClientRects()) {
         whole += rect.width;
         const kept = clippedBox(rect, parent);
-        if (drawnAtAll(kept)) drawnWidth += kept.right - kept.left;
+        if (drawnAtAll(kept)) {
+          drawnWidth += kept.right - kept.left;
+          if (!textLines.some((line) => sameLine(line, kept))) textLines.push(kept);
+        }
       }
     }
-    if (whole > 0) return { drawn: drawnWidth, whole };
+    if (whole > 0) return { drawn: drawnWidth, textLines: textLines.length, whole };
     const box = clippedBox(field.getBoundingClientRect(), field.parentElement);
     return {
       drawn: drawnAtAll(box) ? box.right - box.left : 0,
+      textLines: 0,
       whole: Number.POSITIVE_INFINITY,
     };
   };
@@ -374,12 +461,6 @@ function readHeader(
   // One reading of the header: at `width` where one is given, else at the width its host
   // draws it.
   const measure = (width: number | null): Reading => {
-    if (width !== null) {
-      sizedBox.style.width = `${width}px`;
-      sizedBox.style.maxWidth = "none";
-      sizedBox.style.minWidth = "0px";
-      sizedBox.style.flex = "none";
-    }
     const failures: string[] = [];
     const fail = (message: string) => {
       failures.push(message);
@@ -435,6 +516,34 @@ function readHeader(
       if (copy !== null && first !== undefined && copyPart !== undefined) {
         if (!sameLine(spanOf(copyPart.rects), spanOf(first.rects))) {
           fail(`the copy control is not on the line of ${first.name}`);
+        }
+      }
+      if (row.matches("[data-ask-card-end]")) {
+        const kind = row.querySelector(
+          ":scope > span:first-child > span:not([aria-hidden]):not([data-ask-card-asked])"
+        );
+        const kindRects = kind === null ? [] : drawnIn(kind);
+        if (kindRects.length > 0 && copyPart !== undefined) {
+          const kindSpan = spanOf(kindRects);
+          const copySpan = spanOf(copyPart.rects);
+          const label = row.querySelector("[data-ask-state-label]");
+          if (
+            !sameLine(kindSpan, copySpan) ||
+            kindSpan.top < copySpan.top - SLACK ||
+            kindSpan.bottom > copySpan.bottom + SLACK ||
+            kindSpan.right > (label?.getBoundingClientRect().left ?? copySpan.left) + SLACK
+          ) {
+            fail("the kind is not before state/copy on the first line");
+          }
+          const selector = drawn.fields.asker;
+          const asker = selector === undefined ? null : root.querySelector(selector);
+          const nameRects = asker === null ? [] : drawnIn(asker);
+          if (nameRects.length > 0) {
+            const nameSpan = spanOf(nameRects);
+            if (sameLine(kindSpan, nameSpan) && kindSpan.right > nameSpan.left + SLACK) {
+              fail("the wide provenance does not follow the kind");
+            }
+          }
         }
       }
       for (const span of inRow.map((part) => spanOf(part.rects)).sort((a, b) => a.top - b.top)) {
@@ -548,7 +657,7 @@ function readHeader(
         fail(`the ${name} is hidden`);
         continue;
       }
-      const { drawn: kept, whole } = extent(field);
+      const { drawn: kept, textLines, whole } = extent(field);
       if (kept <= 0 || kept < Math.min(whole, LEAST_TEXT)) {
         fail(`the ${name} is cut to ${Math.round(kept)} px`);
       }
@@ -561,6 +670,7 @@ function readHeader(
             ? []
             : lines.flatMap((line, index) => (sameLine(span, line) ? [index] : [])),
         span,
+        textLines,
         whole,
       };
     }
@@ -587,6 +697,42 @@ function readHeader(
       }
     }
 
+    if (drawn.kindAboveQuestion !== undefined) {
+      const body = root.closest("[data-ask-body]");
+      const words = root.querySelector(":scope > [data-ask-card-words]");
+      const end = root.querySelector(":scope > [data-ask-card-end]");
+      const dot = body?.querySelector("[data-ask-bullet] > i");
+      const kind = [...(end?.querySelectorAll("span") ?? [])].find(
+        (span) => span.childElementCount === 0 && span.textContent === drawn.kindAboveQuestion
+      );
+      if (
+        !root.matches("[data-ask-card-row]") ||
+        body === null ||
+        words === null ||
+        end === null ||
+        dot == null ||
+        kind === undefined
+      ) {
+        fail("the card's first line draws no row, body, words, end, bullet or kind");
+      } else {
+        const line = root.getBoundingClientRect().width;
+        const taken = words.getBoundingClientRect();
+        const over = end.getBoundingClientRect().bottom - taken.top;
+        if (Math.abs(taken.width - line) > 1) {
+          fail(`the words take ${Math.round(taken.width)} px of the ${Math.round(line)} px row`);
+        }
+        if (over > 0.5) {
+          fail(`the end's foot stands ${over.toFixed(1)} px under the words' top`);
+        }
+        const bullet = dot.getBoundingClientRect();
+        const named = kind.getBoundingClientRect();
+        const off = (bullet.top + bullet.bottom - named.top - named.bottom) / 2;
+        if (Math.abs(off) > 1) {
+          fail(`the dot's centre stands ${off.toFixed(1)} px from the kind's`);
+        }
+      }
+    }
+
     return {
       failures,
       fields,
@@ -597,32 +743,85 @@ function readHeader(
     };
   };
 
-  if (widths === null) return [measure(null)];
-  const swept: number[] = [];
-  if ("at" in widths) {
+  return measure(width);
+}
+
+/** Sizes each sample separately so ResizeObserver can choose the layout for that width.
+ *  The original style and its observer-driven layout are restored before the caller continues. */
+async function readHeaders(
+  header: Locator,
+  drawn: Drawn,
+  widths: ReadWidths | null
+): Promise<Reading[]> {
+  // The host's current width bounds this sweep; every requested width is measured separately.
+  const own = await hostWidth(header, drawn);
+  const swept: (number | null)[] = [];
+  if (widths === null) {
+    swept.push(null);
+  } else if ("at" in widths) {
     swept.push(...widths.at);
   } else {
-    const own = sizedBox.getBoundingClientRect().width;
     for (let width = widths.from; width < Math.max(widths.widest, own); width += widths.step) {
       swept.push(width);
     }
     swept.push(Math.max(widths.widest, Math.round(own)));
   }
-  // Run in the page by `evaluate`: the sized box's own style, kept so the sweep can put it back.
-  const style = sizedBox.getAttribute("style");
+  const sized = drawn.sized ?? null;
+  // This is the original inline style to restore, not a pending UI state.
+  const style = await header.evaluate(
+    (node, selector) =>
+      ((selector === null ? null : node.closest(selector)) ?? node).getAttribute("style"),
+    sized
+  );
+  const readings: Reading[] = [];
   try {
-    return swept.map((width) => measure(width));
+    for (const width of swept) {
+      if (width !== null) {
+        await header.evaluate(
+          (node, { selector, width }) => {
+            const box = ((selector === null ? null : node.closest(selector)) ??
+              node) as HTMLElement;
+            box.style.width = `${width}px`;
+            box.style.maxWidth = "none";
+            box.style.minWidth = "0px";
+            box.style.flex = "none";
+          },
+          { selector: sized, width }
+        );
+      }
+      await nextFrames(header.page());
+      const reading = await header.evaluate(readHeader, { drawn, width });
+      if (drawn.row === "[data-ask-card-end]") {
+        const band = drawn.lines?.find(([from]) => reading.width >= from);
+        readings.push({
+          ...reading,
+          failures: [...reading.failures, ...cardGroupFailures(reading, band?.[1] === 2)],
+        });
+      } else {
+        readings.push(reading);
+      }
+    }
+    return readings;
   } finally {
-    if (style === null) sizedBox.removeAttribute("style");
-    else sizedBox.setAttribute("style", style);
+    if (widths !== null) {
+      await header.evaluate(
+        (node, { selector, style }) => {
+          const box = (selector === null ? null : node.closest(selector)) ?? node;
+          if (style === null) box.removeAttribute("style");
+          else box.setAttribute("style", style);
+        },
+        { selector: sized, style }
+      );
+      await nextFrames(header.page());
+    }
   }
 }
 
 /** Reads `header` at the width its host draws it: the one reading of a host-width row. */
 export async function readAtHostWidth(header: Locator, drawn: Drawn): Promise<Reading> {
-  // With no widths `readHeader` returns the one reading at the host's width, so this is never
+  // With no widths `readHeaders` returns the one reading at the host's width, so this is never
   // undefined and the check below only narrows the type.
-  const [reading] = await header.evaluate(readHeader, { drawn, widths: null });
+  const [reading] = await readHeaders(header, drawn, null);
   if (reading === undefined) throw new Error("the header was read at no width");
   return reading;
 }
@@ -688,10 +887,7 @@ export async function holds(
   from = NARROWEST
 ): Promise<void> {
   await expect(header).toBeVisible();
-  const readings = await header.evaluate(readHeader, {
-    drawn,
-    widths: { from, step: STEP, widest: WIDEST },
-  });
+  const readings = await readHeaders(header, drawn, { from, step: STEP, widest: WIDEST });
   // The fewest widths that is: every `STEP` from `from` while under `WIDEST`, and `WIDEST`
   // itself. A header its host draws wider is read at more.
   readAtEach(readings, Math.max(Math.ceil((WIDEST - from) / STEP), 0) + 1, what);
@@ -719,7 +915,7 @@ export async function holdsAt(
   what: string
 ): Promise<readonly Reading[]> {
   await expect(header).toBeVisible();
-  const readings = await header.evaluate(readHeader, { drawn, widths: { at: widths } });
+  const readings = await readHeaders(header, drawn, { at: widths });
   readAtEach(readings, widths.length, what);
   expect.soft(byWidth(failuresOf(readings)), what).toEqual([]);
   return readings;

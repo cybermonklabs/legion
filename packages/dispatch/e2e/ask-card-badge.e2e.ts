@@ -61,13 +61,14 @@ import { asUser } from "./users";
  * stands where it stood, at its size, unless the badge has no room on its line: at any width of
  * the ask body, where the badge with its margin is wider than the room that stood free after the
  * time before Rewrite (`Reading.room`), the asker's name may give up width to it, so who asked's
- * width and the time's left edge are the two numbers that comparison leaves out. Each badge
- * state is weighed by its own width. On an ask body narrower than 32rem, who asked and the time
- * stand on a line of their own under the kind, or under the state label where no kind leads, in
- * every state, before Rewrite too. With the badge's wrapper hidden after Rewrite
- * failed, every part stands as it stood before Rewrite, and shown again, as it stood in Rewrite
- * failed, the badge too, with nothing left out. Rewritten after the second `w` is Rewritten
- * before the first, part for part, the badge too.
+ * width and the time's left edge are the two numbers that comparison leaves out, outside
+ * `NoTooltips` only. Inside it every recorded box, the name and time included, stays fixed.
+ * Each badge state is weighed by its own width. On an ask body narrower than 32rem, provenance
+ * starts under the kind, or under the state label where no kind leads, in every state, before
+ * Rewrite too; time and badge may take provenance's next line where the complete group cannot fit.
+ * With the badge's wrapper hidden after Rewrite failed, every part stands as it stood before
+ * Rewrite, and shown again, as it stood in Rewrite failed, the badge too, with nothing left out.
+ * Rewritten after the second `w` is Rewritten before the first, part for part, the badge too.
  *
  * At the commit before the change this file fails: the badge stands in a row of its own under
  * the top row, so in Rewriting… its box lies under the top row and the question's top, and
@@ -131,9 +132,9 @@ interface Box {
 type Exempt = Readonly<Record<string, readonly (keyof Box)[]>>;
 
 /** The numbers a comparison of Rewriting… or Rewrite failed with the card before Rewrite leaves
- *  out where the badge is wider than the room free on its line before Rewrite: the asker's name
- *  may give up width to the badge, and the time moves left with it. Who asked keeps its left
- *  edge, its top and its height; the time its top and its size. */
+ *  out, outside `NoTooltips`, where the badge is wider than the room free on its line before
+ *  Rewrite: the asker's name may give up width to the badge, and the time moves left with it.
+ *  Who asked keeps its left edge, its top and its height; the time its top and its size. */
 const ROOMLESS_BADGE_EXEMPT: Exempt = { "relative time": ["x"], "who asked": ["width"] };
 
 /** One reading of a card: the badge's state (`data-ask-rewrite`), box and the width it takes on
@@ -732,9 +733,9 @@ async function badgeOn(
       .toEqual(before.absent);
     return reading;
   };
-  // Who asked's width and the time's left edge may change in a badge state only where that
-  // state's badge, with its margin, is wider than the room free after the time before Rewrite;
-  // where it fits, nothing is left out. The room and the badge's width are both in the message.
+  // Outside NoTooltips only, who asked's width and the time's left edge may change where this
+  // state's badge, with its margin, is wider than the room free after the time before Rewrite.
+  // Inside it every box stays fixed. The room and badge width are both in the message.
   const expectKeptBesideBadge = (what: string, now: Reading) => {
     const need = now.badge?.need ?? 0;
     expectEveryBoxKept(
@@ -742,7 +743,9 @@ async function badgeOn(
       before,
       now,
       "before Rewrite",
-      before.room + SLACK < need ? ROOMLESS_BADGE_EXEMPT : {}
+      !ISSUE_PAGE_SURFACES.some((one) => one === surface) && before.room + SLACK < need
+        ? ROOMLESS_BADGE_EXEMPT
+        : {}
     );
   };
 

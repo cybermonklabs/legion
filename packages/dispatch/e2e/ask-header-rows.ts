@@ -59,23 +59,21 @@ const ASK_BLOCK_LINE = containerWidth("ask-block-line");
 /** From this width of the ask body, the time says its long form ("59 minutes ago",
  *  `Timestamp`'s `shortUnder`); below it, its short form ("59m ago"). The body is the container
  *  (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root). Below this width,
- *  provenance always occupies its own line below kind/state/copy, including before Rewrite;
- *  a decision block's card omits the kind but keeps those two lines. From this width, a card
- *  that can draw the rewrite badge keeps the wide layout where the line holds the kind, who
- *  asked and when at its least width, the widest state of the badge and the label/copy group, at
- *  the sizes the page draws them (`AskHeader.tsx`'s `CardAskHeader`): provenance beside kind and
- *  state/copy. Where it does not, the header keeps the same two lines from this width too, in
- *  every badge state. A card with no badge, an approval request's, keeps the wide layout,
- *  wrapping where it does not fit. */
+ *  provenance always starts below kind/state/copy, including before Rewrite; a decision block's
+ *  card omits the kind. From this width, a card keeps the wide layout where the line holds the
+ *  kind, who asked and when at its least width, the widest badge state and the label/copy group
+ *  at their real sizes. Otherwise provenance starts below kind/state/copy at this width too.
+ *  Wherever provenance cannot hold its parts with the widest badge, time and badge take its
+ *  next line, chosen before any badge shows. A card handed no badge, an approval request's,
+ *  keeps the wide layout, wrapping where it does not fit. */
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
 
-/** Below `ASK_BODY_WIDE`, two fixed-height lines: kind/state/copy, then provenance with its name
- *  clamped to one text line and its badge after the time. From that width, one line or two: the
- *  wide layout may wrap onto a second line, and the header keeps its two narrow lines where the
- *  line cannot hold its parts with the widest badge state. */
+/** Kind/state/copy first, then provenance on a narrow body or where the wide group cannot fit.
+ *  Only time and badge may add a line after the one-line asker and its session controls.
+ *  The reader checks these groups geometrically as well as counting the lines. */
 const CARD_LINES: Lines = [
-  [ASK_BODY_WIDE, 1, 2],
-  [0, 2, 2],
+  [ASK_BODY_WIDE, 1, 3],
+  [0, 2, 3],
 ];
 
 /** A read-only decision block's header (`BlockAskHeader`): from `ASK_BLOCK_LINE` one line, with
@@ -96,6 +94,7 @@ export const CARD_HEADER: Drawn = {
   fields: {
     asked: "[data-ask-card-asked]",
     asker: "[data-ask-card-asked] [data-ask-asker-name]",
+    "asker group": "[data-ask-card-asked] > span:last-child > :first-child",
     copy: "[data-copy-ref] button",
     label: "[data-ask-state-label]",
     "live link": '[data-ask-card-asked] a[aria-label^="Open live conversation"]',

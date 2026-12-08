@@ -177,8 +177,8 @@ On the iPhone project, three more rows run the reading-pane sequence at a 700 px
 Each sizes the ask body to exactly 32rem and asks through a session that acts for alice, with a token of its own.
 Each checks native touch queries, the 44 px control floors, the long timestamp, and the attribution.
 The rewrite badge follows who asked and when, on the timestamp's line, with the same header height and stable card content in every state.
-Below 32rem of ask body, provenance occupies its own second line even without a badge.
-From 32rem, the header draws that second line too wherever one line cannot hold the kind, who asked and when at its least width, the widest state of the badge with its margin, and the label/copy group, each at the size the page draws it.
+Below 32rem of ask body, kind/state/copy occupy the first line and provenance starts below them, even without a badge.
+From 32rem, provenance starts below that first group too wherever one line cannot hold the kind, who asked and when at its least width, the widest state of the badge with its margin, and the label/copy group, each at the size the page draws it.
 The touch floor's 44 px boxes do not grow with the font, so they take more of a 32rem body at a small default font than at a large one.
 The header chooses its lines before Rewrite, from sizes that no badge state changes, so the choice holds in every state and with the badge's wrapper hidden.
 The timestamp's long and short forms still switch at 32rem.
@@ -188,6 +188,8 @@ There the name and a session's attribution truncate when the line has insufficie
 Then only the name's width and the time's horizontal position change.
 When the line has enough room, the name and time stay fixed.
 Inside `NoTooltips`, the name, its attribution and the time wrap whole, and their line breaks hold the widest badge state's room, so none of them moves.
+The header sweeps check these ordered groups geometrically at each sampled width after the header's resize observers can react.
+Outside `NoTooltips`, the asker/session group stays on one line and only time may add the next provenance line; an extra line cannot hide a reordered group.
 The spec measures room before Rewrite and does not use displacement.
 It includes the state/copy group and its reserved float.
 When the failed badge is hidden, every box returns to its position before Rewrite.
