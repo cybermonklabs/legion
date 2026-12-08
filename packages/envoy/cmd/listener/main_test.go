@@ -4357,37 +4357,136 @@ func TestHealthzConsumerLag(t *testing.T) {
 	}
 	defer func() { _ = client.JS().DeleteConsumer(bus.Stream, consumerName) }()
 
-	// Get consumer info to verify it exists and has the expected fields
+	// Read the durable back: the server reports the one the Subscribe above created.
 	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumerName)
 	if err != nil {
 		t.Fatalf("failed to get consumer info: %v", err)
 	}
 
-	// Verify consumer info has the fields we need for /healthz
+	// A read with no error must also return the durable's info.
 	if consumerInfo == nil {
 		t.Fatal("expected consumer info, got nil")
 	}
 
-	// Simulate the /healthz handler response with consumer lag fields
-	response := map[string]interface{}{"status": "healthy"}
-	response["num_pending"] = consumerInfo.NumPending
-	response["num_ack_pending"] = consumerInfo.NumAckPending
+	// The route reads a durable of its own through a client of its own: a client keeps one
+	// JetStream subscription, so the fixture's Subscribe on client would replace the one above. The
+	// route client's close is registered before the fixture's cleanups, so the fixture's
+	// unsubscribe and its registries' watcher stops run first and the client closes last.
+	routeClient, err := bus.ConnectOwningStream([]string{natsURI})
+	if err != nil {
+		t.Fatalf("failed to create the route's bus client: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, routeClient) })
+	routeConsumer := "listener-healthz-counter-values"
+	// The handler takes each delivery and acknowledges none, so every message the server delivers
+	// stays ack-pending, and the counters move only with the messages stored below.
+	get := serveHealthz(openHealthzDeps(t, routeClient, routeConsumer, func(*natsgo.Msg) {}))
 
-	// Verify the response contains the expected fields
-	if _, ok := response["num_pending"]; !ok {
-		t.Fatal("expected num_pending in response")
-	}
-	if _, ok := response["num_ack_pending"]; !ok {
-		t.Fatal("expected num_ack_pending in response")
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	// readLag reads the route durable's counters as the server holds them.
+	readLag := func() (listenerwire.DurableLag, error) {
+		info, err := routeClient.JS().ConsumerInfo(bus.Stream, routeConsumer, natsgo.Context(ctx))
+		if err != nil {
+			return listenerwire.DurableLag{}, err
+		}
+		return listenerwire.DurableLag{NumAckPending: info.NumAckPending, NumPending: info.NumPending}, nil
 	}
 
-	// Verify the values are correct types
-	if response["num_pending"] != consumerInfo.NumPending {
-		t.Fatalf("expected num_pending %d, got %v", consumerInfo.NumPending, response["num_pending"])
+	// Nothing acknowledges a delivery, so once the policy's AckWait (consumerAckWait) ran out the
+	// server would deliver each message again, and after consumerMaxDeliver deliveries it would
+	// stop holding the message ack-pending: the counters would move under the reads below. An
+	// AckWait past the test binary's deadline holds every delivery ack-pending for the whole test;
+	// under -timeout 0, where the test has no deadline, a day stands in for one. Only this test's
+	// durable changes, and every other field of its config keeps what the server returned.
+	info, err := routeClient.JS().ConsumerInfo(bus.Stream, routeConsumer, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the route durable %s: %v", routeConsumer, err)
 	}
-	if response["num_ack_pending"] != consumerInfo.NumAckPending {
-		t.Fatalf("expected num_ack_pending %d, got %v", consumerInfo.NumAckPending, response["num_ack_pending"])
+	config := info.Config
+	config.AckWait = 24 * time.Hour
+	if deadline, bounded := t.Deadline(); bounded {
+		config.AckWait = time.Until(deadline) + time.Minute
 	}
+	updated, err := routeClient.JS().UpdateConsumer(bus.Stream, &config, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("set the route durable's ack wait to %s: %v", config.AckWait, err)
+	}
+	if updated.Config.AckWait != config.AckWait {
+		t.Fatalf("the route durable's ack wait is %s after the update, want %s", updated.Config.AckWait, config.AckWait)
+	}
+
+	// Each message is stored under an id of its own on a team subject the stream captures and the
+	// durable's filter takes, and a publish the stream reports as a duplicate fails the test, so
+	// the stream holds every message and the durable is offered each one.
+	subject := "notifications.team.healthz-counter-values"
+	stored := 0
+	storeMessages := func(n int) {
+		t.Helper()
+		for range n {
+			stored++
+			msgID := fmt.Sprintf("%s-%d", routeConsumer, stored)
+			ack, err := routeClient.JS().Publish(subject, fmt.Appendf(nil, `{"n":%d}`, stored), natsgo.MsgId(msgID), natsgo.Context(ctx))
+			if err != nil {
+				t.Fatalf("store message %d on %s: %v", stored, subject, err)
+			}
+			if ack.Duplicate {
+				t.Fatalf("the stream took message %d (id %s) as a duplicate of seq %d, want a new message", stored, msgID, ack.Sequence)
+			}
+		}
+	}
+
+	// observe waits until the server holds the route durable at want, which is the fixture being
+	// ready and not the result, then requires /healthz to answer 200 healthy with exactly want's
+	// counters, and the server to hold want still after the answer, so the answer is a reading of
+	// that state. The decoded body holds each number as a float64.
+	observe := func(want listenerwire.DurableLag) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("the route durable %s to hold %+v", routeConsumer, want), func() (string, bool) {
+			lag, err := readLag()
+			if err != nil {
+				return "read the route durable: " + err.Error(), false
+			}
+			return fmt.Sprintf("%+v", lag), lag == want
+		})
+		code, body := get()
+		if code != http.StatusOK || body["status"] != "healthy" {
+			t.Fatalf("with the route durable at %+v: /healthz = %d %v, want 200 healthy", want, code, body)
+		}
+		for _, field := range []struct {
+			key  string
+			want float64
+		}{
+			{"num_ack_pending", float64(want.NumAckPending)},
+			{"num_pending", float64(want.NumPending)},
+		} {
+			got, ok := body[field.key]
+			if !ok {
+				t.Fatalf("with the route durable at %+v: /healthz answered %v with no %s, want %s %v", want, body, field.key, field.key, field.want)
+			}
+			if got != field.want {
+				t.Fatalf("with the route durable at %+v: /healthz answered %s %v (%T), want %v", want, field.key, got, got, field.want)
+			}
+		}
+		after, err := readLag()
+		if err != nil {
+			t.Fatalf("read the route durable after /healthz answered: %v", err)
+		}
+		if after != want {
+			t.Fatalf("after /healthz answered, the route durable holds %+v, want %+v still", after, want)
+		}
+	}
+
+	// Five messages are all delivered and none is acknowledged: five ack-pending, none pending. A
+	// route that answered the durable's MaxAckPending, 256, or swapped the two counters fails here.
+	storeMessages(5)
+	observe(listenerwire.DurableLag{NumAckPending: 5, NumPending: 0})
+
+	// 254 more make 259: the server delivers up to the durable's MaxAckPending
+	// (consumerMaxAckPending, 256) and holds the other 3 back. A route that answered no pending
+	// count fails here.
+	storeMessages(254)
+	observe(listenerwire.DurableLag{NumAckPending: 256, NumPending: 3})
 }
 
 func TestMetrics(t *testing.T) {
