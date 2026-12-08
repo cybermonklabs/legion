@@ -58,11 +58,25 @@ DO $$ DECLARE o record; BEGIN
 END $$;
 -- The broker connects as the database's owner; the backup needs the grant.
 GRANT CONNECT ON DATABASE agent_secrets TO agent_secrets_backup;
+-- The backup reads this database and nothing else. pg_read_all_data is cluster-wide, so on a
+-- server that also holds another application's database the backup's login, whose rds-db:connect
+-- names the server and the user rather than a database, would read that one too; a database that
+-- was given it before this line takes it away again. The grants run as the broker, which owns the
+-- database and the schema by now and which the master is still a member of here, and the default
+-- privileges carry them to what the broker makes later. The broker keeps its objects in public
+-- alone, which is the schema the dump reads.
+REVOKE pg_read_all_data FROM agent_secrets_backup;
+SET LOCAL ROLE agent_secrets_broker;
+GRANT USAGE ON SCHEMA public TO agent_secrets_backup;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_secrets_backup;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO agent_secrets_backup;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO agent_secrets_backup;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON SEQUENCES TO agent_secrets_backup;
+RESET ROLE;
 -- The master gives up any membership in the two roles before the transaction ends.
 REVOKE agent_secrets_broker FROM current_user;
 REVOKE agent_secrets_backup FROM current_user;
 GRANT rds_iam TO agent_secrets_broker, agent_secrets_backup;
-GRANT pg_read_all_data TO agent_secrets_backup;
 DO $$ BEGIN
   IF EXISTS (
     WITH RECURSIVE m(role) AS (
