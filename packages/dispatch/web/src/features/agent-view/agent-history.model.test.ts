@@ -461,8 +461,9 @@ interface Controls {
     | undefined;
 }
 
-// Adapter: read exactly the controls the hook exposes. The fallback is the reviewed hook's
-// top selector, so running this file at that revision tests behavior, not export availability.
+// Adapter: read exactly the controls the hook exposes. An older `agent-history` module exports no
+// `historyTopControl`; there `legacyTop` reads the top control from `history.top` alone, so this
+// file still runs against that module and judges behavior, not which exports exist.
 function controls({
   actual: { conversation, history },
   link,
@@ -506,16 +507,16 @@ function controls({
   return { gaps, top: top?.kind === "page" ? { ...top, disabled } : top };
 }
 
-// The read a top press still owes, through the namespace as `historyTopControl` is: at a revision
-// without the export, a case fails on the oracle's assertions, not on a missing function.
+// The read a top press still owes, through the namespace as `historyTopControl` is: against a
+// module without `dueTopRead`, a case fails on the oracle's assertions, not on a missing function.
 const topReadDue = (history: Transcript["history"]): HistoryPageRead | undefined =>
   reducer.dueTopRead?.(history);
 
 /**
  * Whether a retry press answered with a dead page asks for a fresh replay, judged on the state its
  * read began on (`beginHistoryPage`), as the hook judges it. Through the namespace, as `dueTopRead`
- * is: the reviewed head's export took only the read and its answer, so this file still runs there
- * and fails on the oracle's assertions.
+ * is: an older module's `pageNeedsReplay` took only the read and its answer, so this file also
+ * runs against that module, where a case fails on the oracle's assertions.
  */
 function replayNeeded(
   begun: Transcript["history"],
@@ -1655,8 +1656,7 @@ const witnesses = [
   // Every press of the top reads on: r1, r2 and s1 arrive live before any replay; after a restart
   // a state-only replay leaves a pending line after s1, and a press reads [r1, r2] from its tail
   // cursor, which the view holds. It reads on by itself to [t2, s1], at and below the line's older
-  // turn, which adds t2 and shows no error. Before that rule the press stopped at [r1, r2] and the
-  // line's automatic read got [t2, s1].
+  // turn, which adds t2 and shows no error.
   {
     events: "connect none,write,write,restart empty,answer tail,press top,auto top",
     finalTurns: ["t2", "s1"],
@@ -2203,8 +2203,9 @@ test("R11 review thread AKJ8o: a replay during the batch proves no edge after th
   expect(walk.view().gaps).toEqual([]);
 });
 
-// The reviewer's variant: the reconnect's replay starts lower, inside what the view holds. Nothing
-// this connection delivered joins it to a20, so it draws the line.
+// As the case above, but the reconnect's replay starts lower, at r30, inside what the view holds.
+// Nothing this connection delivered joins it to a20, so the view draws the line, without an error,
+// and the line's reads deliver U and close it.
 test("R11 review thread AKJ8o: a reconnect replay that starts lower draws the line", () => {
   const walk = journalWalk(toolJournal("a100", 60, true), ["r22"], ["U"]);
   walk.replay("u10", "r40"); // [u10, a20, r1–r39], earlier null: U is not published yet.
@@ -2641,7 +2642,8 @@ for (const profile of profiles) {
     expect(coverage).toContain("outage without offline turns");
     expect(coverage).toContain("relay ended");
     if (pager === "alternating") {
-      // R3's bound: a press and a line's automatic reads each stop at the repeated cursor.
+      // The reads of one press, and one line's automatic reads, each stop when a page gives back
+      // a cursor that run has already read.
       expect(coverage).toContain("top press stopped at a repeated cursor");
       expect(coverage).toContain("auto line stopped at a repeated cursor");
     } else if (journal === turnsJournal) {

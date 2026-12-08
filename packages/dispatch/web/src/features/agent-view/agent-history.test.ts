@@ -527,9 +527,11 @@ test.each([
     return;
   }
 
-  // The host's cursor moved older, so the press reads on without an error. Round 11's rule 2
-  // makes reading on the press's state, not the top's: the top takes the continuation as a plain
-  // page, and the press owes the read of it.
+  // The host's cursor moved older, so the press reads on without an error. Reading on is the
+  // press's state, not the top's: a press of the top reads on, whatever cursor it reads, until a
+  // page adds a turn, a read fails, the session's first record is reached, or a page gives back a
+  // cursor the press has read. So the top takes the continuation as a plain page, and the press
+  // owes the read of it.
   const next = dueTopRead(duplicates.history);
   if (next === undefined) throw new Error("expected the press to read on at the continuation");
   const continuation = { before: earlier, beforeTurnId: "t3", kind: "page", replay: 2 } as const;

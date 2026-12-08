@@ -1892,8 +1892,8 @@ function spyOnCursorsGoingRound(first: string) {
   });
 }
 
-// Round 11, rule 3: within one press, and within one line's automatic reads, the reads stop when
-// the session gives back a cursor that run has read, and that place shows its error.
+// Within one press, and within one line's automatic reads, the reads stop when the session gives
+// back a cursor that run has read, and that place shows its error.
 test("a press whose pages go round two cursors stops at the repeat with an error", async () => {
   const read = spyOnCursorsGoingRound("before t3");
   try {
