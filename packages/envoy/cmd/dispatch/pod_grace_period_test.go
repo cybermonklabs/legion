@@ -1,5 +1,8 @@
 package main
 
+// TestProfileTheColdEditOfTheHeaviestDocuments (memory_profile_test.go) reads three repository
+// documents only when DISPATCH_EDIT_PROFILE_OUT is set, which CI never sets: not a CI read.
+
 import (
 	"encoding/json"
 	"go/constant"
