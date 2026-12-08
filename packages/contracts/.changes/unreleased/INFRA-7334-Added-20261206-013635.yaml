@@ -14,6 +14,9 @@ body: |-
   `listener` (`answered`, `refilling` or `unreachable`) and the seen maps `last_seen`,
   `last_activity`, `open_asks` and `tmux_place`, which `DeliveryLiveMap` now names beside the
   `agents` list of `DeliveryLiveList`; `fixtures/live` holds its frames too.
+  `project.updated`'s payload (`ProjectUpdatedEventPayload`) may name `changed`, the project
+  fields its write moved; a payload without it is still accepted, and the project rows of the HTTP
+  API (`Project`) do not change.
 time: 2026-12-06T01:36:35Z
 custom:
   Issue: INFRA-7334
