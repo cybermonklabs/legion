@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The gh call and the two replies every contract run's stand-in makes.
@@ -523,11 +524,7 @@ func TestAnAnswerInheritsTheDefaultChainThroughEveryAssignedRole(t *testing.T) {
 	}()
 	func() {
 		defer close(release)
-		select {
-		case <-held:
-		case <-time.After(time.Minute):
-			t.Fatal("the inherited-default answer never reached its first model call")
-		}
+		testwait.Receive(t, "the inherited-default answer to reach its first model call", held)
 		documents := readAnswerSettings(t, r.engine)
 		if len(documents) != 1 {
 			t.Fatalf("the running answer has %d settings files; want one", len(documents))
@@ -646,11 +643,7 @@ func compareFallbackWithReference(t *testing.T, r *rig, chains, roles string, ob
 	}()
 	func() {
 		defer close(release)
-		select {
-		case <-held:
-		case <-time.After(time.Minute):
-			t.Fatal("the answer never reached its first model call for reference comparison")
-		}
+		testwait.Receive(t, "the answer to reach its first model call for reference comparison", held)
 		if observe != nil {
 			documents := readAnswerSettings(t, r.engine)
 			if len(documents) != 1 {
@@ -749,11 +742,7 @@ func TestOverlappingAnswersKeepTheirOwnFallbackSettings(t *testing.T) {
 				}
 				replies[i] <- reply
 			}()
-			select {
-			case <-held:
-			case <-time.After(time.Minute):
-				t.Fatalf("overlapping answer %d never reached its first model call", i+1)
-			}
+			testwait.Receive(t, fmt.Sprintf("overlapping answer %d to reach its first model call", i+1), held)
 		}
 		documents := readAnswerSettings(t, r.engine)
 		if len(documents) != 2 {

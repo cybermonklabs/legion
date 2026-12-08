@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // unrunCredential is an api_key_command, for the tests that build an engine and run no model call.
@@ -351,6 +352,97 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 				t.Errorf("the agent directory's config.yml changed:\n%s\nwas:\n%s", after, before)
 			}
 		})
+	}
+}
+
+// TestOhMyPiReadsEveryRequestStringOfAnAnswersSettingsBackUnchanged writes an answer's settings
+// (ParseFallbackChains, writeAnswerSettings) for a request whose strings each hold one of U+2028,
+// U+2029, U+0085, \n, \r\n, a tab, or leading and trailing spaces: as a role's key, as a role's
+// value alone, inside an array and as an object's key and value, as a chain's key and as a
+// selector, beside a plain model selector and the non-string role values null, a number and a
+// boolean. The pinned Oh My Pi reads the file back (`omp config list --json`, the file named by
+// PI_CONFIG_FILES, in an empty HOME and the answer's empty working directory), and every role entry
+// but the engine's judge and every chain is the request's JSON value, with no key added. The reader
+// is the pinned Oh My Pi itself, which reads settings with Bun's YAML reader, since CI's daemon-go
+// legs install no Bun. yaml.v3 writes a U+2028 or U+2029 of a plain or single-quoted scalar raw and
+// indents the text after it, and that reader keeps the indentation in the string.
+func TestOhMyPiReadsEveryRequestStringOfAnAnswersSettingsBackUnchanged(t *testing.T) {
+	omp := testbin.OMP(t)
+	texts := []string{
+		"openai/gpt\u20285.2", "openai/gpt\u20295.2", "openai/gpt\u00855.2", "openai/gpt\n5.2", "openai/gpt\r\n5.2",
+		"openai/gpt\t5.2", "  openai/gpt-5.2  ",
+	}
+	roles := []string{`"plain":"openai/gpt-5.2"`, `"null":null`, `"number":42`, `"boolean":true`}
+	chains := []string{`"plain":["openai/gpt-5.2","anthropic/claude-sonnet-5-5"]`}
+	for i, text := range texts {
+		roles = append(roles,
+			quote(text)+`:"openai/gpt-5.2"`,
+			fmt.Sprintf(`"value %d":%s`, i, quote(text)),
+			fmt.Sprintf(`"array %d":[%s,"openai/gpt-5.2"]`, i, quote(text)),
+			fmt.Sprintf(`"object %d":{%s:%s,"plain":"openai/gpt-5.2"}`, i, quote(text), quote(text)),
+		)
+		chains = append(chains, quote(text)+`:["openai/gpt-5.2"]`, fmt.Sprintf(`"chain %d":[%s,"openai/gpt-5.2"]`, i, quote(text)))
+	}
+	rawRoles, rawChains := "{"+strings.Join(roles, ",")+"}", "{"+strings.Join(chains, ",")+"}"
+	e, _ := commandEngine(t, unrunCredential)
+	work, err := e.workDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.writeAnswerSettings(Request{FallbackChains: parsedFallbackChains(t, rawChains, rawRoles)}, work); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	testbin.OMPHome(t, omp, home)
+	var stderr strings.Builder
+	list := exec.CommandContext(testwait.Context(t), omp, "config", "list", "--json")
+	list.Dir, list.Stderr = work, &stderr
+	list.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "PI_CONFIG_FILES=" + settingsFile(work)}
+	out, err := list.Output()
+	if err != nil {
+		t.Fatalf("omp config list --json: %v: %s", err, stderr.String())
+	}
+	var listed struct {
+		ModelRoles struct {
+			Value map[string]any `json:"value"`
+		} `json:"modelRoles"`
+		FallbackChains struct {
+			Value map[string]any `json:"value"`
+		} `json:"retry.fallbackChains"`
+	}
+	if err := json.Unmarshal(out, &listed); err != nil {
+		t.Fatalf("omp config list --json printed no settings: %v", err)
+	}
+	var wantRoles, wantChains map[string]any
+	if err := json.Unmarshal([]byte(rawRoles), &wantRoles); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(rawChains), &wantChains); err != nil {
+		t.Fatal(err)
+	}
+	delete(listed.ModelRoles.Value, "judge")
+	delete(listed.FallbackChains.Value, "judge")
+	for _, read := range []struct {
+		name      string
+		got, want map[string]any
+	}{
+		{"modelRoles", listed.ModelRoles.Value, wantRoles},
+		{"retry.fallbackChains", listed.FallbackChains.Value, wantChains},
+	} {
+		for key, want := range read.want {
+			if got, ok := read.got[key]; !ok || !reflect.DeepEqual(got, want) {
+				t.Errorf("Oh My Pi read %s[%q] as %#v (present %t); want %#v", read.name, key, got, ok, want)
+			}
+		}
+		for key, got := range read.got {
+			if _, ok := read.want[key]; !ok {
+				t.Errorf("Oh My Pi read %s[%q] = %#v, a key the request does not hold", read.name, key, got)
+			}
+		}
+	}
+	if t.Failed() {
+		raw, err := os.ReadFile(settingsFile(work))
+		t.Logf("the settings Oh My Pi read (%v):\n%s", err, raw)
 	}
 }
 

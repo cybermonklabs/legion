@@ -358,6 +358,10 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 //     no request chains they leave retry.modelFallback at Oh My Pi's default (true). With no
 //     applicable chain, a call the provider refuses ends the answer (ProviderError).
 //
+// Every string the request supplies, a role's key or value (an array's items and an object's keys
+// and values among them) and a chain's key or selectors, is a double-quoted scalar (quoted), so Oh
+// My Pi reads each one back unchanged, its line breaks, tabs and edge spaces included.
+//
 // Oh My Pi merges its layers in order, the global layer, a project's, then the overlay, each over
 // the one below it key by key, a record's keys such as retry.fallbackChains' and modelRoles' too,
 // and takes a list whole (#deepMerge in config/settings.ts at the pin). Each merged record puts the
@@ -379,7 +383,7 @@ func settings(prices map[string]config.AnswerPrice, chains FallbackChains) ([]by
 	ordered := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, 2*(len(chains.entries)+1))}
 	for _, role := range chains.roles {
 		if role.role != "judge" {
-			roles.Content = append(roles.Content, str(role.role), role.value)
+			roles.Content = append(roles.Content, quoted(role.role), role.value)
 		}
 	}
 	for _, entry := range chains.entries {
@@ -388,9 +392,9 @@ func settings(prices map[string]config.AnswerPrice, chains FallbackChains) ([]by
 		}
 		selectors := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: make([]*yaml.Node, 0, len(entry.selectors))}
 		for _, selector := range entry.selectors {
-			selectors.Content = append(selectors.Content, str(selector))
+			selectors.Content = append(selectors.Content, quoted(selector))
 		}
-		ordered.Content = append(ordered.Content, str(entry.key), selectors)
+		ordered.Content = append(ordered.Content, quoted(entry.key), selectors)
 		document.Retry.ModelFallback = true
 	}
 	roles.Content = append(roles.Content, str("judge"), str(strings.Join(judgeModels(prices), ", ")))
