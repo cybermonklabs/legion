@@ -13,6 +13,9 @@ body: |-
   A completed history read returns its revisions when the caller cancels, even if the watcher's consumer deletion remains blocked.
   Discarded watchers use the existing one-second drain bound after their stop returns.
   Key and write scans return their result or caller cancellation without waiting for consumer deletion.
+  The interest marker collector and role claim reaper wait for their scan's Stop before a pass returns (`kvwatch.ScanStops`).
+  The webhook redelivery sweep's record listing also waits for its scan's Stop before returning.
+  These callers do not wait for discarded updates to finish draining.
   Retirement drains while deletion runs and cancels the watch context after the stop.
   After the stop returns, a scan's retirement now drains for at most the same one-second bound, on the scan's idle clock.
   Before, a scan's drain ended only when nats.go closed the watcher's updates.

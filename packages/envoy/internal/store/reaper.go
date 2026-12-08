@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 const (
@@ -309,6 +310,9 @@ type RoleClaimSweep struct {
 // a bus that is still answering. The scan itself (roleClaimsUntil) is not under bus.BoundedOn: it
 // reads ctx at each record delivered to it and ends at the first one after ctx has ended, so a
 // scan the bucket delivers nothing to ends at its own idle bound (kvwatch.ScanIdleTimeout) instead.
+// The pass owns that scan's Stop, the delete of the consumer nats.go made for the scan's watch,
+// and waits for it before it reads the scan's claims or returns its error (kvwatch.ScanStops), so
+// a loop that has returned leaves no such delete in flight for the drain to race.
 //
 // The delete of a key this build cannot read carries nats.LastRevision, the revision the pass's
 // scan saw the record at, as releaseReadRoleClaim and releaseReadExpiredRoleClaim do.
@@ -368,7 +372,9 @@ type RoleClaimSweep struct {
 // than that window answers no reader of it (RenewalFailedWithin).
 func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool, sessionTTL, liveWindow time.Duration) (RoleClaimSweep, error) {
 	r.renewalFailures.prune(r.now(), liveWindow)
-	claims, err := r.roleClaimsUntil(ctx)
+	var stops kvwatch.ScanStops
+	claims, err := r.roleClaimsUntil(stops.Context(ctx))
+	stops.Wait()
 	if err != nil {
 		return RoleClaimSweep{}, err
 	}
@@ -454,7 +460,8 @@ func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) 
 // StartRoleClaimReaper expires role holders that stop answering for their claims and fail to
 // re-register after a listener restart. It is independent of interest reaping because a role is
 // a point-to-point route rather than a general subscription. It runs until ctx ends, and the
-// channel it returns is closed once it has returned, as StartReaper's is. Each pass keeps a
+// channel it returns is closed once it has returned, as StartReaper's is: a pass in flight when
+// ctx ends finishes first, its scan's Stop included (ReapRoleClaims). Each pass keeps a
 // claim renewed inside liveWindow, a lapsed claim no hand-back marked whose holder session
 // isAlive reports alive, and a restored claim no hand-back marked inside sessionTTL
 // (ReapRoleClaims), and logs what it reaped beside what it skipped, since only a reaper whose

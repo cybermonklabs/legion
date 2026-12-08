@@ -114,7 +114,8 @@ type interestPass struct {
 // send the purge on a connection the scan did not read. The listener starts it after the interest
 // cache's first warm-up, so the first pass -- the one that streams every marker in the bucket -- is
 // off the readiness path. It runs until ctx ends, and the channel it returns is closed once it has
-// returned: a pass in flight when ctx ends finishes first, since its scan's watcher is a consumer
+// returned: a pass in flight when ctx ends finishes first, and a pass goes on past its scan only
+// once that scan's Stop has returned (kvwatch.ScanStops), since its scan's watcher is a consumer
 // nats.go creates and deletes, and the listener's shutdown waits for it before it drains NATS. Its
 // ticks and its scan's idle bound run on the registry's timer clock (WithTimerClock): clock.Real()
 // unless a test hands it a clocktest fake.
@@ -156,7 +157,10 @@ func (c *interestMarkerCollector) run(ctx context.Context, js func() nats.JetStr
 }
 
 // pass runs one collection pass and returns how many messages its purge removed. afterScan is a
-// hook the package's own tests set, which runs between the scan and read 2.
+// hook the package's own tests set, which runs between the scan and read 2. The pass owns its
+// scan's Stop, the delete of the consumer nats.go made for the scan's watch, and waits for it right
+// after the scan, before it reads the scan's error or read 2 (kvwatch.ScanStops). The scan's
+// context never ends, so nats.go cannot unsubscribe the watch before that Stop.
 func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(*interestPass)) (uint64, error) {
 	kv := c.registry.interests()
 	var pass interestPass
@@ -166,7 +170,8 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 		return 0, fmt.Errorf("interest markers: read the bucket's stream: %w", err)
 	}
 	pass.read1 = &read1
-	scan, err := kvwatch.ScanExistingKeysOn(context.Background(), kv, jetstream.AllKeys, "interest markers", kvwatch.ScanIdleTimeout, c.registry.timerClock(), c.log, func(entry kvwatch.Entry) error {
+	var stops kvwatch.ScanStops
+	scan, err := kvwatch.ScanExistingKeysOn(stops.Context(context.Background()), kv, jetstream.AllKeys, "interest markers", kvwatch.ScanIdleTimeout, c.registry.timerClock(), c.log, func(entry kvwatch.Entry) error {
 		if pass.floor == 0 || entry.Revision < pass.floor {
 			pass.floor, pass.floorWritten = entry.Revision, entry.Created
 		}
@@ -175,6 +180,7 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 		}
 		return nil
 	}, kvwatch.ScanMetaOnly())
+	stops.Wait()
 	if err != nil {
 		// A scan short of the bucket is not a reading of it: the keys it never delivered are still
 		// there, and the lowest revision among those it did is no floor.

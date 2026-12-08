@@ -37,3 +37,6 @@ Its bucket reads wait until the give-up too (`bustest.AnsweredOnTheWallClock`).
 A test that ends what runs on the connection closes the client (`bustest.Close`).
 The client dials another connection in place of one closed under it.
 A connection closed before its first use, or one that only nats.go's own calls use, needs no owner.
+
+The bubble owns every bus and nats.go timer on a `natsgo.NoReconnect` connection created and used only inside `testwait.Bubble` through an in-memory `natsgo.InProcessServer` pipe.
+That connection needs no bus client, but one that can dial a socket or leave the bubble still does.

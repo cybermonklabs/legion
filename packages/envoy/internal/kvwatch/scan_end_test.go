@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -294,3 +296,204 @@ func TestAScanReturnsWhileItsWatcherStopIsHeld(t *testing.T) {
 		})
 	}
 }
+
+// A scan run under a ScanStops' Context hands its watcher's Stop to its owner before it returns,
+// and the owner's Wait returns once that Stop has returned and the watch's context is cancelled.
+// It does not wait for the rest of the retirement, which goes on reading and dropping the stopped
+// watcher's updates for up to bus.AbandonedWatcherDrain after the Stop. A scan whose watch closed
+// before its end stops nothing, and leaves the owner nothing to wait for.
+//
+// Each watch is in memory (ownedStopWatch), so the scans and their retirements run whole in a
+// testing/synctest bubble, and synctest.Wait says when every other goroutine of the bubble has gone
+// as far as it can. The case reads the owner only then, and never waits for a Stop to begin first:
+// a retirement that never calls Stop fails at the owner's check, not at a wait. The drain's bound
+// runs on the bubble's clock, which moves only while every goroutine of the bubble is blocked, so
+// a Wait that returns with the clock where the Stop's release left it did not wait that bound out,
+// and the retirement still takes an update after it. The case ends that tail by closing the
+// watcher's updates.
+func TestAScanStopOwnerJoinsTheStopNotTheDiscardedTail(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		logger := slog.New(slog.DiscardHandler)
+		var owner kvwatch.ScanStops
+		ctx := owner.Context(context.Background())
+		visits := make(scanVisits)
+
+		closed := newOwnedStopWatcher()
+		defer closed.end()
+		closed.closeUpdates()
+		if _, err := kvwatch.ScanWritesSince(ctx, closed.handle(), "owned.>", "read an owned watch that closes early", 1,
+			kvwatch.ScanIdleTimeout, logger, visits.visit); err == nil {
+			t.Fatal("a scan whose watch closed before its end answered no error")
+		}
+		if waited := ownerWaited(&owner); !waited {
+			t.Fatal("the owner's Wait still waits after its only scan's watch closed before its end, which stops nothing")
+		}
+
+		held := newOwnedStopWatcher()
+		// Released and closed whether the case passes or fails, a Stop never called included, so
+		// no goroutine of the bubble is left blocked.
+		defer held.end()
+		type answer struct {
+			scan kvwatch.KeyScan
+			err  error
+		}
+		scanned := make(chan answer, 1)
+		go func() {
+			scan, err := kvwatch.ScanWritesSince(ctx, held.handle(), "owned.>", "read an owned watch whose Stop is held", 1,
+				kvwatch.ScanIdleTimeout, logger, visits.visit)
+			scanned <- answer{scan, err}
+		}()
+		held.updates <- revisionEntry{fakeEntry: fakeEntry{key: "owned.written"}, revision: 1}
+		held.updates <- nil
+		got := testwait.Receive(t, "the owned scan to return while its watcher's Stop is held", scanned)
+		if got.err != nil || got.scan != (kvwatch.KeyScan{Puts: 1}) || !maps.Equal(visits, scanVisits{"owned.written": 1}) {
+			t.Fatalf("the owned scan returned %+v, %v and visited %v, want 1 put, no error and owned.written at revision 1", got.scan, got.err, visits)
+		}
+
+		waited := make(chan struct{})
+		go func() {
+			owner.Wait()
+			close(waited)
+		}()
+		synctest.Wait()
+		select {
+		case <-waited:
+			t.Fatalf("the owner's Wait returned while its scan's watcher's Stop had not returned (that Stop had begun: %t): a caller that drains NATS once Wait returns would race the consumer's delete", held.began())
+		default:
+		}
+		if !held.began() {
+			t.Fatal("the owned scan's retirement had not begun its watcher's Stop once every other goroutine of the bubble was blocked")
+		}
+
+		released := time.Now()
+		held.releaseStop()
+		testwait.Receive(t, "the owner's Wait to return once its scan's watcher's Stop returned", waited)
+		if late := time.Since(released); late != 0 {
+			t.Fatalf("the owner's Wait returned %v after the Stop's release on the bubble's clock, which moves only while every goroutine of the bubble is blocked: it waited out the drain's bound (%v), not the Stop", late, bus.AbandonedWatcherDrain)
+		}
+		if !held.stopReturned() {
+			t.Fatal("the owner's Wait returned before its scan's watcher's Stop returned")
+		}
+		if held.watchCtx.Err() == nil {
+			t.Fatal("the owner's Wait returned before its scan's watch context was cancelled")
+		}
+		synctest.Wait()
+		select {
+		case held.updates <- fakeEntry{key: "owned.after-the-stop"}:
+		default:
+			t.Fatal("the owned scan's retirement no longer read its stopped watcher's updates once the owner's Wait had returned, want it reading them until they close or its drain's bound passes")
+		}
+		held.closeUpdates()
+		synctest.Wait()
+		if waited := ownerWaited(&owner); !waited {
+			t.Fatal("the owner's Wait waits again once its scan's retirement has ended")
+		}
+	})
+}
+
+// ownerWaited reports whether owner's Wait has returned once every other goroutine of the bubble
+// has gone as far as it can.
+func ownerWaited(owner *kvwatch.ScanStops) bool {
+	waited := make(chan struct{})
+	go func() {
+		owner.Wait()
+		close(waited)
+	}()
+	synctest.Wait()
+	select {
+	case <-waited:
+		return true
+	default:
+		return false
+	}
+}
+
+// ownedStopWatcher is the one watcher of an in-memory watch (ownedStopWatch): its updates are the
+// case's to send, unbuffered, so a send that does not block is one a reader took, and its Stop
+// returns only once the case releases it (releaseStop). watchCtx is the context the scan watched
+// under. Unlike nats.go's, a Stop here closes no updates: the case closes them (closeUpdates).
+type ownedStopWatcher struct {
+	updates  chan jetstream.KeyValueEntry
+	watchCtx context.Context
+
+	entered   chan struct{}
+	entering  sync.Once
+	release   chan struct{}
+	releasing sync.Once
+	returned  chan struct{}
+	closing   sync.Once
+}
+
+func newOwnedStopWatcher() *ownedStopWatcher {
+	return &ownedStopWatcher{
+		updates:  make(chan jetstream.KeyValueEntry),
+		entered:  make(chan struct{}),
+		release:  make(chan struct{}),
+		returned: make(chan struct{}),
+	}
+}
+
+// handle is a bucket handle whose one watch hands out w, on no connection.
+func (w *ownedStopWatcher) handle() bus.KeyValue {
+	return bus.NewKeyValue(bucketNameOnly{}, ownedStopWatch{watcher: w}, nil)
+}
+
+func (w *ownedStopWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
+
+func (w *ownedStopWatcher) Stop() error {
+	w.entering.Do(func() { close(w.entered) })
+	<-w.release
+	close(w.returned)
+	return nil
+}
+
+// began reports whether w's Stop has been called.
+func (w *ownedStopWatcher) began() bool {
+	select {
+	case <-w.entered:
+		return true
+	default:
+		return false
+	}
+}
+
+// stopReturned reports whether w's Stop has returned.
+func (w *ownedStopWatcher) stopReturned() bool {
+	select {
+	case <-w.returned:
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *ownedStopWatcher) releaseStop() { w.releasing.Do(func() { close(w.release) }) }
+
+func (w *ownedStopWatcher) closeUpdates() { w.closing.Do(func() { close(w.updates) }) }
+
+// end releases w's Stop and closes its updates, which ends any retirement still reading them.
+func (w *ownedStopWatcher) end() {
+	w.releaseStop()
+	w.closeUpdates()
+}
+
+// ownedStopWatch is the jetstream side of an ownedStopWatcher's handle: its watch records the
+// context it was made under and hands out the watcher.
+type ownedStopWatch struct {
+	jetstream.KeyValue
+	watcher *ownedStopWatcher
+}
+
+func (k ownedStopWatch) Watch(ctx context.Context, _ string, _ ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	k.watcher.watchCtx = ctx
+	return k.watcher, nil
+}
+
+// bucketNameOnly is the legacy side of an ownedStopWatcher's handle, of which a watch asks only
+// the bucket's name. Any other call reaches the nil handle it embeds, and panics.
+type bucketNameOnly struct {
+	natsgo.KeyValue
+}
+
+func (bucketNameOnly) Bucket() string { return testBucketName }

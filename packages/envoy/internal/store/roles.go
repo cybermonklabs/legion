@@ -225,7 +225,7 @@ type roleScanSeams struct {
 	run func(n int, started time.Time)
 	// handed is called on a run's own goroutine after each claim the run is handed, with the run's
 	// number and how many claims it has been handed, so a test acts at a point of a run. A run the
-	// scan ended can still call it while its teardown finishes (roleClaimScan.run).
+	// scan ended can still call it until that run's own scan returns (roleClaimScan.run).
 	handed func(run, claims int)
 	// noticed is called on the scan's goroutine when the scan first takes run n, while it is in
 	// progress, for one the connection left its server or reconnected during.
@@ -397,9 +397,10 @@ type roleClaimRun struct {
 // returns the start's error for it: a closed connection, which no run can read through; the
 // deadline, when the connection has already left its server or reconnected during the run; and
 // either of those after the deadline, as soon as a notice or a reading shows it. A run the scan ends
-// returns at once, and its watch's teardown finishes on the run's own goroutine (end). A run that
-// begins while the connection is not connected is taken for one a reconnect spans, since the
-// reconnect that ends that state can raise the count before the run starts.
+// returns at once: the run's own goroutine ends once its scan has returned, and the scan's
+// retirement stops the run's watch on a goroutine of its own (end). A run that begins while the
+// connection is not connected is taken for one a reconnect spans, since the reconnect that ends
+// that state can raise the count before the run starts.
 func (s *roleClaimScan) run(n int, before connReading) (roleClaimRun, error) {
 	if s.seams.run != nil {
 		s.seams.run(n, s.started)
@@ -417,13 +418,13 @@ func (s *roleClaimScan) run(n int, before connReading) (roleClaimRun, error) {
 		ended <- roleClaimRun{revisions: revisions, scan: scan, err: err}
 	}()
 	// end ends the run in progress with err, the start's error, and returns at once. Cancelling ctx
-	// ends the run's scan, which then stops its watch and drains it (kvwatch.ScanExistingKeys), and
-	// the stop unsubscribes through the connection, so it waits on the connection's lock, which
-	// nats.go holds through a reconnect's dial and handshake, each up to the connection's Timeout.
-	// The run's goroutine is left to that teardown and ends with it, handing its result to ended,
+	// ends the run's scan, which returns without waiting for its watch's stop: the scan's
+	// retirement stops and drains the watch on a goroutine of its own (kvwatch.ScanExistingKeys),
+	// and that stop unsubscribes through the connection, so it waits on the connection's lock,
+	// which nats.go holds through a reconnect's dial and handshake, each up to the connection's
+	// Timeout. The run's goroutine ends once its scan has returned, handing its result to ended,
 	// which holds one and which nothing reads any more, so the start fails when the scan says it
-	// does, not when a handshake lets the lock go, and the goroutine outlives it by no more than
-	// the attempt that holds the lock.
+	// does, not when a handshake lets the lock go.
 	end := func(err error) (roleClaimRun, error) {
 		cancel()
 		return roleClaimRun{}, err
@@ -677,15 +678,20 @@ type scannedRoleClaim struct {
 // stored claim per pass against the bucket whose read load is what this reads one pass of instead.
 //
 // It refuses at the first key it is handed once ctx has ended, so a listing its caller walked
-// away from ends there. The scan must end on its own account, because it has a context of its
-// own (kvwatch.ScanExistingKeysOn builds one): one left running goes on holding an ordered
-// consumer and appending to a map nobody reads until the bucket's last key arrives or its idle
-// bound elapses (kvwatch.ScanIdleTimeout, 10 s, on the registry's timer clock, timerClock, which
-// is clock.Real() in production), while the client's retry starts a second scan of the whole
-// bucket - against the bucket already too far behind to serve the claim view, which is the only
-// reason the deregistration's listing runs at all. The error a visit returns ends the scan, and
-// the scan then stops and drains its watcher (kvwatch.scanFirstDelivery, through drainScan), so the
-// listing costs the bucket nothing past the answer its caller already has.
+// away from ends there. The scan must end on its own account, because its context does not end
+// with ctx: it runs under context.WithoutCancel(ctx), which keeps ctx's values, a caller's
+// kvwatch.ScanStops among them, and drops its cancellation and its deadline. One left running goes
+// on holding an ordered consumer and appending to a map nobody reads until the bucket's last key
+// arrives or its idle bound elapses (kvwatch.ScanIdleTimeout, 10 s, on the registry's timer clock,
+// timerClock, which is clock.Real() in production), while the client's retry starts a second scan
+// of the whole bucket - against the bucket already too far behind to serve the claim view, which
+// is the only reason the deregistration's listing runs at all. The error a visit returns ends the
+// scan, which returns while its retirement stops and drains its watcher on a goroutine of its own
+// (kvwatch.scanFirstDelivery, through drainScan). No claim is processed after the scan returns.
+// Retirement still discards updates while Stop runs and through the bounded tail after it.
+// A caller that must outlast that stop owns it through ctx (kvwatch.ScanStops), as the role claim
+// reaper's pass does (ReapRoleClaims). The request fallbacks, which answer under bus.Bounded, own
+// none and do not wait for it.
 //
 // The claims are collected into a map keyed by the stored key, the higher revision winning, and
 // only then sorted into a slice. The map is what makes a key delivered twice one claim: an ordered
@@ -700,7 +706,7 @@ type scannedRoleClaim struct {
 // claim's two strings and its two numbers - which at the fleet's ~5,000 claims is under about 1 MB.
 func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, error) {
 	claims := map[string]scannedRoleClaim{}
-	_, err := kvwatch.ScanExistingKeysOn(context.Background(), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
+	_, err := kvwatch.ScanExistingKeysOn(context.WithoutCancel(ctx), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

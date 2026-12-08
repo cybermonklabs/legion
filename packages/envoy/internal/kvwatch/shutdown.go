@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -308,5 +309,66 @@ func drainAfterStop(updates <-chan jetstream.KeyValueEntry, done <-chan struct{}
 		if stopped != nil {
 			close(stopped)
 		}
+	}
+}
+
+// ScanStops joins the watcher stops of the scans a caller runs under its Context
+// (ScanExistingKeys, ScanExistingKeysOn, ScanWritesSince). A scan returns without waiting for its
+// watcher's stop, which deletes the ordered consumer nats.go created for the watch: its retirement
+// stops the watcher on a goroutine of its own. A caller that must outlast that delete, such as a
+// loop whose end the listener waits for before it drains NATS, runs its scans under Context and
+// then calls Wait. A scan registers its stop before it returns, and Wait returns once the stop of
+// every scan registered so far has returned and its watch's context has been cancelled. Wait does
+// not wait for the rest of the retirement, which goes on reading and dropping the stopped
+// watcher's updates until nats.go closes them or bus.AbandonedWatcherDrain passes on the scan's
+// idle clock. A scan that made no watch, or whose watch closed before the scan was done with it,
+// stops nothing and registers nothing.
+//
+// The context passed to a scan must not end before Wait returns. When it ends, nats.go
+// unsubscribes the watch itself, and the scan's Stop can then return before the delete is
+// answered. Use context.Background() or context.WithoutCancel for the context passed to the scan.
+// The caller may apply context.WithoutCancel before or after Context.
+//
+// Call Wait only after all associated scan calls return. Do not start another scan using this
+// owner until Wait returns. The zero value is ready to use, and a ScanStops must not be copied
+// after its first use.
+type ScanStops struct {
+	stops sync.WaitGroup
+}
+
+// scanStopsKey is the context key of the ScanStops a scan's stop registers with (ScanStops.Context).
+type scanStopsKey struct{}
+
+// Context is parent carrying s, so that each scan run under it registers its stop with s.
+func (s *ScanStops) Context(parent context.Context) context.Context {
+	return context.WithValue(parent, scanStopsKey{}, s)
+}
+
+// Wait returns once the stop of every scan registered with s has returned and its watch's context
+// has been cancelled (ScanStops).
+func (s *ScanStops) Wait() {
+	s.stops.Wait()
+}
+
+// scanStopsOf is the ScanStops ctx carries (ScanStops.Context), or nil when it carries none, as a
+// request's scan does.
+func scanStopsOf(ctx context.Context) *ScanStops {
+	stops, _ := ctx.Value(scanStopsKey{}).(*ScanStops)
+	return stops
+}
+
+// add registers one stop a scan hands its retirement. A nil s, a scan no caller owns, registers
+// nothing.
+func (s *ScanStops) add() {
+	if s != nil {
+		s.stops.Add(1)
+	}
+}
+
+// done ends the registration add made, once the stop has returned and the watch's context has
+// been cancelled. A nil s ends nothing.
+func (s *ScanStops) done() {
+	if s != nil {
+		s.stops.Done()
 	}
 }
