@@ -3,6 +3,7 @@
  *  rewrite's quiet events over the live socket; a decision block's card is drawn inside the
  *  live document, and the thread record is the new issue page's. */
 
+import { mintAgentToken } from "./api";
 import {
   askNow,
   badgeOf,
@@ -22,9 +23,10 @@ import {
   seedProject,
   seedSurface,
 } from "./ask-card";
+import { setDefaultFont } from "./default-font";
 import { setModelRules } from "./fake-model-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { isPhone } from "./reading-pane";
+import { isPhone, PHONE_WIDTH } from "./reading-pane";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -573,14 +575,26 @@ async function pressRewrite(
   expect(answer).toMatchObject({ rewrite: { state: "rewriting" } });
 }
 
-/** Takes the badge on `surface` through every state it draws and holds it to the top row.
- *  `bodyWidthRem` sizes the ask body's content box for a container-boundary reading, and
- *  `askerTitle` is the title the tester's session stamps on its question. */
+/** Optional inputs for one badge sequence: the tester's stamped title, its token owner's
+ *  attribution, and the ask body's content width. A touch fixture also sets the viewport and
+ *  browser default font after the surface opens, before any reading. */
+interface BadgeFixture {
+  readonly actingFor?: { readonly login: string; readonly token: string };
+  readonly askerTitle?: string;
+  readonly bodyWidthRem?: number;
+  readonly touchScreen?: {
+    readonly height: number;
+    readonly rootFontPx: number;
+    readonly width: number;
+  };
+}
+
+/** Takes the badge on `surface` through every state it draws and holds it to the top row. */
 async function badgeOn(
   page: Page,
   surface: Surface,
   testInfo: TestInfo,
-  { askerTitle, bodyWidthRem }: { askerTitle?: string; bodyWidthRem?: number } = {}
+  { actingFor, askerTitle, bodyWidthRem, touchScreen }: BadgeFixture = {}
 ): Promise<void> {
   await page.route(PICTURE_URL, (route) =>
     route.fulfill({
@@ -590,13 +604,29 @@ async function badgeOn(
     })
   );
   await seedProject();
-  const seeded = await seedSurface(surface, { askerTitle });
+  const seeded = await seedSurface(surface, { askerTitle, askerToken: actingFor?.token });
   // Start exactly 42 minutes after this ask, so its relative label keeps the same width during
   // the row. Let Date.now advance: query refresh schedules later reads against that clock.
   const { created_at } = await askNow(seeded.askId);
   await page.clock.install({ time: new Date(Date.parse(created_at) + 42 * 60_000) });
   const screen: SurfaceScreen = isPhone(page) ? "phone" : "desktop";
   const hand = await openSurface(page, surface, seeded, screen);
+  if (touchScreen !== undefined) {
+    // A compact default font moves every rem-based text width and container switch, while the
+    // coarse pointer's 44 px floors stay fixed. The viewport stays a phone's.
+    await page.setViewportSize({ height: touchScreen.height, width: touchScreen.width });
+    await setDefaultFont(page, touchScreen.rootFontPx);
+    expect(isPhone(page), `the viewport stays under ${PHONE_WIDTH} px`).toBe(true);
+    expect(
+      await page.evaluate(() => ({
+        coarse: matchMedia("(any-pointer: coarse)").matches,
+        copyBox: getComputedStyle(document.documentElement).getPropertyValue("--copy-box").trim(),
+        touchFloor: matchMedia("(width < 80rem) and (any-pointer: coarse)").matches,
+        width: window.innerWidth,
+      })),
+      "the page's touch regime"
+    ).toEqual({ coarse: true, copyBox: "44px", touchFloor: true, width: touchScreen.width });
+  }
   // Size the body as ask-header-reader does, without a host's max-width or flex sizing
   // overriding it: the card's own ask body, or the card itself where it is one (the issue
   // page's views). The normal readings below assert its content width, not this assignment.
@@ -630,6 +660,25 @@ async function badgeOn(
   if (askerTitle !== undefined) {
     // The stamped title, whole, in who asked as every reading selects it.
     await expect(hand.frame.locator(PARTS["who asked"])).toContainText(askerTitle);
+  }
+  if (actingFor !== undefined) {
+    await expect(hand.frame.locator("[data-ask-card-asked]")).toContainText(
+      `(for ${actingFor.login})`
+    );
+  }
+  if (touchScreen !== undefined) {
+    for (const control of [
+      hand.frame.locator("[data-ask-card-asked] button[aria-expanded]"),
+      hand.frame.locator('[data-ask-card-asked] a[aria-label^="Open live conversation"]'),
+    ]) {
+      await expect(control).toHaveCSS("min-width", "44px");
+      await expect(control).toHaveCSS("min-height", "44px");
+    }
+    // The container rule reads exactly 32rem as wide, so the timestamp says its long form.
+    const time = hand.frame.locator("[data-ask-card-end] time");
+    await expect(time.locator('[data-time-form="long"]')).toBeVisible();
+    await expect(time.locator('[data-time-form="long"]')).toHaveText("42 minutes ago");
+    await expect(time.locator('[data-time-form="short"]')).toBeHidden();
   }
   const at = (state: string) => `the ${surface} in ${testInfo.project.name}, ${state}`;
   const badge = badgeOf(hand.frame);
@@ -833,6 +882,24 @@ test("at exactly 32rem of Dashboard ask body a long stamped asker title and the 
     await badgeOn(await alice.newPage(), "dashboard tab", testInfo, {
       askerTitle: LONG_ASKER_TITLE,
       bodyWidthRem: 32,
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a token, a seed and the full reading-pane sequence with two held rewrites.
+test("on a touch screen with a 12 px default font, at exactly 32rem of reading-pane ask body, an attributed session's provenance and the rewrite badge move nothing in any of its states @phone @phone-only", async ({
+  browser,
+}, testInfo) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const token = await mintAgentToken("ask-card-badge touch boundary", "alice");
+    await badgeOn(await alice.newPage(), "reading pane", testInfo, {
+      actingFor: { login: "alice", token },
+      askerTitle: LONG_ASKER_TITLE,
+      bodyWidthRem: 32,
+      touchScreen: { height: 900, rootFontPx: 12, width: 700 },
     });
   } finally {
     await alice.close();

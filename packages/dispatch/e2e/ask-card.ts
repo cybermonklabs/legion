@@ -141,6 +141,7 @@ export async function seedSurface(
   surface: Surface,
   {
     askerTitle,
+    askerToken,
     multiple = false,
     options = OPTIONS,
     question = QUESTION,
@@ -149,6 +150,8 @@ export async function seedSurface(
   }: {
     /** A title stamped on these tester writes, without listing the session as live. */
     askerTitle?: string;
+    /** A personal token these tester writes carry, so the session acts for its person. */
+    askerToken?: string;
     multiple?: boolean;
     options?: readonly AskOption[];
     question?: string;
@@ -156,13 +159,14 @@ export async function seedSurface(
     urgency?: string;
   } = {}
 ): Promise<Seeded> {
-  const asker =
+  const stamped =
     askerTitle === undefined
       ? asTester
       : {
           ...asTester,
           actor: { ...tester, origin: { ...tester.origin, session_title: askerTitle } },
         };
+  const asker = askerToken === undefined ? stamped : { ...stamped, token: askerToken };
   // Every seed's spec is the one fixture, so a row's second issue is a near copy of its first,
   // which the create's near-copy gate would refuse without `force`.
   if (surface === "decision block") {
