@@ -26,7 +26,6 @@ import { presetPath } from "../issue-address";
 import { framesByHand, TWO_THREADS } from "../outline-fixtures";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { EMPTY_STATE_LINES, STATE_LINES } from "../page-words";
-import { FAILED_READ_RETRY } from "../slots/failed-read-line";
 import {
   commentGone,
   drawAtBrowserEntry,
@@ -41,6 +40,7 @@ import {
   stubReads,
 } from "../slots/stage-fixtures";
 import { blockNodeId } from "../statement-rules";
+import { FAILED_READ_RETRY } from "../tree-focus";
 import {
   decisionNode,
   decisionsRead,

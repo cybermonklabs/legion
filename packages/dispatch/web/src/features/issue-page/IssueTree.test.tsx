@@ -124,10 +124,9 @@ import { FollowingReaderActsProvider } from "./reader-acts";
 import { EditorBox } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
-import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
-import { TAB_STOP_ROW } from "./tree-focus";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 

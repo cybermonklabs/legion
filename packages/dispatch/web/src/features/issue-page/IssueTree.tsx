@@ -49,10 +49,11 @@ import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { abortOnReaderAct, focusForFollowing } from "./reader-acts";
-import { FAILED_READ_RETRY, FailedReadLine } from "./slots/failed-read-line";
+import { FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
 import {
+  FAILED_READ_RETRY,
   type FocusedRowNote,
   focusedRowIn,
   focusedRowNote,

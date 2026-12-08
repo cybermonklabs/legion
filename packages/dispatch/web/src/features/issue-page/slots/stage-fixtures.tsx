@@ -23,7 +23,7 @@ import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtu
 import { presetPath } from "../issue-address";
 import type { Preset } from "../page-words";
 import { FollowingReaderActsProvider } from "../reader-acts";
-import { FAILED_READ_RETRY } from "./failed-read-line";
+import { FAILED_READ_RETRY } from "../tree-focus";
 import { ProvidersSlot } from "./providers";
 import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
 

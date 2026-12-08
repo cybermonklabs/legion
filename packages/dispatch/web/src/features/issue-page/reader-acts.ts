@@ -14,9 +14,8 @@ import {
 import { watchFocusLeaving } from "../shell/roving";
 import { dialogOpenWithin } from "../shell/useDialog";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
-import { TAB_STOP_ROW } from "./tree-focus";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 
 /** A reader's own acts, any of which ends the page's own placing of the focus - the tree's
  *  (`IssueTree.tsx`), and the caret's in the row being edited (`useNodeEditing.ts`): a key, a

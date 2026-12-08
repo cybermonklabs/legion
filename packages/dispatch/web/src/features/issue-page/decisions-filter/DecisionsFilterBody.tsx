@@ -49,7 +49,8 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { abortOnReaderAct, focusForFollowing } from "../reader-acts";
-import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
+import { FailedReadLine } from "../slots/failed-read-line";
+import { FAILED_READ_RETRY } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";

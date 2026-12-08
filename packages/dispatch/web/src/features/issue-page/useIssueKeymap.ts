@@ -8,7 +8,7 @@ import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
 import { useDelayedFocus } from "./reader-acts";
-import { FAILED_READ_RETRY } from "./slots/failed-read-line";
+import { FAILED_READ_RETRY } from "./tree-focus";
 
 /**
  * The parts of the page a chord brings the reader to, by the mark the page draws each one

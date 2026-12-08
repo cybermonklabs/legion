@@ -9,9 +9,9 @@ import { focusPageMain } from "../../shell/roving";
 import { presetPath } from "../issue-address";
 import { framesByHand } from "../outline-fixtures";
 import { CONTROL_LABELS } from "../page-words";
-import { TAB_STOP_ROW } from "../tree-focus";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
 import { useIssueKeymap } from "../useIssueKeymap";
-import { FAILED_READ_RETRY, FailedReadLine } from "./failed-read-line";
+import { FailedReadLine } from "./failed-read-line";
 import { ViewStage } from "./stage";
 
 // A failed read's line, as each view drawn in the stage is to draw it. The views here are
