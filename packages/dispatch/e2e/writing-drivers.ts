@@ -774,7 +774,10 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(field).toBeVisible();
       await walkBox(field, world);
       await expectRow(page, field, "threads-reply", "comment", () =>
-        composerSend(page, "Reply", box).click()
+        box
+          .getByRole("form", { exact: true, name: "Comment composer" })
+          .getByRole("button", { exact: true, name: CONTROL_LABELS.reply })
+          .click()
       );
     },
   },
