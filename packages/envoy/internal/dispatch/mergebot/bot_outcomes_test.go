@@ -239,7 +239,16 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	gh.changes[3] = change(3, "a/a.go")
 
 	evaluate(t, pool, bot)
-	bot.Step(t.Context())
+	for step := range 4 {
+		if step != 0 {
+			expireOutcomeClaim(t, pool)
+		}
+		before := len(gh.reads())
+		bot.Step(t.Context())
+		if used := len(gh.reads()) - before; used > 8 {
+			t.Fatalf("bounded outcome step used %d reads; want at most 8", used)
+		}
+	}
 
 	want := []string{
 		outcomeText(mergebot.Outcome{Number: 1, Kind: mergebot.OutcomeLanded, At: botPassAt.Add(-25 * time.Minute), GroupSHA: "g1", Run: 11}),
@@ -247,7 +256,7 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 		outcomeText(mergebot.Outcome{Number: 3, Kind: mergebot.OutcomeLeftOwnFailure, At: botPassAt.Add(-22 * time.Minute), GroupSHA: "g2", Run: 21, Test: "//a:a_test"}),
 	}
 	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
-		t.Fatalf("after the first step the bot recorded\n  %s\nwant\n  %s\nGitHub was read: %v", strings.Join(got, "\n  "), strings.Join(want, "\n  "), gh.reads())
+		t.Fatalf("after four bounded steps the bot recorded\n  %s\nwant\n  %s\nGitHub was read: %v", strings.Join(got, "\n  "), strings.Join(want, "\n  "), gh.reads())
 	}
 	if reads := gh.reads(); !slices.Contains(reads, "failed targets 21") || !slices.Contains(reads, "changes 3") || !slices.Contains(reads, "runs g4") {
 		t.Fatalf("the bot read %v of GitHub; want g2's failed targets, #3's change and g4's runs among them", reads)
@@ -259,8 +268,8 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
 		t.Fatalf("a second step recorded\n  %s\nwant what the first did\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
-	if again := gh.reads()[asked:]; !slices.Equal(again, []string{"pull 5", "runs g5", "runs g6", "runs g6-again"}) {
-		t.Fatalf("the second step read %v; want the waiting head's run and the still-queued group's runs", again)
+	if again := gh.reads()[asked:]; len(again) > 8 || !slices.Contains(again, "pull 5") || !slices.Contains(again, "runs g5") || !slices.Contains(again, "runs g6-again") {
+		t.Fatalf("the steady step read %v; want only bounded ongoing work including the waiting head and queued group", again)
 	}
 
 	gh.mu.Lock()
