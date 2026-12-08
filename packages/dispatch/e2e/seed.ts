@@ -209,6 +209,11 @@ const tables = [
   "merge_window_queues",
   "merge_window_repositories",
   "merge_window_verdicts",
+  // The merge-group cancel's calls and events (migration 20261206044103_merge_group_cancel): no
+  // foreign key reaches them, and a row a scenario left would make the next scenario's merge-group
+  // delivery of the same key a repeat, or a run of the same id one already called.
+  "merge_group_cancel_calls",
+  "merge_group_cancel_events",
   // Keyed by an event id, which the reset restarts.
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",
@@ -298,6 +303,10 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_build_assets: keptBuildAssets,
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+  server_process_excerpts_owed_by_document:
+    "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
+  server_process_keyword_spec_vectors:
+    "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:

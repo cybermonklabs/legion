@@ -744,18 +744,28 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		}
 	})
 
-	t.Run("--counts refuses --scale, and --profile where it exists", func(t *testing.T) {
-		for _, flag := range [][]string{{"--scale", "0.01"}, {"--profile", "expert-press"}} {
+	t.Run("--counts refuses --scale and --profile, and --counts refuses a database that holds rows", func(t *testing.T) {
+		for _, flag := range [][]string{{"--scale", "0.01"}, {"--profile", expertPressProfile}} {
 			var stdout, stderr bytes.Buffer
 			code := run(ctx, append([]string{"--database-url", databaseURLOf(t, first), "--counts", ciPath}, flag...), &stdout, &stderr)
 			if code != 2 {
-				t.Errorf("run(--counts %s) = %d, want 2; stderr=%q", flag[0], code, stderr.String())
+				t.Errorf("run(--counts + %s) = %d, want 2; stderr=%q", flag[0], code, stderr.String())
 			}
-			// Go's flag package names a flag it does not define with one dash, whatever the caller
-			// wrote.
-			if name := strings.TrimLeft(flag[0], "-"); !strings.Contains(stderr.String(), name) {
-				t.Errorf("stderr = %q, want a refusal naming %s", stderr.String(), name)
+			if !strings.Contains(stderr.String(), "--counts") || !strings.Contains(stderr.String(), flag[0]) {
+				t.Errorf("stderr = %q, want a refusal naming --counts and %s", stderr.String(), flag[0])
 			}
+		}
+
+		// A shape given a profile is refused before the database is opened: first already holds
+		// the shape's rows, so a refusal that names them came after the profile was let through.
+		if err := Seed(ctx, Options{
+			DatabaseURL: databaseURLOf(t, first),
+			CountsPath:  ciPath,
+			Profile:     expertPressProfile,
+			Migrate:     true,
+			Out:         io.Discard,
+		}); err == nil || !strings.Contains(err.Error(), "profile") || strings.Contains(err.Error(), "projects rows") {
+			t.Errorf("Seed(CountsPath + Profile %q) = %v, want a refusal naming the profile, not the database's rows", expertPressProfile, err)
 		}
 
 		refused := func(name string, counts ShapeCounts, names ...string) {

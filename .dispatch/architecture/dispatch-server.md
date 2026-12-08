@@ -22,6 +22,13 @@ With the list empty, neither starts, so the window reads nothing from GitHub and
 The deployment's `envoy-infra:gcp:Dispatch` renders the list from its input `mergeWindowRepos`, which is empty by default, and the worker's address from `mergeWindowImage`.
 `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` gives repositories of that list a merge queue cap, which the boot validates against the list and hands the evaluator (`mergewindow.QueueCaps`) and the API, and the component's `mergeWindowQueueCaps` renders; the read-only subcommand `merge-window-tail` prints the one removal of a queue's tail a new cap calls for (`mergewindow.TailRemovals`), and the read-only route `GET /api/v1/merge-window/repos/{owner}/{name}/tail` serves the same plan, both from one read (`delivery.ReadWindowTail`).
 
+`cmd/dispatch` starts the merge-group cancel apart from the window, for the entries `DISPATCH_MERGE_GROUP_CANCELS` names.
+With a nonempty list it builds the cancel App's own client (`mergeGroupCancelClient`, `githubapp.NewCancelClient`) on the GitHub rate limits every process shares and the process's count of its GitHub calls, and a client it cannot build stops the boot.
+It hands the list to `delivery.StartIntakes`, so the event intake records the listed repositories' merge group events for the cancel.
+With the GitHub App's private key as well, it registers the worker's wake on `dispatch_merge_group_cancel` (`cancel.Channel`) on the shared listener and runs the worker (`cancel.Worker.Run`) with no lease.
+Without that key the intakes are idle, so no worker runs, and the boot logs `dispatch: merge group cancel off` and goes on.
+Every way out of `main` that waits for the keyword fill also waits for the worker to stop (`waitCancel`), after the worker releases the events it left waiting, and before the pool closes.
+
 The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.
 The pause of the fill reads the answers reads that its process serves, and a process that the registry has not admitted serves none.
