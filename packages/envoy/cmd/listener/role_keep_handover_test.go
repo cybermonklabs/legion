@@ -529,8 +529,14 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 func sweepOnce(t *testing.T, ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 	t.Helper()
 	testwait.Returns(t, "one pass of the kept-role sweep, with every handover it started", func() {
-		sweepPassEnded(ctx, cfg, newKeptRoleSweep())
+		sweepOnceOff(ctx, cfg)
 	})
+}
+
+// sweepOnceOff makes the same pass as sweepOnce without ending a test from its caller's
+// goroutine. The test's own goroutine must wait for the pass to return through testwait.
+func sweepOnceOff(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
+	sweepPassEnded(ctx, cfg, newKeptRoleSweep())
 }
 
 // sweepAgain makes one more pass of sweep, one sweep loop's state (newKeptRoleSweep), over cfg, as

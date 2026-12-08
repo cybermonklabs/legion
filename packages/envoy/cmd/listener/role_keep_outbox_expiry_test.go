@@ -310,7 +310,7 @@ func TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites(t *test
 			stopping := rig.listeners[1].cfg
 			go func() {
 				defer close(stoppedPass)
-				sweepOnce(t, passCtx, stopping)
+				sweepOnceOff(passCtx, stopping)
 			}()
 			testwait.Receive(t, "the second listener's walk to stop in the notice's publish", stopped)
 			// The first listener's pass takes the stopped walk's claim over; the second listener's

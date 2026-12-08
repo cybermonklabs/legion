@@ -516,10 +516,9 @@ func storedEdgeSessionRecord(t *testing.T, rig *edgeRig, sessionID string) (sess
 	return entry, stored.Revision()
 }
 
-// testJetStream is a JetStream context on conn whose requests, a KeyValue handle's among them,
-// wait as long as a wait of the test does (testnats.MaxWait): the bus client's own context ends
-// each request after the 10 s its production wiring gives it, which a loaded machine can pass with
-// nothing wrong.
+// testJetStream is a JetStream context on the raw conn whose requests, a KeyValue handle's among
+// them, wait as long as a wait of the test does (testnats.MaxWait). A caller can use it without a
+// bus client of its own with that request wait.
 func testJetStream(t testing.TB, conn *natsgo.Conn) natsgo.JetStreamContext {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))

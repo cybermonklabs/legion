@@ -44,7 +44,8 @@ func TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut(t *testing.T) {
 	rig, server := newSenderLimitRigOnServer(t, bus.WithKeepInterval(backgroundReadsHeld))
 	hooks := testnats.Hook(t)
 	// The cut's first update waits at the hold for as long as the row takes to release it, so its
-	// requests take a test-bound JetStream context (testJetStream), not the client's 10 s one.
+	// requests take a JetStream context made on the raw connection (testJetStream), whose
+	// requests wait as a wait of the test does.
 	js := testJetStream(t, rig.harness.client.Conn)
 	const sender = "ses_forced_forgotten_id"
 	subject := "notifications.team.forced-forgotten-" + id.New()

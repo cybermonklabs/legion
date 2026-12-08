@@ -72,7 +72,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			faults.beforeWithdraw = func(string, uint64) {
 				withdrawals++
 				if tc.takenFirst {
-					rig.sweep(rig.cfg(), role)
+					sweepOnceOff(rig.ctx, rig.cfg())
 				}
 			}
 			if tc.markError != nil {

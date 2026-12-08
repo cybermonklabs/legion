@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -195,7 +196,7 @@ func TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore(t *testing.
 	body := keyedRoleMessage(t, role, crashSender, message)
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{beforeWithdraw: func(r string, _ uint64) {
 		if r == role {
-			rig.sweep(rig.cfg(), role)
+			sweepOnceOff(rig.ctx, rig.cfg())
 		}
 	}})
 	held, release := rig.holdForward(message)
@@ -663,14 +664,20 @@ func TestADrainDuplicateOfItsOwnForwardOfALongKeptCopyStoresNothingMore(t *testi
 	}
 	rig.clock.advance(55 * time.Minute)
 	var lost atomic.Bool
+	lostAck := make(chan struct{})
 	rig.afterStoreOf(func(item contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
 		if item.EventID == kept.EventID && item.KeptAt != nil && !ack.Duplicate && lost.CompareAndSwap(false, true) {
+			close(lostAck)
 			return bus.StoredAck{}, fmt.Errorf("%w: the row lost the acknowledgement of a forward the stream stored", bus.ErrUnacknowledged)
 		}
 		return ack, nil
 	})
 	toA := rig.relayed(a, answerDone)
+	clk := clocktest.New(time.Now())
+	rig.deps.delivery.clock = clk
 	rig.claim(rig.mux, a, role)
+	testwait.Receive(t, "the drain's first stored forward losing its acknowledgement", lostAck)
+	passHandoverPause(t, clk, roleKeepDrainRetryPause)
 	rig.idle(rig.cfg(), role)
 	if !lost.Load() {
 		t.Fatal("the drain never forwarded the kept copy: the row loses no acknowledgement")
