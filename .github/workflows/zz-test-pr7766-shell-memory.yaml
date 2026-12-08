@@ -1,0 +1,44 @@
+name: zz independent pr7766 ShellCheck memory
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/proof-pr7766-memory/**
+      - .github/workflows/zz-test-pr7766-shell-memory.yaml
+permissions:
+  contents: read
+env:
+  PROOF_H: 86ed6899f49fc5e96f97871531d505d00615606c
+jobs:
+  shell-memory:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: proof-src
+          persist-credentials: false
+          sparse-checkout: .github/proof-pr7766-memory
+      - name: Keep the measurement driver outside the delivery checkout
+        run: |
+          cp proof-src/.github/proof-pr7766-memory/shell-memory.py "$RUNNER_TEMP/pr7766-shell-memory.py"
+          rm -rf proof-src
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PROOF_H }}
+          persist-credentials: false
+      - uses: ./.github/actions/install-mise
+        with:
+          tools: locked
+      - name: Measure every process of the whole-class task
+        env:
+          MEMORY_OUT: ${{ runner.temp }}/shell-memory
+        run: python3 "$RUNNER_TEMP/pr7766-shell-memory.py"
+      - name: Keep per-file arguments, exit statuses, peak memory and elapsed times
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr7766-exact-head-shell-memory
+          path: ${{ runner.temp }}/shell-memory
+          if-no-files-found: error
