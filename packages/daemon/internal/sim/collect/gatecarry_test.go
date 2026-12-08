@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
-const carriedGates = "carried/gates.jsonl"
-
 func gateHistory() []string {
 	return []string{
 		`{"time":"2001-03-05T07:00:00Z","msg":"workflow: design gate registered","issue":"ACME-1","artifact":"art-old","version":1,"open":true,"policy":"root-issues"}`,
@@ -79,6 +77,10 @@ func TestARefreshAddsCarriedGatesWithoutChangingCachedInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := rawFiles(t, out)
+	unrefreshed, err := raw.Build(out, raw.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	history := gateHistory()
 	source := strings.Join(history, "\n") + "\n"
 	exported := writeInput(t, t.TempDir(), "gates.jsonl", source)
@@ -92,7 +94,7 @@ func TestARefreshAddsCarriedGatesWithoutChangingCachedInputs(t *testing.T) {
 	checkCarriedGates(t, out, history[1:], source)
 	after := rawFiles(t, out)
 	for name, held := range before {
-		if name == raw.RawManifestFile || name == collectMarkerFile || name == carriedGates {
+		if name == raw.RawManifestFile || name == collectMarkerFile || name == raw.RawCarriedGatesFile {
 			continue
 		}
 		if !bytes.Equal(held, after[name]) {
@@ -109,22 +111,19 @@ func TestARefreshAddsCarriedGatesWithoutChangingCachedInputs(t *testing.T) {
 	if merges := mergeCommands(fixture.gitCommands()[commands:]); len(merges) > 0 {
 		t.Errorf("refresh repeated merges: %v", merges)
 	}
-	oldWindow, err := raw.Build(out, raw.BuildOptions{})
+	refreshed, err := raw.Build(out, raw.BuildOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !reflect.DeepEqual(unrefreshed.Issues["ACME-1"].Timeline.MergeStateReads, refreshed.Issues["ACME-1"].Timeline.MergeStateReads) {
+		t.Error("the carried gates changed the window's reads of a merge state")
+	}
 	cfg.RefreshLogs = false
-	// An ordinary resume reuses the carried input too.
+	// An ordinary resume takes the carried file as it stands.
 	if _, err := Collect(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := raw.Build(out, raw.BuildOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(oldWindow.Issues["ACME-1"].Timeline.MergeStateReads, resumed.Issues["ACME-1"].Timeline.MergeStateReads) {
-		t.Error("carried gates changed built git wants on resume")
-	}
+	checkCarriedGates(t, out, history[1:], source)
 }
 
 // A collection that stops after it wrote the daemon's log and before it wrote the carried gates
@@ -164,8 +163,8 @@ func TestAResumeAfterAStopBeforeTheCarriedGatesGathersThem(t *testing.T) {
 	if _, held := left[raw.RawLogFile]; !held {
 		t.Fatalf("the collection that stopped left no %s; this test means nothing without it", raw.RawLogFile)
 	}
-	if _, held := left[carriedGates]; held {
-		t.Fatalf("the collection that stopped wrote %s; this test means nothing with it", carriedGates)
+	if _, held := left[raw.RawCarriedGatesFile]; held {
+		t.Fatalf("the collection that stopped wrote %s; this test means nothing with it", raw.RawCarriedGatesFile)
 	}
 
 	refusing.Store(false)
@@ -178,10 +177,7 @@ func TestAResumeAfterAStopBeforeTheCarriedGatesGathersThem(t *testing.T) {
 
 func checkCarriedGates(t *testing.T, out string, want []string, source string) {
 	t.Helper()
-	content, err := os.ReadFile(filepath.Join(out, carriedGates))
-	if err != nil {
-		t.Fatalf("carried gate input: %v", err)
-	}
+	content := readRaw(t, out, raw.RawCarriedGatesFile)
 	var got []string
 	sum := sha256.Sum256([]byte(source))
 	for _, line := range bytes.Split(bytes.TrimSpace(content), []byte("\n")) {
@@ -201,17 +197,8 @@ func checkCarriedGates(t *testing.T, out string, want []string, source string) {
 		t.Errorf("carried gate lines = %v; want %v", got, want)
 	}
 	var marker map[string]json.RawMessage
-	decodeRaw(t, mustRead(t, filepath.Join(out, collectMarkerFile)), &marker)
+	decodeRaw(t, readRaw(t, out, collectMarkerFile), &marker)
 	if string(marker["carriedGates"]) != `"carried/gates.jsonl"` {
 		t.Errorf("collect.json does not name carried gate file: %s", marker["carriedGates"])
 	}
-}
-
-func mustRead(t *testing.T, path string) []byte {
-	t.Helper()
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return content
 }

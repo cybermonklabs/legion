@@ -378,9 +378,9 @@ type Wait struct {
 	Told     bool      `json:"told,omitempty"`
 }
 
-// The kinds of wait a record holds of an issue (Wait.Kind), which the reader of a raw
-// directory writes and a run reads (sim's WaitHeld, WaitGate, WaitLink, WaitChildren and
-// WaitPerson).
+// The kinds of wait of an issue (Wait.Kind), which sim names WaitHeld, WaitGate, WaitLink,
+// WaitChildren and WaitPerson. The reader of a raw directory writes each of them but WaitGate: a
+// run reads that wait from the design gate of the issue's tree (sim's run.waitingOn).
 const (
 	WaitHeld     = "held"
 	WaitGate     = "gate"
@@ -389,9 +389,12 @@ const (
 	WaitPerson   = "person"
 )
 
-// The words that end a wait which both the reader and a run write (Wait.EndedBy): the blocker
-// is done, its link is gone, the children closed, the gate closed, the issue left the workflow,
-// its phase visit advanced, or the window's end cut a wait that never ended.
+// The words a run's scorecard counts a wait by (Wait.EndedBy, sim's EndedBy*): the blocker is
+// done, its link is gone, the children closed, the gate closed, the issue left the workflow, its
+// phase visit advanced, or the window's end cut a wait that never ended. The reader of a raw
+// directory writes each of them but EndedByChildrenClosed and EndedByWindowEnd: it writes
+// child_done or child_moved_out where the children closed, and open where the window's end cut
+// the wait, which a run reads as those two (sim's timeline.go).
 const (
 	EndedByBlockerDone    = "blocker_done"
 	EndedByLinkRemoved    = "link_removed"

@@ -25,8 +25,8 @@ func podLine(line raw.LogLine) bool {
 
 // loggedLine is one line of the daemon's log a refresh holds the files it is given to: its bytes,
 // its moment (that of the line before it, for a line the reader reads nothing of), the line it
-// reads as where it is a pod's start or teardown (podLine), whether the reader reads it at all,
-// and whether a file given holds it.
+// reads as where it is a pod's start, teardown or absence (podLine), whether the reader reads it
+// at all, and whether a file given holds it.
 type loggedLine struct {
 	raw   json.RawMessage
 	at    time.Time
@@ -35,9 +35,9 @@ type loggedLine struct {
 	given bool
 }
 
-// gatheredPod is a line of a pod's start or teardown that the files given to a refresh hold and
-// its log does not: its moment, its bytes as the file it came from holds them, and the line it
-// reads as.
+// gatheredPod is a line of a pod's start, teardown or absence that the files given to a refresh
+// hold and its log does not: its moment, its bytes as the file it came from holds them, and the
+// line it reads as.
 type gatheredPod struct {
 	at   time.Time
 	raw  json.RawMessage
@@ -47,6 +47,11 @@ type gatheredPod struct {
 // namedLinesShown is how many lines of one kind a refusal of a refresh names; it counts the
 // others.
 const namedLinesShown = 3
+
+// refreshCorrects opens each refusal of the lines a refresh is given: what a refresh corrects, and
+// what it leaves to the carried gates.
+const refreshCorrects = "collect: --refresh-logs corrects pod starts and ends alone within the log reach. " +
+	"Pre-reach gate facts are carried separately and change no git want."
 
 // namedLines is how many lines of one kind a refresh refuses, and the first of them, named.
 type namedLines struct {
@@ -75,11 +80,12 @@ func (n namedLines) String() string {
 // refreshLogs is readLogs of a refresh of the gathered logs (Config.RefreshLogs). It reads the
 // daemon's and the launcher's lines again from the files given now, each file held to the
 // manifests given now, and holds the daemon's lines to the log the directory holds
-// (refreshedLog). Then it writes that log with the lines of a pod's start and teardown the files
-// give in place of its own, the launcher's lines the files give, and the marker, which names the
-// files given now. It writes nothing before every file given is read whole and its lines are held
-// to the log, so a refresh it refuses leaves the log and the marker as they were. The provider's
-// record is read as any resume reads it.
+// (refreshedLog). Then it writes that log with the lines of a pod's start, teardown or absence the
+// files give in place of its own, the launcher's lines the files give, and the marker, which names
+// the files given now. It writes none of them before every file of the daemon's and the launcher's
+// lines given is read whole and its lines are held to the log, so a refresh it refuses for those
+// lines leaves the log and the marker as they were. The provider's record is read after them, as
+// any resume reads it.
 func (c *collection) refreshLogs() error {
 	digests, err := readManifests(c.cfg.Manifests)
 	if err != nil {
@@ -131,15 +137,15 @@ func (c *collection) refreshLogs() error {
 	if err := c.writeMarker(); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stderr(), "collect: the refresh took %d lines of an issue pod's start or teardown into %s and %d "+
-		"out of it, kept its other %d lines as they stood, and wrote %s naming the files given now\n",
+	fmt.Fprintf(c.stderr(), "collect: the refresh took %d lines of an issue pod's start, teardown or absence into "+
+		"%s and %d out of it, kept its other %d lines as they stood, and wrote %s naming the files given now\n",
 		len(added), raw.RawLogFile, removed, len(content)-len(added), collectMarkerFile)
 	return c.readProvider(digests)
 }
 
 // readLogged is each line of the daemon's log a refresh holds the files it is given to, in the
 // log's order, and the place of each line in it by the line's identity. It keeps what the lines
-// that are no pod's start or teardown name (lineFacts).
+// that are no pod's start, teardown or absence name (lineFacts).
 func (c *collection) readLogged(content []byte) ([]loggedLine, map[[sha256.Size]byte]int, error) {
 	count := bytes.Count(content, newline)
 	logged := make([]loggedLine, 0, count)
@@ -178,11 +184,11 @@ func (c *collection) readLogged(content []byte) ([]loggedLine, map[[sha256.Size]
 }
 
 // refreshedLog is the daemon's log a refresh writes, and how many lines of the log it took out:
-// every line of the log where it stands and as its bytes stand, but a line of a pod's start or
-// teardown that no file given holds; and each such line the files hold that the log does not
-// (added), after the log's lines of its own moment and before those after it. A line is one line
-// by its identity, so a copy of it in another file, or with its members in another order, is
-// that line.
+// every line of the log where it stands and as its bytes stand, but a line of a pod's start,
+// teardown or absence that no file given holds; and each such line the files hold that the log
+// does not (added), after the log's lines of its own moment and before those after it. A line is
+// one line by its identity, so a copy of it in another file, or with its members in another order,
+// is that line.
 //
 // It refuses files whose other lines are not the log's: a line of the log they lack, but a line
 // the reader reads nothing of, which no file gives, and a line they hold that the log does not
@@ -217,10 +223,9 @@ func (c *collection) refreshedLog(logged []loggedLine, added []gatheredPod, extr
 		if extra.count > 0 {
 			differ = append(differ, fmt.Sprintf("the files give lines it does not hold, %d in all (%s)", extra.count, extra))
 		}
-		return nil, 0, fmt.Errorf("collect: --refresh-logs corrects pod starts and ends alone within the log reach. "+
-			"Pre-reach gate facts are carried separately and change no git want. The other lines given differ "+
-			"from %s in %s: %s. Those lines determine the window's work and its Dispatch, GitHub and git reads, %s",
-			raw.RawLogFile, c.out, strings.Join(differ, "; and "), c.refreshRefused())
+		return nil, 0, fmt.Errorf("%s The other lines given differ from %s in %s: %s. Those lines determine the "+
+			"window's work and its Dispatch, GitHub and git reads, %s",
+			refreshCorrects, raw.RawLogFile, c.out, strings.Join(differ, "; and "), c.refreshRefused())
 	}
 
 	before, after := maps.Clone(c.lines.issues), maps.Clone(c.lines.issues)
@@ -246,10 +251,9 @@ func (c *collection) refreshedLog(logged []loggedLine, added []gatheredPod, extr
 			differ = append(differ, fmt.Sprintf("they name no more %s, which a line of %s names",
 				strings.Join(lost, ", "), raw.RawLogFile))
 		}
-		return nil, 0, fmt.Errorf("collect: --refresh-logs corrects pod starts and ends alone within the log reach. "+
-			"Pre-reach gate facts are carried separately and change no git want. Pod lines may not change the issues "+
-			"named by the log: %s. The collection read each named issue's events, and a refresh reads no issue again, %s",
-			strings.Join(differ, "; and "), c.refreshRefused())
+		return nil, 0, fmt.Errorf("%s Pod lines may not change the issues named by the log: %s. The collection read "+
+			"each named issue's events, and a refresh reads no issue again, %s",
+			refreshCorrects, strings.Join(differ, "; and "), c.refreshRefused())
 	}
 	// The pod lines name issues alone, and the refreshed log names the issues the log named.
 	c.lines.issues = after

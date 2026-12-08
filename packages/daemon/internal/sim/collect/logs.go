@@ -109,7 +109,7 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 		if _, held, err := c.reuse(raw.RawCarriedGatesFile); err != nil || held {
 			return err
 		}
-		return c.eachDaemonLine(digests, func([]byte, raw.LogLine, [sha256.Size]byte) {})
+		return c.eachDaemonLine(digests, nil)
 	}
 	type kept struct {
 		at  time.Time
@@ -135,7 +135,9 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 // eachDaemonLine hands keep each of the daemon's lines of the inputs' reach in the files an
 // operator gathered, each file held to its manifest, in the order the files give them and each
 // once, the first copy of a line standing for every other: its bytes, which keep copies to hold
-// them past the call, the line it reads as, and its identity (lineIdentity).
+// them past the call, the line it reads as, and its identity (lineIdentity). Each file gives its
+// gate facts before the reach to the carried gates (carryGate) all the same, and a nil keep
+// gathers those alone.
 func (c *collection) eachDaemonLine(digests gatheredDigests,
 	keep func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte),
 ) error {
@@ -168,7 +170,10 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 				return nil
 			}
 			if when.Before(c.reach) {
-				c.carryGate(line, parsed)
+				c.carryGate(raw.CarriedGateLine{Line: line}, parsed)
+				return nil
+			}
+			if keep == nil {
 				return nil
 			}
 			identity, err := lineIdentity(line)

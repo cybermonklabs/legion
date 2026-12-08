@@ -18,14 +18,17 @@ type carriedGate struct {
 	step, artifact, kind string
 }
 
-// carryGate keeps only gate facts during the same streaming pass that reads the gathered log.
-// SourceSHA256 is filled after that file has been read and checked whole.
-func (c *collection) carryGate(line []byte, parsed raw.LogLine) {
+// carryGate keeps the gate fact the line reads as, where it reads as one: source is the line as
+// the carried file holds it, whose bytes it copies, since the pass over the gathered log hands it
+// the line in the buffer it reads the next line into. That pass fills SourceSHA256 after the file
+// has been read and checked whole.
+func (c *collection) carryGate(source raw.CarriedGateLine, parsed raw.LogLine) {
 	key, event, ok := raw.GateFact(parsed)
 	if !ok {
 		return
 	}
-	c.gates = append(c.gates, carriedGate{source: raw.CarriedGateLine{Line: bytes.Clone(line)}, issue: key, eventTime: event.At, step: event.Step, artifact: event.Artifact, kind: event.Kind})
+	source.Line = bytes.Clone(source.Line)
+	c.gates = append(c.gates, carriedGate{source: source, issue: key, eventTime: event.At, step: event.Step, artifact: event.Artifact, kind: event.Kind})
 }
 
 // writeCarriedGates keeps the current generation's latest registration of each step and every
@@ -50,13 +53,9 @@ func (c *collection) writeCarriedGates() error {
 			if err != nil {
 				return fmt.Errorf("collect: %s: %w", raw.RawCarriedGatesFile, err)
 			}
-			c.carryGate(source.Line, parsed)
-			c.gates[len(c.gates)-1].source = source
+			c.carryGate(source, parsed)
 		}
 		c.gates = append(c.gates, added...)
-	}
-	if len(c.gates) == 0 {
-		return nil
 	}
 	slices.SortStableFunc(c.gates, func(a, b carriedGate) int { return a.eventTime.Compare(b.eventTime) })
 	type stepKey struct{ issue, step string }

@@ -472,6 +472,17 @@ func TestTheForecastDocumentHoldsEveryRowTheCheckNames(t *testing.T) {
 			t.Errorf("the document holds no %q", heading)
 		}
 	}
+	// The run with the window's recorded lengths and outcomes gives the last value of each row.
+	if !slices.ContainsFunc(got.Rows, func(row Row) bool { return row.WithRecorded != 0 }) {
+		t.Error("no measure holds a value of the run with the window's recorded lengths and outcomes")
+	}
+	for _, row := range got.Rows {
+		line, _, _ := strings.Cut(text[strings.Index(text, "\n| "+row.Measure+" | ")+1:], "\n")
+		if !strings.HasSuffix(line, " | "+sim.Number(row.WithRecorded)+" |") {
+			t.Errorf("the document's row of %s is %q; want it to end with %s, the run with recorded lengths",
+				row.Measure, line, sim.Number(row.WithRecorded))
+		}
+	}
 	if len(got.Largest) != 5 {
 		t.Errorf("the document names %d measures with the largest errors, want 5", len(got.Largest))
 	}

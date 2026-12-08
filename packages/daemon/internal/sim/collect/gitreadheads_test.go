@@ -63,9 +63,8 @@ func TestOnlyAHeadAReadNamesIsMergedWithTheBaseCommits(t *testing.T) {
 			want:  [][]int{nil, nil, nil},
 		},
 	} {
-		// The rows share one clone, and a merge removes the directory it writes its trees and
-		// blobs into as it ends, so they run in turn, as a collection's merges do.
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			var argv [][]string
 			c := &collection{out: t.TempDir(), files: map[string]string{},
 				cfg:      Config{OnGit: func(line []string) { argv = append(argv, line) }},
@@ -327,7 +326,7 @@ func TestAResumeReadsAgainAGitRecordThatNamesNoRule(t *testing.T) {
 		},
 		{
 			name: "a record that names this collection's own rule is taken as it stands",
-			rule: "read-heads", taken: true, want: []int{1},
+			rule: raw.GitRuleReadHeads, taken: true, want: []int{1},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

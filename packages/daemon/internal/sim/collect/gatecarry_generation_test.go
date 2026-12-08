@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -68,7 +67,7 @@ func TestCarriedGateStepsBelongToTheRootGenerationAtTheReach(t *testing.T) {
 	if _, err := Collect(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	content := mustRead(t, filepath.Join(out, carriedGates))
+	content := readRaw(t, out, raw.RawCarriedGatesFile)
 	var kept struct {
 		Line json.RawMessage `json:"line"`
 	}
@@ -107,11 +106,11 @@ func TestAHeldRootRetriedByTodoBeforeTheReachKeepsItsRegistration(t *testing.T) 
 	checkCarriedGates(t, out, []string{registered}, source)
 }
 
-// The three collections a collector of an earlier generation rule wrote hold a carried file that
-// rule wrote. A refresh of the gathered logs writes that file again under this collector's rule
-// from the facts it holds and the facts the files given hold: a registration the earlier rule left
-// out at a held root's retry comes back, and every other input of the directory stays as it was,
-// with no request for an answer it holds and no merge made again.
+// A directory a collector of an earlier generation rule wrote holds a carried file that rule wrote.
+// A refresh of the gathered logs writes that file again under this collector's rule from the
+// facts it holds and the facts the files given hold: a registration the earlier rule left out at
+// a held root's retry comes back, and every other input of the directory stays as it was, with no
+// request for an answer it holds and no merge made again.
 func TestARefreshWritesTheCarriedGatesAgainUnderTheGenerationRule(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "raw")
@@ -132,9 +131,7 @@ func TestARefreshWritesTheCarriedGatesAgainUnderTheGenerationRule(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(out, carriedGates), append(earlier, '\n'), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeRaw(t, out, raw.RawCarriedGatesFile, append(earlier, '\n'))
 	before := rawFiles(t, out)
 	cfg.Resume, cfg.RefreshLogs = true, true
 	mark, commands := fixture.mark(), len(fixture.gitCommands())
@@ -144,7 +141,7 @@ func TestARefreshWritesTheCarriedGatesAgainUnderTheGenerationRule(t *testing.T) 
 	checkCarriedGates(t, out, lines, source)
 	after := rawFiles(t, out)
 	for name, held := range before {
-		if name == raw.RawManifestFile || name == collectMarkerFile || name == carriedGates {
+		if name == raw.RawManifestFile || name == collectMarkerFile || name == raw.RawCarriedGatesFile {
 			continue
 		}
 		if !bytes.Equal(held, after[name]) {
@@ -160,5 +157,53 @@ func TestARefreshWritesTheCarriedGatesAgainUnderTheGenerationRule(t *testing.T) 
 	}
 	if merges := mergeCommands(fixture.gitCommands()[commands:]); len(merges) > 0 {
 		t.Errorf("the refresh made merges again: %v", merges)
+	}
+}
+
+// A refresh under whose rule no line of the carried file stands writes that file empty: it still
+// belongs to the directory. A refresh after it whose files hold no gate fact before the reach
+// writes it again, empty, rather than leaving it a file of the directory that no read of this
+// collection wrote, which the manifest would not name.
+func TestARefreshAfterOneThatFencedEveryCarriedLineKeepsTheEmptyFile(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	registered := gateRegistration("07:30:00", "art-spec", "spec")
+	source := registered + "\n"
+	cfg := fixture.cfg
+	// ACME-1 went back to the backlog and was set to todo again at 08:00: a new generation of its
+	// tree, which fences the registration before it.
+	cfg.DispatchURL = fixture.dispatchServing(t, "["+strings.Join([]string{acmeOneStatus(1, "07:00:00", "todo"),
+		acmeOneStatus(2, "07:45:00", "backlog"), acmeOneStatus(3, "08:00:00", "todo")}, ",")+"]")
+	cfg.Logs = append(slices.Clone(cfg.Logs), writeInput(t, t.TempDir(), "gates.jsonl", source))
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	// The file an earlier rule wrote, which carried that registration.
+	sum := sha256.Sum256([]byte(source))
+	earlier, err := json.Marshal(raw.CarriedGateLine{SourceSHA256: hex.EncodeToString(sum[:]), Line: json.RawMessage(registered)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRecord(t, out, raw.RawCarriedGatesFile, append(earlier, '\n'))
+
+	cfg.Resume, cfg.RefreshLogs = true, true
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the refresh that fenced every carried line: %v", err)
+	}
+	if content := readRaw(t, out, raw.RawCarriedGatesFile); len(content) > 0 {
+		t.Fatalf("the refresh carried %s; want the file empty, every line of it fenced", content)
+	}
+
+	// The files given now hold no gate fact before the reach.
+	cfg.Logs = fixture.cfg.Logs
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the refresh after it, given no gate fact before the reach: %v", err)
+	}
+	if content := readRaw(t, out, raw.RawCarriedGatesFile); len(content) > 0 {
+		t.Errorf("the second refresh carried %s; want the file empty still", content)
+	}
+	if _, err := raw.Build(out, raw.BuildOptions{}); err != nil {
+		t.Errorf("the directory the refreshes left builds no window: %v", err)
 	}
 }

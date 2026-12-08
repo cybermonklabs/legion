@@ -75,9 +75,8 @@ func TestABatchGitCutsShortIsMergedOneCommandEach(t *testing.T) {
 		{name: "a pair of pull requests, each standing alone", ends: false, after: true},
 		{name: "a head's chain of base commits, which ends where git stops", ends: true, after: false},
 	} {
-		// The rows share one clone, and a merge removes the directory it writes its trees and
-		// blobs into as it ends, so they run in turn, as a collection's merges do.
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			ran := &gitCommands{}
 			clone := &gitClone{dir: dir, guard: &gitGuard{limit: DefaultMemoryCap}, onGit: ran.record}
 			c := &collection{verdicts: map[commitPair]mergeVerdict{}}
@@ -211,11 +210,5 @@ func (g *gitCommands) record(argv []string) {
 func (g *gitCommands) merges() [][]string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	var merges [][]string
-	for _, argv := range g.argv {
-		if gitSubcommand(argv) == "merge-tree" {
-			merges = append(merges, argv)
-		}
-	}
-	return merges
+	return mergeCommands(g.argv)
 }

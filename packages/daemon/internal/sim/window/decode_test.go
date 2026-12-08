@@ -133,8 +133,18 @@ func TestAHandWrittenWindowFileReadsAsEncodingJSONReadsIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Read: %v", err)
 			}
-			if want := row.want(); !reflect.DeepEqual(got, want) {
+			want := row.want()
+			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("Read gave\n%+v\nwant\n%+v", got, want)
+			}
+			// The fast reading reads a text the way json/v2 reads it: Read gave the fast reading's
+			// window where it read the text, and json/v2 gives the same.
+			slow, err := decodeJSONv2([]byte(row.text))
+			if err != nil {
+				t.Fatalf("json/v2: %v", err)
+			}
+			if !reflect.DeepEqual(slow, want) {
+				t.Fatalf("json/v2 gave\n%+v\nwant\n%+v", slow, want)
 			}
 		})
 	}

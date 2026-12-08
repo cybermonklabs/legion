@@ -8,9 +8,9 @@ import (
 // This file holds the readings of a recorded window of one moment that its reader and the
 // simulator take: the commit a pull request's head stood on, the commit its base branch stood
 // at, and the pull request an issue's work stood on. The reader builds a read of a merge state
-// from all three, and a run that decides such a read takes the head and the pull request from
-// here too; the commit the base stood at it reads through sim's own index of the base branch
-// (baseIndex.at), which reads it as BaseAt does.
+// from all three. A run that decides such a read takes the head from here too, of the pull
+// request the read names by its number; the commit the base stood at it reads through sim's own
+// index of the base branch (baseIndex.at), which reads it as BaseAt does.
 
 // HeadAt is the commit the record shows at the pull request's head at at, "" where it shows
 // none by then. The heads stand in the order the record pushed them.

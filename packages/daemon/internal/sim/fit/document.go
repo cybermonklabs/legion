@@ -106,19 +106,19 @@ func (r Result) Write(w io.Writer) error {
 		out.line("| %s | %d | %s |", each.Phase, each.Recorded, sim.Number(each.Forecast))
 	}
 	out.line("")
-	out.line("The forecast answered %d reads of a merge state the daemon's log holds and %d its reader built.",
+	out.line("The forecast's first seed answered %d reads of a merge state the daemon's log holds and %d its reader built.",
 		r.ReadsLogged, r.ReadsBuilt)
 	out.line("")
 
 	out.line("## The reads git could not answer")
 	out.line("")
 	out.line("A forecast draws every conflict from the models (R5).")
-	out.line("Of the questions it answered, these are the ones no run of this window can answer from git: the window holds no verdict of git's for them, so every rule, seed and slowdown sends them to the model.")
-	out.line("The last two columns are what the window's own collection records of the input it lacks for each.")
-	out.line("They are empty where it records none: the verdicts the window holds then answer another question than the run asked.")
+	out.line("Of the questions the forecast's first seed answered, these are the ones no run of this window can answer from git: the window holds no verdict of git's for them, so every rule, seed and slowdown sends them to the model.")
+	out.line("The lacks column is the reason the window's own collection records for the input it lacks for each, and the last column is what that collection says of it.")
+	out.line("Where the collection records none, the lacks column gives what the run's reading of the window's verdicts lacked, and the last column is empty: the verdicts the window holds then answer another question than the run asked.")
 	out.line("")
 	if len(r.Unanswered) == 0 {
-		out.line("The forecast met none: git could answer every question it asked.")
+		out.line("The forecast's first seed met none: git could answer every question it asked.")
 	} else {
 		out.line("| repository | pull request | head | base or other head | lacks | what the collection says |")
 		out.line("| --- | --- | --- | --- | --- | --- |")

@@ -47,6 +47,11 @@ const (
 	collectGitPairsDir = "collect-git-pairs"
 )
 
+// collectRecordDirs is each directory of the collector's own records of a collection beside the
+// walk's file: the blocks of each repository's git file, the lines of its pair verdicts and the
+// verdicts the collection merged (collectVerdictsDir).
+var collectRecordDirs = []string{collectGitDir, collectGitPairsDir, collectVerdictsDir}
+
 // partSuffix ends the name a file of the raw directory is written under until it is whole, in
 // the directory it belongs to; it is renamed to its own name as it is closed. So a file under
 // its own name is a whole file, and a resumed collection reuses it; a file under a part name is
@@ -219,14 +224,14 @@ func (c *collection) marker() marker {
 	return held
 }
 
-// collectorsOf is each collector commit that wrote part of the directory the marker is of, in
-// order: the commits it lists where it lists them, else the one commit it names.
-func collectorsOf(held marker) []string {
-	if len(held.Collectors) > 0 {
-		return slices.Clone(held.Collectors)
+// collectorsOf is each collector commit that wrote part of a directory, in order, as its marker or
+// its manifest names them: the commits listed where it lists them, else the one commit named.
+func collectorsOf(listed []string, named string) []string {
+	if len(listed) > 0 {
+		return slices.Clone(listed)
 	}
-	if held.Collector != "" {
-		return []string{held.Collector}
+	if named != "" {
+		return []string{named}
 	}
 	return nil
 }
@@ -234,19 +239,20 @@ func collectorsOf(held marker) []string {
 // readEarlier is what a collection of this window left in the directory this one reads (in):
 // its own output directory, which a resume carries on, or the raw directory GitWants is given.
 // It refuses a directory whose marker is another collection's, naming each field that differs.
-// A directory with no marker at all is an unfinished collection of an older collector, which is
-// said on standard error, and its files are judged whole by their lines and their times
-// (scanEarlier). A directory whose collection finished, which holds the manifest, is carried on
-// too: every file of it is whole, so this collection sends no request for one of them, and it
-// reads again what git failed to give, the repositories a clone is given for now and the
-// commits a clone holds now that no clone held then (gitread.go). The answers of its walk of
-// the base branches, which are no files of the directory, are read with them (readWalk), and
-// the collector commits that wrote it are carried on with this collection's own. A refresh of
-// the gathered logs (Config.RefreshLogs) holds the files it is given to the daemon's log of the
-// directory, so it refuses a directory with no marker, whose log no collection of this
-// collector marked as the window's, and one with no whole log.
+// A directory with neither a marker nor a manifest is the unfinished collection of an older
+// collector, which is said on standard error, and its files are judged whole by their lines and
+// their times (scanEarlier). A directory whose collection finished, which holds the manifest, is
+// carried on too: every file of it is whole, so this collection sends no request for one of them,
+// and it reads again what git failed to give, the repositories a clone is given for now and the
+// commits a clone holds now that no clone held then (gitread.go). The answers of its walk of the
+// base branches, which are no files of the directory, are read with them (readWalk), and the
+// collector commits that wrote it are carried on with this collection's own: those its marker
+// names, or, of a directory a collector finished before collections marked theirs, those its
+// manifest names. A refresh of the gathered logs (Config.RefreshLogs) holds the files it is given
+// to the daemon's log of the directory, so it refuses a directory with no marker, whose log no
+// collection of this collector marked as the window's, and one with no whole log.
 func (c *collection) readEarlier() error {
-	finished, err := c.readFinished()
+	wrote, finished, err := c.readFinished()
 	if err != nil {
 		return err
 	}
@@ -265,8 +271,11 @@ func (c *collection) readEarlier() error {
 				"Read the directory of this window, or collect it into an empty one",
 				c.in(), collectMarkerFile, strings.Join(differ, "; "))
 		}
-		c.collectors = collectorsOf(held)
-		if len(c.collectors) == 0 || c.collectors[len(c.collectors)-1] != c.cfg.Collector {
+		wrote = collectorsOf(held.Collectors, held.Collector)
+	}
+	if len(wrote) > 0 {
+		c.collectors = wrote
+		if wrote[len(wrote)-1] != c.cfg.Collector {
 			c.collectors = append(c.collectors, c.cfg.Collector)
 		}
 	}
@@ -308,10 +317,10 @@ func (c *collection) readEarlier() error {
 	default:
 		fmt.Fprintf(c.stderr(), "collect: %s the collection in %s, which holds no %s and so is the unfinished "+
 			"collection of an older collector: %d of its %d files are taken as whole, each line of them parsing as what its "+
-			"kind holds, and the %d written in the %s before its newest file are read again, since a stop can cut a file at "+
-			"a line boundary\n",
-			doing, c.in(), collectMarkerFile, len(left.takes), len(left.present), len(left.present)-len(left.takes),
-			resumeCutWindow)
+			"kind holds and each written %s or more before its newest file; the other %d are read again, each written "+
+			"after that, which a stop can have cut at a line boundary, or not whole\n",
+			doing, c.in(), collectMarkerFile, len(left.takes), len(left.present), resumeCutWindow,
+			len(left.present)-len(left.takes))
 	}
 	if len(c.collectors) > 1 {
 		fmt.Fprintf(c.stderr(), "collect: the collectors %s wrote the directory, in that order, and this collection "+
@@ -325,24 +334,25 @@ func (c *collection) readEarlier() error {
 }
 
 // readFinished says whether the directory this collection reads holds the manifest of a
-// collection that finished, and takes the inputs that collection could not read from it: they
-// are the manifest's alone, since the answers of its walk of the base branches, which name some
-// of them, went with the collection that finished (dropRecords), and this collection reads no
-// file it holds whole again.
-func (c *collection) readFinished() (bool, error) {
+// collection that finished, with the collector commits that manifest names as having written the
+// directory, and takes the inputs that collection could not read from it: they are the manifest's
+// alone, since the answers of its walk of the base branches, which name some of them, went with
+// the collection that finished (dropRecords), and this collection reads no file it holds whole
+// again.
+func (c *collection) readFinished() ([]string, bool, error) {
 	content, err := os.ReadFile(filepath.Join(c.in(), raw.RawManifestFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("collect: read %s of the collection before this one: %w", raw.RawManifestFile, err)
+		return nil, false, fmt.Errorf("collect: read %s of the collection before this one: %w", raw.RawManifestFile, err)
 	}
 	var manifest raw.RawManifest
 	if err := json.Unmarshal(content, &manifest); err != nil {
-		return false, fmt.Errorf("collect: read %s of the collection before this one: %w", raw.RawManifestFile, err)
+		return nil, false, fmt.Errorf("collect: read %s of the collection before this one: %w", raw.RawManifestFile, err)
 	}
 	c.unreadBefore = manifest.Unread
-	return true, nil
+	return collectorsOf(manifest.Collectors, manifest.Collector), true, nil
 }
 
 // readMarker is the marker the directory holds, and whether it holds one at all.
@@ -390,8 +400,7 @@ func scanEarlier(dir string, marked, writes bool) (*earlier, error) {
 		}
 		name := filepath.ToSlash(rel)
 		if name == collectMarkerFile || name == collectWalkFile ||
-			strings.HasPrefix(name, collectGitDir+"/") || strings.HasPrefix(name, collectGitPairsDir+"/") ||
-			strings.HasPrefix(name, collectVerdictsDir+"/") {
+			slices.ContainsFunc(collectRecordDirs, func(dir string) bool { return strings.HasPrefix(name, dir+"/") }) {
 			// The collector's own records of the collection, which are no inputs of the window.
 			return nil
 		}
@@ -857,7 +866,7 @@ func (c *collection) dropRecords() error {
 	if err := os.Remove(filepath.Join(c.out, collectWalkFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("collect: remove %s: %w", collectWalkFile, err)
 	}
-	for _, dir := range []string{collectGitDir, collectGitPairsDir, collectVerdictsDir} {
+	for _, dir := range collectRecordDirs {
 		if err := os.RemoveAll(filepath.Join(c.out, dir)); err != nil {
 			return fmt.Errorf("collect: remove %s: %w", dir, err)
 		}

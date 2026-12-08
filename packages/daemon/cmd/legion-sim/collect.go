@@ -20,9 +20,9 @@ import (
 // git-wants reads the same window to say what the clones given do not answer; both take
 // --merges besides, which merges the git phase makes and git-wants names; collect takes
 // --resume, which carries on the raw directory it writes, and --refresh-logs, which has that
-// resume read the gathered logs again for the lines of a pod's start and teardown; and git-wants
-// takes --raw, the raw directory it reads and never writes, and --merges-left, what the git phase
-// of that directory has left to merge.
+// resume read the gathered logs again for the lines of a pod's start, teardown or absence; and
+// git-wants takes --raw, the raw directory it reads and never writes, and --merges-left, what the
+// git phase of that directory has left to merge.
 type collectFlags struct {
 	project       string
 	from, to      string

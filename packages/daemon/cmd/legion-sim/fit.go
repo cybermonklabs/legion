@@ -119,7 +119,7 @@ func newForecastCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	cmd.Flags().StringVar(&windowPath, "window", "", "path to the held-out window file to forecast")
 	cmd.Flags().StringVar(&sha256, "sha256", "", "the sha256 the window file must have, checked before it is read")
 	cmd.Flags().StringVar(&modelsPath, "models", "", "path to the models file a fit wrote")
-	cmd.Flags().StringVar(&seeds, "seeds", "1-100", "the seeds to run, as 1-100, 7 or 1,4,9; one run a seed")
+	cmd.Flags().StringVar(&seeds, "seeds", "1-100", seedsHelp)
 	cmd.Flags().StringVar(&docPath, "doc", "", "path to write the forecast document to, beside printing it")
 	cmd.Flags().StringVar(&commit, "commit", "", "the commit of the simulator, read from the build where it is not given")
 	return cmd
