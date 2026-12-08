@@ -87,8 +87,6 @@ Read the checks before you decide whether to wait, rerun a check, or ask for a c
 GitHub enforces the base branch's required checks at the merge.
 In `merging`, the merger handles what the base breaks and sends the issue back for a fault in the change itself.
 You accept no head whose code you read red.
-The runs that pushes to a pull request start, and the merge queue's run, are its checks: start no run of a repository's CI workflow by hand (`gh workflow run`) for a result they give.
-You decide each such run a role of your tree asks for: agree only to a case the repository's documents name as one that no run of the pull request or of the merge queue gives, and name that case on the issue before the run starts.
 For a parent, file its code fix as a new child.
 If an approved head is `blocked`, the issue stays in `reviewing` while a check runs, GitHub is computing mergeability, or a review request is open.
 

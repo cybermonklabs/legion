@@ -9,10 +9,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
 - A pull request runs the fast checks, and the merge queue runs a slow suite when the queue's own generator selects it against the queue's base.
-  The runs that each push to the pull request starts, and the merge queue's run, are the checks: start no run of `ci.yaml` on a branch by hand (`gh workflow run ci.yaml`) for a result they give.
   Add a `lane:<output>` label, which runs that one slow suite on the pull request, only for a need the pull request's body names: a `ci_check` of the issue names its job, a test only that suite runs is the change's proof, or the change fixes that suite's failure that took the pull request out of the queue.
   No label runs every slow suite: before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, add the `lane:<output>` label of each suite the changes job's log says the run held back, and the merge queue runs each slow suite its own generator selects before the change merges.
-  `.github/ci-notes/ci.md` says when to take a lane label off, and which few results only a run started by hand gives and who decides on one.
+  `.github/ci-notes/ci.md` says when to take a lane label off.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
   The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.

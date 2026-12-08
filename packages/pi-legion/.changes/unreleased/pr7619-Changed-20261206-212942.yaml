@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    The `legion-worker` skill's `ci-checks.md` says how to start a pull request's own run when adding a label starts none: a push, or a close and reopen of the pull request. A worker never starts the repository's whole CI workflow on the branch by hand (`gh workflow run`) for a check.
+    The `legion-worker` skill's `ci-checks.md` points the implementer to the pull request's own run when adding a label starts none, such as a push or a close and reopen of the pull request, where it pointed to any trigger the repository documents.
 time: 2026-12-06T21:29:42Z
 custom:
     Issue: pr7619

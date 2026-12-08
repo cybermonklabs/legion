@@ -21,9 +21,6 @@ When CI settles, the daemon tells the architect, the current phase worker and, b
 In `merging`, the merger owns CI failures.
 Read the checks yourself before you decide what to do.
 A red check does not move the issue, and GitHub enforces its base branch's rules at the merge.
-The runs that pushes to the pull request start, and the merge queue's run, are the checks.
-Start no run of the repository's CI workflow by hand (`gh workflow run`) for a result those runs give: a job the pull request holds back runs under the label the repository's documents name, or in the merge queue's run.
-Start one only for a case the repository's documents name as one that no run of the pull request or of the merge queue gives, and only once your architect has named that case for the run.
 
 The daemon confirms a conflict with two GitHub reads at least a minute apart.
 A confirmed conflict does not stop an active testing or review round, even if the base rules are strict or unreadable.

@@ -1542,11 +1542,13 @@ only test that tree again, and .github/workflows/ci-caches.yaml fills the Go cac
 instead.
 workflow_dispatch is the bypass check's (.github/workflows/main-bypass-check.yaml): it starts a
 run at main's tip when a commit reached main without a passing merge-group ci-ok, and `changes`
-selects every job there. A dispatch of any other branch (`gh workflow run ci.yaml --ref <branch>`)
+selects every job there. A dispatch of any other branch (`gh workflow run ci.yaml --ref <branch>`),
+for the few results no run of a pull request or of a merge group gives,
 selects what that branch's diff with its merge base with main touches, through the same filters a
-merge group reads, unless it asks for every job, and it reports under names of its own
+merge group reads, unless it asks for every job
+(.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
+and it reports under names of its own
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
-No one starts one for a result a pull request's run or the merge queue gives; the few results only such a run gives, and who decides on each, are named in a section of their own (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
 release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
 naming the release before that one, and that run selects the two-build job alone
 (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
@@ -1556,8 +1558,8 @@ whatever the paths say: the audit of the path selection
 workflow_call is .github/workflows/large-pr-lanes.yaml's: it calls this file on an approval's
 pull_request_review event, which the called run keeps as its own event, so `changes` selects as
 on a merge group (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-It passes no input. The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`
-and `formal-models-models` inputs belong to a dispatch.
+It passes no input. The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`,
+`formal-models-models` and `round-trips` inputs belong to a dispatch.
 
 ## The daily run: every job a merge group can run, at main's tip
 
@@ -1647,27 +1649,26 @@ are computed selects every job whose filter it moves, as a merge group's does (b
 dispatch on main still selects every job: its run answers for a push the queue never tested, and
 the push's range, not one diff, is what it must cover.
 
-No one starts a run of this workflow on a branch by hand for a result a pull request's run or the merge queue gives.
-The runs that each push to a pull request starts, and the merge group's run, are the checks of a change.
+A pull request's runs and its merge group's run are the checks of a change.
 A job the pull request holds back runs there under its `lane:<output>` label (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request), and the merge group runs each slow suite its own filters select against its own base before the change lands.
-A test of the branch's own change needs no dispatch either: its diff selects every job that reads what it changed.
-A branch with no pull request gets those runs by opening one.
+A test of the branch's own change needs no dispatch: its diff selects every job that reads what it changed, and a branch with no pull request gets those runs by opening one.
 A dispatched run of a branch runs every slow suite its diff reaches, which a pull request's run holds back, on the runners every pull request and merge group waits for.
-In the 24 hours to 2026-12-06 18:00Z, `gh run list --workflow ci.yaml --event workflow_dispatch --created 2026-12-05T18:00:00Z..2026-12-06T18:00:00Z` listed 189 such runs on 99 branches, 87 of them on 23 `legion/*` branches, beside 16 runs at 12 release tags and one at main.
 
-A run started by hand is the exception, for a result that no run of the pull request or of the merge group gives:
+A dispatch of a branch is for a result that no run of the pull request or of the merge group gives:
 
 - A measurement that sets an input only a dispatch takes, such as the `round-trips` choice below, or a full run of a branch to compare against main's.
 
 - A check that a suite still passes on the branch's tree after a change outside that suite's filter, which no run of the change selects.
   The missing read in that job's gate under .github/ci-gates is a fix to make in the same change; once the gate reads the path, the change's own runs select the job.
 
-- A run of the formal models at depth `deep` on a branch, started with `formal-models-deep=true`, which selects the `formal-models` job alone among the filtered jobs (#a-dispatch-can-run-the-formal-models-at-deep-depth).
+- A run of the formal models at depth `deep`, started with `formal-models-deep=true`, which selects the `formal-models` job alone among the filtered jobs (#a-dispatch-can-run-the-formal-models-at-deep-depth).
   A pull request and a merge group run that job at depth `ci` only.
 
-The person who owns the change decides each such run; in a Legion tree, the issue's architect decides, and names the case on the issue before anyone starts the run.
-The `every-job` input (`gh workflow run ci.yaml --ref <branch> -f every-job=true`, default off) selects every job on a branch, as a run of main does, for the first two cases alone; the scope step refuses it beside `formal-models-deep`.
-The bypass check's run at main and release_publish's run at a release's tag (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone) are dispatches too, which their workflows start and no one chooses.
+- A run of the two-build job alone beside a previous build the dispatch names, started with `two-builds-previous` (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+
+The `every-job` input (`gh workflow run ci.yaml --ref <branch> -f every-job=true`, default off) selects every job on a branch, as a run of main does, for the first two cases; the scope step refuses it beside `formal-models-deep` or `two-builds-previous`.
+The bypass check's run at main and release_publish's run at a release's tag are dispatches their workflows start.
+A person starts one of them by hand in place of a run its workflow could not give: release_publish's step names the command when its dispatch is refused (.github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed), and envoy-go-build's migration-base step says how to dispatch the bypass check's run again when the push's base cannot be fetched.
 
 The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
 It does not select jobs; use `every-job` when the branch's diff does not select envoy-go.
@@ -2494,7 +2495,7 @@ on nothing on a pull request, and the two needs it
 was kept for are served otherwise. A change to the Dispatch store's migrations carries, before its
 approval, the `lane:<output>` label of each suite the changes job's log says the run held back
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
-The merge group runs each slow suite its own filters select against its own base before the change lands, so no one dispatches the workflow by hand for them: a run started by hand is for the few results no run of a pull request or of a merge group gives (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
+The merge group runs each slow suite its own filters select against its own base before the change lands; a dispatch is for the few results no run of a pull request or of a merge group gives (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
 On 2026-11-30 the sixteen suites took 82,746 of the 172,422 pull-request runner-minutes, 31,803
 of them under `full-ci` on heads a later push replaced, and 57 open pull requests carried the
 label (dispatch://INFRA-6366).

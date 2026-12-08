@@ -50,7 +50,6 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
   A job that holds its own steps then has a run concluded `skipped`; a job that calls a workflow has only its own run, under its bare name, concluded `skipped`, and no job of the called file starts, so the run a check names (`<caller> / <job>`) is `absent`.
   Follow the repository's own documents for which jobs it holds back, their labels, and when to add or remove each label.
   If adding a label does not start a run, start the pull request's own run as the repository documents for the current head, such as a push or a close and reopen of the pull request.
-  Never start the repository's whole CI workflow on the branch by hand (`gh workflow run`) for a check: the runs of the pull request and of the merge queue are the checks.
   A `ci_check` reads the named run at each head, so the label of a job that a `ci_check` of the issue names stays on while the check names it.
 
 ## A name that no run answers
@@ -60,7 +59,7 @@ When the head's checks have settled and no run of the name answers:
 1. Read the merge state first (`gh pr view <n> --json mergeStateStatus`): a `DIRTY` head gets no `pull_request` run, and the forward merge cures it.
 
 2. A held-back job's check is `absent`, not `skipped`, on a pull request without the job's label when the job calls a workflow: the calling job concludes `skipped` under its bare name, and no job of the called file starts.
-   The check's name is right: the implementer adds the label and starts a run as the repository's documents specify.
+   The check's name is right: the implementer adds the label and starts the pull request's own run as the repository's documents specify.
    Each other role sends the issue back to the implementer for it, as for any check with no pass.
 
 3. Otherwise the check's name is wrong, as a called workflow's job named without its caller is (`<job>` for `<caller> / <job>`).
