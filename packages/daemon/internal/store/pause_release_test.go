@@ -32,8 +32,9 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// implementingWorkers stands in for the open-step worker read in these tests: the implementer's
-// own claim while the issue implements, and nobody otherwise.
+// implementingWorkers stands in for the workflow's rule of which claims work an issue's open steps
+// (ReleaseCancelPause.OpenWorkers) in these tests: the implementer's own claim while the issue's
+// copy of its phase (issues.phase) reads implementing, and no claim otherwise.
 func implementingWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
 	var stands string
 	if err := tx.QueryRow(ctx, `select phase from issues where key = $1`, issue).Scan(&stands); err != nil {

@@ -792,22 +792,29 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 }
 
 // migrateThrough applies every embedded migration up to and including version, as an older
-// daemon's database stands.
-func migrateThrough(t *testing.T, store *Store, version int) {
+// daemon's database stands, and answers how many it applied: a migration whose version row the
+// store holds already is passed over (Store.apply).
+func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	applied := 0
 	for _, migration := range all {
 		if migration.Version > version {
-			return
+			break
 		}
-		if _, err := store.apply(ctx, migration); err != nil {
+		ran, err := store.apply(ctx, migration)
+		if err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
+		if ran {
+			applied++
+		}
 	}
+	return applied
 }
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row

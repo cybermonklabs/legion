@@ -28,15 +28,16 @@ const planTreeColumnsBefore = "children_wait_readmission,children_wait_reason,ch
 // adds the columns again, empty on every task, with the checks 20261204000100_task_held wrote, and
 // runs again with no error; the roll forward drops them again.
 //
-// The check that fails where a stored copy comes back is planTreeColumns read after the migrations
-// (the architect's ask on dispatch://INFRA-4113): it must read none. Its control is the way back,
-// which adds the seven columns again: the same read then answers every one of them, so a migration
-// that kept or added back any of them fails the first assertion with that column's name. The faults
-// it catches beside it are a migration that drops a task's held start it holds (its control: the
-// migration without its refusal, under which LEGION-208's start of reviewing is dropped with its
-// column), and a way back that leaves a column out or its check (its controls: the way back without
-// one of its adds, under which the release before's write of that column fails, and without the
-// checks, under which a task beside no start takes a task text).
+// The check that fails where a stored copy comes back is planTreeColumns read after the
+// migrations: it must read none. Its control is the way back, which adds the seven columns again:
+// the same read then answers every one of them, so a migration that kept or added back any of them
+// fails that read after the migrations, naming the column. The faults it catches beside it are a
+// migration that drops a task's held start it holds (its control: the migration without its
+// refusal, under which LEGION-208's start of reviewing is dropped with its column), and a way back
+// that leaves a column out or its check (its controls: the way back without one of its adds, under
+// which planTreeColumns read after the way back lacks that column and the read of LEGION-208's task
+// names a column plan_tasks does not hold, and the way back without the checks, under which a task
+// beside no start takes a task text).
 func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

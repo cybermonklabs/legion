@@ -50,9 +50,8 @@ func TestStepStartsRefusesAPlaceNoStepHas(t *testing.T) {
 			t.Errorf("a row of %s = %v; want the table's check to refuse it (23514)", refused.name, err)
 		}
 	}
-	var pgErr *pgconn.PgError
 	if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
-		values ('LEGION-208', 1, 'default', 'step', 2, 1, '', 'ended', 0, 'legion/LEGION-208', 'implementer')`); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
-		t.Errorf("a run of no claim = %v; want the table's check to refuse it (23514)", err)
+		values ('LEGION-208', 1, 'default', 'step', 2, 1, '', 'ended', 0, 'legion/LEGION-208', 'implementer')`); !refusedBy(err, "23514", "step_starts_claim_check") {
+		t.Errorf("a run of no claim = %v; want step_starts_claim_check to refuse it (23514)", err)
 	}
 }

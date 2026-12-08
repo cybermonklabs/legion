@@ -183,8 +183,9 @@ func (r Run) ClaimOf(project string) (claim.Token, bool) {
 
 // RunOfRole is the first of runs that is of issue and that role works (Run.Role), in the order runs
 // come in, and true; the zero Run and false where role works none of them. runs is one read of the
-// issues' runs a caller made once for every role it asks of them (Store.OpenRuns), so a pass over
-// many roles or many issues reads the runs in one statement.
+// issues' runs a caller made once for every role it asks of them (Store.OpenRuns, by task, kind and
+// place), so a pass over many roles or many issues reads the runs in one statement; a role that
+// works two open runs reads as the first in that order to every reader of a role's worker.
 func RunOfRole(runs []Run, issue string, role claim.Role) (Run, bool) {
 	for _, run := range runs {
 		if run.Ref.Issue() == issue && run.Role == role {
@@ -438,15 +439,17 @@ func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place
 	return run, found, nil
 }
 
-// OpenRuns is every open run of each of issues, by issue, kind, place and task, in one read: what
+// OpenRuns is every open run of each of issues, by issue, task, kind and place, in one read: what
 // the end of a step's run reads of the issues one fact touched (workflow's settleRuns), and every
-// other reader of the runs that have no end yet. No issues read nothing.
+// other reader of the runs that have no end yet. A role that works two open runs is read the first
+// in that order (RunOfRole), the order the store's idle view reads them in (its runWorkers) and the
+// order OpenRunOfRole names two in. No issues read nothing.
 func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
 	if len(issues) == 0 {
 		return nil, nil
 	}
 	runs, err := queryRuns(ctx, tx, `select `+runColumns+` from step_starts
-		where issue = any($1) and run = 'open' order by issue, kind, place, task, starts`, issues)
+		where issue = any($1) and run = 'open' order by issue, task, kind, place, starts`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the open runs of %v: %w", issues, err)
 	}

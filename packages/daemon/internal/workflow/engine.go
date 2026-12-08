@@ -5007,12 +5007,13 @@ func runWorker(project, issue string, role claim.Role, run record.Run, found boo
 
 // RoleWorker is the claim of the agent that works role's step of issue, read from runs, the open
 // runs of issue as one read in this fact gave them (record.Store.OpenRuns): the claim of the open
-// run role works (record.RunOfRole, record.Run.Role), where it is a claim of project
-// (record.Run.ClaimOf). What the engine tells a role's worker reaches that agent, a keyed agent on a
-// step of another role included. Where role works no open run (the architect but at the owner's
-// acceptance, a phase worker whose step is over or has not started, a role of a phase no step runs)
-// or the run names another project's claim, no run is the role's, and its worker is its own claim
-// (claim.NewToken), the claim a start of the role runs under.
+// run role works (record.RunOfRole, record.Run.Role), the first in task, kind and place order where
+// it works two, as the store's idle view reads it (pods.IdleView.Runs), where it is a claim of
+// project (record.Run.ClaimOf). What the engine tells a role's worker reaches that agent, a keyed
+// agent on a step of another role included. Where role works no open run (the architect but at the
+// owner's acceptance, a phase worker whose step is over or has not started, a role of a phase no
+// step runs) or the run names another project's claim, no run is the role's, and its worker is its
+// own claim (claim.NewToken), the claim a start of the role runs under.
 func RoleWorker(project, issue string, role claim.Role, runs []record.Run) (claim.Token, error) {
 	run, open := record.RunOfRole(runs, issue, role)
 	return runWorker(project, issue, role, run, open)

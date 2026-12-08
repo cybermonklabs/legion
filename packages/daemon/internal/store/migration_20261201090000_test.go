@@ -52,8 +52,9 @@ func insertRun(t *testing.T, store *Store, issue string) {
 }
 
 // putTaskAt writes the plan of key's generation, one task of an implementation and a review step,
-// and moves that task to place, running, as record.Postgres.MoveTask writes the move.
-func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key string, generation uint64, given time.Time, place record.TaskPlace) error {
+// moves that task to place, running, as record.Postgres.MoveTask writes the move, and answers the
+// task's stored identity.
+func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key string, generation uint64, given time.Time, place record.TaskPlace) (record.TaskID, error) {
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "artifact-plan", Source: record.PlanSourceOwner,
 		GivenBy: "legion-legion-legion-208-architect", GivenAt: given}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
@@ -62,13 +63,13 @@ func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key str
 		{Issue: key, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 	}
 	if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-		return err
+		return record.TaskID{}, err
 	}
 	id, err := recordtest.TaskOf(ctx, tx, records, key, generation, "a")
 	if err != nil {
-		return err
+		return record.TaskID{}, err
 	}
-	return records.MoveTask(ctx, tx, id, place, record.TaskRunning)
+	return id, records.MoveTask(ctx, tx, id, place, record.TaskRunning)
 }
 
 // rowsByFirstWord is each row query answers on store, as rowsAsText reads it, by its first word:
@@ -177,22 +178,23 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 		{"LEGION-211", 1, record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}, record.TaskPlace{Kind: record.PlaceMerge}},
 	}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := putTaskAt(ctx, tx, records, "LEGION-208", 1, given, record.TaskPlace{Kind: record.PlaceMerge}); err != nil {
+		if _, err := putTaskAt(ctx, tx, records, "LEGION-208", 1, given, record.TaskPlace{Kind: record.PlaceMerge}); err != nil {
 			return err
 		}
 		for _, seed := range seeds {
-			if err := putTaskAt(ctx, tx, records, seed.key, seed.generation, given, seed.place); err != nil {
+			id, err := putTaskAt(ctx, tx, records, seed.key, seed.generation, given, seed.place)
+			if err != nil {
 				return err
 			}
 			switch seed.hold.Reason {
 			case record.HoldTaskStopped:
-				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, seed.key, seed.generation, "a"), "The owner stopped the merge."); err != nil {
+				if err := records.StopTask(ctx, tx, id, "The owner stopped the merge."); err != nil {
 					return err
 				}
 			default:
 				// The issue's hold holds its task for the same reason, as the move into the hold
 				// writes it (workflow's arrive, holdTask) and the escalation of a held claim does.
-				if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, seed.key, seed.generation, "a"), seed.hold.Reason); err != nil {
+				if err := records.HoldTask(ctx, tx, id, seed.hold.Reason); err != nil {
 					return err
 				}
 			}
@@ -320,10 +322,11 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			}
 			return records.Enqueue(ctx, tx, row)
 		}
-		if err := putTaskAt(ctx, tx, records, "LEGION-213", 1, given, record.TaskPlace{Kind: record.PlaceMerge}); err != nil {
+		held, err := putTaskAt(ctx, tx, records, "LEGION-213", 1, given, record.TaskPlace{Kind: record.PlaceMerge})
+		if err != nil {
 			return err
 		}
-		if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, "LEGION-213", 1, "a"), record.HoldForChildren); err != nil {
+		if err := records.HoldTask(ctx, tx, held, record.HoldForChildren); err != nil {
 			return err
 		}
 		for _, seed := range seeds {
@@ -353,11 +356,12 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		if err := records.MarkRunStarted(ctx, tx, "LEGION-217", 2, "LEGION-217", given.Add(3*time.Hour)); err != nil {
 			return err
 		}
-		if err := putTaskAt(ctx, tx, records, "LEGION-214", 1, given, record.TaskPlace{Kind: record.PlaceMerge}); err != nil {
+		retro, err := putTaskAt(ctx, tx, records, "LEGION-214", 1, given, record.TaskPlace{Kind: record.PlaceMerge})
+		if err != nil {
 			return err
 		}
 		retroStarted := given.Add(time.Hour)
-		if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, "LEGION-214", 1, "a"), record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{
+		if _, err := records.StartRun(ctx, tx, retro, record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{
 			Claim: agent("LEGION-214"), StartedAt: retroStarted, Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: "the-retro-of-legion-214", Task: "a", Kind: "retro", Role: "implementer", Agent: string(agent("LEGION-214")),
 					Generation: 1, StartedAt: &retroStarted}

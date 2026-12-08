@@ -1022,25 +1022,32 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 	}
 }
 
-// rootRun is one run of the first step of a task of rootIssue's plan: the task, the claim that runs
-// it and whether it is open, or ended.
+// rootRun is one run of a step of a task of rootIssue's plan: the task, the position of the step,
+// the task's first where it names none, the claim that runs it and whether it is open, or ended.
 type rootRun struct {
-	task  string
-	claim claim.Token
-	open  bool
+	task     string
+	position int
+	claim    claim.Token
+	open     bool
+}
+
+// place is the place of the step r is a run of.
+func (r rootRun) place() record.TaskPlace {
+	return record.TaskPlace{Kind: record.PlaceStep, Position: max(r.position, 1)}
 }
 
 // seedRootRuns gives rootIssue, at generation 1, a plan of a task for each of runs, each running
-// at its first step, which role works, and starts each run as the daemon's start writes it, ending
-// each that is not open: so a run names the claim of the step role works (pods.RunRoleSQL). It is
-// written before the root's seed (openRunningTreeOnRuns), which places the root in this plan and
-// opens no run of its own there, as an owner's plan is taken only before the issue's work.
+// at the step of its run, which role works, as it works each step before it, and starts each run
+// as the daemon's start writes it, ending each that is not open: so a run names the claim of the
+// step role works (pods.RunRoleSQL). It is written before the root's seed (openRunningTreeOnRuns),
+// which places the root in this plan and opens no run of its own there, as an owner's plan is taken
+// only before the issue's work.
 func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 	t.Helper()
 	ctx := context.Background()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	records := record.NewStore()
-	types := map[claim.Role]plan.Type{claim.RoleImplementer: "implementation", claim.RoleTester: "testing"}
+	stepType := record.BuiltinDeployment.Roles[string(role)].Type
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 			Source: record.PlanSourceOwner, GivenBy: claim.Token("legion-legion-legion-208-architect"), GivenAt: at}
@@ -1051,17 +1058,24 @@ func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 				continue
 			}
 			tasks = append(tasks, record.PlanTask{Issue: rootIssue, Generation: 1, Task: r.task, PlanVersion: 1, BlockText: "Build the widget.",
-				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
-			steps = append(steps, record.PlanStep{Issue: rootIssue, Generation: 1, Task: r.task, Position: 1, Role: string(role), Type: types[role]})
+				State: record.TaskRunning, Place: r.place()})
+			for position := range r.place().Position {
+				steps = append(steps, record.PlanStep{Issue: rootIssue, Generation: 1, Task: r.task, Position: position + 1, Role: string(role), Type: stepType})
+			}
 		}
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, rootIssue, 1)
+		if err != nil {
+			return err
+		}
 		for _, r := range runs {
-			place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			started, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, rootIssue, 1, r.task), place, record.RunStart{Claim: r.claim, StartedAt: at,
+			task, _ := stored.TaskOf(r.task)
+			place := r.place()
+			started, err := records.StartRun(ctx, tx, task.ID, place, record.RunStart{Claim: r.claim, StartedAt: at,
 				Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: r.task, Step: 1, Kind: record.PlaceStep, Agent: string(r.claim), Generation: 1, StartedAt: &at}
+					return record.StepRecord{Task: r.task, Step: place.Position, Kind: record.PlaceStep, Agent: string(r.claim), Generation: 1, StartedAt: &at}
 				}})
 			if err != nil {
 				return err
@@ -1078,15 +1092,12 @@ func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 	}
 }
 
-// rootRunPhases is the phase the step of each role seedRootRuns plans works.
-var rootRunPhases = map[claim.Role]phase.Phase{claim.RoleImplementer: phase.Implementing, claim.RoleTester: phase.Testing}
-
 // openRunningTreeOnRuns is openRunningTree over the plan and the runs seedRootRuns writes first:
-// the root stands at the phase role works, in that plan (openRunningTreeAt).
+// the root stands at the phase role's step runs as (plan.RunsAs), in that plan (openRunningTreeAt).
 func openRunningTreeOnRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 	t.Helper()
 	seedRootRuns(t, st, role, runs...)
-	openRunningTreeAt(t, st, rootRunPhases[role])
+	openRunningTreeAt(t, st, plan.RunsAs(string(role)))
 }
 
 // A hook prompt or a phase-ended message that names no claim is for its role's own claim, whose
@@ -1100,21 +1111,25 @@ func openRunningTreeOnRuns(t *testing.T, st *Store, role claim.Role, runs ...roo
 // runs its step.
 //
 // The cases are each other's control. The first, the second and the fourth plant the role's own
-// claim failed beside an idle claim of a keyed agent on its role: with no run of the role's step,
-// with the keyed agent's run of it ended, and with that run open. The third plants the role's own
-// claim idle on a reviewer's step beside the keyed agent's failed claim on the role, and the fifth
-// the role's own claim idle beside the keyed agent's failed claim, whose run of the role's step is
-// open. A predicate that matched any claim on the row's role holds the pod in the first, the
-// second and the fourth, and holds nothing in the third. A predicate that read the claim of the
-// step's open run for a row naming none fails the last two, whose open run is the keyed agent's.
+// claim failed beside an idle claim of a keyed agent on its role: with no run of the keyed agent,
+// the root standing on the task default, whose implementer's step runs on the implementer's own
+// claim (openRunningTree), so a tester's row finds no run of its role's step and an implementer's
+// row finds the run of the role's own claim; with the keyed agent's run of the role's step ended;
+// and with that run open. The third plants the role's own claim idle on a reviewer's step beside
+// the keyed agent's failed claim on the role, and the fifth the role's own claim idle beside the
+// keyed agent's failed claim, whose run of the role's step is open. A predicate that matched any
+// claim on the row's role holds the pod in the first, the second and the fourth, and holds nothing
+// in the third. A predicate that read the claim of the step's open run for a row naming none fails
+// the last two, whose open run is the keyed agent's.
 //
 // The review round cap's prompt is for the claim it carries, whatever the run its role works and
 // its role's own claim say (record.CapPrompt.Claim, the daemon's capPrompt). Its keyed agent is the
 // planner, the worker the prompt was written for on the implementer's step, so its row holds the
 // pod, and cancels a release, exactly while the planner's claim is idle: in the first, the second
 // and the fourth case. A predicate that read the row's claim from its role fails the first two,
-// where no run of the step is open and the role's own failed claim decides, the second being a run
-// of the keyed agent's that ended, and the third, where the role's own claim is idle.
+// where the role's own failed claim decides, the first on the task default, where the open run of
+// the implementer's step is that claim's own, and the second where the keyed agent's run of it
+// ended; and it fails the third, where the role's own claim is idle.
 func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
@@ -1129,7 +1144,8 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 			ownState supervise.ClaimState
 			keyed    supervise.ClaimState
 			// ran is whether the keyed agent ran the role's step, and open whether that run is
-			// open; no run stands without ran.
+			// open. Without ran the keyed agent has no run, and the root stands on the task
+			// default, where the implementer's own claim runs its step (openRunningTree).
 			ran, open bool
 			holds     bool
 		}{
@@ -1193,10 +1209,15 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 }
 
 // A role can work an open run of each of two tasks, and the idle view's runWorkers carries the
-// claim of the first in task order as the role's (view.Runs), and none where no run of the role is
-// open. The cases contrast runs runWorkers must pick the first open one over: an open run of a
+// claim of the first in task, kind and place order as the role's (view.Runs), and none where no run
+// of the role is open; the issue's open runs (record.Store.OpenRuns), whose first run of a role
+// every other reader of the role's worker takes (record.RunOfRole, workflow.RoleWorker), name the
+// same claim. The cases contrast runs runWorkers must pick the first open one over: an open run of a
 // live claim beside an ended run of the role's failed own claim, two open runs where the first is
-// the failed own claim's, and no open run at all.
+// the failed own claim's, two open runs where the first task's stands at a later step than the
+// second's, and no open run at all. A reader that put place before task (an order by kind, place
+// and task) names the own claim of task b's earlier step in the third case, where both reads must
+// name the keyed agent's claim of task a.
 func TestTheIdleViewReadsTheImplementersFirstOpenRunIntoRuns(t *testing.T) {
 	t.Parallel()
 	own := claim.Token("legion-legion-legion-208-implementer")
@@ -1211,6 +1232,8 @@ func TestTheIdleViewReadsTheImplementersFirstOpenRunIntoRuns(t *testing.T) {
 			runs: []rootRun{{task: "a", claim: own}, {task: "b", claim: keyed, open: true}}, carried: keyed},
 		{name: "two open runs: the first in task order decides",
 			runs: []rootRun{{task: "a", claim: own, open: true}, {task: "b", claim: keyed, open: true}}, carried: own},
+		{name: "two open runs at different steps: the first in task order decides, not the earlier step",
+			runs: []rootRun{{task: "a", position: 2, claim: keyed, open: true}, {task: "b", claim: own, open: true}}, carried: keyed},
 		{name: "no open run: none is carried",
 			runs: []rootRun{{task: "a", claim: keyed}}},
 	} {
@@ -1229,9 +1252,16 @@ func TestTheIdleViewReadsTheImplementersFirstOpenRunIntoRuns(t *testing.T) {
 				}
 			}
 			view := idleViewOf(t, st, rootIssue)
-			// runWorkers carries the claim of the first open run in task order.
 			if got := view.Runs[claim.RoleImplementer]; got != tc.carried {
 				t.Fatalf("view.Runs[implementer] = %q, want %q, the claim of the first open run in task order", got, tc.carried)
+			}
+			first, err := ReadOnly(ctx, st.Pool(), "read the open runs of "+rootIssue, func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
+				open, err := record.NewStore().OpenRuns(ctx, tx, []string{rootIssue})
+				run, _ := record.RunOfRole(open, rootIssue, claim.RoleImplementer)
+				return run.Claim, err
+			})
+			if err != nil || first != tc.carried {
+				t.Fatalf("the implementer's first open run of record.Store.OpenRuns names %q (%v), want %q, the claim view.Runs carries", first, err, tc.carried)
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -27,8 +28,7 @@ func keptPodStore(t *testing.T) *Store {
 // walk leaves it there (putRunIssue).
 func putKeptPodIssue(t *testing.T, s *Store, key, rank string) {
 	t.Helper()
-	project, _, _ := strings.Cut(key, "-")
-	putRunIssue(t, s, record.Issue{Key: key, Tree: key, Project: project, Title: "root", Phase: phase.Implementing, Generation: 1,
+	putRunIssue(t, s, record.Issue{Key: key, Tree: key, Project: claim.ProjectOfKey(key), Title: "root", Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: rank, LastDispatchSeq: 1})
 }
 
