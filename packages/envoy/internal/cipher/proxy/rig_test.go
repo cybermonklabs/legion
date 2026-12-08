@@ -875,7 +875,7 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
-	fake.AwaitArmed(t, "the watch of a carried call", 1)
+	fake.AwaitArmedAt(t, "the watch of a carried call", fake.Now().Add(watchInterval))
 	fake.Advance(watchInterval)
 }
 

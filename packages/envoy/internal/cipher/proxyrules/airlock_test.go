@@ -1205,7 +1205,7 @@ func TestAdmitIsTheDecisionBeforeTheValue(t *testing.T) {
 	reached := map[string]int{}
 	for _, data := range cases {
 		c := genCase(data)
-		kind, admitted := Admit(c.Rules, c.Grant, c.Request)
+		kind, _, admitted := Admit(c.Rules, c.Grant, c.Request)
 		_, decided := Decide(c.Rules, c.Grant, c.Value, c.Request)
 		_, valueless := Decide(c.Rules, c.Grant, "", c.Request)
 		reached[admitted]++
@@ -1242,6 +1242,24 @@ func TestAdmitIsTheDecisionBeforeTheValue(t *testing.T) {
 		if reached[why] == 0 {
 			t.Errorf("no case of the %d reached the answer %q, so a disagreement on its rule could not show", len(cases), why)
 		}
+	}
+}
+
+func TestAdmitAnswersTheLongestAllowRow(t *testing.T) {
+	rules := Rules{Kinds: []Kind{{Name: "github", Hosts: []string{"api.github.com"}}},
+		Names: []Binding{{Name: "TOKEN", Kind: "github", Allow: []Allow{
+			{Method: "POST", Host: "API.GitHub.com", PathPrefix: "/repos"},
+			{Method: "POST", Host: "API.GitHub.com", PathPrefix: "/repos/o/a"},
+		}}}}
+	request := &Request{ConnectHost: "api.github.com", ConnectPort: 443, SNI: "api.github.com", HostHeader: "api.github.com", Method: "POST", Path: "/repos/o/a/statuses/1"}
+	kind, row, why := Admit(rules, Grant{Secret: "TOKEN", Placeholder: "placeholder"}, request)
+	want := rules.Names[0].Allow[1]
+	if kind == nil || why != "" || row == nil || *row != want {
+		t.Fatalf("Admit = %v, %+v, %q; want longest profile row %+v", kind, row, why, want)
+	}
+	request.Method = "DELETE"
+	if _, row, why := Admit(rules, Grant{Secret: "TOKEN", Placeholder: "placeholder"}, request); row != nil || why == "" {
+		t.Fatalf("unmatched method = %+v, %q; want no row and a refusal", row, why)
 	}
 }
 

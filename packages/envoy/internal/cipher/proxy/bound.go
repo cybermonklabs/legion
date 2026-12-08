@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -28,9 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // mintAgainBefore is how close to its expiry a minted value may come before the proxy reads the
@@ -302,12 +303,20 @@ func removeConnectionHeaders(header http.Header) {
 // which take one of their own at the read; what it carries to the service, and the watch of that
 // call, run under none.
 func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
+	s.boundCalls.Add(1)
+	defer s.boundCalls.Done()
 	info, ok := r.Context().Value(connKey{}).(connInfo)
 	if !ok || info.target == "" {
 		// The connection was not registered, which only a drain racing a hand-over leaves.
 		// Nothing is forwarded: this request has no CONNECT target to check its Host against.
 		fail(w, http.StatusInternalServerError, codeTargetLost, "this connection's CONNECT target was lost, so nothing can be decided about this request")
 		return
+	}
+	if s.policy != nil {
+		info.policy = s.policy()
+		info.rules = info.policy.ProxyRules()
+	} else {
+		info.rules = s.grants.AirlockRules()
 	}
 	// A request for another protocol on this connection: what crosses after its answer is no
 	// request the proxy reads, so a decision made for it would let the value ride every byte
@@ -365,37 +374,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(pair{}), status, code, why)
 		return
 	}
-	request := &proxyrules.Request{
-		ConnectHost: info.host,
-		// The port the CONNECT named, which is 443 for every connection the proxy decrypts
-		// (serveConnect's candidates answer nothing on another port). The decision reads it
-		// all the same, so a connection that ever reached here on another port carries no
-		// value off it.
-		ConnectPort: info.port,
-		// The three names the decision compares are ASCII lower-cased, as a kind's hosts
-		// are: host names are case-insensitive and the model compares them exactly, so a
-		// client that wrote "API.example.com" in one of the three is not a mismatch. The fold
-		// is fold.ASCII, ASCII-only for the reason the proxyrules package gives.
-		SNI:        fold.ASCII(sniOf(r)),
-		HostHeader: fold.ASCII(hostHeaderOf(r.Host)),
-		Method:     r.Method,
-		Path:       r.URL.Path,
-		// The path as the command sent it, percent-encoding kept, which is the one form that
-		// tells an encoded "/" the decision refuses from a "/".
-		RawPath: r.URL.EscapedPath(),
-		Headers: headersOf(r.Header),
-		Query:   r.URL.RawQuery,
-		// The decision never reads the body. The airlock swaps headers alone, so nothing it
-		// decides depends on the body; reading one would mean holding every upload a command
-		// makes in the broker's memory before it could be forwarded, and the proxy streams
-		// instead. The one body this function reads is a Limited name's, which slackPostAllowed
-		// below reads, bounded, to tell which Slack channel it posts to.
-		Body: "",
-	}
+	request := ruleRequest(r, info.host, info.port)
+	info.request = request
 	// The airlock's rules once for this request, from the live policy: a secret's proxy tag can
 	// change between two requests of one connection, as a name can be withheld, and the candidates
 	// and decision below read this one copy.
-	rules := s.grants.AirlockRules()
+	rules := info.rules
 	// The grant and the (name, slot) pair this request is handled for, from the grants as they are
 	// now: a name the operator has withheld since the CONNECT is not among them, and its placeholder
 	// stops at this request while the grant's other names go on.
@@ -802,20 +786,25 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// answer says Cipher-Proxy-Forwarded: unknown once the transport held a connection for it
 			// (leaving, ownAnswer).
 			refusedByCut = true
-			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
+			c := info.callFor(chosen)
+			c.upstreamStatus = result.upstreamStatus
+			s.refuse(w, r, c, why.status, why.code, why.why)
 		},
 	}
 	// The service's answer, which the proxy carries and does not write: counted served whatever
 	// its status, unless the service could not be reached (badGateway) or the watcher ended the
 	// call before it answered (refuse).
 	answerOf(w).carry()
+	defer func() {
+		if refusedByCut {
+			return
+		}
+		line := s.airlockCall(id, info.callFor(chosen), r, served.status, "")
+		line.UpstreamStatus, line.Cache = result.upstreamStatus, result.cache
+		line.JudgeEvidence = s.callEvidence(w, info.callFor(chosen), r, served.status, result.upstreamStatus)
+		s.logCall(callMessage, line)
+	}()
 	proxy.ServeHTTP(served, out)
-	if refusedByCut {
-		return
-	}
-	line := s.airlockCall(id, info.callFor(chosen), r, served.status, "")
-	line.UpstreamStatus, line.Cache = result.upstreamStatus, result.cache
-	s.logCall(callMessage, line)
 }
 
 // commandSide is the command's side of one carried call, which the call's watcher ends as well
@@ -916,8 +905,8 @@ const joinMessage = "airlock proxy: a joined connection its grant no longer carr
 // carrying logs: a streamed answer, a long poll, a gRPC call whose answers stream. It says why the
 // call was ended, as joinMessage does for a joined connection. A call cut before its service
 // answered is refused after it (serveBound's ErrorHandler), and its refusal record is its call's
-// one line; one cut while its answer streams logs this line alone, since ReverseProxy aborts the
-// handler that was copying it.
+// one line. A cut while its answer streams also logs the call's line from serveBound's defer,
+// even when ReverseProxy aborts the handler that was copying it.
 const cutMessage = "airlock proxy: a carried call its grant no longer carries"
 
 // cutCall is why the grant behind a carried call stopped carrying it: the status, the code and
@@ -1126,9 +1115,15 @@ const callMessage = "airlock proxy: a call to a bound host"
 // the first two at most; a request on a decrypted connection knows its connection's
 // (connInfo.callFor).
 type call struct {
-	grant  requests.AirlockConnection
-	host   string
-	chosen pair
+	grant          requests.AirlockConnection
+	host           string
+	chosen         pair
+	bound          bool
+	policy         *policy.Set
+	rules          proxyrules.Rules
+	request        *proxyrules.Request
+	upstreamStatus int
+	evidence       *audit.CallEvidence
 	// placeholderGrant is the grant a placeholder the request still carried after the swap was
 	// minted for (Server.placeholderGrant), which the refusal of such a request names, and "" for
 	// every other call and where the broker holds no such grant.
@@ -1137,7 +1132,8 @@ type call struct {
 
 // callFor is what a request on this connection knows of its call, once chosen is.
 func (info connInfo) callFor(chosen pair) call {
-	return call{grant: info.grant, host: info.host, chosen: chosen}
+	return call{grant: info.grant, host: info.host, chosen: chosen, policy: info.policy, bound: true,
+		rules: info.rules, request: info.request, upstreamStatus: info.upstreamStatus}
 }
 
 // refuse answers a call the airlock will not carry, and it is the one writer of this port's
@@ -1159,12 +1155,13 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 	rec := answerOf(w)
 	rec.note(code)
 	ownAnswer(w, code)
+	c.evidence = s.callEvidence(w, c, r, status, c.upstreamStatus)
 	if !answer.Refused(status, code) {
 		s.logCall(callMessage, s.airlockCall(rec.ID(), c, r, status, reason))
 		http.Error(w, "airlock: "+reason, status)
 		return
 	}
-	s.log.Warn(answer.RefusalMessage, s.refusalFields(rec.ID(), c, r, status, code, reason)...)
+	s.logEvidence(slog.LevelWarn, answer.RefusalMessage, s.refusalFields(rec.ID(), c, r, status, code, reason), c.evidence)
 	http.Error(w, "airlock: "+reason+" (answer "+rec.ID()+")", status)
 }
 
@@ -1200,6 +1197,9 @@ func (s *Server) refusalFields(id string, c call, r *http.Request, status int, c
 	if c.placeholderGrant != "" {
 		trailing = append(trailing, "placeholder_grant", c.placeholderGrant)
 	}
+	if c.evidence != nil {
+		trailing = append(trailing, "judge_evidence", c.evidence)
+	}
 	return line.Fields([]any{
 		"host", c.host,
 		"reason", reason,
@@ -1223,7 +1223,9 @@ func (s *Server) airlockCall(id string, c call, r *http.Request, status int, rea
 		CheckRunID: c.grant.CheckRunID, Slot: c.chosen.namedSlot(),
 		// The way the name's credential went in, or would have: swap, mint, sign, exchange or
 		// dpop. A line of no name (a refusal before one was chosen) names none.
-		Way: c.chosen.way,
+		Way:            c.chosen.way,
+		JudgeEvidence:  c.evidence,
+		UpstreamStatus: c.upstreamStatus,
 	}
 }
 
@@ -1232,7 +1234,7 @@ func (s *Server) airlockCall(id string, c call, r *http.Request, status int, rea
 // the refusal line's are, so whatever method and path the caller sent, the line stays one Cloud
 // Logging entry.
 func (s *Server) logCall(message string, line audit.AirlockCall) {
-	s.log.Info(message, answer.ClipFields(line.Attrs())...)
+	s.logEvidence(slog.LevelInfo, message, answer.ClipFields(line.Attrs()), line.JudgeEvidence)
 }
 
 // kindBinds is whether a kind binds host on port: port 443, a kind that exists and whose hosts

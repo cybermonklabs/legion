@@ -525,6 +525,15 @@ A name with no target kind has neither target field.
 The decision transaction writes this evidence through the same typed audit writer as the grant and its `request.judged` row.
 Per-name person decisions and mixed person/judge grants have no producer yet.
 
+Each bound call under a judged grant carries `judge_evidence` on its call or refusal log line.
+Schema version 1 records the serving policy identity and fingerprint, the grant's decision revision and canonical `target_resources`, the resource extracted by the target rule, and the admitting allow row with the longest matching prefix.
+The call's `confined_route` uses the target rule's own route spelling.
+The outcome follows `Cipher-Proxy-Forwarded`: `forwarded`, `unknown`, `refused` or `failed`; the proxy's own successful Azure token exchange is `answered`.
+Caller headers, query parameters and bodies supply none of these evidence fields.
+The broker's airlock process writes `airlock proxy: evidence start` with sequence 0, `airlock proxy: evidence mark` every 60 seconds, and `airlock proxy: evidence stop` after a clean drain.
+Each process line carries `judge_evidence` with `version`, the same `incarnation` UUID as its releases, and its last call sequence.
+Judged call and refusal records share one atomic sequence across connections and goroutines.
+
 The judge's fixed check `issue` reads those credential projects from the held answer, never from a key's `dispatch-project` tag.
 After the six checks and its Dispatch reads, a run records `issue`, then `target`, then `admitted`; a failed Dispatch read is `dispatch` before `issue`.
 The reason must name an issue Dispatch holds, whose status is not `done` and whose project the credential names.

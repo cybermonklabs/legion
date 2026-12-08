@@ -509,6 +509,28 @@ func TestAJudgedGrantsAirlockReleaseCarriesItsTarget(t *testing.T) {
 	if got, want := targetOf(dec.GrantID), (&proxyrules.Target{Kind: record.TargetGitHubRepository, Resources: []string{"acme-org/widgets"}}); !reflect.DeepEqual(got, want) {
 		t.Errorf("the judged grant's target = %+v; want %+v", got, want)
 	}
+	released, err := m.Values(t.Context(), dec.GrantID, enr, ReleaseCall{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	password := released.Airlock.Names["DEEL_API_KEY"].Slots[SlotValue]
+	connection, err := m.AirlockConnection(t.Context(), password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revision string
+	if err := m.Store.Pool.QueryRow(t.Context(), `select policy_revision::text from requests where id=$1`, judged.ID).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	if !connection.Judged || connection.GrantRevision != revision ||
+		connection.Names["DEEL_API_KEY"].TargetKind != record.TargetGitHubRepository ||
+		!slices.Equal(connection.Names["DEEL_API_KEY"].TargetResources, []string{"acme-org/widgets"}) {
+		t.Errorf("judged connection evidence = %+v; want revision %s and the recorded target", connection, revision)
+	}
+	others, err := m.ProxyGrantsOfEnrollment(t.Context(), enr, "", []string{"DEEL_API_KEY"})
+	if err != nil || len(others) != 1 || !reflect.DeepEqual(others[0], connection) {
+		t.Errorf("enrollment evidence = %+v, %v; want %+v", others, err, connection)
+	}
 
 	personal := ask("https://github.com/acme-org/gadgets")
 	endHold(t, m, personal.ID)
@@ -518,5 +540,32 @@ func TestAJudgedGrantsAirlockReleaseCarriesItsTarget(t *testing.T) {
 	}
 	if got := targetOf(dec.GrantID); got != nil {
 		t.Errorf("the target of the grant a person decided = %+v; want none", got)
+	}
+}
+
+func TestAirlockConnectionNamesAJudgedProbeWithNoTarget(t *testing.T) {
+	const name = "AIRLOCK_JUDGE_PROBE"
+	m, enr, key, _ := newPlaceholderFixture(t, bound(rule(name, "example")))
+	retag(t, m, policytest.Secret(name, fixtureOperator, policy.TierHuman, "probe-fixture"))
+	policytest.JudgeTags(t, fixtureStore(m), m.Policy, name, 900, "")
+	m.JudgeRemote = true
+	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "ACME-1353 wants it", name), "")
+	if err != nil || req.RecordID == nil {
+		t.Fatalf("Create = %+v, %v; want a held probe request", req, err)
+	}
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
+	if err != nil || dec.GrantID == "" {
+		t.Fatalf("ApplyJudgeDecision = %+v, %v", dec, err)
+	}
+	release, err := m.Values(t.Context(), dec.GrantID, enr, ReleaseCall{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := m.AirlockConnection(t.Context(), release.Airlock.Names[name].Slots[SlotValue])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !conn.Judged || conn.GrantRevision == "" || conn.Names[name].TargetKind != "" || len(conn.Names[name].TargetResources) != 0 {
+		t.Errorf("probe connection evidence = %+v; want judged with its revision and no target", conn)
 	}
 }

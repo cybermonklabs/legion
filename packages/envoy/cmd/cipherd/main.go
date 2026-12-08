@@ -838,6 +838,7 @@ func main() {
 		proxyServer = proxy.New(proxy.Options{
 			Incarnation: reqMachine.Incarnation,
 			Grants:      reqMachine,
+			Policy:      current.Get,
 			Hold:        holdGate,
 			DPoPKey:     podKey,
 			CA:          airlockCA,

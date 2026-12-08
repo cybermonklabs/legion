@@ -37,7 +37,7 @@ func (s *Server) mintedRefusal(rules proxyrules.Rules, r *http.Request, request 
 	if s.dpopKey == nil {
 		return codeNoValue, "the broker holds no DPoP key for " + grant.Secret + ", so no proof can be made for this request and nothing was sent"
 	}
-	if _, why := proxyrules.Admit(rules, grant, request); why != "" {
+	if _, _, why := proxyrules.Admit(rules, grant, request); why != "" {
 		return notAllowedCode(why), why
 	}
 	return "", ""

@@ -40,10 +40,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
@@ -140,6 +143,9 @@ type Options struct {
 	Grants GrantSource
 	// Incarnation is the broker process's UUID, shared with its grant.used releases.
 	Incarnation string
+	// Policy captures the immutable snapshot whose rules decide each bound call and whose
+	// identity and fingerprints its evidence records. The broker supplies Current.Get.
+	Policy func() *policy.Set
 	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
 	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
@@ -251,14 +257,23 @@ type Options struct {
 // Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a
 // live grant.
 type Server struct {
-	grants GrantSource
-	hold   *hold.Gate
-	ca     *Authority
-	idle   time.Duration
-	watch  time.Duration
-	log    *slog.Logger
-	dial   func(ctx context.Context, network, addr string) (net.Conn, error)
-	clock  clock.Clock
+	grants          GrantSource
+	policy          func() *policy.Set
+	incarnation     string
+	seq             atomic.Int64
+	evidenceStop    chan struct{}
+	evidenceDone    chan struct{}
+	stopEvidence    sync.Once
+	evidenceStarted atomic.Bool
+	evidenceMu      sync.Mutex
+	boundCalls      sync.WaitGroup
+	hold            *hold.Gate
+	ca              *Authority
+	idle            time.Duration
+	watch           time.Duration
+	log             *slog.Logger
+	dial            func(ctx context.Context, network, addr string) (net.Conn, error)
+	clock           clock.Clock
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
 	// grantReadBound is how long the grant reads and the hold check of one proxied request may
@@ -369,6 +384,11 @@ type connInfo struct {
 	// reads, serveBound replaces it with the grant that request is handled for (handledFor),
 	// which the call's line, its dials and its watcher read.
 	grant requests.AirlockConnection
+	// These belong to the copy of one bound request, not the connection shared by its streams.
+	policy         *policy.Set
+	rules          proxyrules.Rules
+	request        *proxyrules.Request
+	upstreamStatus int
 	// handledBy is a placeholder of the grant one request on this connection is handled for,
 	// when that is another live grant of the connection's enrollment than the one password
 	// proves (handledFor), and "" otherwise: the watcher of the call reads that grant again by it
@@ -394,6 +414,10 @@ type decryptedKey struct{}
 func New(o Options) *Server {
 	s := &Server{
 		grants:         o.Grants,
+		policy:         o.Policy,
+		incarnation:    o.Incarnation,
+		evidenceStop:   make(chan struct{}),
+		evidenceDone:   make(chan struct{}),
 		hold:           o.Hold,
 		ca:             o.CA,
 		idle:           o.Idle,
@@ -413,6 +437,9 @@ func New(o Options) *Server {
 		open:           map[io.Closer]struct{}{},
 		values:         map[string]*grantValues{},
 		access:         map[accessKey]*accessHeld{},
+	}
+	if s.incarnation == "" {
+		s.incarnation = uuid.NewString()
 	}
 	if o.HashBudget <= 0 {
 		o.HashBudget = hashedBodyBudget
@@ -547,6 +574,7 @@ func innerProtocols() *http.Protocols {
 // http.Server.Serve returns, http.ErrServerClosed for a drained proxy among it.
 func (s *Server) Serve(ln net.Listener) error {
 	s.serveOne.Do(func() {
+		s.startEvidence()
 		go func() {
 			// The inner server ends with the channel listener the drain closes, so its own
 			// ErrServerClosed and net.ErrClosed are the drain and say nothing.
@@ -566,6 +594,27 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		err = innerErr
 	}
 	s.closeOpen()
+	if err == nil {
+		finished := make(chan struct{})
+		go func() {
+			s.boundCalls.Wait()
+			close(finished)
+		}()
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
+	if s.evidenceStarted.Load() {
+		s.stopEvidence.Do(func() {
+			close(s.evidenceStop)
+			<-s.evidenceDone
+			if err == nil {
+				s.logProcessEvidence(audit.EvidenceStopMessage)
+			}
+		})
+	}
 	return err
 }
 

@@ -1,5 +1,7 @@
 package audit
 
+import "github.com/sjawhar/envoy/internal/cipher/proxyrules"
+
 // AirlockCall is the airlock proxy's one INFO line for a call to a bound host that it carried or
 // failed, as the proxy writes it under its call line's message: its answer id, who made it, which
 // secret it was handled for, where it went, and how it ended. The proxy writes the same attributes
@@ -40,6 +42,8 @@ type AirlockCall struct {
 	// Cache is what the GitHub conditional cache did for the call (none, stored, revalidated or
 	// changed), "" for a call it did not read, and left out of the line then.
 	Cache string
+	// JudgeEvidence is present only on a call under a judged grant.
+	JudgeEvidence *CallEvidence
 }
 
 // Attrs is the line's attributes in the order the line writes them, as slog takes them: answer_id,
@@ -80,5 +84,16 @@ func (c AirlockCall) Attrs() []any {
 	if c.Cache != "" {
 		attrs = append(attrs, "cache", c.Cache)
 	}
+	if c.JudgeEvidence != nil {
+		attrs = append(attrs, "judge_evidence", c.JudgeEvidence)
+	}
 	return attrs
+}
+
+// AllowEvidence copies the admitting row without respelling the operator's method, host or path.
+func AllowEvidence(row *proxyrules.Allow) *AllowRow {
+	if row == nil {
+		return nil
+	}
+	return &AllowRow{Method: row.Method, Host: row.Host, PathPrefix: row.PathPrefix}
 }

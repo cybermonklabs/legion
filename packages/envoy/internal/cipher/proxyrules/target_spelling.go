@@ -3,7 +3,11 @@
 // part of Admit's check, so of the Lean model's: target.go holds the rule, and this its names.
 package proxyrules
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/fold"
+)
 
 // spelling is rt as one word: its host, then "/" and each word of its path, a "{}" word standing
 // for a segment as it does in Path. The evidence of a call under a judged grant names the route
@@ -25,4 +29,28 @@ func ConfinedRouteSpellings(kind string) []string {
 		spellings[i] = rt.spelling()
 	}
 	return spellings
+}
+
+// TargetEvidence reads the resource and confined route by the target decision's own extraction
+// and route tables. A path naming none or two has no resolved resource; no second table spells
+// the matched route.
+func TargetEvidence(kind string, r *Request) (resource, spelling string) {
+	path := r.Path
+	if targetFolds(kind) {
+		path = fold.ASCII(path)
+	}
+	segs := strings.Split(path, "/")
+	named := targetResources(kind, segs)
+	if len(named) == 1 {
+		resource = named[0]
+	}
+	if len(named) > 1 || !confined(kind, r.Method, r.ConnectHost, segs, len(named) == 0) {
+		return resource, ""
+	}
+	for _, rt := range confinedRoutes[kind] {
+		if rt.NoResource == (len(named) == 0) && routeOK(rt, r.Method, r.ConnectHost, segs) {
+			return resource, rt.spelling()
+		}
+	}
+	return resource, ""
 }
