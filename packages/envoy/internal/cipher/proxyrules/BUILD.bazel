@@ -1,0 +1,101 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/sh:defs.bzl", "step_test")  # keep
+
+go_library(
+    name = "proxyrules",
+    srcs = ["airlock.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/fold"],
+)
+
+go_test(
+    name = "proxyrules_test",
+    srcs = [
+        "airlock_fuzz_test.go",
+        "airlock_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":proxyrules"],
+    deps = ["//packages/envoy/internal/fold"],
+)
+
+# The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;
+# without it they skip, as proxyrules_test's run of them does. They hold the model's build in their
+# data, so a change to the Lean sources reaches them. Job formal-models runs them through the models
+# command (`models run airlock`), not through bazel test.
+# keep
+go_test_part(
+    name = "proxyrules_airlock_test",
+    of = "proxyrules_test",
+    args = [
+        "-test.run",
+        anchored([
+            "FuzzAirlock",
+            "TestModelAgreesOnHostShapes",
+            "TestTheModelRefusesAHostlessEntry",
+        ]),
+        "-test.v",
+    ],
+    data = glob(["testdata/**"]) + [":airlock_model"],
+)
+
+# The airlock model's 120 s fuzz of the model, which job formal-models runs through the models
+# command, as it does the rows above. go test names the fuzz cache itself; a test binary needs
+# -test.fuzzcachedir, here under the sandbox's own /tmp.
+# keep
+go_test_part(
+    name = "proxyrules_fuzz_test",
+    of = "proxyrules_test",
+    args = [
+        "-test.run",
+        "^FuzzAirlock$$",
+        "-test.fuzz",
+        "^FuzzAirlock$$",
+        "-test.fuzztime",
+        "120s",
+        "-test.fuzzcachedir",
+        "/tmp/proxyrules-fuzzcache",
+    ],
+    data = glob(["testdata/**"]) + [":airlock_model"],
+    tags = ["exclusive"],
+)
+
+# The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
+# lean/), as a target, which the two Go targets above hold: it runs from the checkout, outside the
+# sandbox, with the elan and the toolchain install-elan put on PATH (lake downloads the toolchain
+# lean-toolchain names when the cache missed it), and leaves the binary in lean/.lake, which
+# REPO.bazel keeps out of this package. Its data are the Lean project: the sources, lakefile.toml,
+# lean-toolchain, and Axioms.lean. Job formal-models builds the model and prints its theorems'
+# axioms through the models command (`models run airlock`).
+# keep
+step_test(
+    name = "airlock_model",
+    timeout = "long",
+    command = [
+        "bash",
+        "-c",
+        "lake build && test -x .lake/build/bin/airlock-model",
+    ],
+    data = glob(
+        ["lean/**"],
+        exclude = ["lean/lake-manifest.json"],
+    ),
+    directory = "packages/envoy/internal/cipher/proxyrules/lean",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

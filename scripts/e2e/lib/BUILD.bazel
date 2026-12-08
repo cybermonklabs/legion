@@ -1,0 +1,180 @@
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+
+# Job test: the live proofs' libraries, the root manifest's test:e2e-lib script
+# (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
+# nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
+# bun_test_worker_tar). Eight
+# workers. held-port.test.ts builds the listener with the host go, which reads the job's module
+# and build caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and
+# GOPROXY), so the target runs outside the sandbox. tar-pin-verdict.test.ts parses the worker
+# image's Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
+bun_test(
+    name = "bun_test",
+    timeout = "long",
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = [
+            "nats-image.test.ts",
+            "worker-tar.test.ts",
+        ],
+    ),
+    bun_args = [
+        "--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts",
+        "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
+    ],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//:go_work",
+        "//:reads_scripts_e2e_lib",
+        "//docs/site:reads_scripts_e2e_lib",
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
+        # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:test_support",
+        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/envoy:listener_go_srcs",
+        "//packages/pi-legion:reads_scripts_e2e_lib",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = "test:e2e-lib",
+    tags = [
+        "cpu:8",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job lint: "Check every NATS server a script starts or installs is one the floor takes" (`bun
+# test scripts/e2e/lib/nats-image.test.ts` from the root). The test scans every tracked shell
+# script and text file (git ls-files) and builds natsversion's natsfloor with the host go, so it
+# runs in the checkout itself, outside the sandbox, and reads the whole tree, on every change, as
+# lint's own step runs the file. It imports node: and bun: alone.
+bun_test(
+    name = "bun_test_nats_image",
+    srcs = ["nats-image.test.ts"],
+    bun_args = ["scripts/e2e/lib/nats-image.test.ts"],
+    checkout = True,
+    data = ["//:tree"],
+    directory = "",
+    install = False,
+    script = None,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job lint: "Check the worker image's tar sources and that every tar option called has a
+# tar-options.sh case" (`bun test scripts/e2e/lib/worker-tar.test.ts` from the root). The test
+# reads the image's tar sources (packages/daemon/docker/tar) and its Dockerfile, and runs git grep
+# over the tracked files for every call of tar, so it runs in the checkout itself, outside the
+# sandbox, and reads the whole tree, on every change, as lint's own step runs the file, with the
+# checkout's node_modules, which lint's install fills (it imports @legion/test-fixtures).
+bun_test(
+    name = "bun_test_worker_tar",
+    srcs = ["worker-tar.test.ts"],
+    bun_args = ["scripts/e2e/lib/worker-tar.test.ts"],
+    checkout = True,
+    data = ["//:tree"],
+    directory = "",
+    install = False,
+    script = None,
+    tags = ["no-sandbox"],
+)
+
+# Job tooling-checks: the typecheck of the e2e scripts and
+# their tests (`bunx tsc --noEmit -p scripts/e2e/lib` from the root), whose tsconfig.json
+# includes the drivers of scripts/e2e.
+bun_script_test(
+    name = "typecheck",
+    before = GEN_API,
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/e2e/lib",
+    ],
+    # The drivers' imports outside these packages: scripts/e2e/codegraph-text.ts imports the
+    # worker image's forbidden-text plugin and pi-shared's OMP harness and natives, and the live
+    # stop drivers import claude-envoy's mod protocol and Claude rows.
+    data = glob(["**"]) + [
+        "//packages/claude-envoy:reads_scripts_e2e_lib",
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/daemon:docker/omp-plugins/codegraph-text-forbidden.ts",
+        "//packages/dispatch:e2e_files",
+        "//packages/pi-envoy:reads_scripts_e2e_lib",
+        "//packages/pi-legion:reads_scripts_e2e_lib",
+        "//packages/pi-shared:test_support",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+)
+
+# The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script
+# sources process-tree.sh, and run-server.sh holds its port through held-port.py).
+filegroup(
+    name = "reads_dispatch",
+    srcs = [
+        "held-port.py",
+        "process-tree.sh",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# The port keeper packages/envoy/scripts/dev-stack.sh starts its servers on, which the harness of
+# that script holds (//packages/envoy/scripts:dev_stack_test).
+filegroup(
+    name = "reads_envoy_scripts",
+    srcs = ["held-port.py"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+# The waits the cluster copy's harness sources (//packages/envoy/loadtest:cluster_test).
+filegroup(
+    name = "reads_envoy_loadtest",
+    srcs = ["proof-wait.sh"],
+    visibility = ["//packages/envoy/loadtest:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "dispatch-read.sh",
+        "pack-plugin.sh",
+        "step-models-check.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+    ],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The port holder the browser legs of //packages/dispatch and the docs site's build
+# (//docs/site:build) start.
+# keep
+exports_files(
+    [
+        "held-port.py",
+    ],
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
+)
