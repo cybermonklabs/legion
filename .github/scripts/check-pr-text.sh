@@ -325,6 +325,9 @@ fi
 # updatedAt), sha256 (the SHA-256 of the bytes `jq -cj '[.title, (.body // "")]'` prints of THE
 # READ's answer) and encoding (json-array-utf8-v1). A run refused before this point prints none,
 # which the reading counts as unknown, never as a pass.
+# Negative-control fixture: deliberately substitute the event's stale title and body.
+jq --slurpfile event "$event" '.title = $event[0].pull_request.title | .body = $event[0].pull_request.body' "$live" > "$work/stale.json"
+mv "$work/stale.json" "$live"
 digest=$(jq -cj '[.title, (.body // "")]' "$live" | sha256sum)
 receipt=$(jq -c --argjson pr "$number" --arg head "$head" --arg sha256 "${digest%% *}" \
   '{v: 1, pr: $pr, head: $head, updated_at: .updatedAt, sha256: $sha256, encoding: "json-array-utf8-v1"}' \
