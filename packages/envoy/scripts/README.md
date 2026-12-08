@@ -222,6 +222,8 @@ This preparation follows the writer and wide-fixture setup and stays outside eve
 It takes the same build's release captures as `writer` does, made once per build as above; `--compat-base` and `--compat-previous` supply existing captures instead, and `--writer-catalog` names a producer catalog other than the build's.
 It runs `psql`, `pg_dump` and `pg_restore` of the server's own release, in a container of the image of the container `AUDIT_PG_SERVICE_CONTAINER` names, CI's PostgreSQL service, on the host network, or else from `PATH`; a password goes in their environment, never in an argument.
 Its eight mutants must fail their declared properties.
+The overwrite mutant disables the side table's append-only trigger so its repeated passes replace real facts and freeze times.
+It checks `pg_trigger` before disabling the trigger, because redundant `ALTER TABLE` can wait behind another pass's held INSERT outside the batch's lock timeout.
 The restricted-INSERT seed must fail `backfill-authority`; the deferred-COMMIT seed is a handled fault that must pass `backfill-batch-atomicity` after a real SQLSTATE 23514 at COMMIT.
 
 `generation-lock` (check `c-generation-lock`) runs the real `envoy-broker audit-generation rotate` command against the real `audit_source_generation()` default.
@@ -243,6 +245,9 @@ Every UPDATE, DELETE and TRUNCATE is refused on every relation, a later month wh
 Leaving out one partition's statement protection must fail `every-partition-refuses`, and a sequence reset below the retained ids must fail `sequence-progress`.
 Two seeds run the head broker on a scratch copy of the conversion (`auditpartitiontest.SeededSQL`, which the store tests' controls apply too): one drops the parent's primary key and must fail `partition-parent-key`, and one drops the parent's `request_id` index and must fail `partition-secondary-index`.
 Each records `seed-fault-observed` from the converted catalogs.
+The per-case runner does not call `t.Helper()`.
+For fatal errors, `failure-sites.json` therefore names the in-case call or the first callee not marked as a helper.
+That site locates the failure without keeping its message.
 
 `architecture` (check `c-component-file`) checks two surfaces apart.
 The unchanged `architecture-check` binary judges the note set's validity.

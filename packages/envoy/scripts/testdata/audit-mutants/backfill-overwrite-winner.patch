@@ -3,6 +3,10 @@
 # Make frozen winners eligible and actually overwrite their facts/time.
 # The append-only trigger must also be disabled in this isolated mutant: otherwise
 # PostgreSQL refuses UPDATE and the control proves refusal, not an observed overwrite.
+# A pass disables it only when pg_trigger shows it enabled. ALTER TABLE takes a SHARE ROW
+# EXCLUSIVE lock even on a trigger that is already disabled, and outside backfillTx no
+# lock_timeout bounds that wait: a later pass would wait there until another pass's open
+# batch INSERT ends, and never reach its own batch while that INSERT is held.
 --- a/packages/envoy/internal/cipher/store/audit_backfill.go
 +++ b/packages/envoy/internal/cipher/store/audit_backfill.go
 @@ -88,7 +88,7 @@
@@ -23,11 +27,16 @@
  
  // missingFactsObservation counts, in one statement and so in one snapshot, every audit row of every
  // generation whose facts are missing, beside the generation audit_generations holds active and
-@@ -181,6 +181,9 @@
+@@ -181,6 +181,14 @@
  	if err != nil {
  		return pass, err
  	}
-+	if _, err := pool.Exec(ctx, `alter table audit_facts_backfill disable trigger audit_facts_backfill_append_only`); err != nil {
++	if _, err := pool.Exec(ctx, `do $$begin
++		if exists (select from pg_trigger where tgrelid = 'audit_facts_backfill'::regclass
++			and tgname = 'audit_facts_backfill_append_only' and tgenabled <> 'D') then
++			alter table audit_facts_backfill disable trigger audit_facts_backfill_append_only;
++		end if;
++	end$$`); err != nil {
 +		return pass, err
 +	}
  	if err := backfillTx(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {

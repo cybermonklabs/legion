@@ -74,7 +74,6 @@ func TestAuditRuntimePartitions(t *testing.T) {
 }
 
 func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, selected map[string]bool, caseName string, cross bool, fixture, seed string) {
-	t.Helper()
 	ctx := testwait.Context(t)
 	dsn := storetest.DatabaseURL(t)
 	if run := partitionCLIRun(t, migrationCommand(t, in.broker, dsn, migrateCommand)); run.exit != 0 {
