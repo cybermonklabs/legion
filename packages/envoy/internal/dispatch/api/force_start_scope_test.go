@@ -9,16 +9,21 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const forceStartOwner = "owner@example.com"
 
 func requireForceStartRefusal(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("force-start refusal: status=%d, want %d", response.Code, http.StatusForbidden)
+	}
 	requireRefused(t, response, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 	if got := response.Header().Get("WWW-Authenticate"); got != insufficientScopeChallenge(model.ScopeForceStart) {
 		t.Errorf("force-start refusal challenge = %q, want the force-start challenge", got)
@@ -236,6 +241,205 @@ func forceStartState(t *testing.T, rig *brokerTokenRig) string {
 		t.Fatal(err)
 	}
 	return state
+}
+
+func TestTokenScopeEditsPreserveExistingForceStartGrants(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, credential := range []string{"browser", "personal token"} {
+			t.Run(version+" "+credential, func(t *testing.T) {
+				rig := newBrokerTokenRig(t)
+				ctx := t.Context()
+				if err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+					t.Fatal(err)
+				}
+				withGrant := []string{model.ScopePerson, model.ScopeApprove, model.ScopeForceStart}
+				target := mintPersonalToken(t, rig.handler, forceStartOwner, "keep its grant", withGrant)
+				ordinary := personalTokenOwnedBy(t, rig.database, forceStartOwner, model.ScopePerson, model.ScopeApprove)
+				caller := personalTokenOwnedBy(t, rig.database, forceStartOwner, model.ScopePerson, model.ScopeApprove)
+				path := version + "/me/agent-tokens"
+				send := tokenSender(func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
+					return dispatchRequest(t, rig.handler, method, path, body, forceStartOwner)
+				})
+				if credential == "personal token" {
+					send = bearerSender(rig.handler, caller)
+				}
+				if _, err := rig.database.Pool.Exec(ctx, `delete from explicit_scope_grants where person = $1`, forceStartOwner); err != nil {
+					t.Fatal(err)
+				}
+				grantState := func() string {
+					t.Helper()
+					var state string
+					if err := rig.database.Pool.QueryRow(ctx, `
+						select jsonb_build_array(granted_by, granted_at)::text
+						from explicit_scope_grants where token_id = $1 and scope = $2
+					`, target.ID, model.ScopeForceStart).Scan(&state); err != nil {
+						t.Fatalf("read the retained grant: %v", err)
+					}
+					return state
+				}
+				originalGrant := grantState()
+				for _, scopes := range [][]string{
+					{model.ScopePerson, model.ScopeForceStart},
+					{model.ScopeForceStart},
+				} {
+					response := send(t, http.MethodPatch, path+"/"+target.ID, map[string]any{"scopes": scopes})
+					if response.Code != http.StatusOK {
+						t.Fatalf("preserve the existing grant: status=%d, want 200", response.Code)
+					}
+					if got := decodeBody[agentTokenRow](t, response).Scopes; !slices.Equal(got, scopes) {
+						t.Errorf("scope edit answered %v, want %v", got, scopes)
+					}
+					current := agentRequest(t, rig.handler, http.MethodGet, "/api/v1/whoami", nil, target.Token)
+					if current.Code != http.StatusOK {
+						t.Fatalf("read the changed token's scopes: status=%d, want 200", current.Code)
+					}
+					if got := decodeBody[struct {
+						Scopes []string `json:"scopes"`
+					}](t, current).Scopes; !slices.Equal(got, scopes) {
+						t.Errorf("changed token holds %v, want %v", got, scopes)
+					}
+					if got := grantState(); got != originalGrant {
+						t.Errorf("preserving scopes replaced the grant's giver or time: got %s, want %s", got, originalGrant)
+					}
+				}
+				before := forceStartState(t, rig)
+				requireForceStartRefusal(t, send(t, http.MethodPost, path,
+					map[string]any{"name": "cannot delegate", "scopes": withGrant}))
+				requireForceStartRefusal(t, send(t, http.MethodPatch, path+"/"+personalTokenID(t, rig.database, ordinary),
+					map[string]any{"scopes": withGrant}))
+				if got := forceStartState(t, rig); got != before {
+					t.Error("refused mint or widening changed token scopes or grants")
+				}
+				removed := send(t, http.MethodPatch, path+"/"+target.ID, map[string]any{"scopes": []string{}})
+				if removed.Code != http.StatusOK {
+					t.Fatalf("remove the retained grant: status=%d, want 200", removed.Code)
+				}
+				before = forceStartState(t, rig)
+				requireForceStartRefusal(t, send(t, http.MethodPatch, path+"/"+target.ID,
+					map[string]any{"scopes": []string{model.ScopeForceStart}}))
+				if got := forceStartState(t, rig); got != before {
+					t.Error("an unscoped edit recreated a removed grant or changed token scopes")
+				}
+			})
+		}
+	}
+}
+
+func TestAConcurrentForceStartRevocationCannotBeUndoneByScopePreservation(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, revokeToken := range []bool{false, true} {
+			name := "grant revoked"
+			if revokeToken {
+				name = "token revoked"
+			}
+			t.Run(version+" "+name, func(t *testing.T) {
+				rig := newBrokerTokenRig(t)
+				ctx := t.Context()
+				if err := rig.database.SeedForceStartOwner(ctx, forceStartOwner); err != nil {
+					t.Fatal(err)
+				}
+				target := mintPersonalToken(t, rig.handler, forceStartOwner, "concurrent revoke",
+					[]string{model.ScopePerson, model.ScopeApprove, model.ScopeForceStart})
+				if _, err := rig.database.Pool.Exec(ctx, `delete from explicit_scope_grants where person = $1`, forceStartOwner); err != nil {
+					t.Fatal(err)
+				}
+				tx, err := rig.database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				if revokeToken {
+					if _, err := tx.Exec(ctx, `update agent_tokens set revoked_at = now() where id = $1`, target.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := tx.Exec(ctx, `delete from explicit_scope_grants where token_id = $1`, target.ID); err != nil {
+					t.Fatal(err)
+				}
+				var revoker int64
+				if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&revoker); err != nil {
+					t.Fatal(err)
+				}
+				request := newDispatchRequest(t, http.MethodPatch, version+"/me/agent-tokens/"+target.ID,
+					map[string]any{"scopes": []string{model.ScopePerson, model.ScopeForceStart}}, forceStartOwner)
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					response := httptest.NewRecorder()
+					rig.handler.ServeHTTP(response, request)
+					answered <- response
+				}()
+				var response *httptest.ResponseRecorder
+				testwait.UntilPolling(t, 5*time.Millisecond, "the scope edit to wait on the revocation or answer", func() (bool, bool) {
+					select {
+					case response = <-answered:
+						return false, true
+					default:
+					}
+					var waiting bool
+					if err := rig.database.Pool.QueryRow(ctx, `
+						select exists (select 1 from pg_stat_activity
+						where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)))
+					`, revoker).Scan(&waiting); err != nil {
+						t.Fatal(err)
+					}
+					return waiting, waiting
+				})
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if response == nil {
+					response = testwait.Receive(t, "the scope edit after the revocation committed", answered)
+				}
+				wantScopes := []string{model.ScopePerson, model.ScopeApprove}
+				switch response.Code {
+				case http.StatusOK:
+					wantScopes = []string{model.ScopePerson}
+					if got := decodeBody[agentTokenRow](t, response).ID; got != target.ID {
+						t.Errorf("scope edit answered token %q, want %q", got, target.ID)
+					}
+				case http.StatusForbidden:
+					requireForceStartRefusal(t, response)
+				default:
+					t.Fatalf("concurrent scope edit: status=%d, want 200 or 403", response.Code)
+				}
+				var grants int
+				var scopes []string
+				var revoked bool
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select scopes, (select count(*) from explicit_scope_grants where token_id = agent_tokens.id), revoked_at is not null
+					from agent_tokens where id = $1
+				`, target.ID).Scan(&scopes, &grants, &revoked); err != nil {
+					t.Fatal(err)
+				}
+				if grants != 0 || slices.Contains(scopes, model.ScopeForceStart) {
+					t.Errorf("revocation lost to scope preservation: grants=%d ordinary scopes=%v", grants, scopes)
+				}
+				if !slices.Equal(scopes, wantScopes) {
+					t.Errorf("ordinary scopes after status %d = %v, want %v", response.Code, scopes, wantScopes)
+				}
+				if revoked != revokeToken {
+					t.Errorf("token revoked = %v, want %v", revoked, revokeToken)
+				}
+				current := agentRequest(t, rig.handler, http.MethodGet, "/api/v1/whoami", nil, target.Token)
+				if revokeToken {
+					if current.Code != http.StatusUnauthorized {
+						t.Errorf("revoked token whoami: status=%d, want 401", current.Code)
+					}
+				} else {
+					if current.Code != http.StatusOK {
+						t.Fatalf("remaining token whoami: status=%d, want 200", current.Code)
+					}
+					if got := decodeBody[struct {
+						Scopes []string `json:"scopes"`
+					}](t, current).Scopes; !slices.Equal(got, wantScopes) {
+						t.Errorf("remaining token holds %v, want %v", got, wantScopes)
+					}
+				}
+			})
+		}
+	}
 }
 
 // The pinned previous release reads arrays without grants and rewrites the complete scopes set.

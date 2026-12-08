@@ -1,5 +1,5 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
@@ -15,8 +15,10 @@ import {
 } from "../../theme/shell-classes";
 import {
   BOX_SIGN_IN_APPROVE,
+  FORCE_START,
   signInScopeStartsTicked,
   signInScopesText,
+  whoAmIScopesQueryKey,
 } from "../settings/dispatch-scope-choices";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -121,12 +123,11 @@ interface ApprovalPress {
  * buttons. Below it, the machine logins the viewer may revoke that can still reach a secret:
  * their own machines', their own pods' and every service's.
  *
- * A Dispatch sign-in is looked up and decided here too. Its boxes start ticked for the scopes it
- * asked for that the page draws in its own words, but `p0`, which starts unticked so the person
- * ticks it for that sign-in themselves; a word the page does not know is drawn as itself,
- * unticked. Approve sends only ticked boxes of scopes the record asked for, so the page never
- * sends a scope it did not show. The list below marks each sign-in with its approved scopes; it
- * starts no agent session and reads no secret.
+ * A Dispatch sign-in is looked up and decided here too. Known scopes start ticked except
+ * `p0` and `force-start`, which require explicit choices. Unknown words start unticked too.
+ * Force start is offered only when whoami names it for the current caller. Approve sends only
+ * ticked, offered scopes the record asked for. The list below names each sign-in's approved
+ * scopes. It starts no agent session and reads no secret.
  *
  * A box-approve request starts unticked. Its approval adds the scope to an existing sign-in,
  * mints no credential, and uses the same v1 decision route as the other approvals.
@@ -142,8 +143,7 @@ export function MachineLoginPage(): ReactNode {
     inline: true,
     label: () => "Lookup of a machine login code",
     onSettled: () => submitGuard.release(),
-    // A sign-in's boxes start ticked for the asked scopes the page knows, but p0: it and a scope
-    // drawn as a bare word start unticked (signInScopeStartsTicked).
+    // Independent P0 and Force start permissions, and unknown words, require an explicit tick.
     onSuccess: (lookedUp) =>
       setTicked(
         (lookedUp === null ? null : signInScopes(lookedUp))?.filter(signInScopeStartsTicked) ?? []
@@ -185,6 +185,12 @@ export function MachineLoginPage(): ReactNode {
   // Approve as the buttons press it: the press reads the shown record, its code and the boxes
   // ticked now, each a scope the record asked for.
   const askedScopes = record === undefined ? null : signInScopes(record);
+  const callerScopes = useQuery({
+    enabled: askedScopes?.includes(FORCE_START.id) === true,
+    queryKey: whoAmIScopesQueryKey,
+    queryFn: () => api.whoAmIScopes(),
+  });
+  const offersForceStart = callerScopes.data?.includes(FORCE_START.id) === true;
   const approval = {
     error: approve.error,
     isError: approve.isError,
@@ -197,7 +203,10 @@ export function MachineLoginPage(): ReactNode {
           ? ticked.filter((scope) => scope === BOX_SIGN_IN_APPROVE.id)
           : askedScopes === null
             ? null
-            : ticked.filter((scope) => askedScopes.includes(scope)),
+            : ticked.filter(
+                (scope) =>
+                  askedScopes.includes(scope) && (scope !== FORCE_START.id || offersForceStart)
+              ),
       }),
   };
   const deny = useKeyedWrite<StateResponse>({
@@ -293,7 +302,12 @@ export function MachineLoginPage(): ReactNode {
       ) : null}
       {view === undefined ? null : (
         <div className="max-w-2xl space-y-4">
-          <CredentialRecordFacts onTickedChange={setTicked} record={view.record} ticked={ticked} />
+          <CredentialRecordFacts
+            offersForceStart={offersForceStart}
+            onTickedChange={setTicked}
+            record={view.record}
+            ticked={ticked}
+          />
           {boxApprove && view.record.state !== "pending" ? (
             <BoxApproveDecision state={view.record.state} />
           ) : view.record.state === "expired" ? (

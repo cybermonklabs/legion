@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Ordinary token-scope edits can preserve an existing explicit force-start grant without delegating
+  it again or changing its giver and time. An unscoped caller still cannot add or recreate a grant,
+  including during concurrent revocation. Document DISPATCH_FORCE_START_OWNER, current-cookie
+  resolution, explicit delegation, the absence of default and read-only grants, and the distinction
+  from historical act.scopes. Boot logs whether an owner is configured without logging its identity.
+time: 2026-12-08T09:34:14Z

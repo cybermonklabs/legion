@@ -5,6 +5,7 @@ import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue } from "./api";
 import { runDispatch } from "./dispatch-cli";
+import { sql } from "./psql";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -191,6 +192,106 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
     expect(comment.status, `POST /api/v1/issues/${issue.key}/comments with ${label}`).toBe(403);
     expect(await comment.json()).toMatchObject({ code: DISPATCH_READ_ONLY_TOKEN });
   }
+});
+
+// SLOW(>=2s): two token mints, scope edits and two signed-in browsers use the real API and store.
+test("Settings delegates force-start only by explicit choice and preserves an existing token grant", async ({
+  browser,
+  page,
+}) => {
+  const force = page.getByRole("checkbox", { exact: true, name: "Force start (new token)" });
+  const person = page.getByRole("checkbox", { exact: true, name: "Act as you (new token)" });
+  const read = page.getByRole("checkbox", { exact: true, name: "Read only (new token)" });
+  await page.goto("/settings");
+  await expect(page.getByText("No agent tokens yet.")).toBeVisible();
+  const before = await page.request.get("/api/v1/whoami");
+  expect(before.status()).toBe(200);
+  expect((await before.json()).scopes).not.toContain("force-start");
+  await expect(force).toHaveCount(0);
+
+  // The cookie stays the same: its next request resolves the newly stored person grant.
+  await sql(
+    "INSERT INTO explicit_scope_grants (person, scope, granted_by) VALUES ('alice', 'force-start', 'browser-test')"
+  );
+  await page.reload();
+  const granted = await page.request.get("/api/v1/whoami");
+  expect(granted.status()).toBe(200);
+  expect((await granted.json()).scopes).toContain("force-start");
+  await expect(force).toBeVisible();
+  await expect(force).not.toBeChecked();
+  const ordinary = await makeToken(page, "Ordinary");
+  const ordinaryWhoami = await whoamiWithToken(ordinary);
+  expect(ordinaryWhoami.status).toBe(200);
+  expect((await ordinaryWhoami.json()).scopes).not.toContain("force-start");
+
+  await force.check();
+  await read.check();
+  await expect(force).not.toBeChecked();
+  await expect(read).toBeChecked();
+  await force.check();
+  await expect(read).not.toBeChecked();
+  await person.uncheck();
+  await expect(force).toBeChecked();
+  await expect(
+    page.getByRole("checkbox", { exact: true, name: "Approve and control credentials (new token)" })
+  ).not.toBeChecked();
+  const forceOnly = await makeToken(page, "Capacity override");
+  const forceWhoami = await whoamiWithToken(forceOnly);
+  expect(forceWhoami.status).toBe(200);
+  expect((await forceWhoami.json()).scopes).toEqual(["force-start"]);
+  await expect(force).not.toBeChecked();
+  await expect(person).toBeChecked();
+
+  const ordinaryForce = page.getByRole("checkbox", {
+    exact: true,
+    name: "Force start (Ordinary)",
+  });
+  await expect(ordinaryForce).not.toBeChecked();
+  const patched = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PATCH" &&
+      /^\/api\/v1\/me\/agent-tokens\/[^/]+$/.test(new URL(response.url()).pathname)
+  );
+  await ordinaryForce.click();
+  expect((await patched).status()).toBe(200);
+  await expect(ordinaryForce).toBeChecked();
+
+  const bob = await asUser(browser, "bob");
+  try {
+    const bobPage = await bob.newPage();
+    await bobPage.goto("/settings");
+    await expect(bobPage.getByText("No agent tokens yet.")).toBeVisible();
+    const bobWhoami = await bobPage.request.get("/api/v1/whoami");
+    expect(bobWhoami.status()).toBe(200);
+    expect((await bobWhoami.json()).scopes).not.toContain("force-start");
+    await expect(bobPage.getByRole("checkbox", { name: /^Force start/ })).toHaveCount(0);
+  } finally {
+    await bob.close();
+  }
+
+  await sql("DELETE FROM explicit_scope_grants WHERE person = 'alice' AND scope = 'force-start'");
+  await page.reload();
+  await expect(page.getByRole("cell", { exact: true, name: "Ordinary" })).toBeVisible();
+  const noGrant = await page.request.get("/api/v1/whoami");
+  expect(noGrant.status()).toBe(200);
+  expect((await noGrant.json()).scopes).not.toContain("force-start");
+  await expect(page.getByRole("checkbox", { name: /^Force start/ })).toHaveCount(0);
+  const preserved = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PATCH" &&
+      /^\/api\/v1\/me\/agent-tokens\/[^/]+$/.test(new URL(response.url()).pathname)
+  );
+  const approve = page.getByRole("checkbox", {
+    exact: true,
+    name: "Approve and control credentials (Ordinary)",
+  });
+  await expect(approve).toBeChecked();
+  await approve.click();
+  expect((await preserved).status()).toBe(200);
+  await expect(approve).not.toBeChecked();
+  const preservedWhoami = await whoamiWithToken(ordinary);
+  expect(preservedWhoami.status).toBe(200);
+  expect((await preservedWhoami.json()).scopes).toEqual(["person", "force-start"]);
 });
 
 /** The `--priority` row of a command's help: the flag's own line and the lines of its

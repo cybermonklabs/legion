@@ -50,6 +50,11 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: seed the deployment owner's force-start grant", "error", err)
 		os.Exit(1)
 	}
+	if boot.ForceStartOwner == "" {
+		slog.Info("dispatch: DISPATCH_FORCE_START_OWNER is unset, no force-start grant seeded")
+	} else {
+		slog.Info("dispatch: configured force-start owner grant is present")
+	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule

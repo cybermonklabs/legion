@@ -1845,12 +1845,12 @@ the save holds, so of two logins made at once the one kept second names the othe
 whose `AGENT_SECRETS_MACHINE_IDENTITY` is not `device-login`, it says to set that variable.
 
 With `--scope`, a comma-separated list of the scopes a Dispatch sign-in may hold (contracts'
-`DISPATCH_SIGN_IN_SCOPES`: `person` and `p0`) or `none`, the login is a Dispatch sign-in: the
+`DISPATCH_SIGN_IN_SCOPES`: `person`, `p0` and `force-start`) or `none`, the login is a Dispatch sign-in: the
 device request asks for the scope `dispatch` and names those scopes, sorted and distinct, as the
 actions of its `launcher_credential` detail, beside `--reason` as the request's reason. A scope no
 sign-in may ask for, or a reason over `BROKER_REQUEST_REASON_MAX` (400) characters, is a usage
 error before any request (`startDeviceLogin`'s `RangeError`). The person ticks some or all of the
-scopes on Dispatch's machine-login page, which starts `person` ticked and `p0` unticked; whatever
+scopes on Dispatch's machine-login page, which starts `person` ticked and both `p0` and `force-start` unticked. Whatever
 is ticked, the session writes in Dispatch and works on Envoy as its own session within its
 person's projects, `person` adds acting as the person, and `p0` adds making work P0: setting P0,
 or moving, clearing or filing work under a P0 issue. A broker whose `BROKER_DISPATCH_SIGNIN` is
@@ -1866,6 +1866,15 @@ the sign-in; each refresh must answer the same scopes, or the refresh is refused
 revoke it, and the file kept. Its tokens hold those scopes alone, never `approve`, and its
 credential enrolls no session and reads no secret. A new login replaces the one the file held, so
 a machine that keeps a machine login and a Dispatch sign-in names another file for one of them.
+
+`force-start` is an independent capacity-override permission for one eligible run.
+It requires neither `person` nor `p0`, and a token may hold it alone.
+Settings and consent offer it only when `GET /api/v1/whoami` names it for the current caller.
+The person must tick it explicitly for each new token or Dispatch sign-in.
+No generic browser, broker or token default grants it, and read-only credentials cannot hold it.
+Dispatch seeds one person's explicit grant from `DISPATCH_FORCE_START_OWNER` at boot and resolves it on every cookie request.
+Minting, widening and consent require the current resolved credential to hold it, not merely a browser credential.
+Current scope lists may name it, but historical `act.scopes` never does.
 
 `dispatch api --path <route> [--method POST|PUT|PATCH|DELETE] [--body-file <file>|-]` sends one
 request of a route under `/api/v1` that no other command sends (`apiCommand`,

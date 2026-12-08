@@ -141,7 +141,12 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, r, apicode.AgentTokenInput, "name is required")
 		return
 	}
-	scopes, ok := s.tokenScopes(w, r, input.Scopes)
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	scopes, ok := tokenScopes(w, r, input.Scopes, caller.Credential, false)
 	if !ok {
 		return
 	}
@@ -230,8 +235,10 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 			"no token's scopes change to or from read: a token that writes never gains read, and a read-only token keeps the scopes it was made with. A person makes a new token for that, and revokes this one")
 		return
 	}
-	scopes, ok := s.tokenScopes(w, r, input.Scopes)
-	if !ok {
+	// Resolve before locking the target: the caller may present that very token.
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	tx, err := s.begin(r.Context())
@@ -240,6 +247,18 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
+	retainedForceStart := false
+	if slices.Contains(*input.Scopes, model.ScopeForceStart) {
+		retainedForceStart, err = lockRetainedTokenForceStart(r.Context(), tx, r.PathValue("id"), actor.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	scopes, ok := tokenScopes(w, r, input.Scopes, caller.Credential, retainedForceStart)
+	if !ok {
+		return
+	}
 	token, err := scanAgentToken(tx.QueryRow(r.Context(), `
 		update agent_tokens
 		set scopes = $3
@@ -267,9 +286,13 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
 	}
-	if err := setTokenForceStart(r.Context(), tx, token.ID, actor.ID, slices.Contains(scopes, model.ScopeForceStart)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// Retaining a locked grant neither delegates it again nor inserts a replacement. In
+	// particular, an unscoped caller cannot recreate a grant a concurrent revocation removed.
+	if !retainedForceStart {
+		if err := setTokenForceStart(r.Context(), tx, token.ID, actor.ID, slices.Contains(scopes, model.ScopeForceStart)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	token.Scopes = scopes
 	if err := tx.Commit(r.Context()); err != nil {
@@ -279,19 +302,40 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, token)
 }
 
+// lockRetainedTokenForceStart locks an owned token before its grant, as revocation does.
+// A grant read FOR UPDATE cannot disappear before this transaction ends. If a revocation
+// committed first, PostgreSQL rechecks the row and answers no grant instead of stale authority.
+func lockRetainedTokenForceStart(ctx context.Context, tx pgx.Tx, id, owner string) (bool, error) {
+	var held string
+	err := tx.QueryRow(ctx, `select id::text from agent_tokens where id = $1 and owner = $2 for update`, id, owner).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock the token retaining force-start: %w", err)
+	}
+	err = tx.QueryRow(ctx, `
+		select scope from explicit_scope_grants where token_id = $1 and scope = $2 for update
+	`, id, model.ScopeForceStart).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock the token's retained force-start grant: %w", err)
+	}
+	return true, nil
+}
+
 // tokenWords is the supported vocabulary for a personal token, including read and explicit grants.
 var tokenWords = append(slices.Clip(model.Scopes), model.ScopeRead)
 
 // tokenScopes checks the requested set against the request's current credential, never the act
 // recorded for attribution: a browser's nil act is not permission to delegate an explicit grant.
-func (s *server) tokenScopes(w http.ResponseWriter, r *http.Request, requested *[]string) ([]string, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return nil, false
-	}
+// Only a scope edit retaining a grant locked by lockRetainedTokenForceStart may keep force-start
+// without the caller holding it. It must leave that grant untouched, never insert it again.
+func tokenScopes(w http.ResponseWriter, r *http.Request, requested *[]string, credential *model.Credential, retainedForceStart bool) ([]string, bool) {
 	if requested == nil {
-		return callerScopes(caller.Credential), true
+		return callerScopes(credential), true
 	}
 	// At most the words this deployment knows, whatever the body holds: an unknown word is
 	// refused and a repeat is folded, so a long array buys no room.
@@ -303,7 +347,7 @@ func (s *server) tokenScopes(w http.ResponseWriter, r *http.Request, requested *
 				scope, strings.Join(tokenWords, ", ")))
 			return nil, false
 		}
-		if scope != model.ScopeRead && !caller.Credential.Holds(scope) {
+		if scope != model.ScopeRead && !(scope == model.ScopeForceStart && retainedForceStart) && !credential.Holds(scope) {
 			refuseMissingScope(w, r, scope, fmt.Sprintf(
 				"this request's credential does not hold the %s scope, so it cannot give it to a token", scope))
 			return nil, false

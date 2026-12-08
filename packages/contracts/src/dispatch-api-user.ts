@@ -53,13 +53,18 @@ export interface AuthenticatedUser {
  *  and Dispatch refuses a machine's (`person`) every write with `SIGN_IN_REQUIRED`. A Dispatch
  *  older than the field leaves it out for every credential, and refuses a job's token outright.
  *
- *  `scopes` is the OAuth scopes the caller's own credential holds, which decide the routes it may
- *  call and whether it may make work P0, as `DISPATCH_SCOPES` says. All three (`person`,
- *  `approve`, `p0`) for a person at a browser, the set its row names for a personal token,
- *  `["person"]` for a broker-issued token acting for its person, the ones of
- *  `DISPATCH_SIGN_IN_SCOPES` its person approved, sorted, for a Dispatch sign-in's token (`p0`
- *  only where its person ticked it), and `[]` for the shared token, a verified service token and
- *  every other broker-issued token. A read-only credential, a broker's or a person's, is answered
+ *  `scopes` names the current resolved credential's OAuth permissions (`DISPATCH_SCOPES`),
+ *  not its historical `act.scopes`. A browser holds `person`, `approve` and `p0`, plus
+ *  `force-start` only through its person's explicit grant, resolved on every cookie request.
+ *  A personal token holds its stored scopes plus explicit token grants. A Dispatch sign-in's
+ *  token holds the approved `DISPATCH_SIGN_IN_SCOPES`, sorted. Both `p0` and `force-start`
+ *  require explicit consent. Force start is an independent capacity override, requires neither
+ *  `person` nor `p0`, and enters no browser, broker or token default set. The configured
+ *  `DISPATCH_FORCE_START_OWNER` seeds one person's explicit grant at boot. Minting, widening
+ *  and consent delegate it only from a current holder, never from browser kind alone.
+ *  Ordinary broker tokens acting for a person hold `person`, plus `approve` for a confirmed
+ *  box sign-in. The shared token, verified service tokens and other broker tokens hold none.
+ *  A read-only credential cannot hold `force-start`, `approve` or `p0`. It is answered
  *  `read` after the scopes it holds
  *  (`DISPATCH_TOKEN_SCOPES`), and `cut` names the past time it reads at, null for none and for
  *  every credential that writes. A Dispatch older than read-only tokens names neither. A Legion

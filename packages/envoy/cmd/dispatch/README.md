@@ -39,6 +39,16 @@ Each item below names a variable, then its purpose.
   Each field keeps its first 256 bytes, and the server remembers up to 10,000 callers; one past that is logged on each request.
   Callers that share an address and User-Agent share a line, so the log says whether a value on its way out is still in use, not who uses it.
 
+- `DISPATCH_FORCE_START_OWNER`
+
+  The deployment owner's lowercase email, as Dispatch identifies that person.
+  Before serving, each boot seeds that person's explicit `force-start` grant if absent.
+  The grant records `deployment-configuration` as its giver, and the person need not have signed in yet.
+  Unset, no grant is seeded.
+  Changing or unsetting this value does not revoke a stored grant.
+  Every cookie request resolves the person's current stored grant.
+  Other browser users, ordinary broker tokens and new personal tokens gain no `force-start` by default.
+
 - `DISPATCH_SIGNING_KEY`
 
   One key, or several separated by whitespace, the first the current key:
@@ -366,8 +376,10 @@ the upgrade's proof authenticated it and cannot be presented a second time.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
-A Dispatch sign-in holds the scopes its person approved: `person` and `p0`, each where its person ticked it, possibly neither.
-Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`.
+A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `force-start`, possibly none.
+Both `p0` and `force-start` start unticked on its consent page.
+Force start is offered only to a current holder, and Dispatch checks the person's current grant again when verifying the token.
+Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0` or `force-start`.
 A Legion daemon's own token holds `legion-status` alone (below).
 Every other broker token holds no OAuth scope except the limited tokens described below.
 
@@ -432,16 +444,30 @@ This refusal precedes the refusals that read the stored issue, such as `409 ISSU
 A close whose priorities move between the `PATCH`'s first read and its owner's lock can settle the issue's documents and is then refused (`PATCH /api/v1/issues/{key}`, below).
 A person's browser sign-in holds `person`, `approve` and `p0`.
 A personal token holds `p0` only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone.
-A mint that names no scopes gives every scope its maker holds except `p0`, for a browser and for a token alike.
+A mint that names no scopes gives every ordinary scope its maker holds except `p0` and `force-start`, for a browser and for a token alike.
 While the release that brings `p0` rolls, a server of the release before gives a mint that names no scopes its caller's whole set, so such a mint by a token that holds `p0` gives the new token `p0` too: no credential gets a scope its maker does not hold, and this ends when the last server of the release before stops.
 A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked it on the machine-login page, which starts it unticked.
 No other broker-issued token, and no shared token or service-account token, holds `p0`.
+
+The OAuth scope `force-start` is the independent capacity-override permission for one eligible run.
+It requires neither `person` nor `p0`, and a token may hold it alone.
+The scope alone adds no start operation.
+It has no generic browser, broker or personal-token default.
+The configured owner seed above gives one person an explicit grant.
+Person and token grants live in `explicit_scope_grants`, outside the ordinary scope arrays.
+An older build's rewrite of those arrays neither drops nor grants `force-start`.
+Current credential scopes include the grant, but historical `act.scopes` never records `force-start`.
+Minting, widening a token's scopes and Dispatch sign-in consent require the current resolved credential to hold the scope.
+Browser kind alone grants no authority.
+Settings and consent offer its checkbox only when `GET /api/v1/whoami` names it for the caller.
+The new-token and consent boxes start unticked, and clearing Act as you leaves Force start unchanged.
+On the new-token form, Read only clears Force start, and Force start clears Read only.
 
 A read-only token is any token that holds `read`, and it may only read.
 The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
 The broker also narrows any trade that asks for `read`, but a result entry's, which it refuses `invalid_scope` (a results token below is never narrowed): that token keeps the session, the person or the service, and the projects the same trade would have named, under the narrowed project scope `read-named`, `read-person` or `read-none`, and it may carry a cut (`as_of`), the past time it reads at.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
-A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
+A `read-person` token that names its person holds the `person` scope alone, never `approve`, `p0` or `force-start`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`/api/v1/me/agent-tokens`, below).
 Dispatch serves a read-only token on the reads of its read class and on no other route.
 Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes nothing but the record of the token's use, the caches Dispatch rebuilds from what it holds, and a search's own record (Search, below), or a GET that writes.
@@ -8106,10 +8132,13 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/me/agent-tokens` (GET, POST; cookie, trusted header, or bearer; GET needs the `person` scope, POST `person` and `approve`)
 
   List personal-token metadata, the tokens that write and the read-only ones together, each row with the `scopes` its token holds, or mint a personal agent token `{name, scopes?}`.
-  `scopes` defaults to every scope the caller's own credential holds except `p0`, so a token holds `p0` only where its maker names it, and may hold `p0` alone.
-  A scope this deployment does not know, `approve` without `person`, or `read` beside `approve` or `p0` is `400 TOKEN_SCOPES_INPUT`, and a scope the caller does not hold itself, `p0` among them, is `403 OAUTH_SCOPE_REQUIRED`.
+  `scopes` defaults to the caller's ordinary scopes except `p0` and `force-start`.
+  Each needs an explicit choice, and a token may hold either alone.
+  A scope this deployment does not know, `approve` without `person`, or `read` beside `approve`, `p0` or `force-start` is `400 TOKEN_SCOPES_INPUT`.
+  A scope the caller does not hold itself, `p0` and `force-start` among them, is `403 OAUTH_SCOPE_REQUIRED`.
   A set that holds `read`, alone or beside `person`, makes a read-only token: Dispatch serves it on the reads of its read class alone, and keeps it in a table of its own, `agent_read_tokens`, which a build before it never reads, so such a build answers the token `401`.
   Settings → Agent tokens offers `read` as "Read only", and offers `p0` as "Set P0" once `GET /api/v1/whoami` names `p0`.
+  It offers `force-start` as "Force start" only once the same read names it, unticked on a new token.
 
   - `403 BROWSER_SIGN_IN_REQUIRED`: `POST` from a confirmed box sign-in's token.
 
@@ -8117,6 +8146,8 @@ Each item below names a path with its method and identity, then its purpose.
 
   PATCH sets the token's scopes `{scopes}` — the whole set it is to hold, refused as the mint's are — and answers the token.
   A credential without `p0` that names `p0` in the set is refused `403 OAUTH_SCOPE_REQUIRED` naming `p0`, also for a token that holds `p0` already, since the set sent is the whole set.
+  An edit that preserves an existing `force-start` grant does not widen it.
+  Settings keeps scope words a row does not offer, so a missing caller grant does not silently discard the token's grant.
   DELETE revokes the token, a token that writes or a read-only one.
   No token changes to or from `read`: a set that holds `read`, and any change to a read-only token, is `400 TOKEN_SCOPES_INPUT`, since a person makes a new token for that.
   Another person's token, or none, is `404 NOT_FOUND`.
@@ -8157,10 +8188,11 @@ Each item below names a path with its method and identity, then its purpose.
   A failed call, or an answer with no `origins`, leaves the command reading its own configured address alone.
 
   - `scopes` lists the credential's OAuth scopes, or `[]` if it holds none.
-    A person in a browser gets `["person", "approve", "p0"]`, and a personal token gets the set its row names.
+    A person in a browser gets `["person", "approve", "p0"]` plus their current explicit `force-start` grant, if any.
+    A personal token gets its ordinary scopes plus its explicit token grants.
     A confirmed box sign-in gets `["person", "approve"]` (the scope set `["approve", "person"]` in sorted order).
     An ordinary broker-issued token acting for its person without `approve` gets `["person"]`.
-    A Dispatch sign-in's token gets the scopes its person approved, sorted (`["p0", "person"]`, `["person"]`, `["p0"]` or `[]`).
+    A Dispatch sign-in's token gets its approved scopes, sorted, with `force-start` only while its person still holds the grant.
     A Legion daemon's own broker token gets `["legion-status"]`.
     The shared token, a service-account token and other broker-issued tokens get `[]`.
     For a read-only token, Dispatch appends `read` after the other scopes.
