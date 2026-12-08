@@ -503,6 +503,7 @@ packages/envoy:
       - lockwaittest
       - fileerr
       - githubrate
+      - cmd/github-native-cost
       - httpoutage
       - natsconn
       - natsurl

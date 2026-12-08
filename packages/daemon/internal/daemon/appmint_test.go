@@ -185,6 +185,7 @@ func bootsOrExitsOn(t *testing.T, cfg config.Config, tokens appauth.Source, gith
 			workflowTokens: tokens,
 			githubAPI:      githubAPI,
 			appCalls:       calls,
+			revision:       "fixture-revision",
 		})
 	}()
 	stopped := false

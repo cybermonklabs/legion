@@ -99,12 +99,14 @@ type Counter struct {
 	tokens    map[[sha256.Size]byte]registration
 	counts    map[window]*counted
 	secondary map[string]time.Time
+	receipts  *ReceiptStream
 }
 
 // registration is the installation a token was minted on, and when the Counter was told.
 type registration struct {
 	installation string
 	at           time.Time
+	app          bool
 }
 
 // window is one counter of one installation.
@@ -144,12 +146,18 @@ func (c *Counter) Register(token, installation string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
+	c.register(hash, registration{installation: installation, at: now})
+}
+
+// register prunes both installation tokens and short-lived App JWT registrations.
+// The caller holds c.mu.
+func (c *Counter) register(hash [sha256.Size]byte, fresh registration) {
 	for held, registered := range c.tokens {
-		if now.Sub(registered.at) > tokenLife {
+		if fresh.at.Sub(registered.at) > tokenLife {
 			delete(c.tokens, held)
 		}
 	}
-	c.tokens[hash] = registration{installation: installation, at: now}
+	c.tokens[hash] = fresh
 }
 
 // Transport is base, or http.DefaultTransport when base is nil, counting each answer to a request
@@ -174,7 +182,12 @@ type countingTransport struct {
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	attempt, startErr := t.counter.beginNative(request)
+	if startErr != nil {
+		return nil, startErr
+	}
 	response, err := t.base.RoundTrip(request)
+	attempt.answered(request, response, err)
 	if err != nil {
 		return response, err
 	}
@@ -222,7 +235,7 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
-	if !registered || at.Sub(held.at) > tokenLife {
+	if !registered || held.app || at.Sub(held.at) > tokenLife {
 		return
 	}
 	message := strings.ToLower(peekBody(response))
@@ -310,7 +323,7 @@ func (c *Counter) count(request *http.Request, headers http.Header) {
 	defer c.mu.Unlock()
 	held, ok := c.tokens[hash]
 	now := c.now()
-	if !ok || now.Sub(held.at) > tokenLife {
+	if !ok || held.app || now.Sub(held.at) > tokenLife {
 		return
 	}
 	counts, accepted := c.observe(held.installation, resource, Bucket{Used: used, Limit: limit, Reset: reset}, now)

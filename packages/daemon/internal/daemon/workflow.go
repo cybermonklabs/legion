@@ -436,7 +436,8 @@ type workflowRuntime struct {
 	// rates is the GitHub rate reading (rateReader), which run starts beside the other loops:
 	// the reading of the token manager the workflow makes itself, and nil beside a token source
 	// a test supplies, whose calls nothing counts.
-	rates *rateReader
+	rates    *rateReader
+	receipts *githubrate.ReceiptStream
 	// ownsTransport says the workflow put the process's REST client on its rate counter's
 	// transport (countingTokens), which stop gives back, so no later boot or test inherits it. A
 	// workflow over a supplied token source put nothing there, and resets nothing.
@@ -819,7 +820,7 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 //
 // appCalls are the start's App-call bounds (overrides.appCalls): nil, in production, is
 // productionAppCalls.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, sourceRevision string) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -832,6 +833,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	tokens := suppliedTokens
 	var owned *appauth.Manager
 	var rates *rateReader
+	var receipts *githubrate.ReceiptStream
 	if tokens == nil {
 		// Every call the daemon makes to GitHub with an installation token counts on that
 		// installation (countingTokens): the manager's own and every workflow read's, all through
@@ -840,6 +842,14 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		// api.github.com).
 		var counter *githubrate.Counter
 		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		var err error
+		receipts, err = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", sourceRevision), log, time.Now)
+		if err != nil {
+			owned.Close()
+			githubrest.SetTransport(nil)
+			return nil, fmt.Errorf("open GitHub native receipts: %w", err)
+		}
+		counter.SetReceiptStream(receipts)
 		tokens = owned
 		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
 	}
@@ -856,6 +866,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		}
 		if ownsTransport {
 			githubrest.SetTransport(nil)
+			receipts.Close()
 		}
 	}()
 	installs, ok := tokens.(appauth.Installations)
@@ -881,7 +892,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		mergeStateRunning: map[string]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
-		rates:           rates, ownsTransport: ownsTransport,
+		rates:           rates, receipts: receipts, ownsTransport: ownsTransport,
 	}
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
@@ -3354,6 +3365,12 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 			return nil
 		})
 	}
+	if w.receipts != nil {
+		group.Go(func() error {
+			w.receipts.Run(running)
+			return nil
+		})
+	}
 	group.Go(func() error {
 		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
 		return nil
@@ -4090,5 +4107,6 @@ func (w *workflowRuntime) stop() {
 	if w.ownsTransport {
 		// An owned counter must not outlive this workflow in a later boot or test.
 		githubrest.SetTransport(nil)
+		w.receipts.Close()
 	}
 }

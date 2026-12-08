@@ -612,7 +612,11 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 // as iss (it is the one identifier LoadAppFromEnv requires; the numeric App ID
 // is optional and zero in e2e).
 func (c *Client) appJWT() (string, error) {
-	return githubappjwt.Sign(c.app.ClientID, c.key, c.now())
+	token, err := githubappjwt.Sign(c.app.ClientID, c.key, c.now())
+	if err == nil {
+		c.rate.RegisterApp(token)
+	}
+	return token, err
 }
 
 // Installation resolves the App installation covering owner/repo and checks
@@ -1052,7 +1056,9 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 		}
 	}
 	target := c.base + "/graphql"
+	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
 	body, status, header, err := c.send(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	retainPrice(body)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1610,12 +1616,12 @@ func (c *Client) send(ctx context.Context, via doer, scope, method, target, auth
 	if err != nil {
 		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)
-		return nil, 0, nil, err
+		return responseBody, response.StatusCode, response.Header, err
 	}
 	if int64(len(responseBody)) > limit {
 		err := fmt.Errorf("%s %s: %w", method, ShownBody(target), &ResponseTooLargeError{Limit: limit})
 		noteFailure(ctx, err)
-		return nil, 0, nil, err
+		return responseBody, response.StatusCode, response.Header, err
 	}
 	// An outage status (httpoutage.Is: a 408 or a 5xx) and a 401 say GitHub could not answer
 	// or did not take the App's credentials; its 429 is a limit, noted as one. Every other status, a

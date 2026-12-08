@@ -18,6 +18,7 @@ func main() {
 	renameRepositories(startup.ctx, startup.database.Pool, startup.renamePairs, startup.renamesErr, repoRenamePassTimeout)
 	startup.startServiceTokens()
 	startup.configureRuntime()
+	defer startup.gitHubCalls.ReceiptStream().Close()
 	startup.openLeasePool()
 	startup.reserveLeases()
 	if !startup.buildAppContext() {

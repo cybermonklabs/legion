@@ -125,6 +125,14 @@ func (startup *startupState) configureRuntime() {
 	// redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
 	// installation, so it counts on nothing.
 	gitHubCalls := githubrate.NewCounter()
+	receipts, err := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
+	if err != nil {
+		slog.Error("dispatch: open GitHub native receipts", "error", err)
+		os.Exit(1)
+	}
+	gitHubCalls.SetReceiptStream(receipts)
+	go receipts.Run(ctx)
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill

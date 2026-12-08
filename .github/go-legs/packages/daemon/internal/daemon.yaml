@@ -1989,3 +1989,4 @@
   - TestWorkerBackgroundOfAMergedRootsMergerTellsNobody  # 0.2 s
   - TestWorkerBackgroundOfARoleWhoseCompletionWasAcceptedTellsNobody  # 0.2 s
   - TestWorkflowStopReleasesOnlyItsOwnedRateTransport  # 0.0 s
+  - TestNativeReceiptDaemonLifecycle
