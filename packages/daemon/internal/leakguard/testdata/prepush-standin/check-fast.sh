@@ -26,6 +26,8 @@
 #     test's, which the test sends to the process group "process" names;
 #   - EXIT, it exits with the status the file holds;
 #   - HOLD, it waits for the file PREPUSH_STANDIN_RELEASE names to be there;
+#   - NOGITFILE, it deletes its worktree's .git file, as a removal the bound's kill stopped part way
+#     leaves it;
 #   - STALL, it sleeps 300 s, ignoring SIGTERM where the tree also holds IGNORETERM and otherwise
 #     ending at once on it;
 #   - FAIL, it exits 1, and otherwise 0.
@@ -98,6 +100,9 @@ if [ -e HOLD ]; then
   while [ ! -e "$PREPUSH_STANDIN_RELEASE" ]; do
     sleep 0.2
   done
+fi
+if [ -e NOGITFILE ]; then
+  rm -f .git
 fi
 if [ -e STALL ]; then
   if [ -e IGNORETERM ]; then

@@ -621,20 +621,19 @@ func (r *prepushRig) holds(t *testing.T, dir, name string) string {
 // empty); what the case does while the push runs (during); a session of the push's own, as a
 // terminal's foreground group is, so a signal to its process group reaches git and the hook
 // (setsid); and the worktrees git worktree list may name besides the repository's own once the
-// push has ended: each under others, or any at all where worktreesLeft.
+// push has ended: each under others.
 type prepushPush struct {
 	args      []string
 	env       []string
 	protocols string
 	record    bool
 
-	kit           *prepushKit
-	path          []string
-	system        string
-	during        func(t *testing.T, run *prepushRunning)
-	setsid        bool
-	others        string
-	worktreesLeft bool
+	kit    *prepushKit
+	path   []string
+	system string
+	during func(t *testing.T, run *prepushRunning)
+	setsid bool
+	others string
 }
 
 // prepushResult is what one push did: its output and exit status, its own directory (dir) and
@@ -811,13 +810,12 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	if left := leftOf(res.dir, deadline); len(left) > 0 {
 		t.Errorf("processes the push started are left after it ended:\n%s", strings.Join(left, "\n"))
 	}
-	if worktrees := r.worktrees(t, repo); !p.worktreesLeft {
-		others := slices.DeleteFunc(slices.Clone(worktrees[min(1, len(worktrees)):]), func(worktree string) bool {
-			return p.others != "" && strings.HasPrefix(worktree, p.others+"/")
-		})
-		if len(worktrees) == 0 || len(others) > 0 {
-			t.Errorf("git worktree list names %q after the push, want the repository's own worktree alone", worktrees)
-		}
+	worktrees := r.worktrees(t, repo)
+	others := slices.DeleteFunc(slices.Clone(worktrees[min(1, len(worktrees)):]), func(worktree string) bool {
+		return p.others != "" && strings.HasPrefix(worktree, p.others+"/")
+	})
+	if len(worktrees) == 0 || len(others) > 0 {
+		t.Errorf("git worktree list names %q after the push, want the repository's own worktree alone", worktrees)
 	}
 	res.runs = standInRuns(t, standIn)
 	if _, err := os.Stat(filepath.Join(standIn, "sentinel")); err == nil {
@@ -2926,8 +2924,14 @@ func (r *prepushRig) handRun(t *testing.T, kit *prepushKit, repo, commit string)
 // push, while a second run of the same command, started by hand in the same repository before the
 // push and still running, keeps its worktree and completes. Once more with a git first on the
 // cleanup's path (gitKit's) that ignores SIGTERM in git worktree remove: every process is still
-// gone within 240 s, and each git worktree remove of the cleanup has a timeout as its parent; the
-// worktree that git could not remove is the push's own, which the test removes after.
+// gone within 240 s, each git worktree remove of the cleanup has a timeout as its parent, and git
+// worktree list still names no worktree of the push's, since the cleanup also removes the
+// registration of each worktree git did not remove. And once with a task that deletes its
+// worktree's .git file and then stalls (NOGITFILE and STALL), as a removal the bound's kill
+// stopped part way leaves the worktree, which git worktree remove refuses, beside a worktree the
+// test added to the same repository: within 240 s the push's worktree and its registration are
+// both gone and no process of the push is left, and the test's worktree and its registration are
+// as they were.
 func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 	t.Parallel()
 	stubborn := map[string]string{"STUBBORN": "x\n", "STALL": "x\n"}
@@ -2991,7 +2995,6 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			r.branch(t, repo, "r13", commit)
 			calls := filepath.Join(r.root, "git-worktree-remove")
 			p := g.pushing(client.push("r13"), prepushHarnessGit+"=worktree-remove", prepushHarnessGitLog+"="+calls)
-			p.worktreesLeft = true
 			res := r.push(t, repo, p)
 			r.landed(t, res, g.path, "r13", commit)
 			saysLine(t, res, prepushBoundLine(commit))
@@ -3004,12 +3007,81 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 					t.Errorf("the cleanup ran %q under %s, want each git of it a child of a timeout", strings.TrimSpace(line), parent)
 				}
 			}
-			// The worktree the hung git could not remove is left, and it is the push's own.
-			for _, worktree := range r.worktrees(t, repo)[1:] {
-				if !strings.HasPrefix(worktree, res.tmp+"/") {
-					t.Errorf("git worktree list names %s after the push, which is not the push's own", worktree)
+		})
+	})
+	t.Run("with a half-removed worktree beside a concurrent worktree", func(t *testing.T) {
+		t.Parallel()
+		kit := harnessKit(t)
+		eachClient(t, func(t *testing.T, client prepushClient) {
+			r := newPrepushRig(t, kit)
+			g := r.serveGitHub(t)
+			repo := r.gitHubRepo(t, g, "repo", true)
+			commit := r.commit(t, repo, r.tree(map[string]string{"NOGITFILE": "x\n", "STALL": "x\n"}), "a commit whose task deletes its worktree's .git file and stalls", r.main[2])
+			r.branch(t, repo, "r13", commit)
+			// The concurrent worktree sits where mise puts another run's (handRun's), so a cleanup
+			// that went by mise's layout alone, and not by the push's own directory, would take it.
+			state := filepath.Join(r.root, "hand-run", "state")
+			concurrent := filepath.Join(state, "run-at", commit[:12]+"-concurrent", "repo")
+			r.git(t, repo, "worktree", "add", "--detach", concurrent, r.main[2])
+			// files is each file of the concurrent worktree by name, its .git file among them, and
+			// registration its block of git worktree list --porcelain, "" for none.
+			files := func() (map[string][]byte, error) {
+				entries, err := os.ReadDir(concurrent)
+				if err != nil {
+					return nil, err
+				}
+				held := map[string][]byte{}
+				for _, entry := range entries {
+					body, err := os.ReadFile(filepath.Join(concurrent, entry.Name()))
+					if err != nil {
+						return nil, err
+					}
+					held[entry.Name()] = body
+				}
+				return held, nil
+			}
+			registration := func() string {
+				for block := range strings.SplitSeq(r.git(t, repo, "worktree", "list", "--porcelain"), "\n\n") {
+					if strings.HasPrefix(block, "worktree "+concurrent+"\n") {
+						return block
+					}
+				}
+				return ""
+			}
+			held, err := files()
+			if err != nil {
+				t.Fatal(err)
+			}
+			registered := registration()
+			if registered == "" {
+				t.Fatalf("git worktree list names no worktree %s after the test added it", concurrent)
+			}
+			p := g.pushing(client.push("r13"))
+			p.others = state
+			res := r.push(t, repo, p)
+			r.landed(t, res, g.path, "r13", commit)
+			saysLine(t, res, prepushBoundLine(commit))
+			if len(res.runs) != 1 {
+				t.Fatalf("the stand-in ran %d times, want once", len(res.runs))
+			}
+			if _, err := os.Stat(res.runs[0].pwd); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the push's own --at worktree directory %s is there after the push (%v), want it gone", res.runs[0].pwd, err)
+			}
+			for _, worktree := range r.worktrees(t, repo) {
+				if strings.HasPrefix(worktree, res.dir+"/") {
+					t.Errorf("git worktree list names %s, the push's own --at worktree, after the push, want its registration gone", worktree)
 				}
 			}
+			if after, err := files(); err != nil || !maps.EqualFunc(after, held, bytes.Equal) {
+				t.Errorf("the concurrent worktree's directory %s holds %q (%v) after the push, want the files %q it held before, unchanged", concurrent, slices.Sorted(maps.Keys(after)), err, slices.Sorted(maps.Keys(held)))
+			}
+			if after := registration(); after != registered {
+				t.Errorf("the concurrent worktree's registration is %q after the push, want %q as before it", after, registered)
+			}
+			if left := leftOf(res.dir, res.ended); len(left) > 0 {
+				t.Errorf("processes the push started are still there after its cleanup:\n%s", strings.Join(left, "\n"))
+			}
+			endedWithin(t, res, 240*time.Second)
 		})
 	})
 }

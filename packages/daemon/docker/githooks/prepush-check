@@ -65,6 +65,21 @@ if [ -z "${PREPUSH_DIR:-}" ]; then
     for w in "$PREPUSH_DIR"/state/run-at/*/*; do
       [ -d "$w" ] && timeout -k 1 3 git worktree remove --force --force "$w"
     done
+    # A removal that a kill stopped part way can leave a worktree whose .git file git has deleted,
+    # which git worktree remove refuses, and its registration would outlive the exit trap's rm -rf.
+    # So each registration in the repository's worktrees/ whose gitdir is under this push's run-at,
+    # as given or as git resolved it, goes too, and no other entry does.
+    common=$(timeout -k 1 3 git rev-parse --path-format=absolute --git-common-dir) || return
+    physical=$(cd "$PREPUSH_DIR" && pwd -P) || return
+    for entry in "$common"/worktrees/*; do
+      [ -f "$entry/gitdir" ] || continue
+      IFS= read -r gitdir <"$entry/gitdir" || continue
+      case $gitdir in
+        "$PREPUSH_DIR"/state/run-at/* | "$physical"/state/run-at/*)
+          timeout -k 1 3 rm -rf "$entry"
+          ;;
+      esac
+    done
   }
 
   # A SIGINT, SIGTERM or SIGHUP: the same kill and cleanup, and 128 plus the signal. A signal that
