@@ -180,6 +180,8 @@ No test leaves its leg: a part skips nothing of its package's target, so `record
 `intake_test` and `daemon_group2_test` (which `test_groups.bzl` gives both catch-up tests) still
 run each of them, and each target is in one unit alone. `daemon-go/legs` subtracts the record
 part from `//packages/daemon/...`; it subtracts the intake and daemon packages whole already, and
-the race units name their targets one by one. The job's setup is what those tests read in their
-legs; the ceiling check, tmux, jj, Oh My Pi and the NATS images run only for the race unit, whose
-tests boot the daemon, as `daemon-go-race-legs` does.
+the race units name their targets one by one.
+The graph selects the job when either proof unit is reached.
+Once selected, both proof steps use `whole-unit: 'true'` and run every declared target in their unit, plain and race, regardless of the reached subset.
+The job's setup is what those tests read in their legs.
+The ceiling check, tmux, jj, Oh My Pi and the NATS images always run in the selected job because its race tests boot the daemon, as `daemon-go-race-legs` does.

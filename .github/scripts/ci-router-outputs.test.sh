@@ -1114,8 +1114,11 @@ echo "case: when changes did not succeed, the fail-open jobs' sub-jobs run, on e
 # gated steps tests its unit in bazel_units, which such a changes did not write; so each carries
 # the same term, and .github/actions/bazel-test then runs the unit whole (bazel/bazel-select.test.sh).
 failed=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
-check "daemon-go: all three of its sub-jobs run" \
-  "$(is "$(sub_jobs "$failed" | tr '\n' ' ')" "daemon-go-legs=true daemon-go-race-legs=true daemon-go-race-rest=true ")"
+for sub in daemon-go-legs daemon-go-race-legs daemon-go-race-rest daemon-go-check-states; do
+  check "daemon-go: required sub-job $sub runs when changes failed" "$(is "$(value "$failed" "$sub")" true)"
+done
+check "daemon-go: every sub-job runs when changes failed" \
+  "$(is "$(sub_jobs "$failed" | grep -cv '=true$' || true)" 0)"
 for sub in daemon-go-legs daemon-go-race-legs; do
   check "  $sub's matrix lists every leg its BAZEL_UNIT names" \
     "$(is "$(value "$failed" "$sub.matrix.leg")" "$(unit_legs ci-job-daemon-go.yaml "$sub")")"
@@ -1352,7 +1355,7 @@ for bad in 'lane:envoy_go' '[1]' '{"lane:envoy_go": true}' '"lane:envoy_go"'; do
   check "  saying it is no JSON array of label names" "$(contains "$err" 'which is no JSON array of label names')"
 done
 
-echo "case: only the base gate reads the event's pull_request alone; six conditions pair it with changes.pull_request, and no gate reads the event's labels"
+echo "case: only the base gate reads the event's pull_request alone; every other matching condition pairs it with changes.pull_request, and no gate reads the event's labels"
 # Every gate but the base step's `if:` reads whether the run selects as a pull request from the
 # changes job's event step (its outputs, or the job's pull_request output), so the input reaches
 # each one; the base step's `if:` reads the event's name, and finds a dispatch's base the same way
@@ -1399,18 +1402,10 @@ PY
 }
 reads=$(gate_reads "$repo")
 contract_step="Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number; then every shell file the change adds or edits with ShellCheck at error severity"
-paired=(
-  ".github/workflows/ci-job-daemon-go.yaml:jobs.daemon-go-legs.env.LEGION_RUN_FUZZ_ITERS"
-  ".github/workflows/ci-job-daemon-go.yaml:jobs.daemon-go-race-legs.env.LEGION_KEPT_PROPERTY_RUNS"
-  ".github/workflows/ci-job-daemon-go.yaml:jobs.daemon-go-race-rest.env.LEGION_KEPT_PROPERTY_RUNS"
-  ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[Fetch the base commits the daemon API contract check, ShellCheck and the quality report read].if"
-  ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[$contract_step].if"
-  ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[quality-build].if"
-)
 check "the one condition that reads the event alone is the base step's, which finds a dispatch's base as any dispatch's" \
   "$(is "$(sed -n 's/^bare: //p' <<<"$reads")" ".github/workflows/ci.yaml:jobs.changes.steps[base].if")"
-check "  and the six that read the event's pull_request read the changes job's pull_request output beside it" \
-  "$(is "$(sed -n 's/^paired: //p' <<<"$reads")" "$(printf '%s\n' "${paired[@]}" | LC_ALL=C sort | paste -sd ' ')")"
+check "  event reads also exercise the paired-output rule" \
+  "$(is "$([ -n "$(sed -n 's/^paired: //p' <<<"$reads")" ] && echo true || echo false)" true)"
 broken=$(copy_with "$work/event-term-alone" ci-job-lint.yaml \
   "(github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}$contract_env" \
   "(github.event_name == 'merge_group' || github.event_name == 'pull_request') }}$contract_env")

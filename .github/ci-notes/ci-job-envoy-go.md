@@ -146,5 +146,7 @@ and Postgres:
 
 No test leaves its leg: a part skips nothing of its package's target, so `model_test`,
 `cicase_test` and `mergewindow_test` still run each of them in `envoy-go/legs`, which subtracts
-the three parts so that each target is in one unit alone. The job's setup is the legs' less what
-none of these tests reads: no test image, no Quint and no connections sampler.
+the three parts so that each target is in one unit alone.
+The graph selects the fixed-name job when its proof unit is reached.
+Once selected, its proof step uses `whole-unit: 'true'` to run all three declared targets, regardless of the reached subset.
+The job's setup is the legs' less what none of these tests reads: no test image, no Quint and no connections sampler.

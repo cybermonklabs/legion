@@ -92,6 +92,14 @@ The legs name only `api_group1_test`, `api_group2_test` and `api_test`.
 Every other API unit names its targets individually.
 Only `envoy-go-race-api/check-states` reaches `api_check_states_test`.
 
+The graph selects the fixed-name job when its proof unit is reached.
+Once selected, its race step uses `whole-unit: 'true'` on `.github/actions/bazel-test` to run every target `envoy-go-race-api/check-states` declares under `--config=race`, regardless of the reached subset.
+The job cannot pass with a declared proof target left out.
+The action reads the unit's declared patterns through `bazel/bazel-select.sh units` and runs them on the unit's one leg, rather than using reached or saved target selections ([ci.md](ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel)).
+A missing unit or an expansion with no targets fails.
+Whole-unit mode shows that each target ran, not that each name of its anchored `-test.run` matched a test.
+`.github/scripts/go_name_lists.py` (rule 1) holds each name to a test the package declares.
+
 The schema tests run Bun in `packages/contracts`, importing `packages/contracts/src/index.ts`.
 `api_test` declares `//packages/contracts:srcs` (including its manifest and tsconfig) and
 `//:bun_install_inputs` (lock, manifests, Bun version and patches).
