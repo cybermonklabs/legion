@@ -3,9 +3,11 @@
  *  picture download uses the PNG bytes that the seed uploads, never a copied recording. */
 import { createHash } from "node:crypto";
 
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+
 import { AGENT_PICTURE, LIVE_REPLAY_FRAMES } from "../../../layout-seed-texts";
 import { ONE_PIXEL_PNG } from "../../../one-pixel-png";
-import { agentMessages } from "../builders/agents";
+import { agentMessages, agentStreamHistoryNoAnswer } from "../builders/agents";
 import { agentArtifact, artifactPictureVersion } from "../builders/artifacts";
 import { agentReplayFrame, agentResponderFrame, liveAgent } from "../builders/live";
 import { references } from "../builders/references";
@@ -106,6 +108,17 @@ const messages = defineGetEntry(layoutStressState, {
   path: (ids) => `/api/v1/agents/${ids.agentSession}/messages`,
 });
 
+const historyProbe = defineGetEntry(layoutStressState, {
+  id: "layout-rule-agent-live-history-probe",
+  answer: () => agentStreamHistoryNoAnswer(),
+  compare: [
+    { kind: "value", pointer: "/code" },
+    { kind: "value", pointer: "/error" },
+  ],
+  path: (ids) => `/api/v1/agents/${ids.agentSession}/stream/history`,
+  query: { before: AGENT_STREAM_HISTORY_PROBE },
+});
+
 const conversation = defineLiveEntry(layoutStressState, {
   id: "layout-rule-agent-live",
   answer: (ids) =>
@@ -130,5 +143,6 @@ export const layoutRuleAgentViewsInventory: readonly InventoryEntry[] = [
   pictureVersion,
   pictureReferences,
   messages,
+  historyProbe,
   conversation,
 ];

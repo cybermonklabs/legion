@@ -7,7 +7,9 @@ body: |-
   `503 EVENT_HEAD_READ_FAILED`; `search-results` fails the search routes' results read, so they
   answer `500 INTERNAL`. A point holds until it is cleared or the process ends. Dispatch's stubbed
   browser rows now answer from typed builders, and the value test uses the hook to check each
-  builder's error answer against the server's own. No server without the variable mounts it.
+  builder's error answer against the server's own. Agent live-view layout coverage also compares
+  the history probe's `409 AGENT_HISTORY_NO_ANSWER` refusal with the server.
+  No server without the variable mounts the fault hook.
 time: 2026-12-06T11:32:12Z
 custom:
     Issue: INFRA-7754

@@ -46,6 +46,20 @@ export const agentMessages = defineTextBuilder(
   []
 );
 
+/** A history request the session did not answer with a valid page. */
+export const agentStreamHistoryNoAnswer = defineBuilder(
+  {
+    name: "agentStreamHistoryNoAnswer",
+    route: "/api/v1/agents/{session_id}/stream/history",
+    method: "GET",
+    status: 409,
+  },
+  {
+    code: "AGENT_HISTORY_NO_ANSWER",
+    error: "the session did not answer with a valid history page",
+  }
+);
+
 /** The reader's broadcasts, none by default. */
 export const broadcasts = defineTextBuilder(
   {

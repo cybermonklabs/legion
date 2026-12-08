@@ -19,7 +19,14 @@ const SHELL = [
 
 const AGENT_VIEWS: readonly (readonly [string, readonly string[]])[] = [
   ["agent-workspace", []],
-  ["agent-live", ["layout-rule-agent-live-messages", "layout-rule-agent-live"]],
+  [
+    "agent-live",
+    [
+      "layout-rule-agent-live-messages",
+      "layout-rule-agent-live-history-probe",
+      "layout-rule-agent-live",
+    ],
+  ],
   [
     "agent-artifact",
     [
