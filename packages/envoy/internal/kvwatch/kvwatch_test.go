@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -547,6 +548,14 @@ func waitsInWatch(id uint64) bool {
 		strings.HasPrefix(stack, "github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).watch(")
 }
 
+// blockedInWaitReady reports whether this caller is parked in WaitReady's select, waiting for the
+// cache to be ready or its context to end.
+func blockedInWaitReady(id uint64) bool {
+	header, stack, _ := strings.Cut(traceOf(id), "\n")
+	return strings.Contains(header, "[select") &&
+		strings.HasPrefix(stack, "github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).WaitReady(")
+}
+
 // eventually waits for cond until testwait's own margin before the test binary's deadline
 // (testwait.Until), and fails the test naming what it waited for. No span of its own ends it: on a
 // loaded machine a fact that is merely late is not a failure. A condition that can say what it last
@@ -571,9 +580,21 @@ func TestTheCacheIsReadyAfterTheFirstScan(t *testing.T) {
 	into := newSeen()
 	w := kvwatch.New("test cache", kv, into)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	// The caller's deadline is the case's input, on a fake clock the test moves past it once the
+	// call waits.
+	fake := clocktest.New(time.Now())
+	ctx, cancel := fake.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if err := w.WaitReady(ctx); !errors.Is(err, context.DeadlineExceeded) || w.Ready() {
+	answers := make(chan error, 1)
+	calling := make(chan uint64, 1)
+	go func() {
+		calling <- goroutinetest.ID()
+		answers <- w.WaitReady(ctx)
+	}()
+	id := testwait.Receive(t, "the WaitReady caller's goroutine id", calling)
+	eventually(t, "WaitReady before Start to block on readiness or its context", func() bool { return blockedInWaitReady(id) })
+	fake.Advance(100 * time.Millisecond)
+	if err := testwait.Receive(t, "WaitReady before Start to return once its context's deadline passed", answers); !errors.Is(err, context.DeadlineExceeded) || w.Ready() {
 		t.Fatalf("WaitReady before Start = %v (ready %v), want the context's deadline", err, w.Ready())
 	}
 	if err := w.Servable(); !errors.Is(err, kvwatch.ErrRefilling) {

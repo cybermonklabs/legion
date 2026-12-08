@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -230,10 +231,13 @@ func TestWaitCompleteReturnsItsContextsErrorWhileTheCopyIsRefilling(t *testing.T
 	_, kv := bucket(t, uri)
 	w, _ := refillingWatcher(t, kv)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	// The caller's deadline is the case's input, on a fake clock the test moves past it once the
+	// call waits.
+	fake := clocktest.New(time.Now())
+	ctx, cancel := fake.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	answers := make(chan error, 1)
-	go func() { answers <- w.WaitComplete(ctx) }()
+	answers := waitCompleteBlocked(t, ctx, w)
+	fake.Advance(200 * time.Millisecond)
 
 	err := answerWithin(t, "its context ending", answers)
 	if !errors.Is(err, context.DeadlineExceeded) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -22,27 +21,18 @@ func TestAWatcherARewatchInstalledOutlivesTheRunThatInstalledIt(t *testing.T) {
 	_, kv := bucket(t, uri)
 	logger, records := jsonLogger(t)
 	into := newSeen()
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithLogger(logger))
+	w := kvwatch.New("test cache", kv, into, answeredRewatch(t), kvwatch.WithLogger(logger))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
 
-	_, kv2 := bucket(t, uri)
+	conn, _ := bucket(t, uri)
 	run, end := context.WithCancel(context.Background())
 	t.Cleanup(end)
-	var subscription context.Context
-	capture := func(ctx context.Context, handle jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		subscription = ctx
-		return handle.WatchAll(ctx)
+	if err := w.Rewatch(run, conn); err != nil {
+		t.Fatalf("the replacing Rewatch: %v", err)
 	}
-	// WatchUnder runs the same watch(run, kv) as Rewatch. Rewatch's OpenKeyValue only uses
-	// run to bound the open requests. It does not give the handle or subscription that lifetime.
-	if err := kvwatch.WatchUnder(w, run, scripted(kv2, capture).handle()); err != nil {
-		t.Fatalf("the replacing watch: %v", err)
-	}
-	if subscription == nil {
-		t.Fatal("the replacing watch did not create a subscription")
-	}
+	eventually(t, "the replacement's read to complete", w.Following)
 	ending := make(chan uint64, 1)
 	go func() {
 		ending <- goroutinetest.ID()
@@ -54,11 +44,11 @@ func TestAWatcherARewatchInstalledOutlivesTheRunThatInstalledIt(t *testing.T) {
 		children := startedIn(id, "")
 		return children, len(children) == 0
 	})
-	if err := subscription.Err(); err != nil {
-		t.Fatalf("the subscription context ended with the run that installed it: %v", err)
-	}
 	if err := w.Err(); err != nil {
 		t.Fatalf("the watcher ended with the run that installed it: %v", err)
+	}
+	if !w.Following() {
+		t.Fatal("the copy stopped following its bucket with the run that installed its watcher")
 	}
 	if _, err := w.KV().Put("after-the-run", []byte("1")); err != nil {
 		t.Fatalf("put: %v", err)
