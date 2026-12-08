@@ -9,8 +9,8 @@
 // listens on a loopback port of its own choosing and is reached through a relay this process owns.
 // The relay's port is the one the test's URL names and it holds that port for the test's life,
 // which buys four things: a URL that survives a stop and a start (Server.Stop, Server.Start), a way
-// to stop the bytes moving in either direction without dropping a connection (Server.Freeze), or the server's
-// replies alone (Server.FreezeReplies), a reload with no client message in flight
+// to stop the bytes moving in either direction without dropping a connection (Server.Freeze), or
+// the server's replies alone (Server.FreezeReplies), a reload with no client message in flight
 // (Server.Reload), and a port no other test binary can take while the test runs. The relay
 // listens on a loopback address of its own (testport.LoopbackIP), so a client another test left
 // dialing its own server's old address cannot reach it after that test.
@@ -459,6 +459,9 @@ func (s *Server) Start(t testing.TB) {
 // cleanup start registers does this itself, so a test calls it only to end a server early.
 func (s *Server) Terminate(t testing.TB) {
 	t.Helper()
+	if s.relay == nil {
+		t.Fatalf("testnats: %s needs the TCP relay, which a server StartInProcess made has none of", "Terminate")
+	}
 	s.stop()
 	s.relay.Close(t)
 }
@@ -469,6 +472,9 @@ func (s *Server) Terminate(t testing.TB) {
 // answering leaves it, and the traffic resumes when the returned func runs.
 func (s *Server) Freeze(t testing.TB) func() {
 	t.Helper()
+	if s.relay == nil {
+		t.Fatalf("testnats: %s needs the TCP relay, which a server StartInProcess made has none of", "Freeze")
+	}
 	return s.relay.freeze()
 }
 
@@ -480,6 +486,9 @@ func (s *Server) Freeze(t testing.TB) func() {
 // holds meanwhile is read beside the relay (StoredOn).
 func (s *Server) FreezeReplies(t testing.TB) func() {
 	t.Helper()
+	if s.relay == nil {
+		t.Fatalf("testnats: %s needs the TCP relay, which a server StartInProcess made has none of", "FreezeReplies")
+	}
 	return s.relay.freezeReplies()
 }
 
@@ -549,6 +558,9 @@ func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject str
 // ordered before the reload as the race detector sees it (awaitServed).
 func (s *Server) Reload(t testing.TB, config string) error {
 	t.Helper()
+	if s.relay == nil {
+		t.Fatalf("testnats: %s needs the TCP relay, which a server StartInProcess made has none of", "Reload")
+	}
 	s.mu.Lock()
 	srv, jetStream := s.srv, s.jetStream
 	s.mu.Unlock()
@@ -785,7 +797,7 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, inProcess
 		configPath: filepath.Join(dir, "nats.conf"),
 		args:       serverArgs,
 		log:        &logCapture{},
-		url:        natsgo.DefaultURL,
+		url:        "nats://in-process.invalid:4222",
 		inProcess:  inProcess,
 	}
 	var address string
@@ -1276,13 +1288,15 @@ func StartConfig(t testing.TB, config string, serverArgs []string, anonymous boo
 	return server, server.URL()
 }
 
-// StartInProcess runs StartConfig's server without a TCP relay, client listener, monitoring
-// listener or signal handler. Connect with natsgo.InProcessServer(server), using server.URL()
-// only as the client's placeholder URL. anonymous has StartConfig's meaning, proved over an
-// in-process connection whose client has a socket's send buffer (sendBuffered). Create the server
-// and its clients inside the same testwait.Bubble and close every client before the server's
-// cleanup runs there. Reload, Freeze, FreezeReplies and Terminate require a TCP relay and are not
-// available in this mode.
+// StartInProcess runs StartConfig's server without a TCP relay, client listener or monitoring
+// listener. Connect with natsgo.InProcessServer(server), using server.URL() only as the client's
+// placeholder URL. anonymous has StartConfig's meaning, proved over an in-process connection whose
+// client has a socket's send buffer (sendBuffered). Create the server and its clients inside the
+// same testwait.Bubble and close every client before the server's cleanup runs there. Reload,
+// Freeze, FreezeReplies and Terminate need the TCP relay, and each fails its test by name on a
+// server made here. StoredOn needs a client listener, and AwaitConsumerStored,
+// AwaitNoSubscription, Subscriptions and ConnAccount find a connection's server only at a relay's
+// address, so none of them works on such a server either; its MonitorURL answers "".
 func StartInProcess(t testing.TB, config string, serverArgs []string, anonymous bool) *Server {
 	t.Helper()
 	server := startIn(t, "", config, serverArgs, true)

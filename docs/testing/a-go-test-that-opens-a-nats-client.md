@@ -10,7 +10,7 @@ one it never opened — a child process's, or a raw `nats.Connect` — it record
 
 The daemon's own production clients are named too: `natsauth.Connect` takes the name as a parameter rather than an option, so no call site can leave one empty, and an operator reading `/connz` on the Envoy NATS sees which process holds each connection.
 
-In Envoy (`packages/envoy`), `internal/testnats.StartInProcess(t, config, serverArgs, anonymous)` uses the existing rig's startup and cleanup without its TCP relay, client listener, monitoring listener or signal goroutine.
+In Envoy (`packages/envoy`), `internal/testnats.StartInProcess(t, config, serverArgs, anonymous)` uses the existing rig's startup and cleanup without its TCP relay, client listener or monitoring listener.
 An Envoy native phase creates the server, its accounts and NKEY user, connection and code under test inside `testwait.Bubble`, with no real listener or network socket.
 Pass `nats.InProcessServer(server)` to `testnats.ConnectSeed`; its connection uses `net.Pipe`, and `server.URL()` is only the client's placeholder URL.
 `net.Pipe` buffers no write, so a connect whose credential the server refuses ends on the pipe's error, not on the server's refusal; `StartInProcess`'s readiness wait gives its own client a socket's send buffer (`sendBuffered` in `internal/testnats/nats.go`) so that it reads the server's refusal of a client with no credential.
@@ -21,7 +21,9 @@ The named test reads its marker in that helper and runs only its native phase in
 The native phase runs only in that child because nats.go's process-global timer pool would otherwise carry bubble timers to the package's other tests, where resetting or stopping one ends the binary.
 
 Envoy's TCP phases remain the proof of connection and refusal behaviour, including grant changes through the rig's relay.
-`Reload`, `Freeze`, `FreezeReplies` and `Terminate` require that relay and are not available in the in-process mode.
+`Reload`, `Freeze`, `FreezeReplies` and `Terminate` need that relay, and each fails its test by name on an in-process server.
+`StoredOn` needs a client listener, and `AwaitConsumerStored`, `AwaitNoSubscription`, `Subscriptions` and `ConnAccount` find a connection's server only at a relay's address, so none of them works on an in-process server either.
+An in-process server's `MonitorURL` answers `""`.
 
 In both Go modules, a JetStream `no_wait` pull asks the consumer's current pending count; it is not a read of the stream's store.
 nats-server stores a published message and sends its publish acknowledgement before its signal goroutine raises the matching consumer's pending count.

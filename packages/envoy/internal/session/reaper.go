@@ -20,17 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// reapStoredMessageCap is the per-subject message-count cap: it bounds the reads one reaped
-// session's stored-message count makes on each form of its agent subject (500 reads per subject
-// form, so twice the cap per session while both forms are read). Distinct from that count cap,
-// reapStoredReadBudget is the pass-wide absolute time budget shared across every stored-message
-// count in a pass, measured and enforced on a single deadline clock. A pass holds no caller's
-// deadline, but it shares one bus with every delivery this listener makes, and counts that read a
-// whole retention window per record would take that bus away from them. Each read is cancelled at
-// that single pass-wide deadline as well, since a stored-message read waits 10 s of its own
-// otherwise (bus.Client.NextStoredMessage), which is twice the budget for every count a pass
-// makes. A count that stopped at either bound says so on its log line, so the number is never
-// read as the whole of what was stored.
+// reapStoredMessageCap is the read cap: it bounds the reads one walk makes on one subject, its
+// seek's reads included (storedWalk). A reaped session's stored-message count walks each form of
+// its agent subject, so it can make twice the cap's reads while both forms are read.
+// reapStoredReadBudget is the pass-wide read budget: the time a whole pass spends on those counts,
+// measured on one clock (readBudget). A pass holds no caller's deadline, but it shares one bus
+// with every delivery this listener makes, and counts that read a whole retention window per
+// record would take that bus away from them. Each read is cancelled at the read budget's deadline
+// as well, on the same clock, since a stored-message read waits 10 s of its own otherwise
+// (bus.Client.NextStoredMessage), which is twice the budget for every count a pass makes. A count
+// that stopped at either bound says so on its log line, so the number is never read as the whole
+// of what was stored.
 const (
 	reapStoredMessageCap = 500
 	reapStoredReadBudget = 5 * time.Second
@@ -149,6 +149,7 @@ type reaperClock interface {
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
 }
 
+// reapSessions is ReapSessions with the pass's read budget measured and enforced on clk.
 func (r *SessionRegistry) reapSessions(ctx context.Context, reaper SessionReaper, clk reaperClock) int {
 	// The age is settled under one request's budget, as it was before bus.SetKeyValueMaxAge sent
 	// an unanswered read again: that resending is for the start, which fails if the age cannot be
@@ -401,8 +402,9 @@ type readBudget struct {
 func (b readBudget) left() time.Duration { return b.deadline.Sub(b.clock.Now()) }
 
 // storedWalk is one reaped session's walk of the notification stream: what it looks for, and what
-// it has left to look with. The seek and the count share one walk, so the cap and the budget
-// bound the whole of that record's reading and not each phase of it.
+// it has left to look with. The seek and the count share one walk, so the read cap bounds the
+// whole of its reading on its subject and not each phase of it; the read budget is the pass's,
+// shared by every walk the pass makes.
 type storedWalk struct {
 	reaper  SessionReaper
 	subject string
@@ -421,16 +423,16 @@ const (
 	storedFound storedOutcome = iota
 	// storedNone: the stream holds no such message, so there is nothing further out to find.
 	storedNone
-	// storedStopped: the per-subject message-count cap (reapStoredMessageCap), the pass-wide
-	// absolute time budget deadline (reapStoredReadBudget), ctx, or a read that failed ended the
-	// walk, so what it counted is a part of what was stored.
+	// storedStopped: the read cap (reapStoredMessageCap), the pass-wide read budget's deadline
+	// (reapStoredReadBudget), ctx, or a read that failed ended the walk, so what it counted is a
+	// part of what was stored.
 	storedStopped
 )
 
-// next reads the first message at or after seq on the walk's subject, and spends one read against
-// the per-subject message-count cap (reapStoredMessageCap). Each read is also cancelled at the
-// pass-wide absolute deadline (readBudget, reapStoredReadBudget) on that budget's clock: the pass
-// carries no caller's deadline, and a stored-message read given none waits out its own 10 s
+// next reads the first message at or after seq on the walk's subject, and spends one of the
+// walk's reads against the read cap (reapStoredMessageCap). Each read is also cancelled at the
+// pass-wide read budget's deadline (readBudget, reapStoredReadBudget), on that budget's clock: the
+// pass carries no caller's deadline, and a stored-message read given none waits out its own 10 s
 // (bus.Client's storedMessageWait), twice the time budget of every count a pass makes.
 //
 // A message past the last sequence the pass read for the stream is one stored since that read,

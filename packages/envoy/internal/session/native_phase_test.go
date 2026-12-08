@@ -13,9 +13,10 @@ import (
 
 const nativePhaseMarker = "ENVOY_TEST_SESSION_NATIVE_PHASE"
 
-// nativeChildGuard follows clocktest's margin-plus-30s child guard: NATIVE-CAP in this gVisor
-// pod reported a 0.01s native child and a 2s open on its bubble clock. One minute leaves 30s
-// beyond testwait's margin for native work; it never replaces the open's duration assertion.
+// nativeChildGuard is the -timeout runNativePhase gives its native child, a hang guard only
+// (testwait.RunChild), sized as clocktest's child guard is (awaitChildGuard): a minute, 30 s for
+// the child's whole run plus testwait's 30 s margin. It is never the open's duration assertion,
+// which the child's own test makes on its bubble clock.
 const nativeChildGuard = time.Minute
 
 // runNativePhase keeps native NATS timers out of the process that runs the package's other tests:

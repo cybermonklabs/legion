@@ -31,7 +31,7 @@ func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionReg
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(r.StopWatch)
-	waitFor(t, "the registry's copy to follow the bucket", r.watcher.Following)
+	waitFollowing(t, r)
 	return r
 }
 

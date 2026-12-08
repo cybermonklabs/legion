@@ -234,15 +234,15 @@ func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	now := &heldClock{now: time.Now()}
-	r := reapingRegistry(t, client, now.Now)
+	clock := &heldClock{now: time.Now()}
+	r := reapingRegistry(t, client, clock.Now)
 	for _, id := range []string{"ses_one", "ses_two"} {
 		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
 		}
 	}
 	// Both records are past the two-minute horizon, so the pass judges both gone.
-	now.advance(3 * time.Minute)
+	clock.advance(3 * time.Minute)
 
 	var asked []string
 	reaper := SessionReaper{DeleteConsumer: func(_ context.Context, sessionID string) {

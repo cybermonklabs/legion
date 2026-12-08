@@ -626,26 +626,18 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 		t.Fatalf("Rewatch: %v", err)
 	}
 	waitClosed(t, completion.reached, "the read to deliver every record")
-	// The expiry timer waits in real time for the wait it was armed with at the Put, one TTL, and
-	// moving the clock below does not re-arm it: once it fired while the copy follows the bucket,
-	// it would remove the row past its deadline, and Lookup would answer gone after a real minute
-	// of a loaded machine rather than because of anything the row does. So the test stops it
-	// here, under the lock its callback takes. Stop answers false only when the timer has fired
-	// and its callback has not yet re-armed it; that callback runs once the lock is free, finds
-	// nothing due on the clock the test has not moved yet, and re-arms, so the next Stop finds it
-	// armed and stops it with no callback left to run. Nothing else re-arms it in this row: every
-	// deadline the read schedules is the one already armed or a later one (armExpiryLocked).
+	// The expiry timer was armed at the Put for one TTL of real time: once it fired while the copy
+	// follows the bucket, it would remove the row past its deadline, and Lookup would answer gone
+	// after a real minute of a loaded machine rather than because of anything the row does. So the
+	// test stops it here (quiesceExpiryTimer). Nothing else re-arms it in this row: every deadline
+	// the read schedules is the one already armed or a later one (armExpiryLocked).
 	//
 	// With the timer stopped, the row invokes expireDue directly once the copy follows its bucket
 	// again: only then does the row leave, on its deadline, and its last heartbeat is still
 	// answered (LastSeen). Because this test invokes expireDue directly, it does not prove
 	// automatic timer firing; TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline and
 	// expiry_test.go's rows exercise the timer firing on a registry with no bucket.
-	waitFor(t, "the expiry timer to stop with no callback pending", func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.expiryTimer.Stop()
-	})
+	quiesceExpiryTimer(t, r)
 	clock.moveTo(recordCreated(t, r.watcher.KV().Legacy(), "ses_old").Add(2 * time.Minute))
 	unresponsive := func(when string) {
 		t.Helper()

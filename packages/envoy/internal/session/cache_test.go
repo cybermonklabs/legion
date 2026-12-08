@@ -227,7 +227,7 @@ func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 		t.Fatalf("LastSeen(ses_gone) = %d, want %d", got, created.UnixMilli())
 	}
 	clock.advance(2 * ttl)
-	waitUntil(t, func() bool { return !lastSeenHeld(r, "ses_gone") })
+	waitFor(t, "the registry's expiry", func() bool { return !lastSeenHeld(r, "ses_gone") })
 	if got := r.LastSeen("ses_gone"); got != 0 {
 		t.Fatalf("LastSeen(ses_gone) after its deadline = %d, want 0", got)
 	}

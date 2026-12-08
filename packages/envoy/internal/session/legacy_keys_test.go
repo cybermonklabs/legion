@@ -20,16 +20,9 @@ import (
 func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	js, err := client.Conn.JetStream()
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
 	// No TTL on the bucket or the registry: nothing expires, so the reads below find what the
 	// earlier listener stored however long the machine takes before them.
-	raw, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("create session bucket: %v", err)
-	}
+	raw := agelessSessionBucket(t, client)
 	readable, unreadable := testnats.LegacyKeys(bus.SessionBucket, "s")
 	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {
 		entry, err := json.Marshal(SessionEntry{Port: 13381, MachineID: "earlier", UpdatedAt: time.Now().UnixMilli()})

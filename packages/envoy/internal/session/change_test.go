@@ -118,13 +118,9 @@ func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 		"ses_live":   {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.UnixMilli()}, expiresAt: now.Add(10 * time.Minute)},
 		"ses_lapsed": {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.Add(-6 * time.Minute).UnixMilli()}, expiresAt: now.Add(30 * time.Second)},
 	})
-	// Quiesce the real expiry timer under the lock its callback takes before advancing the clock,
-	// so only PruneLapsed below can remove ses_lapsed and report its lapse.
-	waitFor(t, "the expiry timer to stop with no callback pending", func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.expiryTimer.Stop()
-	})
+	// Quiesce the real expiry timer before advancing the clock, so only PruneLapsed below can
+	// remove ses_lapsed and report its lapse.
+	quiesceExpiryTimer(t, r)
 	changes, _ := watchSessionChanges(t, r)
 	moved.advance(time.Minute)
 

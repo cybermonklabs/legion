@@ -75,17 +75,27 @@ func watchedDelete(key string, revision uint64) watchedEntry {
 	return watchedEntry{key: key, revision: revision, created: time.Now(), op: natsgo.KeyValueDelete}
 }
 
-// waitUntil polls condition until it holds. Its one bound is the test binary's deadline
-// (waitFor): an expiry timer a loaded machine fires late is not a failure.
-func waitUntil(t *testing.T, condition func() bool) {
-	t.Helper()
-	waitFor(t, "the registry's expiry", condition)
-}
-
 // waitForCacheSize waits, reading only CacheSize, until the cache holds want entries.
 func waitForCacheSize(t *testing.T, r *SessionRegistry, want int) {
 	t.Helper()
-	waitUntil(t, func() bool { return r.CacheSize() == want })
+	waitFor(t, "the registry's expiry", func() bool { return r.CacheSize() == want })
+}
+
+// quiesceExpiryTimer stops r's expiry timer for a test that holds r's clock (heldClock) and moves
+// it itself. The timer waits in real time for the wait it was last armed with, and moving the held
+// clock does not re-arm it: once it fired, it would remove each row past its deadline on the held
+// clock at a moment of the machine's real time, not at one the test chose. It is stopped under
+// r.mu, the lock its callback takes. Stop answers false only when the timer has fired and its
+// callback has not yet re-armed it; that callback runs once the lock is free, finds nothing due on
+// the clock the test has not moved yet, and re-arms, so the next Stop finds it armed and stops it
+// with no callback left to run. A test calls it before it moves its clock.
+func quiesceExpiryTimer(t *testing.T, r *SessionRegistry) {
+	t.Helper()
+	waitFor(t, "the expiry timer to stop with no callback pending", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.expiryTimer.Stop()
+	})
 }
 
 // lastSeenHeld reports whether the registry still holds a lastSeen record for id, expired or not.
@@ -175,7 +185,7 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	close(stop)
 	wg.Wait()
 
-	waitUntil(t, func() bool {
+	waitFor(t, "the registry's expiry", func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		return r.cache.Len() == 0 && len(r.lastSeen) == 0
@@ -269,7 +279,7 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 		t.Fatalf("Get(%s) after a replay the fence holds off = %v, want ErrKeyNotFound", id, err)
 	}
 
-	waitUntil(t, func() bool { return !lastSeenHeld(r, id) })
+	waitFor(t, "the registry's expiry", func() bool { return !lastSeenHeld(r, id) })
 	if r.LastSeen(id) != 0 {
 		t.Fatalf("LastSeen %d after the record left; want 0", r.LastSeen(id))
 	}
@@ -290,7 +300,7 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 		t.Fatalf("LiveCount %d after a stale replay; want 0", live)
 	}
 	waitForCacheSize(t, r, 0)
-	waitUntil(t, func() bool { return r.LastSeen(id) == 0 })
+	waitFor(t, "the registry's expiry", func() bool { return r.LastSeen(id) == 0 })
 }
 
 // TestRevisionFencesStayBoundedAsSessionsComeAndGo registers waves of sessions, deletes half of
@@ -313,7 +323,7 @@ func TestRevisionFencesStayBoundedAsSessionsComeAndGo(t *testing.T) {
 			}
 		}
 	}
-	waitUntil(t, func() bool {
+	waitFor(t, "the registry's expiry", func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		return r.cache.Len() == 0 && len(r.lastSeen) == 0 &&
@@ -427,7 +437,7 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 	}
 
 	clock.advance(retention)
-	waitUntil(t, func() bool {
+	waitFor(t, "the registry's expiry", func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		return len(r.lastSeen) == 0 && len(r.expiries) == 0
@@ -469,7 +479,7 @@ func TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL(t *testing.T) {
 		t.Fatalf("the record is kept until %v, want one TTL after the delete, %v", until, want)
 	}
 	clock.advance(ttl)
-	waitUntil(t, func() bool { return !lastSeenHeld(r, "ses_deleted") })
+	waitFor(t, "the registry's expiry", func() bool { return !lastSeenHeld(r, "ses_deleted") })
 	r.sweep()
 	if revision, ok := fence(r, "ses_deleted"); ok {
 		t.Fatalf("a completed read left fence %d", revision)

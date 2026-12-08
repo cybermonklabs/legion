@@ -39,15 +39,18 @@ func setupNATS(t *testing.T) *bus.Client {
 // bucket as it is (bus.EnsureKeyValue) and, finding no TTL there, expires its rows by the TTL it
 // was opened with (WithSessionTTL), measured on its own clock alone: a test that holds that clock
 // (heldClock) decides when a row passes its deadline, and the server's real time decides nothing.
-func agelessSessionBucket(t *testing.T, client *bus.Client) {
+// It returns the bucket, for a test that writes to it before a registry opens it.
+func agelessSessionBucket(t *testing.T, client *bus.Client) natsgo.KeyValue {
 	t.Helper()
 	js, err := client.Conn.JetStream()
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Replicas: 1, Storage: natsgo.FileStorage}); err != nil {
+	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	if err != nil {
 		t.Fatalf("create the session bucket with no maximum age: %v", err)
 	}
+	return kv
 }
 
 // recordCreated is the moment the server stored key's latest record in kv, which a registry
