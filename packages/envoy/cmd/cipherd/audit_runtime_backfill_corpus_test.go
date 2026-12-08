@@ -207,7 +207,7 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 }
 
 // captureTemplates reads the actual previous producer rows only after a distinct-release rule
-// stricter than writerRun.finish's: the base is the build manifest's integration-base head and
+// stricter than writerRun.compare's: the base is the build manifest's integration-base head and
 // binary, the previous capture is the pinned image and the supplied previous binary, neither is the
 // tested head or the other, and the two capture files differ.
 func (b bfrScenario) captureTemplates(t *testing.T) (writerCorpus, []writerCapturedRow, map[string]string, bool) {

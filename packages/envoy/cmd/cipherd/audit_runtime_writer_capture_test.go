@@ -235,10 +235,13 @@ func writerCatalog(path string) ([]writerCatalogRow, string, error) {
 		}
 		for _, spec := range gen.Specs {
 			value, ok := spec.(*ast.ValueSpec)
-			if !ok || len(value.Names) != 1 || value.Names[0].Name != "everyAuditRow" || len(value.Values) != 1 {
+			if !ok || !slices.ContainsFunc(value.Names, func(name *ast.Ident) bool { return name.Name == "everyAuditRow" }) {
 				continue
 			}
 			declared = true
+			if len(value.Names) != 1 || len(value.Values) != 1 {
+				return nil, "", fmt.Errorf("everyAuditRow is not a literal inventory")
+			}
 			list, ok := value.Values[0].(*ast.CompositeLit)
 			if !ok {
 				return nil, "", fmt.Errorf("everyAuditRow is not a literal inventory")

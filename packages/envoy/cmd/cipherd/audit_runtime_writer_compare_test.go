@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -561,6 +562,48 @@ func TestAuditWriterReleaseInventoryReadsTheRecordedFile(t *testing.T) {
 	} {
 		if _, err := writerReleaseInventory(r); err == nil {
 			t.Errorf("%s was read as a release inventory", name)
+		}
+	}
+}
+
+// A declared inventory that the literal parser cannot read is not a source that predates the
+// inventory: the release cannot fall back to a valid head inventory.
+func TestAuditWriterDeclaredInventoryCannotFallBack(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	entry := func(name, source, origin, commit string) map[string]string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := writerHashFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]string{"file": path, "sha256": sum, "origin": origin, "commit": commit}
+	}
+	head := entry("head.go", "package store\nvar everyAuditRow = []auditRow{{\"grant.moved\", \"enroll.moveHeld\", \"{from,to}\"}}\n", writerInventoryHead, "head")
+	for _, c := range []struct{ name, source string }{
+		{"no-initializer", "package store\nvar everyAuditRow []auditRow\n"},
+		{"shared-no-initializer-first", "package store\nvar everyAuditRow, other []auditRow\n"},
+		{"shared-no-initializer-last", "package store\nvar other, everyAuditRow []auditRow\n"},
+		{"shared-values-first", "package store\nvar everyAuditRow, other = []auditRow{{\"grant.moved\", \"enroll.moveHeld\", \"{from,to}\"}}, 1\n"},
+		{"shared-values-last", "package store\nvar other, everyAuditRow = 1, []auditRow{{\"grant.moved\", \"enroll.moveHeld\", \"{from,to}\"}}\n"},
+		{"shared-computed-initializer", "package store\nvar everyAuditRow, other = inventory()\n"},
+		{"multiple-initializers", "package store\nvar everyAuditRow = []auditRow{}, []auditRow{}\n"},
+		{"computed-inventory", "package store\nvar everyAuditRow = make([]auditRow, 1)\n"},
+	} {
+		own := entry(c.name+".go", c.source, writerInventoryOwn, "release")
+		if _, _, err := writerCatalog(own["file"]); err == nil || errors.Is(err, errWriterNoInventory) {
+			t.Errorf("%s was not refused as an unsupported inventory declaration: %v", c.name, err)
+		}
+		record, err := json.Marshal(map[string]any{"state": "resolved", "release_commit": "release", "candidates": []map[string]string{own, head}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inventory, err := writerReleaseInventory(string(record)); err == nil {
+			t.Errorf("%s selected %+v instead of refusing the declared inventory", c.name, inventory)
 		}
 	}
 }

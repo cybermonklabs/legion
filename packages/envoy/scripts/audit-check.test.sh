@@ -182,6 +182,10 @@ without_text=$'package store\n\nvar unrelated = 1\n'
 mentioned_text=$'// everyAuditRow arrives in a later commit.\npackage store\n\nvar planned = "everyAuditRow"\n'
 git init -q -b main "$work/origin"
 git -C "$work/origin" config uploadpack.allowFilter true
+git -C "$work/origin" config uploadpack.allowReachableSHA1InWant true
+mkdir -p "$work/origin/.github/scripts"
+cp -- "$script_dir/../../../.github/scripts/fetch-depth-if-shallow.sh" "$work/origin/.github/scripts/"
+git -C "$work/origin" add -- .github/scripts/fetch-depth-if-shallow.sh
 predates="$(commit_file "$work/origin" README 'one' 'before any inventory file')"
 without="$(commit_file "$work/origin" "$inventory_path" "$without_text" 'the file, naming no inventory')"
 mentioned="$(commit_file "$work/origin" "$inventory_path" "$mentioned_text" 'the file, naming the inventory only in a comment and a string')"
@@ -234,6 +238,14 @@ check 'the shallow fixture lacks main and the release commit'"'"'s parents' test
 check 'the build records main'"'"'s files from a shallow checkout' release_inventory "$work/shallow" "$release" "$work/head-catalog.go" head-fixture "$work/inventory-shallow"
 check 'a shallow checkout fetches main whole before it lists main'"'"'s files' recorded "$work/inventory-shallow/inventory.json" \
 	"$(jq -cn --argjson main "$main_files" --argjson head "$head_file" '$main + [$head]')"
+git clone -q --depth 1 --single-branch --branch release "file://$work/origin" "$work/shallow-missing"
+check 'the missing-release fixture is shallow' test "$(git -C "$work/shallow-missing" rev-parse --is-shallow-repository)" = true
+check 'the fixture origin holds the missing release commit' git -C "$work/origin" rev-parse --verify -q "$earliest^{commit}"
+check 'the shallow fixture cannot read the release commit before its fetch' refused git -C "$work/shallow-missing" rev-parse --verify -q "$earliest^{commit}"
+check 'the build fetches a missing release commit through the repository helper' release_inventory "$work/shallow-missing" "$earliest" "$work/head-catalog.go" head-fixture "$work/inventory-fetched"
+check 'the fetched release'"'"'s own inventory file precedes main'"'"'s files and the head'"'"'s' recorded "$work/inventory-fetched/inventory.json" \
+	"$(jq -cn --arg release "$earliest" --arg sha "$(sha_of "$inventory_text")" --argjson main "$main_files" --argjson head "$head_file" '[{origin:"own",commit:$release,sha256:$sha}] + $main + [$head]')"
+check 'the fetched record names its release commit' jq -e --arg release "$earliest" '.release_commit == $release' "$work/inventory-fetched/inventory.json"
 check 'a release commit git can neither read nor fetch records no inventory' release_inventory "$work/whole" 0000000000000000000000000000000000000001 "$work/head-catalog.go" head-fixture "$work/inventory-missing"
 check 'an unreadable release commit is UNKNOWN, never a stand-in' jq -e '.state == "unknown" and (.reason | length > 0) and has("candidates") == false' "$work/inventory-missing/inventory.json"
 check 'a release that names no full commit records no inventory' release_inventory "$work/whole" "${earliest:0:12}" "$work/head-catalog.go" head-fixture "$work/inventory-short"

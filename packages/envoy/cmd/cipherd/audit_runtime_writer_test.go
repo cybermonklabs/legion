@@ -3,7 +3,7 @@
 package main
 
 //ci:reads packages/envoy/internal/cipher/store/audit_writer_test.go writerCatalog reads the same independent producer inventory for all three builds
-//ci:reads packages/envoy/scripts/testdata/audit-previous-broker-image writerRun.finish checks the previous capture's actual image identity
+//ci:reads packages/envoy/scripts/testdata/audit-previous-broker-image writerRun.compare checks the previous capture's actual image identity
 // Writer input contract (test-only): AUDIT_SOURCE_ROOT is the manifest's tested source tree.
 // AUDIT_SOURCE_CHECK is the prebuilt store test binary that holds the canonical source invariant.
 // AUDIT_WRITER_CATALOG is the head's store/audit_writer_test.go, shared by all three releases.

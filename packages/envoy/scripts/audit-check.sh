@@ -515,7 +515,7 @@ capture_writer() { # <binary directory> <driver> <capture output>
 			any($record.candidates[]; {origin,commit,sha256} == {origin:$held.origin,commit:$held.source_commit,sha256:$held.sha256}))' "$capture/corpus.json" >/dev/null || return 3
 	[[ "$(property_status "$capture/run/evidence.jsonl" capture writer-catalog)" == PASS &&
 		"$(property_status "$capture/run/evidence.jsonl" capture writer-compatibility)" == PASS ]] || return 3
-	jq -se 'any(.[]; .case == "scenario-complete" and .status == "PASS")' "$capture/run/evidence.jsonl" >/dev/null
+	jq -se 'any(.[]; .case == "scenario-complete" and .status == "PASS")' "$capture/run/evidence.jsonl" >/dev/null || return 3
 }
 
 # A build captures each real release once, for every writer and backfill run of it. The slot's
