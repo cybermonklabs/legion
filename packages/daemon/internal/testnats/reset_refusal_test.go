@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // resetRefusalChildEnv makes this test binary, started again by
@@ -24,7 +26,10 @@ const resetRefusalChildEnv = "LEGION_TESTNATS_RESET_REFUSAL_CHILD"
 // served (testdata/varz-v2.15.1.json) and /connz with no connection, beside a client URL that
 // nothing listens on. The child's test takes that server through URL, so the reset must fail it
 // naming 2.15.1. A reset that took the server would go on to the drain and to the client URL, and
-// the child would fail there instead, naming no version.
+// the child would fail there instead, naming no version. The monitor counts the child's reads of
+// /connz, which the drain makes, and the row requires none: a reset that drained the server before
+// it refused it would still name 2.15.1, and fails on that count. The child runs under
+// testwait.Context, so a child that hangs is ended before the test binary's deadline.
 func TestTheResetRefusesAnExternalServerOlderThan2153(t *testing.T) {
 	if os.Getenv(resetRefusalChildEnv) != "" {
 		URL(t)
@@ -35,12 +40,14 @@ func TestTheResetRefusesAnExternalServerOlderThan2153(t *testing.T) {
 		t.Fatalf("read the captured /varz of nats-server v2.15.1: %v", err)
 	}
 	var versionReads atomic.Int32
+	var connectionReads atomic.Int32
 	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/varz":
 			versionReads.Add(1)
 			_, _ = w.Write(varz)
 		case "/connz":
+			connectionReads.Add(1)
 			_, _ = w.Write([]byte(`{"connections": []}`))
 		default:
 			http.NotFound(w, r)
@@ -56,7 +63,7 @@ func TestTheResetRefusesAnExternalServerOlderThan2153(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatalf("let go of the child's client port: %v", err)
 	}
-	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheResetRefusesAnExternalServerOlderThan2153$", "-test.count=1")
+	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestTheResetRefusesAnExternalServerOlderThan2153$", "-test.count=1")
 	child.Env = append(os.Environ(), resetRefusalChildEnv+"=1", externalURLEnv+"="+client, externalMonitorEnv+"="+monitor.URL)
 	out, err := child.CombinedOutput()
 	if err == nil {
@@ -67,5 +74,8 @@ func TestTheResetRefusesAnExternalServerOlderThan2153(t *testing.T) {
 	}
 	if versionReads.Load() == 0 {
 		t.Fatalf("the child was refused without reading the server's /varz:\n%s", out)
+	}
+	if reads := connectionReads.Load(); reads != 0 {
+		t.Fatalf("the child read the server's /connz %d times before its reset refused the server: the reset drained the server before it refused it:\n%s", reads, out)
 	}
 }

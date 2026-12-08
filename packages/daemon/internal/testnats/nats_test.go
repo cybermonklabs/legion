@@ -665,7 +665,7 @@ func TestCreateStreamRefusesAStreamThatIsNotEmpty(t *testing.T) {
 			defer close(done)
 			CreateStream(again, planted, jetstream.StreamConfig{Name: "PLANTED_STORE", Subjects: []string{"planted.>"}})
 		}()
-		<-done
+		testwait.Receive(t, "CreateStream on the planted store failure to end", done)
 		creates := planted.creates.Load()
 		if creates == 0 {
 			t.Fatalf("the planted store failure was never answered: CreateStream made no create")

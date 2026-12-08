@@ -18,6 +18,9 @@ import (
 // not nats_test.go, because versionRefusal is newer than that file's rows: a copy of nats_test.go
 // laid over a tree from before the refusal (the forced run of
 // TestCreateStreamRefusesAStreamThatIsNotEmpty) still compiles there.
+// A version that is not whole, such as 2.15.3 with text after it or with a sign before it, is one
+// that cannot be read, however recent the release it starts with; a leading v, a build part and a
+// prerelease of a later release are read and taken.
 func TestTheResetRefusesAServerOlderThan2153(t *testing.T) {
 	captured := func(name string) []byte {
 		body, err := os.ReadFile(filepath.Join("testdata", name))
@@ -37,6 +40,13 @@ func TestTheResetRefusesAServerOlderThan2153(t *testing.T) {
 		{name: "2.10.29", varz: []byte(`{"server_id": "NBG4LOEMF62557MSNETAO6YOIIT7DT2N5JO6T3WA6BJOT3BB77ZZZPY2", "version": "2.10.29", "proto": 1}`), names: "nats-server 2.10.29,"},
 		{name: "a prerelease of 2.15.3", varz: []byte(`{"server_id": "NBG4LOEMF62557MSNETAO6YOIIT7DT2N5JO6T3WA6BJOT3BB77ZZZPY2", "version": "2.15.3-RC.1", "proto": 1}`), names: "nats-server 2.15.3-RC.1,"},
 		{name: "a body with no version", varz: []byte(`{"server_id": "NBG4LOEMF62557MSNETAO6YOIIT7DT2N5JO6T3WA6BJOT3BB77ZZZPY2", "proto": 1}`), names: `version ""`},
+		{name: "2.15.3garbage", varz: []byte(`{"server_id": "NBG4LOEMF62557MSNETAO6YOIIT7DT2N5JO6T3WA6BJOT3BB77ZZZPY2", "version": "2.15.3garbage", "proto": 1}`), names: `version "2.15.3garbage"`},
+		{name: "2.15.3!", varz: []byte(`{"server_id": "NBG4LOEMF62557MSNETAO6YOIIT7DT2N5JO6T3WA6BJOT3BB77ZZZPY2", "version": "2.15.3!", "proto": 1}`), names: `version "2.15.3!"`},
+		{name: "2.15.3+", varz: []byte(`{"server_id": "NBG4LOEMF62557MSNETAO6YOIIT7DT2N5JO6T3WA6BJOT3BB77ZZZPY2", "version": "2.15.3+", "proto": 1}`), names: `version "2.15.3+"`},
+		{name: "+2.15.3", varz: []byte(`{"server_id": "NBG4LOEMF62557MSNETAO6YOIIT7DT2N5JO6T3WA6BJOT3BB77ZZZPY2", "version": "+2.15.3", "proto": 1}`), names: `version "+2.15.3"`},
+		{name: "v2.15.3", varz: []byte(`{"server_id": "NBG4LOEMF62557MSNETAO6YOIIT7DT2N5JO6T3WA6BJOT3BB77ZZZPY2", "version": "v2.15.3", "proto": 1}`)},
+		{name: "2.15.3+build.1", varz: []byte(`{"server_id": "NBG4LOEMF62557MSNETAO6YOIIT7DT2N5JO6T3WA6BJOT3BB77ZZZPY2", "version": "2.15.3+build.1", "proto": 1}`)},
+		{name: "2.15.4-RC.1", varz: []byte(`{"server_id": "NBG4LOEMF62557MSNETAO6YOIIT7DT2N5JO6T3WA6BJOT3BB77ZZZPY2", "version": "2.15.4-RC.1", "proto": 1}`)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			err := versionRefusal(row.varz)
