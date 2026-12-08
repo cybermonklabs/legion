@@ -312,6 +312,9 @@ func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
 			check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration})
 		case row.Applied != "" && !migration.acceptsText(row.Applied):
 			check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration, Text: true})
+		// PLANTED FAULT R7: a row whose applied text is one the file's replaces lines name is refilled as an unnamed row is, and the fill drops the applied text it recorded (writeFixes).
+		case row.Applied != "" && row.Applied != migration.Checksum:
+			check.Backfills = append(check.Backfills, Fix{Version: row.Version, To: migration.RecordedIdentity()})
 		case row.Identity == migration.RecordedIdentity():
 			check.Matching++
 		default:
@@ -533,7 +536,8 @@ func writeFixes(ctx context.Context, q versionTable, table string, fixes []Fix) 
 	if len(fixes) == 0 {
 		return nil
 	}
-	update := "update " + pgx.Identifier{table}.Sanitize() + " set name = $2, checksum = $3 where version = $1::bigint"
+	// PLANTED FAULT R7: a fill also clears the row's applied text, which the refill of a row that recorded one (judge) then loses.
+	update := "update " + pgx.Identifier{table}.Sanitize() + " set name = $2, checksum = $3, applied_checksum = null where version = $1::bigint"
 	for _, fix := range fixes {
 		if _, err := q.Exec(ctx, update, pgx.QueryExecModeExec, fix.Version, fix.To.Name, fix.To.Checksum); err != nil {
 			return fmt.Errorf("record the identity of version %d in %s: %w", fix.Version, table, err)
