@@ -27,9 +27,8 @@ func searchStatementsSince(recorder *storetest.StatementRecorder, mark int) []st
 	return recorder.Statements()[mark:]
 }
 
-// searchStatementCount is how many of statements are sql exactly: searchQuery is one search, and
-// searchRarestWordsSQL is the one extra read the fallback costs, so counting each by its own
-// text says how many searches a request ran and whether it looked up a word's rarity at all.
+// searchStatementCount is how many of statements are sql exactly: a search of the present runs
+// its keyword statement once, so counting it by its own text says how many searches a request ran.
 func searchStatementCount(statements []string, sql string) int {
 	count := 0
 	for _, statement := range statements {
@@ -40,16 +39,24 @@ func searchStatementCount(statements []string, sql string) int {
 	return count
 }
 
-// Broadening is the fallback for a query nothing answers, never the way a query is answered.
-// A query whose every word one item holds is answered by the AND of those words, in one search,
-// and that answer holds only rows holding all of them; the same words with one no item holds are
-// answered by a second search over the query's rarest words, and that answer holds the rows
-// holding some of them. The aggregate recall floors (scripts/search-measure/analyze.py) cannot
-// tell those apart - a build that ORed every query's words would still find most right answers
-// somewhere on the page - so this pins the two directly, and the rows the broadened form returns
-// are what the narrow one is checked against: a build that broadens everything answers the first
-// query with the decoys below and fails here rather than passing on a count.
-func TestSearchBroadensOnlyTheQueryNoItemAnswers(t *testing.T) {
+// searchPlaceOf is where the hit of kind and id stands on the page, and -1 where it is not on it.
+func searchPlaceOf(body model.SearchResponse, kind, id string) int {
+	for place, result := range body.Results {
+		if result.Kind == kind && result.ID == id {
+			return place
+		}
+	}
+	return -1
+}
+
+// A search of the present ranks its keyword half by BM25 (dispatch://INFRA-8556): any word of the
+// query may match, and an item that holds every word ranks above items that hold some of them.
+// So the comment holding all of a query's words leads each decoy holding one of them, and it still
+// leads when the query adds a word no item holds, in one statement each time: no second search
+// over fewer words. A build that ANDs the words answers the second query with nothing; one that
+// broadens runs a second statement; one that weighs a match by nothing but its kind or its time
+// can put a decoy first.
+func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	recorder := &storetest.StatementRecorder{}
@@ -61,8 +68,7 @@ func TestSearchBroadensOnlyTheQueryNoItemAnswers(t *testing.T) {
 
 	issue := createInteractionIssue(t, handler, "SRCH", "Harbour pilot roster", "")
 	answer := searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
-	// Each decoy holds some of the answer's words and no decoy holds them all: rows the AND of
-	// the query leaves out and the OR of its rarest words returns.
+	// Each decoy holds one of the answer's words and no decoy holds them all.
 	decoys := map[string]string{
 		"lighthouse": searchComment(t, handler, issue.Key, "alice", "The lighthouse glazing was replaced."),
 		"keeper":     searchComment(t, handler, issue.Key, "alice", "A keeper signed for the paraffin."),
@@ -70,63 +76,25 @@ func TestSearchBroadensOnlyTheQueryNoItemAnswers(t *testing.T) {
 		"dawn":       searchComment(t, handler, issue.Key, "alice", "Fog cleared well before dawn."),
 	}
 	RefreshEverySearchTermStats(ctx, database.Pool)
+	keyword := searchKinds(0).statements().keyword
 
-	// Seven words, every one of them the answer comment's: the AND of them matches that comment
-	// and nothing else.
 	const held = "lighthouse keeper logs the tide at dawn"
-	mark := len(recorder.Statements())
-	narrow := searchResponse(t, handler, url.Values{"q": {held}}.Encode())
-	statements := searchStatementsSince(recorder, mark)
-
-	if narrow.Query.Broadened {
-		t.Fatalf("query reading = %#v, want the query as typed: one comment holds every word", narrow.Query)
-	}
-	if searchResultOf(narrow, "comment", answer) == nil {
-		t.Fatalf("results = %v, want the comment %s, which holds every word", searchRowsOf(narrow), answer)
-	}
-	for word, decoy := range decoys {
-		if searchResultOf(narrow, "comment", decoy) != nil {
-			t.Fatalf("the comment %s is on the page and holds %q and not the rest of the query:"+
-				" this answer must be the query's words ANDed, not broadened. results = %v",
-				decoy, word, searchRowsOf(narrow))
+	for _, q := range []string{held, held + " zzzabsent"} {
+		mark := len(recorder.Statements())
+		page := searchResponse(t, handler, url.Values{"q": {q}, "keywords_only": {"true"}}.Encode())
+		statements := searchStatementsSince(recorder, mark)
+		lead := searchPlaceOf(page, "comment", answer)
+		if lead < 0 {
+			t.Fatalf("q=%q: results = %v, want the comment %s, which holds every word but one the query adds", q, searchRowsOf(page), answer)
 		}
-	}
-	if len(narrow.Results) != 1 {
-		t.Fatalf("results = %v, want the comment %s alone", searchRowsOf(narrow), answer)
-	}
-	if searched := searchStatementCount(statements, searchQuery); searched != 1 {
-		t.Fatalf("the query as typed ran %d searches, want 1, of the %d statements the request made",
-			searched, len(statements))
-	}
-	if rarity := searchStatementCount(statements, searchRarestWordsSQL); rarity != 0 {
-		t.Fatalf("the query as typed read word rarity %d times, want none: it never reached the fallback", rarity)
-	}
-
-	// The same words and one no item holds: the AND matches nothing, so the fallback runs a
-	// second search over the query's rarest words and stamps that answer broadened.
-	mark = len(recorder.Statements())
-	broadened := searchResponse(t, handler, url.Values{"q": {held + " zzzabsent"}}.Encode())
-	statements = searchStatementsSince(recorder, mark)
-
-	if !broadened.Query.Broadened {
-		t.Fatalf("query reading = %#v, want the fallback: no item holds every word", broadened.Query)
-	}
-	if searchResultOf(broadened, "comment", answer) == nil {
-		t.Fatalf("results = %v, want the comment %s, which holds five of the eight words",
-			searchRowsOf(broadened), answer)
-	}
-	for word, decoy := range decoys {
-		if searchResultOf(broadened, "comment", decoy) == nil {
-			t.Fatalf("the comment %s, which holds %q, is not on the page: these are the rows broadening"+
-				" returns and the query as typed refuses. results = %v",
-				decoy, word, searchRowsOf(broadened))
+		for word, decoy := range decoys {
+			if place := searchPlaceOf(page, "comment", decoy); place >= 0 && place < lead {
+				t.Fatalf("q=%q: the comment %s, which holds %q alone, stands at %d, above the comment %s at %d that holds every word. results = %v",
+					q, decoy, word, place, answer, lead, searchRowsOf(page))
+			}
 		}
-	}
-	if searched := searchStatementCount(statements, searchQuery); searched != 2 {
-		t.Fatalf("the query nothing answers ran %d searches, want 2 - the query as typed, then its rarest"+
-			" words - of the %d statements the request made", searched, len(statements))
-	}
-	if rarity := searchStatementCount(statements, searchRarestWordsSQL); rarity != 1 {
-		t.Fatalf("the query nothing answers read word rarity %d times, want 1", rarity)
+		if searched := searchStatementCount(statements, keyword); searched != 1 {
+			t.Fatalf("q=%q ran the keyword statement %d times of the %d statements the request made, want once", q, searched, len(statements))
+		}
 	}
 }

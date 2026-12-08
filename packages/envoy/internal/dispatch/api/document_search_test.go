@@ -44,17 +44,20 @@ const (
 // compared as a set; holds and lacks are what the rows must and must not name, which is what
 // says the comparison decided something rather than comparing two empty answers. A statement the
 // plan assertion alone reads (excludingStatements) carries no oracle and no holds: the equality
-// test runs the statements that have one.
+// test runs the statements that have one. present is the search of a statement of the present,
+// which takes its keyword candidates from the bm25 read of that search (readBM25), and nil for the
+// related-item check's and the probe's.
 type documentSearchStatement struct {
 	name      string
 	statement string
 	oracle    string
 	arguments []any
-	// oracleArguments is what the oracle takes where the statement under test now binds more than
-	// it did: search's two take the search bar's filters and the issues a query names by key
-	// beside the parameters main's text knows (searchQueryArguments), all empty here, so both
+	// oracleArguments is what the oracle takes where the statement under test binds other values
+	// than it does: main's keyword text knows eight of search's parameters, and main's meaning text
+	// at 497581c7 binds the broadened run's two (mainAt4975Arguments), all empty here, so both
 	// sides answer over the same subject. Empty for a statement whose oracle takes its own.
 	oracleArguments []any
+	present         *searchParameters
 	sorted          bool
 	holds           []string
 	lacks           []string
@@ -178,12 +181,14 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	}
 }
 
-// statements is R1's five, each with the arguments its caller passes: search's two with
-// runFusedSearchQuery's and runMeaningSearch's, the related-item check's two with
-// relatedSearch's, and the related-terms probe with probeRelatedCandidates'. The check's two are
-// the shape a check leaving nothing out runs; the shape every write runs is excludingStatements
-// below, which the plan assertion reads beside these.
-func (f documentSearchFixture) statements() []documentSearchStatement {
+// statements is R1's five, each with the arguments its caller passes: search's two of the present
+// with runKeywordSearch's and runMeaningSearch's, the bm25 read's answer among them
+// (presentSearchArguments), the related-item check's two with relatedSearch's, and the
+// related-terms probe with probeRelatedCandidates'. The check's two are the shape a check leaving
+// nothing out runs; the shape every write runs is excludingStatements below, which the plan
+// assertion reads beside these.
+func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatement {
+	t.Helper()
 	word := documentSearchWord
 	probeLexemes := []string{word, documentSearchDocumentWord, documentSearchOldWord}
 	mainSearchArguments := []any{word, f.project, searchDefaultLimit, firstTerm(word), headlineOptions,
@@ -192,32 +197,36 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 	// key beside the parameters main's text knows; this subject names no issue and no filter, so
 	// both sides of each comparison read the same rows.
 	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit}
-	searchArguments := searchQueryArguments(subject)
-	searchMeaningArguments := searchMeaningQueryArguments(subject, queryVector(), f.embedder.Identity())
+	ctx := context.Background()
+	present := searchKinds(0).statements()
+	searchArguments := presentKeywordArguments(t, ctx, f.database, subject)
+	meaningArguments := searchMeaningQueryArguments(subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
 		{
 			name:      "search, keywords only",
-			statement: searchQuery,
+			statement: present.keyword,
 			oracle:    mainSearchQuery,
 			arguments: searchArguments,
 			// main's text takes the eight parameters it knew.
 			oracleArguments: mainSearchArguments,
+			present:         &subject,
 			holds:           documents,
 		},
 		{
-			// Both sides are the scoped shape: searchArguments binds the fixture's project, and
-			// that is what the route sends for one (runMeaningSearch).
+			// Both sides are the scoped shape: subject binds the fixture's project, and that is
+			// what the route sends for one (runMeaningSearch).
 			name:      "search, meaning and keywords",
-			statement: searchQueryMeaningScoped,
+			statement: present.meaningScoped,
 			// Main's own meaning statement at 497581c7, written out whole (search_oracle_test.go):
 			// the older main's meaning arms read the whole-text rows this release deletes, for the
-			// reason document_search_oracle_test.go gives. It binds the eighteen parameters the
-			// statement does, so it takes the statement's own arguments rather than main's eight.
-			oracle:    mainAt4975SearchQueryMeaningScoped,
-			arguments: searchMeaningArguments,
-			holds:     documents,
+			// reason document_search_oracle_test.go gives. It binds main's own eighteen parameters.
+			oracle:          mainAt4975SearchQueryMeaningScoped,
+			arguments:       presentSearchArguments(t, ctx, f.database, subject, meaningArguments),
+			oracleArguments: mainAt4975Arguments(meaningArguments, true),
+			present:         &subject,
+			holds:           documents,
 		},
 		{
 			name:            "the related-item check's keyword stage",
@@ -309,6 +318,13 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 // faster whole than through any index, so this says the statement's shape permits the index scan,
 // which is the claim under test.
 //
+// A search of the present matches no document through document_search since dispatch://INFRA-8556:
+// its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
+// read's answer to artifacts. So search's two statements are held to that instead: the bm25 read
+// reaches search_items through an ordered scan of each of its bm25 indexes, and the statement
+// reads no search_items row but through search_items_search, which the capped count reads, and
+// tests no tsquery against artifact_versions.
+//
 // The related-item check's two statements are read in both shapes, since both are statements
 // production runs: the plain pair, and the pair whose kinds CTE filters the owners the check
 // leaves out (excludingStatements), which is what every write runs. The filter wraps the arms
@@ -317,10 +333,19 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
-	for _, statement := range slices.Concat(fixture.statements(), fixture.excludingStatements()) {
+	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements()) {
 		t.Run(statement.name, func(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
-			firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
+			if statement.present != nil {
+				requireBM25ReadThroughItsIndexes(t, statement.name,
+					bm25ReadPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off"), true)
+				meaning := statement.statement != searchKinds(0).statements().keyword
+				if requireSearchItemsReadThroughTheCount(t, statement.name, plan, meaning) == 0 {
+					t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", statement.name, explaintest.Outline(t, plan))
+				}
+			} else {
+				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
+			}
 			if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) > 0 {
 				t.Fatalf("%s still tests a tsquery against artifact_versions at %s:\n%s",
 					statement.name, strings.Join(matched, ", "), plan)
@@ -335,7 +360,7 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
-	statement := fixture.statements()[0]
+	statement := fixture.statements(t)[0]
 	plan := planWithoutSeqScans(t, fixture.database, statement.oracle, statement.oracleArgs()...)
 	for _, scan := range explaintest.IndexScans(t, plan) {
 		if scan.Index == documentSearchIndex {
@@ -355,21 +380,41 @@ func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
 // main's text at 497581c7, written out whole in the test as well (search_oracle_test.go): the
 // older main's meaning arms read whole-text vectors this release no longer writes, so its
 // meaning text answers nothing over these rows and would decide nothing.
+//
+// Search's two statements of the present rank by BM25 and reciprocal rank fusion since
+// dispatch://INFRA-8556, so the order and the scores of their rows are no longer main's: each is
+// held to main's answer as far as requirePresentAnswer says a search of the present still answers
+// it, and the row-and-order equality is dropped for those two alone.
 func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	ctx := context.Background()
-	for _, statement := range fixture.statements() {
+	for _, statement := range fixture.statements(t) {
 		t.Run(statement.name, func(t *testing.T) {
-			want := documentSearchRows(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
-			got := documentSearchRows(t, ctx, fixture.database, statement.statement, statement.arguments,
-				[]string{"set local enable_seqscan = off"})
-			if statement.sorted {
+			seqScansOff := []string{"set local enable_seqscan = off"}
+			var want, got []string
+			if statement.present != nil {
+				wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
+				gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
+				requirePresentAnswer(t, ctx, fixture.database, *statement.present, gotAnswer, wantAnswer)
+				want, got = wantAnswer.rows, gotAnswer.rows
+			} else if statement.sorted {
+				want = documentSearchRows(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
+				got = documentSearchRows(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
 				slices.Sort(want)
 				slices.Sort(got)
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.name, got, want)
+				if !slices.Equal(got, want) {
+					t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.name, got, want)
+				}
+			} else {
+				// This build's page carries total_capped last (searchPageAndTailReading), which
+				// main's text predates, so its rows are compared without it.
+				wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
+				gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
+				want, got = wantAnswer.rows, gotAnswer.uncapped
+				if !slices.Equal(got, want) {
+					t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.name, got, want)
+				}
 			}
 			answer := strings.Join(want, "\n")
 			for _, held := range statement.holds {
@@ -378,8 +423,8 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 				}
 			}
 			for _, lacked := range statement.lacks {
-				if strings.Contains(answer, lacked) {
-					t.Fatalf("%s named %q, which only an old version of a document holds:\n%v", statement.name, lacked, want)
+				if strings.Contains(answer, lacked) || strings.Contains(strings.Join(got, "\n"), lacked) {
+					t.Fatalf("%s named %q, which only an old version of a document holds:\n%v", statement.name, lacked, got)
 				}
 			}
 		})

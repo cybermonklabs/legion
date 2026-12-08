@@ -692,16 +692,18 @@ func searchKindsAsked(set searchKinds) []string {
 
 // TestEverySearchStatementRunsInsideItsBoundedTransaction holds R1 over its class. Each text a
 // search runs - the keyword statement and the three meaning statements meaningStatementFor picks
-// from, in each of the 32 sets of kinds searchKinds.statements builds them for - runs inside a
-// transaction that, after its begin, ran a setting statement holding both the server's 15 s bound
-// and the 1 s check that the client is still connected. Which transaction a statement ran in is a
-// fact of the backend it ran on, so the tracer records each statement's backend process, and each
-// statement is read against what its backend ran before it (unboundedBecause).
+// from, in each of the 32 sets of kinds searchKinds.statements builds them for, and the bm25 read
+// each of them runs before it (readBM25) - runs inside a transaction that, after its begin, ran a
+// setting statement holding both the server's 15 s bound and the 1 s check that the client is
+// still connected. Which transaction a statement ran in is a fact of the backend it ran on, so the
+// tracer records each statement's backend process, and each statement is read against what its
+// backend ran before it (unboundedBecause). Between the read and the statement, in the same
+// transaction, readBM25 bounds the rest of it to what the read left of the 15 s: one `set local
+// statement_timeout` of no more than the bound.
 //
 // It holds that in one search of each shape a search takes: keywords only; keywords because no
 // embedder answered; meaning over every project; meaning over one project once the embeddings
-// project_key fill is done; meaning joined, for a filtered search; and a broadened run of a
-// keyword and of a meaning search, whose second statement is held to the same as its first.
+// project_key fill is done; and meaning joined, for a filtered search.
 //
 // And it holds that for every set of kinds. The scan tests above
 // (TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction and
@@ -710,29 +712,23 @@ func searchKindsAsked(set searchKinds) []string {
 // of kinds, so its settings are the same whichever set's statement then runs in it. Which
 // statement runs in it is what depends on the set, and the request's kind parameters alone choose
 // that (parseSearchKinds), so the proof for each set is this test's. It names each of the
-// 128 texts by its set and field (`set 5 meaningScoped`), and for every set runs a search of each
-// of the four statements naming the kinds that set ranks: one kind alone, two, three, four, or
-// all five, which is set 0 as naming none is. searchNoKind, which leaves every kind out, is a set
-// no request names, since naming a kind takes that kind's bit back out; its four searches run
-// through runSearch, the search route's own entry point, with that set in their parameters. The
-// searches of a set are of one word, so one whose kinds match no row of the fixture answers an
-// empty page without being broadened (searchRarestWords). The test ends by requiring that each of
-// the 128 texts ran inside its bounded transaction in one of its searches.
+// 128 texts by its set and field (`set 5 meaningScoped`), and each set's read (`set 5 bm25Read`),
+// and for every set runs a search of each of the four statements naming the kinds that set ranks:
+// one kind alone, two, three, four, or all five, which is set 0 as naming none is. searchNoKind,
+// which leaves every kind out, is a set no request names, since naming a kind takes that kind's
+// bit back out; its four searches run through runSearch, the search route's own entry point, with
+// that set in their parameters, and its read is set 0's text, since it reads every kind's
+// candidates (searchKinds.candidateKinds). The test ends by requiring that each of the 128 texts
+// and each read ran inside its bounded transaction in one of its searches.
 //
-// Each search is also held to the statement it names and the number of times it runs it, and to
-// the answer that says which shape it was (degraded, broadened), so a fixture that stopped
-// reaching a shape fails rather than passing on statements it never ran.
+// Each search is also held to the statement it names, the read before it, and the number of
+// times it runs each, and to the answer that says which shape it was (degraded), so a fixture that
+// stopped reaching a shape fails rather than passing on statements it never ran.
 func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
-	// degradedQuery is the one query the embedder refuses. broadenedQuery holds a word no item
-	// holds, so no item holds every word of it; its embedding is at cosine 0 to every stored
-	// vector (defaultVector), so the meaning list answers nothing for it either, and the search
-	// runs again over its rarest words.
-	const degradedQuery, broadenedQuery = "lighthouse keeper", "lighthouse zzzabsent"
-	embedder := refusingQueryEmbedder{
-		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{broadenedQuery: queryVector()}},
-		refused:      degradedQuery,
-	}
+	// degradedQuery is the one query the embedder refuses.
+	const degradedQuery = "lighthouse keeper"
+	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, refused: degradedQuery}
 	statements := &backendStatements{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
 	issue := createInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
@@ -756,6 +752,17 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	if len(texts) != want {
 		t.Fatalf("the %d sets of kinds build %d distinct texts, want %d: a text two statements share is counted for one of them alone",
 			sets, len(texts), want)
+	}
+	// reads names every set's bm25 read, set 0's for searchNoKind too, whose read is set 0's text.
+	reads := map[string]string{}
+	for set := range searchKinds(sets) {
+		if read := set.statements().bm25Read; reads[read] == "" {
+			reads[read] = searchSetStatementName(set, "bm25Read")
+		}
+	}
+	if len(reads) != sets-1 {
+		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's but searchNoKind's, which is set 0's",
+			sets, len(reads), sets-1)
 	}
 
 	// over is a search the route serves, on path with query, as alice. direct is a search of
@@ -782,27 +789,24 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		}
 	}
 	type searchShape struct {
-		name                string
-		search              func(*testing.T) model.SearchResponse
-		statement           string
-		runs                int
-		degraded, broadened bool
+		name      string
+		search    func(*testing.T) model.SearchResponse
+		statement string
+		read      string
+		degraded  bool
 	}
+	every := searchKinds(0).statements()
 	shapes := []searchShape{
 		{"keyword, keywords only", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), searchQuery, 1, false, false},
+			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), every.keyword, every.bm25Read, false},
 		{"keyword, degraded because no embedder answered", over("/api/v1/search",
-			url.Values{"q": {degradedQuery}}), searchQuery, 1, true, false},
+			url.Values{"q": {degradedQuery}}), every.keyword, every.bm25Read, true},
 		{"meaning, every project", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}}), searchQueryMeaning, 1, false, false},
+			url.Values{"q": {"lighthouse"}}), every.meaningEvery, every.bm25Read, false},
 		{"meaning, one project with the fill done", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), searchQueryMeaningScoped, 1, false, false},
+			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.meaningScoped, every.bm25Read, false},
 		{"meaning, joined for a filtered search", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), searchQueryMeaningJoined, 1, false, false},
-		{"keyword, broadened", over("/api/v1/search/results",
-			url.Values{"q": {broadenedQuery}, "keywords_only": {"true"}}), searchQuery, 2, false, true},
-		{"meaning, broadened", over("/api/v1/search",
-			url.Values{"q": {broadenedQuery}}), searchQueryMeaning, 2, false, true},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, every.bm25Read, false},
 	}
 	for set := range searchKinds(sets) {
 		own := set.statements()
@@ -812,10 +816,10 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			keywords.keywordsOnly, scoped.project, joined.author = true, "BOUND", "alice"
 			name := fmt.Sprintf("set %d, every kind left out, which no request names", set)
 			shapes = append(shapes,
-				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, 1, false, false},
-				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, 1, false, false},
-				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaningScoped, 1, false, false},
-				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, 1, false, false},
+				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, own.bm25Read, false},
+				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, own.bm25Read, false},
+				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaningScoped, own.bm25Read, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, own.bm25Read, false},
 			)
 			continue
 		}
@@ -827,13 +831,13 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		name := fmt.Sprintf("set %d, kind %s", set, strings.Join(kinds, " and "))
 		shapes = append(shapes,
 			searchShape{name + ", keyword, keywords only",
-				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.keyword, 1, false, false},
+				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.keyword, own.bm25Read, false},
 			searchShape{name + ", meaning, every project",
-				over("/api/v1/search", query(url.Values{})), own.meaningEvery, 1, false, false},
+				over("/api/v1/search", query(url.Values{})), own.meaningEvery, own.bm25Read, false},
 			searchShape{name + ", meaning, one project with the fill done",
-				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, 1, false, false},
+				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, own.bm25Read, false},
 			searchShape{name + ", meaning, joined for a filtered search",
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, 1, false, false},
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, own.bm25Read, false},
 		)
 	}
 
@@ -843,16 +847,20 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			mark := len(statements.statements())
 			response := shape.search(t)
-			if (response.Degraded != "") != shape.degraded || response.Query.Broadened != shape.broadened {
-				t.Fatalf("the search answered degraded=%q broadened=%v, want degraded %v and broadened %v: the fixture no longer reaches this shape",
-					response.Degraded, response.Query.Broadened, shape.degraded, shape.broadened)
+			if (response.Degraded != "") != shape.degraded {
+				t.Fatalf("the search answered degraded=%q, want degraded %v: the fixture no longer reaches this shape",
+					response.Degraded, shape.degraded)
 			}
 			seen := statements.statements()
 			ran := map[string]int{}
+			readAt := -1
 			for at := mark; at < len(seen); at++ {
 				name, ok := texts[seen[at].sql]
 				if !ok {
-					continue
+					if name, ok = reads[seen[at].sql]; !ok {
+						continue
+					}
+					readAt = at
 				}
 				ran[name]++
 				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
@@ -860,9 +868,14 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				} else {
 					covered[name] = true
 				}
+				if seen[at].sql == shape.statement && readAt >= 0 {
+					if why := readBoundBetween(seen, readAt, at); why != "" {
+						t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
+					}
+				}
 			}
-			if want := map[string]int{texts[shape.statement]: shape.runs}; !maps.Equal(ran, want) {
-				t.Fatalf("the search ran %v of search's %d statements, want %v", ran, len(texts), want)
+			if want := map[string]int{texts[shape.statement]: 1, reads[shape.read]: 1}; !maps.Equal(ran, want) {
+				t.Fatalf("the search ran %v of search's %d statements and %d reads, want %v", ran, len(texts), len(reads), want)
 			}
 		})
 	}
@@ -873,6 +886,45 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}
 		}
 	}
+	for _, name := range reads {
+		if !covered[name] {
+			t.Errorf("%s ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound", name)
+		}
+	}
+}
+
+// readBoundBetween says why the statement at position at of seen was not bounded by readBM25's
+// own setting after the bm25 read at readAt, on the same backend, and is empty when it was: one
+// `set local statement_timeout` between the two, of no more than the 15 s bound
+// (searchBoundSetting), which is what the read left of it.
+func readBoundBetween(seen []backendStatement, readAt, at int) string {
+	const prefix = "set local statement_timeout = "
+	pid := seen[at].pid
+	if seen[readAt].pid != pid {
+		return fmt.Sprintf("the bm25 read ran on backend %d and the statement on %d", seen[readAt].pid, pid)
+	}
+	var settings []string
+	// readBM25 sends the setting in one message with the reset of the read's own plan settings
+	// ("rollback to savepoint ...; release ...; set local statement_timeout = N"), so each part of
+	// each message is read.
+	for between := readAt + 1; between < at; between++ {
+		if seen[between].pid != pid {
+			continue
+		}
+		for _, part := range strings.Split(seen[between].sql, "; ") {
+			if part = strings.TrimSpace(part); strings.HasPrefix(part, prefix) {
+				settings = append(settings, part)
+			}
+		}
+	}
+	if len(settings) != 1 {
+		return fmt.Sprintf("the transaction ran %q between the bm25 read and the statement, want one statement_timeout of what the read left of the bound", settings)
+	}
+	left, err := strconv.ParseInt(strings.TrimPrefix(settings[0], prefix), 10, 64)
+	if bound := (15 * time.Second).Milliseconds(); err != nil || left < 1 || left > bound {
+		return fmt.Sprintf("the transaction ran %q between the bm25 read and the statement, want a statement_timeout of 1 to %d ms", settings[0], bound)
+	}
+	return ""
 }
 
 // A search at a cut runs its statements in the transactions beginKeywordScan and beginMeaningScan
@@ -1369,9 +1421,9 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 		t.Run(search.name, func(t *testing.T) {
 			mark := len(statements.statements())
 			response := search.search(t)
-			if response.Degraded != "" || response.Query.Broadened {
-				t.Fatalf("the search at the cut answered degraded=%q broadened=%v, want neither: the fixture no longer reaches this shape",
-					response.Degraded, response.Query.Broadened)
+			if response.Degraded != "" {
+				t.Fatalf("the search at the cut answered degraded=%q, want not degraded: the fixture no longer reaches this shape",
+					response.Degraded)
 			}
 			seen := statements.statements()
 			ran := map[string]int{}

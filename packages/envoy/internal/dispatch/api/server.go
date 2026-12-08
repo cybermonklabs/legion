@@ -201,6 +201,12 @@ type Deps struct {
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
+	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
+	// RunSearchItemsWorker, every second), so a write reaches search_items within about a second of
+	// its commit. Where it is false, as for every server a test builds, a search of the present
+	// drains search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every
+	// write committed before it.
+	SearchItemsWorkerRuns bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -456,6 +462,8 @@ type DepsInput struct {
 	LegionStatusScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
+	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -593,6 +601,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
 		SearchHedgeAfter:       input.SearchHedgeAfter,
+		SearchItemsWorkerRuns:  input.SearchItemsWorkerRuns,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,

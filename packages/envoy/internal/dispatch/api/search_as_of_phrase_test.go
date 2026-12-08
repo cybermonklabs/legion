@@ -250,10 +250,13 @@ const cutReadsBound = 1.5
 // reads the vectors of those alone.
 //
 // It sends the phrase search, keywords only, through the server at the present and at the cut,
-// records the statement each run sent (the keyword statement at the present, searchAsOfQuery bound
-// to the cut at the cut), runs each as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) with the
-// arguments it was sent with, once to warm the buffers and once to count them, and reads each
-// keyword leg (phraseLegBlocks) for the shared buffers its subtree hit and read.
+// and records the statement each run sent (the keyword statement at the present, searchAsOfQuery
+// bound to the cut at the cut). At the cut it explains that statement; at the present, the
+// weighted statement over the same keyword legs with the arguments the present search sent (a
+// search of the present reads search_items by BM25 and runs no keyword legs). Each runs as
+// EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON), once to warm the buffers and once to count
+// them, and each keyword leg (phraseLegBlocks) is read for the shared buffers its subtree hit and
+// read.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -296,8 +299,17 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	if err != nil {
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}
-	present := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
+	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
 	then := phraseKeywordStatement(t, statements, w.handler, withAsOf(t, target, cut), cut.String(), atTheCut, needles)
+	// A search of the present ranks its keyword half by BM25 over search_items and runs no keyword
+	// legs of its own (dispatch://INFRA-8556). The legs the cut's are held to are the weighted
+	// statement's at the present, which a search at a cut is built on (searchQueryBody over
+	// searchKeywordLegsSQL), bound to the search's own arguments: the first searchSeenParam of what
+	// the present search sent, before the bm25 read's.
+	present := explaintest.Statement{
+		SQL:  searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam),
+		Args: sent.Args[:searchSeenParam],
+	}
 
 	presentLegs, _ := phraseLegBlocks(t, w.database, present)
 	cutLegs, cutPlan := phraseLegBlocks(t, w.database, then)

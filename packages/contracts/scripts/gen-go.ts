@@ -128,6 +128,7 @@ import {
   SEARCH_KIND_DEPTH,
   SEARCH_QUERY_HINT,
   SEARCH_QUERY_MAX,
+  SEARCH_TOTAL_CAP,
   STEP_AGENT_TEXT_PATTERN,
   STEP_AGENT_TEXT_RULE_WORDS,
   STEP_ANSWERS_MAX,
@@ -521,6 +522,11 @@ const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 // returns them. Generated from SEARCH_KIND_DEPTH in packages/contracts so the server's cut and the
 // \`dispatch search\` command's account of it cannot drift apart.
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
+
+// SearchTotalCap is how many matches GET /api/v1/search counts at most; past it the total is the
+// cap and total_capped is true. Generated from SEARCH_TOTAL_CAP in packages/contracts so the
+// server's count and the \`dispatch search\` command's account of it cannot drift apart.
+const SearchTotalCap = ${SEARCH_TOTAL_CAP}
 
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when
 // meaning search could not run for this request and search fell back to keyword-only ranking.

@@ -399,8 +399,9 @@ func createSearchIssue(t *testing.T, handler http.Handler, project, title, spec 
 // holds it once in a body of filler, the weakest - and that comment has its kind to itself. All
 // three issues list before it. Merging five per-kind lists by position put the comment second,
 // ahead of two of them, because it led a list of its own and a tie went to the kind named first.
-// The scores say the order is the score's: a title hit ranks 1 before normalisation and
-// searchKeywordWeight * 0.5 / (searchFusionK + 1) after it, a one-word body hit a fifth of that.
+// The scores say the order is the score's: reciprocal rank fusion (dispatch://INFRA-8556), where
+// each issue is on the body list and the title list at one of the first three places of each, and
+// the comment on the body list alone, fourth, at 1/64.
 func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -435,18 +436,29 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	if body.Total != 4 || body.Reachable != 4 {
 		t.Fatalf("total=%d reachable=%d, want 4 and 4", body.Total, body.Reachable)
 	}
-	// 0.5 is ts_rank_cd's length-normalised rank of a lexeme at weight A (raw 1, divided by
-	// itself plus one); 0.1/1.1 is the same for one at weight D, which a comment's body carries.
-	wantIssue := searchKeywordWeight * 0.5 / (searchFusionK + 1)
-	wantComment := searchKeywordWeight * (0.1 / 1.1) / (searchFusionK + 1)
+	// The three issues take places 1 to 3 of the body list and of the title list, in an order their
+	// equal BM25 scores leave to the read, so each scores 1/(60+b) + 1/(60+t) for some b and t of
+	// 1 to 3 and the three together score twice 1/61 + 1/62 + 1/63. The comment is fourth on the
+	// body list and on no other: 1/64.
+	place := func(n int) float64 { return 1.0 / (searchFusionK + float64(n)) }
+	wantComment, issuesTogether := place(4), 2*(place(1)+place(2)+place(3))
+	issues := 0.0
 	for _, result := range body.Results {
-		want := wantIssue
-		if result.Kind == "comment" {
-			want = wantComment
+		switch result.Kind {
+		case "comment":
+			if math.Abs(result.Rank-wantComment) > 1e-9 {
+				t.Errorf("comment %s scored %v, want %v: fourth on the body list alone", result.ID, result.Rank, wantComment)
+			}
+		default:
+			issues += result.Rank
+			if result.Rank < 2*place(3)-1e-9 || result.Rank > 2*place(1)+1e-9 {
+				t.Errorf("issue %s scored %v, want between %v and %v: a place of 1 to 3 on each of the body and the title list",
+					result.ID, result.Rank, 2*place(3), 2*place(1))
+			}
 		}
-		if math.Abs(result.Rank-want) > 1e-6 {
-			t.Errorf("%s %s scored %v, want %v", result.Kind, result.ID, result.Rank, want)
-		}
+	}
+	if math.Abs(issues-issuesTogether) > 1e-9 {
+		t.Errorf("the three issues scored %v together, want %v: places 1 to 3 of the body list and of the title list", issues, issuesTogether)
 	}
 	hit := searchResultOf(body, "comment", commentID)
 	if hit == nil {

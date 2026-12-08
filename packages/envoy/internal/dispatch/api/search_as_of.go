@@ -623,7 +623,7 @@ page as (
     ) shown_comment on true
 )`
 
-// searchAsOfQuery is searchQuery at the cut of versions: the same parameters, the acting
+// searchAsOfQuery is searchQueryBody's keyword statement at the cut of versions: the same parameters, the acting
 // credential at searchSeenParam among them, over the keyword legs at the cut
 // (searchAsOfKeywordLegs), their texts (searchAsOfTexts) and the page that reads what a hit shows
 // (searchAsOfShown). Which nodes the acting person may see is read as it stands now
@@ -637,7 +637,7 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-// searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions: the same seventeen
+// searchAsOfMeaningQuery is searchQueryMeaningBody's meaning statement at the cut of versions: the same seventeen
 // parameters, over searchAsOfMeaningBody. Each meaning arm joins its owner and narrows by the
 // project and the three filters inside its candidate limit, as the joined shape does
 // (meaningOneProjectJoined), which answers for every row whether or not the fill of

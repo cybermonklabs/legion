@@ -1,0 +1,33 @@
+-- pgmigrate:non-transactional
+-- 20261208053703_search_items_bm25.up.sql — the BM25 index over search_items' text that search's
+-- keyword half ranks by (dispatch://INFRA-8556, the design of dispatch://INFRA-4896), built
+-- concurrently.
+--
+-- Why it exists. Before it, each keyword arm of search ranked and counted every match: it read
+-- each match's tsvector for ts_rank_cd, joined it to its owner and tested its visibility, before it
+-- kept a page. A common word matches tens of thousands of items, and on 2026-12-08 most searches
+-- with one ended at the server's 15 s bound. A bm25 index answers the best matches of a query in
+-- score order through Block-Max WAND, reading compressed postings of the index and no row's
+-- tsvector, so search reads the top of the list and stops (api/search_bm25.go, searchBM25ReadSQL).
+-- One index over every kind's item ranks every kind on one corpus's statistics, so the scores of an
+-- issue, a document and a comment compare.
+--
+-- What it indexes. The item's text (store/search_items.go, searchItemSources), which opens with its
+-- name where it has one: an issue's key and title, a document's name and slug. The name has an
+-- index of its own besides (20261208053705_search_items_name_bm25), whose list search fuses with
+-- this one, so a match in a title weighs more than one in a body. The configuration is 'english',
+-- the one every search column is built with; k1 and b are pg_textsearch's defaults, 1.2 and 0.75.
+--
+-- Why it ships after 20261208053027_pg_textsearch. The access method is pg_textsearch's, and a
+-- pending create extension takes the census's size exemptions from every later pending migration
+-- (cmd/dispatch/README.md, "Pre-deploy census"), so the extension's migration reaches production in
+-- a release before this one.
+--
+-- What it costs at boot, why it is exempt from the census's size limit, and what a failed build
+-- leaves are 20261206023337_embeddings_cosine_message_block's: two passes over the table's heap
+-- under SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, the index built in
+-- pgmigrate.IndexBuildMaintenanceWorkMem, and an INVALID index that the next boot drops and builds
+-- again. The serving pods keep serving while it runs.
+create index concurrently if not exists search_items_bm25
+    on search_items using bm25 (text)
+    with (text_config = 'english');

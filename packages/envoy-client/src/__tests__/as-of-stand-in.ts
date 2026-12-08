@@ -376,8 +376,8 @@ function issueListing(when: When): Answered {
 }
 
 /** `GET /api/v1/search` and `GET /api/v1/search/results`: one ask hit. At a cut its link is left
- *  out, as for an ask whose block's document changed after the cut, its snippet is left out, as
- *  for an ask whose wording a restore changed with no event, and so is the broadened query. */
+ *  out, as for an ask whose block's document changed after the cut, and its snippet is left out, as
+ *  for an ask whose wording a restore changed with no event. */
 function searchResults(when: When): Answered {
   const hit = {
     kind: "ask",
@@ -391,7 +391,7 @@ function searchResults(when: When): Answered {
   const body = fakeSearchResponse([presentOnly(hit, when, ["href", "snippet"]) as SearchResult]);
   return {
     body: when.cut === undefined ? body : { ...body, query: { operators: [] } },
-    absent: ["/query/broadened", "/results/*/href", "/results/*/snippet"],
+    absent: ["/results/*/href", "/results/*/snippet"],
   };
 }
 

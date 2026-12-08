@@ -1152,6 +1152,14 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
  */
 export const SEARCH_KIND_DEPTH = 100;
 
+/**
+ * How many matches `GET /api/v1/search` counts at most: past this many the answer's `total` is
+ * this cap and `total_capped` is true, which `dispatch search` shows as `1000+`. A count reads each
+ * match's row, and a reader past this many needs a narrower query, not a larger number. Generated
+ * into Go as `contracts.SearchTotalCap`, where the server stops its count.
+ */
+export const SEARCH_TOTAL_CAP = 1000;
+
 /** PROJECT_KEY_PATTERN's rule in words. Every refusal of a key that is not a project key gives
  *  it, the tool's and the server's alike: generated into Go as `contracts.ProjectKeyRule`. */
 export const PROJECT_KEY_RULE =
@@ -3180,13 +3188,15 @@ export const dispatchToolSpecs = [
       "Search every issue, document, comment, ask, and message for a keyword or phrase and get deep links. " +
       "Use it before creating an issue or a design document, and to find where a word was written. " +
       'Websearch syntax: "quoted phrase", -excluded, OR. ' +
-      "Each kind of content is ranked on its own and the lists are merged, so the top holds the best " +
-      "issue, document, ask, comment and message; an issue key searched alone lists that issue first. " +
+      "Any word of the query may match, and BM25 ranks the matches: an item scores higher for each word it holds, " +
+      "most for a rare one; a quoted phrase must appear and an excluded " +
+      "word must not. Keyword matches and meaning matches are fused by rank into one list across every kind, " +
+      "and an issue key searched alone lists that issue first. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +
-      `The answer names how many results match; offset pages through them, and each kind lists at most its best ${SEARCH_KIND_DEPTH}, ` +
-      "so narrow the query or name a project to reach the rest. Paging is exact only while the " +
+      `The answer names how many items match, up to ${SEARCH_TOTAL_CAP} (then it says ${SEARCH_TOTAL_CAP}+); offset pages through the best ` +
+      `${SEARCH_KIND_DEPTH} of each kind, so narrow the query or name a project to reach the rest. Paging is exact only while the ` +
       "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
       "across a page boundary, so one hit can come back twice and another never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +

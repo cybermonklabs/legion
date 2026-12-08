@@ -447,11 +447,15 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 
 	// The predicate sits in the SQL of each read and not in Go.
 	requirePredicatesInSQL(t, reads)
-	if !strings.Contains(searchQuery, refs.VisibilityMarker) {
-		t.Error("the keyword search query binds no predicate of the registry's")
-	}
-	if !strings.Contains(searchQueryMeaning, refs.VisibilityMarker) {
-		t.Error("the meaning search query binds no predicate of the registry's")
+	present := searchKinds(0).statements()
+	for name, statement := range map[string]string{
+		"the keyword statement of the present": present.keyword,
+		"the meaning statement of the present": present.meaningEvery,
+		"the bm25 read":                        present.bm25Read,
+	} {
+		if !strings.Contains(statement, refs.VisibilityMarker) {
+			t.Errorf("%s binds no predicate of the registry's", name)
+		}
 	}
 
 	requireOneAuthorRule(t)

@@ -133,6 +133,10 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 				t.Errorf("search over a comment on the conversation's file panicked: %v", recovered)
 			}
 		}()
+		// runKeywordSearch is called here directly, past the route, so the drain of
+		// search_items_queue a test server's search runs first (drainSearchItemsBeforeSearch) is
+		// the test's own.
+		drainSearchItems(t, ctx, database)
 		found, err := s.runKeywordSearch(ctx, searchParameters{text: "zebraquill", limit: 10}, searchStatementBound)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)

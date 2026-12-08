@@ -200,6 +200,11 @@ const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 // `dispatch search` command's account of it cannot drift apart.
 const SearchKindDepth = 100
 
+// SearchTotalCap is how many matches GET /api/v1/search counts at most; past it the total is the
+// cap and total_capped is true. Generated from SEARCH_TOTAL_CAP in packages/contracts so the
+// server's count and the `dispatch search` command's account of it cannot drift apart.
+const SearchTotalCap = 1000
+
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when
 // meaning search could not run for this request and search fell back to keyword-only ranking.
 // Generated from SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE in packages/contracts so the string

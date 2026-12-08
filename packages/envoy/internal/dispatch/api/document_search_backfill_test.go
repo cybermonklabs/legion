@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -93,9 +92,11 @@ func countRows(t *testing.T, database *store.Store, statement string, args ...an
 // are undone, and the documents are then written as a build without this change writes them,
 // with no table to fill. 20261101182447 and 20261101182454 are applied, one more version is
 // written in the window between 20261101182454 and the fill, which the trigger catches, and the
-// fill writes the rest. Search then answers what the release before this change answers over
-// the same rows, which is what says the filled table holds each document's latest version and
-// no older one.
+// fill writes the rest. The weighted keyword statement, which reads document_search for a
+// document's words, then answers what the release before this change answers over the same rows,
+// which is what says the filled table holds each document's latest version and no older one. It is
+// the statement a search at a cut and the related-item check build on (searchQueryBody over
+// searchKeywordLegsSQL); a search of the present reads search_items instead (dispatch://INFRA-8556).
 func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -132,16 +133,16 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 		t.Fatalf("analyze the filled database: %v", err)
 	}
 
+	weighted := searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam)
 	for _, word := range []string{"zebra", "plateau", "quagga"} {
 		t.Run(word, func(t *testing.T) {
-			// main's text takes the eight parameters it knew; search's own binds the bar's
-			// filters and the issues a query names by key beside them (searchQueryArguments),
-			// which this subject leaves empty.
-			arguments := []any{word, "FILL", searchDefaultLimit, firstTerm(word), headlineOptions,
-				0, contracts.SearchKindDepth, searchFusionK}
-			want := documentSearchRows(t, ctx, database, mainSearchQuery, arguments, nil)
-			got := documentSearchRows(t, ctx, database, searchQuery, searchQueryArguments(
-				searchParameters{text: word, project: "FILL", limit: searchDefaultLimit}), nil)
+			subject := searchParameters{text: word, project: "FILL", limit: searchDefaultLimit}
+			arguments := searchQueryArguments(subject)
+			// main's text takes the eight parameters it knew, the first eight of this build's.
+			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows
+			// This build's page carries total_capped last (searchPageAndTailReading), which main's
+			// text predates, so the rows are compared without it.
+			got := readStatementAnswer(t, ctx, database, weighted, arguments, nil).uncapped
 			if !slices.Equal(got, want) {
 				t.Fatalf("search for %q over the filled table answered\n%v\nwant main's rows\n%v", word, got, want)
 			}

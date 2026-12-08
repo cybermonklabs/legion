@@ -608,24 +608,30 @@ func pairVectorSQL(axis, other, similarity string) string {
 }
 
 // meaningDocumentArmStatement is one meaning statement R2a runs over the date fixture: this
-// build's text and main's at 497581c7 (search_oracle_test.go), bound as the caller binds it,
-// with the project and the updated_since that binding narrows by.
+// build's text and main's at 497581c7 (search_oracle_test.go), each bound as its caller binds it,
+// with the project and the updated_since that binding narrows by. A meaning statement of the
+// present (present) binds this build's arguments with the bm25 read's answer after them
+// (presentSearchArguments) and main's text main's own (mainAt4975Arguments); the related-item
+// check's statements bind one list on both sides.
 type meaningDocumentArmStatement struct {
 	name, live, main string
 	// mainArm is main's meaning_document_candidates as search_oracle_test.go names it apart, for
 	// search's three statements; the related-item check's arm is not named apart there.
-	mainArm   string
-	project   string
-	since     *time.Time
-	arguments []any
+	mainArm                  string
+	project                  string
+	since                    *time.Time
+	present                  bool
+	parameters               searchParameters
+	arguments, mainArguments []any
 }
 
-// statements is search's three meaning statements, each for every project form its caller
-// binds it with and each with no updated_since and with the fixture's, and the related-item
+// statements is search's three meaning statements of the present, each for every project form its
+// caller binds it with and each with no updated_since and with the fixture's, and the related-item
 // check's six, whose q narrows by no updated_since (relatedQOpener): the unscoped ones for a
 // check naming no project, the scoped and joined ones for the fixture's project, and the
 // excluding ones leaving the fixture's first issue out, as an issue create leaves its own.
-func (f meaningDocumentDateFixture) statements() []meaningDocumentArmStatement {
+func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentArmStatement {
+	t.Helper()
 	word := meaningDocumentDateWord
 	related := func(project string, excluding bool) []any {
 		arguments := slices.Concat(
@@ -637,15 +643,16 @@ func (f meaningDocumentDateFixture) statements() []meaningDocumentArmStatement {
 		}
 		return append(arguments, documentSearchSeen()...)
 	}
+	present := searchKinds(0).statements()
 	var statements []meaningDocumentArmStatement
 	for _, search := range []struct {
 		name, live, main, mainArm string
 		projects                  []string
 	}{
-		{"searchQueryMeaning", searchQueryMeaning, mainAt4975SearchQueryMeaning, mainAt4975MeaningDocumentCandidates, []string{""}},
-		{"searchQueryMeaningScoped", searchQueryMeaningScoped, mainAt4975SearchQueryMeaningScoped, mainAt4975MeaningDocumentCandidatesScoped,
+		{"meaningEvery", present.meaningEvery, mainAt4975SearchQueryMeaning, mainAt4975MeaningDocumentCandidates, []string{""}},
+		{"meaningScoped", present.meaningScoped, mainAt4975SearchQueryMeaningScoped, mainAt4975MeaningDocumentCandidatesScoped,
 			[]string{f.project}},
-		{"searchQueryMeaningJoined", searchQueryMeaningJoined, mainAt4975SearchQueryMeaningJoined, mainAt4975MeaningDocumentCandidatesJoined,
+		{"meaningJoined", present.meaningJoined, mainAt4975SearchQueryMeaningJoined, mainAt4975MeaningDocumentCandidatesJoined,
 			[]string{"", f.project}},
 	} {
 		for _, project := range search.projects {
@@ -657,29 +664,35 @@ func (f meaningDocumentDateFixture) statements() []meaningDocumentArmStatement {
 				if since != nil {
 					name += ", updated since"
 				}
+				parameters := searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since}
+				arguments := searchMeaningQueryArguments(parameters, queryVector(), f.embedder.Identity())
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: search.live, main: search.main, mainArm: search.mainArm, project: project, since: since,
-					arguments: searchMeaningQueryArguments(
-						searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since},
-						queryVector(), f.embedder.Identity()),
+					present: true, parameters: parameters,
+					arguments:     presentSearchArguments(t, context.Background(), f.database, parameters, arguments),
+					mainArguments: mainAt4975Arguments(arguments, true),
 				})
 			}
 		}
 	}
-	return append(statements,
-		meaningDocumentArmStatement{name: "relatedMeaningQuery", live: relatedMeaningQuery, main: mainAt4975RelatedMeaningQuery,
+	for _, check := range []meaningDocumentArmStatement{
+		{name: "relatedMeaningQuery", live: relatedMeaningQuery, main: mainAt4975RelatedMeaningQuery,
 			arguments: related("", false)},
-		meaningDocumentArmStatement{name: "relatedMeaningScopedQuery", live: relatedMeaningScopedQuery, main: mainAt4975RelatedMeaningScopedQuery,
+		{name: "relatedMeaningScopedQuery", live: relatedMeaningScopedQuery, main: mainAt4975RelatedMeaningScopedQuery,
 			project: f.project, arguments: related(f.project, false)},
-		meaningDocumentArmStatement{name: "relatedMeaningJoinedQuery", live: relatedMeaningJoinedQuery, main: mainAt4975RelatedMeaningJoinedQuery,
+		{name: "relatedMeaningJoinedQuery", live: relatedMeaningJoinedQuery, main: mainAt4975RelatedMeaningJoinedQuery,
 			project: f.project, arguments: related(f.project, false)},
-		meaningDocumentArmStatement{name: "relatedMeaningExcludingQuery", live: relatedMeaningExcludingQuery,
+		{name: "relatedMeaningExcludingQuery", live: relatedMeaningExcludingQuery,
 			main: mainAt4975RelatedMeaningExcludingQuery, arguments: related("", true)},
-		meaningDocumentArmStatement{name: "relatedMeaningScopedExcludingQuery", live: relatedMeaningScopedExcludingQuery,
+		{name: "relatedMeaningScopedExcludingQuery", live: relatedMeaningScopedExcludingQuery,
 			main: mainAt4975RelatedMeaningScopedExcludingQuery, project: f.project, arguments: related(f.project, true)},
-		meaningDocumentArmStatement{name: "relatedMeaningJoinedExcludingQuery", live: relatedMeaningJoinedExcludingQuery,
+		{name: "relatedMeaningJoinedExcludingQuery", live: relatedMeaningJoinedExcludingQuery,
 			main: mainAt4975RelatedMeaningJoinedExcludingQuery, project: f.project, arguments: related(f.project, true)},
-	)
+	} {
+		check.mainArguments = check.arguments
+		statements = append(statements, check)
+	}
+	return statements
 }
 
 // meaningDocumentArmRow is one row of meaning_document_candidates as R2a reads it: the document,
@@ -801,15 +814,19 @@ func (f meaningDocumentDateFixture) requireDocumentsAndDates(t *testing.T, rows 
 // and compares each row's document, window, date and cosine, for every project scope and with
 // an updated_since between two versions' dates. Then it runs each whole statement, this build's
 // and main's, under the settings the route runs meaning statements under
-// (searchScanSettings with searchMeaningScan and the statement bound), and compares the answers row
-// for row.
+// (searchScanSettings with searchMeaningScan and the statement bound), and compares the answers:
+// the related-item check's row for row, and search's as far as a search of the present still
+// answers main's (requirePresentAnswer). Since dispatch://INFRA-8556 a search of the present ranks
+// its keyword half by BM25 and fuses its lists by reciprocal rank, so the order and the scores of
+// its rows are no longer main's, and only that row-and-order equality is dropped for it.
 //
-// The statements are search's three meaning statements and the related-item check's six, which
-// share searchQueryMeaningBody and so the arm. For search's three, the arm cut from main's
-// statement must be the arm search_oracle_test.go names apart, so what runs as main's arm is
-// main's frozen text. The comparison decides something only while the arm answers rows, so this
-// build's rows are also held to the fixture (requireDocumentsAndDates), and each whole answer
-// must name a document of the fixture.
+// The statements are search's three meaning statements of the present, whose meaning arms are
+// searchMeaningArms' as main's are, and the related-item check's six, which share
+// searchQueryMeaningBody and so the arm. For search's three, the arm cut from main's statement must
+// be the arm search_oracle_test.go names apart, so what runs as main's arm is main's frozen text.
+// The comparison decides something only while the arm answers rows, so this build's rows are also
+// held to the fixture (requireDocumentsAndDates), and each whole answer must name a document of
+// the fixture.
 func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 	t.Parallel()
 	fixture := newMeaningDocumentDateFixture(t)
@@ -820,14 +837,14 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 	}
 	defer connection.Release()
 
-	for _, statement := range fixture.statements() {
+	for _, statement := range fixture.statements(t) {
 		t.Run(statement.name, func(t *testing.T) {
 			if statement.mainArm != "" {
 				if _, arm := meaningDocumentArmOf(t, statement.main); arm != statement.mainArm {
 					t.Fatalf("the arm cut from main's statement is not main's frozen arm:\n%s\nwant\n%s", arm, statement.mainArm)
 				}
 			}
-			want := meaningDocumentArmRows(t, connection, statement.main, "r", statement.arguments)
+			want := meaningDocumentArmRows(t, connection, statement.main, "r", statement.mainArguments)
 			got := meaningDocumentArmRows(t, connection, statement.live, searchMeaningSimilarity, statement.arguments)
 			if !slices.Equal(got, want) {
 				t.Errorf("this build's meaning document arm answered\n%v\nwant main's\n%v", got, want)
@@ -835,12 +852,19 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
 			settings := searchScanSettings(searchMeaningScan, searchStatementBound)
-			wantAnswer := documentSearchRows(t, ctx, fixture.database, statement.main, statement.arguments, settings)
-			gotAnswer := documentSearchRows(t, ctx, fixture.database, statement.live, statement.arguments, settings)
-			if !slices.Equal(gotAnswer, wantAnswer) {
-				t.Errorf("this build's statement answered\n%s\nwant main's\n%s", strings.Join(gotAnswer, "\n"), strings.Join(wantAnswer, "\n"))
+			wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.main, statement.mainArguments, settings)
+			gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.live, statement.arguments, settings)
+			if statement.present {
+				// A search of the present ranks by BM25 and reciprocal rank fusion
+				// (dispatch://INFRA-8556), so its rows' order and score are its own and not main's:
+				// its answer is held to main's as far as requirePresentAnswer says it still is.
+				requirePresentAnswer(t, ctx, fixture.database, statement.parameters, gotAnswer, wantAnswer)
+			} else if !slices.Equal(gotAnswer.uncapped, wantAnswer.rows) {
+				// This build's page carries total_capped last (searchPageAndTailReading), which
+				// main's text predates, so the rows are compared without it.
+				t.Errorf("this build's statement answered\n%s\nwant main's\n%s", strings.Join(gotAnswer.uncapped, "\n"), strings.Join(wantAnswer.rows, "\n"))
 			}
-			answer := strings.Join(wantAnswer, "\n")
+			answer := strings.Join(wantAnswer.rows, "\n")
 			if !slices.ContainsFunc(fixture.documents, func(document meaningDocumentDateDocument) bool {
 				return strings.Contains(answer, document.id)
 			}) {

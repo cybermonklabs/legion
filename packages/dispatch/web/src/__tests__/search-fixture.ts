@@ -23,8 +23,8 @@ export function searchResponse(
     filters: {},
     limit: 20,
     offset: 0,
-    // Every answer names the forms the query was read as and whether the fallback is what
-    // answered; a fixture's query holds no operator and broadened nothing.
+    // Every answer names the forms the query was read as, and broadened, false in every answer
+    // since search runs no second search; a fixture's query holds no operator.
     query: { broadened: false, operators: [] },
     reachable: hits.length,
     results: [...hits],

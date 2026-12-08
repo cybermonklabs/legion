@@ -18,8 +18,9 @@ import { leftOutWords } from "./dispatch-commands/as-of";
 import { linkFor } from "./dispatch-commands/links";
 import { dispatchDocumentRef } from "./dispatch-owner";
 
-/** The "showing a-b of N" phrasing a paged tool result builds from its offset, row count, and total. */
-export function pageSummaryText(offset: number, count: number, total: number): string {
+/** The "showing a-b of N" phrasing a paged tool result builds from its offset, row count, and
+ *  total; a search's total that stopped at its cap is the text `1000+`. */
+export function pageSummaryText(offset: number, count: number, total: number | string): string {
   return `showing ${offset + 1}-${offset + count} of ${total}`;
 }
 
@@ -190,10 +191,12 @@ export function searchAnswer(
     };
   }
   const { total, reachable, offset: pageOffset } = search;
+  // A count that stopped at its cap reads as that cap and more (`1000+`).
+  const counted = search.total_capped === true ? `${total}+` : `${total}`;
   const end = pageOffset + count;
   const cut =
-    reachable < total
-      ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${total} can be paged to; narrow the query or name a project to reach the rest.`
+    reachable < total || search.total_capped === true
+      ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${counted} can be paged to; narrow the query or name a project to reach the rest.`
       : undefined;
   const details = {
     query,
@@ -210,7 +213,7 @@ export function searchAnswer(
         total === 0
           ? [noResults, ...(degraded === undefined ? [] : [degraded])].join("\n")
           : [
-              `No results for "${query}" at offset ${pageOffset}: it matches ${total}, and the pages reach the first ${reachable}.`,
+              `No results for "${query}" at offset ${pageOffset}: it matches ${counted}, and the pages reach the first ${reachable}.`,
               ...(degraded === undefined ? [] : [degraded]),
               ...(cut === undefined ? [] : [cut]),
             ].join("\n"),
@@ -218,7 +221,9 @@ export function searchAnswer(
     };
   }
   const showing =
-    pageOffset === 0 && count === total ? "" : `${pageSummaryText(pageOffset, count, total)}, `;
+    pageOffset === 0 && count === total && search.total_capped !== true
+      ? ""
+      : `${pageSummaryText(pageOffset, count, counted)}, `;
   return {
     text: [
       `${count} ${noun} for "${query}" (${showing}${search.took_ms} ms)`,

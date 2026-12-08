@@ -452,8 +452,9 @@ type myRepliesQuery struct {
 	Artifact string `query:"artifact"`
 }
 
-// searchRouteQuery is GET /api/v1/search's query. The name carries `route` because search.go
-// already has a searchQuery of its own, the parsed query a search runs on. It names the four
+// searchRouteQuery is GET /api/v1/search's query. The name carries `route` because
+// search_request.go already has a searchReading of its own (readSearchQuery), the parsed query a
+// search runs on. It names the four
 // members every build of the server has served. The handler still reads the other five on this
 // route, for a page served by a release before this one, and those five are declared on
 // GET /api/v1/search/results (searchResultsRouteQuery), the path a caller asks them of. It does

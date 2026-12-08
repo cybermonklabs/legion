@@ -291,8 +291,10 @@ func recallOldQuery(text string) string {
 }
 
 // recallOldSearch runs the old query as the check ran it then (runFusedSearch at 08c345f7):
-// nothing for a text with no word or a query of stopwords alone, else search's own keyword query
-// (searchQuery), here with no time limit.
+// nothing for a text with no word or a query of stopwords alone, else search's own keyword search
+// (runKeywordSearch), here with no time limit. Since dispatch://INFRA-8556 that search ranks by
+// BM25 over search_items, which the database measured must hold filled, and not by the weighted
+// statement the check ran then.
 func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]model.SearchResult, error) {
 	query := recallOldQuery(text)
 	if query == "" {

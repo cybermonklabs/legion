@@ -902,19 +902,20 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	}
 }
 
-// TestAPastTimeSearchDoesNotBroaden (D2): a query of two words that matched nothing at the cut,
-// while text at the cut holds one of them and text written after the cut the other, answers no
-// result at the cut and leaves query.broadened out, naming it absent, by keyword and by meaning.
-// The search read at the cut broadened it and found the text that holds the one word, so a build
-// that broadens at the cut answers a result.
-func TestAPastTimeSearchDoesNotBroaden(t *testing.T) {
+// TestAPastTimeSearchANDsItsWords (D2): a search at a cut ANDs the query's words, as every search
+// did before dispatch://INFRA-8556. A query of two words that matched nothing at the cut, while
+// text at the cut holds one of them and text written after the cut the other, answers no result at
+// the cut, by keyword and by meaning. The same query searched before the cut was read finds the
+// text that holds the one word, since a search of the present ranks by BM25 and any word may match,
+// so a build that runs the present's statements at the cut answers a result.
+func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASBR", "Keep the light", "The keeper's notes.")
 	held := w.comment(t, "The lighthouse keeps its log.")
 	cut := w.cut(t)
 	thenAnswer := w.searchNow(t, keywords("lighthouse marmalade"))
-	if !thenAnswer.Query.Broadened || (searchAnswer{SearchResponse: thenAnswer}).hit("comment", held) == nil {
-		t.Fatalf("the search read at the cut answers %+v (broadened %t), want the broadened hit of the comment", thenAnswer.Results, thenAnswer.Query.Broadened)
+	if (searchAnswer{SearchResponse: thenAnswer}).hit("comment", held) == nil {
+		t.Fatalf("the search of the present before the cut answers %+v, want the comment that holds one word of the query", thenAnswer.Results)
 	}
 	awaitDatabasePast(t, w.database, cut.Time())
 	w.comment(t, "A marmalade jar on the windowsill.")
@@ -924,13 +925,6 @@ func TestAPastTimeSearchDoesNotBroaden(t *testing.T) {
 		at := w.searchAt(t, q, cut)
 		if len(at.Results) != 0 || at.Total != 0 || at.Reachable != 0 {
 			t.Errorf("the search at the cut for %q answers %+v (total %d): a query that matched nothing at the cut answers no result", q.Encode(), at.Results, at.Total)
-		}
-		query, _ := at.raw["query"].(map[string]any)
-		if broadened, given := query["broadened"]; given {
-			t.Errorf("the search at the cut for %q gives query.broadened = %v, want it left out", q.Encode(), broadened)
-		}
-		if !slices.Contains(at.absent, "/query/broadened") {
-			t.Errorf("the search at the cut for %q names %v absent, want /query/broadened among them", q.Encode(), at.absent)
 		}
 	}
 }

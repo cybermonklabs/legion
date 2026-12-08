@@ -140,6 +140,10 @@ type testServerOptions struct {
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 	testHooks bool
+	// searchItemsWorkerRuns is Deps.SearchItemsWorkerRuns: true builds a server whose searches do
+	// not drain search_items_queue first, as production's, for a test that holds a search to the
+	// reads alone. False, the default, drains it, so a search reads every write the test made.
+	searchItemsWorkerRuns bool
 	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
 	// other addresses the server serves beside testServerURL, and those it served before. Nil and
 	// nil is the deployment at one address.
@@ -623,6 +627,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	deps.LiveSocketAge = options.liveSocketAge
+	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock

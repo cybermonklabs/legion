@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch search` shows a count that stopped at the server's cap as `1000+`, and says how many
+  of the matches its pages reach when the count is capped. The as-of field list no longer names
+  the broadened query, which the answer no longer has.
+time: 2026-12-08T07:38:38Z
+custom:
+    Issue: INFRA-8556

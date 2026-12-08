@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The search answer's `total_capped` (optional, true where the count stopped at its cap) and
+  `SEARCH_TOTAL_CAP` (1,000, generated into Go as `contracts.SearchTotalCap`) are new.
+  `query.broadened` stays in the answer and is false in every one, since search no longer runs a
+  second, broadened statement; clients built before still read it. The `dispatch_search` tool's
+  description says how search ranks now: any word may match, BM25 weighs a rare word above a
+  common one, a phrase must appear and a `-word` must not.
+time: 2026-12-08T07:38:38Z
+custom:
+    Issue: INFRA-8556

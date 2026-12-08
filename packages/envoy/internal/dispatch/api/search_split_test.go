@@ -29,6 +29,14 @@ import (
 // buffers the keyword statement and the meaning statement read in each part of the plan - the
 // keyword arms' ranking, the keyword arms' reads of their matches, each meaning arm, and the page.
 //
+// The head's side is the weighted statements built from searchQueryBody and
+// searchQueryMeaningBody over search's own keyword legs (searchKeywordLegsSQL), each arm ranked by
+// ts_rank_cd: the bodies a search at a cut (searchAsOfQuery, searchAsOfMeaningQuery) and the
+// related-item check (relatedKeywordQuery, relatedMeaningQuery) run. A search of the present no
+// longer runs them: since dispatch://INFRA-8556 it ranks its keyword half by BM25 in a read of its
+// own before its statement (readBM25), which has no ranking in its keyword arms for this split to
+// measure.
+//
 // One pipeline serves the seeded database and production alike, since the production read login
 // is reached through a command and not by a URL (packages/envoy/scripts/README.md, "The split of
 // search's buffer reads"):
@@ -292,12 +300,13 @@ type searchSplitSQL struct{ ranked, rankFree string }
 var searchSplitRankFreeLegs = searchKeywordLegs(func(string) string { return "0::real" })
 
 // searchSplitStatements is every statement the split can run, by side and then by shape. The
-// head's rank-free statements are built from the head's own builders over the rank-free legs.
-// Main's are main's frozen texts with their keyword legs replaced by those same rank-free legs,
-// which are main's own legs built rank-free once the head's ranked legs are main's: that is held
-// first, against main's frozen legs (mainAt4975SearchKeywordLegs, search_oracle_test.go) byte
-// for byte, so a later change of the head's legs fails here instead of measuring main with the
-// head's text.
+// head's are the weighted statements built from searchQueryBody and searchQueryMeaningBody (the top
+// of this file says what runs them), and its rank-free statements are built from the same builders
+// over the rank-free legs. Main's are main's frozen texts with their keyword legs replaced by those
+// same rank-free legs, which are main's own legs built rank-free once the head's ranked legs are
+// main's: that is held first, against main's frozen legs (mainAt4975SearchKeywordLegs,
+// search_oracle_test.go) byte for byte, so a later change of the head's legs fails here instead of
+// measuring main with the head's text.
 func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 	t.Helper()
 	if searchKeywordLegsSQL != mainAt4975SearchKeywordLegs {
@@ -315,8 +324,11 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 		}
 		return strings.Replace(statement, mainAt4975SearchKeywordLegs, searchSplitRankFreeLegs, 1)
 	}
-	headMeaning := func(scope meaningProjectScope) string {
-		return searchQOpener(12) + searchQueryMeaningBody(searchSplitRankFreeLegs, searchFusedSQL, "", searchMeaningSeenParam, scope)
+	headMeaning := func(legs string, scope meaningProjectScope) string {
+		return searchQOpener(12) + searchQueryMeaningBody(legs, searchFusedSQL, "", searchMeaningSeenParam, scope)
+	}
+	headKeyword := func(legs string) string {
+		return searchQOpener(9) + searchQueryBody(legs, searchFusedSQL, "", searchSeenParam)
 	}
 	return map[string]map[string]searchSplitSQL{
 		searchSplitMain: {
@@ -326,11 +338,13 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 			searchShapeMeaningJoined: {mainAt4975SearchQueryMeaningJoined, mainRankFree(mainAt4975SearchQueryMeaningJoined)},
 		},
 		searchSplitHead: {
-			searchShapeKeyword: {searchQuery,
-				searchQOpener(9) + searchQueryBody(searchSplitRankFreeLegs, searchFusedSQL, "", searchSeenParam)},
-			searchShapeMeaningEvery:  {searchQueryMeaning, headMeaning(meaningEveryProject)},
-			searchShapeMeaningScoped: {searchQueryMeaningScoped, headMeaning(meaningOneProject)},
-			searchShapeMeaningJoined: {searchQueryMeaningJoined, headMeaning(meaningOneProjectJoined)},
+			searchShapeKeyword: {headKeyword(searchKeywordLegsSQL), headKeyword(searchSplitRankFreeLegs)},
+			searchShapeMeaningEvery: {headMeaning(searchKeywordLegsSQL, meaningEveryProject),
+				headMeaning(searchSplitRankFreeLegs, meaningEveryProject)},
+			searchShapeMeaningScoped: {headMeaning(searchKeywordLegsSQL, meaningOneProject),
+				headMeaning(searchSplitRankFreeLegs, meaningOneProject)},
+			searchShapeMeaningJoined: {headMeaning(searchKeywordLegsSQL, meaningOneProjectJoined),
+				headMeaning(searchSplitRankFreeLegs, meaningOneProjectJoined)},
 		},
 	}
 }
@@ -344,16 +358,20 @@ func searchSplitPrepared(side, shape string, rankFree bool) string {
 	return name
 }
 
-// searchSplitBound is what a statement of a word and form binds: its literals as split.sql writes
-// them into an EXECUTE, and its values as the production form writes them in (searchSplitValues).
-// The meaning statement binds the query vector, the floor and the model beside the keyword
-// statement's arguments.
+// searchSplitBound is what a statement of a word and form binds on side: its literals as split.sql
+// writes them into an EXECUTE, and its values as the production form writes them in
+// (searchSplitValues). The meaning statement binds the query vector, the floor and the model beside
+// the keyword statement's arguments. Main's side binds main's own (mainAt4975Arguments), the
+// broadened run's two empty values among them.
 func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSplitWord, form searchSplitForm,
-	statement string) (literals, values []string) {
+	statement, side string) (literals, values []string) {
 	t.Helper()
 	arguments := searchQueryArguments(searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit})
 	if statement == searchSplitMeaning {
 		arguments = slices.Concat(arguments[:8], []any{subjects.QueryVector, searchMeaningFloor, subjects.Model}, arguments[8:])
+	}
+	if side == searchSplitMain {
+		arguments = mainAt4975Arguments(arguments, statement == searchSplitMeaning)
 	}
 	literals = make([]string, 0, len(arguments))
 	for _, argument := range arguments {
@@ -363,9 +381,10 @@ func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSpl
 }
 
 // searchSplitRuns lists the split's runs in the order split.sql explains them: for each word, form
-// and statement (the keyword statement searchQuery, and the meaning statement meaningStatementFor
+// and statement (the weighted keyword statement, and the meaning statement meaningStatementFor
 // picks for that form with subjects.json's filled), runs runs a side, alternating main's side and
-// the head's, each side's run followed by its rank-free run.
+// the head's, each side's run followed by its rank-free run, each side bound to its own arguments
+// (searchSplitBound).
 func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, settings []string,
 	statements map[string]map[string]searchSplitSQL) []searchSplitExplain {
 	t.Helper()
@@ -376,7 +395,11 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 			for _, statement := range []struct{ name, shape string }{
 				{searchSplitKeyword, searchShapeKeyword}, {searchSplitMeaning, meaningShape},
 			} {
-				literals, values := searchSplitBound(t, subjects, word, form, statement.name)
+				bound := map[string][2][]string{}
+				for _, side := range searchSplitSides {
+					literals, values := searchSplitBound(t, subjects, word, form, statement.name, side)
+					bound[side] = [2][]string{literals, values}
+				}
 				for run := 1; run <= runs; run++ {
 					for _, side := range searchSplitSides {
 						for _, rankFree := range []bool{false, true} {
@@ -390,7 +413,7 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 								word: word, side: side, run: run, form: form.name, statement: statement.name,
 								shape: statement.shape, rankFree: rankFree,
 								name: searchSplitPrepared(side, statement.shape, rankFree), sql: sql,
-								settings: settings, literals: literals, values: values})
+								settings: settings, literals: bound[side][0], values: bound[side][1]})
 						}
 					}
 				}

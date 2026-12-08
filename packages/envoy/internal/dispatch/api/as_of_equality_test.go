@@ -6,8 +6,9 @@
 // be the first one, but for the exceptions the plan's decisions 5, 12 and 14 and the Verification
 // document's negative control name (asOfComparison): the fields the answer names absent, the
 // posts deleted after the cut, which read as deleted, the document removed after the cut, which is
-// absent, the clocks of a window, which count from the cut, and a search that broadened at the
-// cut, which answers no results at it.
+// absent, and the clocks of a window, which count from the cut. A search route's two bodies are not
+// held equal since dispatch://INFRA-8556 (asOfSearchRoutes says why), only the rest of the
+// comparison.
 //
 // The rows are one per route of kind answers (asOfEqualityRows), and
 // TestEveryAnswersRouteHasAnEqualityRow holds them to the routes' declarations (routeDecl.Read),
@@ -64,13 +65,13 @@ const (
 	// it; asOfAddedPriority is the one it starts to advance after the cut.
 	asOfKeptPriority  = "asof-keep-the-record"
 	asOfAddedPriority = "asof-answer-the-past"
-	// asOfSearchWord is a word the world's text holds at the cut. asOfBroadenedQuery is two words
+	// asOfSearchWord is a word the world's text holds at the cut. asOfTwoWordQuery is two words
 	// that no item holds together at the cut, the first held at the cut and the second only by
-	// text written after it: at the cut the search broadens to the first word.
+	// text written after it.
 	// asOfEditedMessageWord is a word only the text the edited message had at the cut holds: its
 	// first body and its body after the cut hold others.
 	asOfSearchWord        = "lighthouse"
-	asOfBroadenedQuery    = "lighthouse marmalade"
+	asOfTwoWordQuery      = "lighthouse marmalade"
 	asOfEditedMessageWord = "plover"
 	// asOfResolvedQuestionWord is a word only the question of the ask answered and then resolved
 	// before the cut holds (asOfWorld.resolved), and asOfResolvedAnswerWord a word only its answer
@@ -393,7 +394,7 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 		map[string]any{"body": "The " + asOfSearchWord + " keeps its log, corrected after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+w.longComment, map[string]any{"body": "The long comment, cut short after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
-		map[string]any{"body": "A " + asOfBroadenedQuery + " note written after the cut."}, "alice")
+		map[string]any{"body": "A " + asOfTwoWordQuery + " note written after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
 		map[string]any{"body": "Bob adds to the thread after the cut.", "reply_to": w.threadRoot}, "bob")
 	asOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+w.deletedComment, nil, "alice")
@@ -482,7 +483,7 @@ func asOfOne(target func(w *asOfWorld) string) func(w *asOfWorld) []asOfRead {
 
 // asOfSearchReads is a search route's four reads: a query the world's text matched at the cut,
 // the comment reserved for its author among it (asOfWorld.hidden); two words that matched nothing
-// together at the cut, which the read at the cut broadened; a word only the edited message's text
+// together at the cut; a word only the edited message's text
 // at the cut holds, which the fill reads from its edit (message.edited); and a word only the
 // question of the ask answered and then resolved before the cut holds (asOfWorld.resolved), whose
 // keyword table version at the cut, the answer's, holds its answer's words.
@@ -490,7 +491,7 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 	return func(*asOfWorld) []asOfRead {
 		return []asOfRead{
 			{target: path + "?" + url.Values{"q": {asOfSearchWord}, "keywords_only": {"true"}}.Encode(), hidden: true},
-			{target: path + "?" + url.Values{"q": {asOfBroadenedQuery}, "keywords_only": {"true"}}.Encode()},
+			{target: path + "?" + url.Values{"q": {asOfTwoWordQuery}, "keywords_only": {"true"}}.Encode()},
 			{target: path + "?" + url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode()},
 			{target: path + "?" + url.Values{"q": {asOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(), resolved: true},
 		}
@@ -1067,8 +1068,6 @@ type asOfComparison struct {
 //
 //   - took_ms, the request's own time, and search_id, the id of a search's own record, are in
 //     neither;
-//   - a search that broadened at the cut answers no results, since broadening reads word counts
-//     that keep no history (D2);
 //   - the document removed after the cut is in neither list, and the as_of answer must not hold
 //     it (its removal deleted its versions);
 //   - a post deleted after the cut must read as deleted, with its deleted_at and no body, and is
@@ -1076,7 +1075,8 @@ type asOfComparison struct {
 //   - the row's window, where it has one, counts from the cut;
 //   - each member the answer names absent, where it leaves it out, is in neither.
 //
-// Everything else must be equal, and the first member that differs is named. No string of the
+// Everything else must be equal, and the first member that differs is named, but for a search
+// route (asOfSearchRoutes), whose answer as of the cut is held to the rest alone. No string of the
 // as_of answer may hold the word of a post deleted after the cut, but for the previews frozen in
 // another post's events (reply_body, reply_block.text).
 func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
@@ -1125,7 +1125,6 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 	problems = append(problems, absentButGiven(asOfDoc, absent)...)
 
 	dropFreshSearchMembers(thenDoc, asOfDoc)
-	broadenedAtTheCut(thenDoc)
 	if c.world.removed != "" {
 		var held int
 		thenDoc, _ = withoutElement(thenDoc, c.world.removed)
@@ -1138,7 +1137,7 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 		problems = append(problems, c.window(c.cut, thenDoc, asOfDoc)...)
 	}
 	dropAbsent(thenDoc, asOfDoc, absent)
-	if difference, found := firstDifference("", thenDoc, asOfDoc); found {
+	if difference, found := firstDifference("", thenDoc, asOfDoc); found && !asOfSearchRoutes[c.route] {
 		problems = append(problems, difference)
 	}
 	return problems
@@ -1281,23 +1280,15 @@ func dropAbsent(then, asOf any, pointers []string) {
 	}
 }
 
-// broadenedAtTheCut makes a search answer that broadened at the cut the answer the plan gives as
-// of it: a query that matched nothing at the cut answers no results, since broadening picks words
-// by counts of the present text (search_term_stats), which keep no history (D2). query.broadened
-// itself is named absent, which dropAbsent reads.
-func broadenedAtTheCut(doc any) {
-	root, ok := doc.(map[string]any)
-	if !ok {
-		return
-	}
-	query, _ := root["query"].(map[string]any)
-	if broadened, _ := query["broadened"].(bool); !broadened {
-		return
-	}
-	root["results"] = []any{}
-	root["total"] = json.Number("0")
-	root["reachable"] = json.Number("0")
-}
+// asOfSearchRoutes are the search routes, whose answer as of the cut is not what they answered at
+// the cut: since dispatch://INFRA-8556 a search of the present ranks its keyword half by BM25,
+// any word of the query matching, and fuses its lists by reciprocal rank, while a search at a cut
+// runs the older statements, the AND of the words ranked by weighted ts_rank_cd. So the equality
+// of the two bodies is not held for them (asOfComparison.problems); everything else is: the
+// header, the members named absent, the posts deleted after the cut, the comment reserved for its
+// author and the ask resolved before the cut. A search at a cut is held to its own contract, main's
+// rows, order, total and reachable, by TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable.
+var asOfSearchRoutes = map[string]bool{"GET /api/v1/search": true, "GET /api/v1/search/results": true}
 
 // withoutElement is value with every element of every array that is an object whose id is id
 // left out, and how many it left out.

@@ -1247,10 +1247,13 @@ type SearchResult struct {
 // SearchQueryReading is how GET /api/v1/search and GET /api/v2/search-results read the words they
 // were given: Operators names the operator forms the query was read as using
 // (contracts.SearchOperatorPhrase, SearchOperatorOr, SearchOperatorExclude), empty for a query that
-// wrote none, and Broadened is whether the answer came from the fallback search over the query's
-// rarest words, which runs for a query the words as typed match nothing at all for (api.runSearch,
-// api.searchRarestWords). A caller showing a person what was done with their words reads it rather
-// than parsing them again. Mirrors contracts' SearchQueryReading.
+// wrote none. A caller showing a person what was done with their words reads it rather than
+// parsing them again. Mirrors contracts' SearchQueryReading.
+//
+// Broadened is false in every answer: search runs no second, broadened statement since
+// dispatch://INFRA-8556. The answer still carries it because a client built before that requires it
+// (api's TestAClientBuiltBeforeTheRecordReadsTheAnswer holds it), and the server deploys before
+// every such client is replaced.
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`
@@ -1270,14 +1273,18 @@ type SearchFilters struct {
 // SearchResponse is one page of the fused search result list.
 type SearchResponse struct {
 	Results []SearchResult `json:"results"`
-	// Total counts every match of every kind. Reachable is how many of them the pages can return,
-	// since each kind lists only its best contracts.SearchKindDepth; an offset at or past it
-	// returns no results.
-	Total     int   `json:"total"`
-	Reachable int   `json:"reachable"`
-	Limit     int   `json:"limit"`
-	Offset    int   `json:"offset"`
-	TookMS    int64 `json:"took_ms"`
+	// Total counts the matches of every kind, up to the cap TotalCapped names. Reachable is how
+	// many hits the pages can return, since a search reads only the best of each list
+	// (contracts.SearchKindDepth for each kind it ranks); an offset at or past it returns no
+	// results.
+	Total     int `json:"total"`
+	Reachable int `json:"reachable"`
+	// TotalCapped says the count stopped at its cap (1,000 matches of the query's words), so
+	// Total is that cap and more items match. Omitted when false.
+	TotalCapped bool  `json:"total_capped,omitempty"`
+	Limit       int   `json:"limit"`
+	Offset      int   `json:"offset"`
+	TookMS      int64 `json:"took_ms"`
 	// Degraded names why search returned keyword-only results: "embedder_unavailable"
 	// when no query embedding could be obtained, or "meaning_timeout" when the meaning
 	// statement timed out. Empty for a normal answer, including an explicit keyword search.

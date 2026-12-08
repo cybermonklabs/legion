@@ -2891,8 +2891,10 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
 // statement answers them, and the total, the reachable and the items of the page, each written
 // "kind/id". It is not search_as_of_test.go's searchAnswer, which is a route's decoded answer.
+// uncapped is each row as text without its last column, total_capped, which every page of this
+// build carries (searchPageAndTailReading) and main's frozen texts do not.
 type statementAnswer struct {
-	rows             []string
+	rows, uncapped   []string
 	total, reachable int64
 	items            []string
 }
@@ -2914,6 +2916,7 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 		return err
 	}
 	a.rows = append(a.rows, fmt.Sprint(values...))
+	a.uncapped = append(a.uncapped, fmt.Sprint(values[:len(values)-1]...))
 	// The columns scanSearchRows reads: the totals first, the kind third and the id fifteenth.
 	// The kind and the id are null on a page past the last row.
 	var kind, id *string
@@ -2935,7 +2938,8 @@ const (
 	// totalOpen leaves the total to the comparison with main's answer: the filter narrows the
 	// matches by an amount this test does not state.
 	totalOpen searchFilterTotal = iota
-	// totalEvery is every match of the kind's word, 1,500 in every project and 750 in one.
+	// totalEvery is every match of the kind's word, 1,500 in every project and 750 in one, which
+	// a search of the present counts up to searchTotalCap.
 	totalEvery
 	// totalNone is no match at all, and no item on the page.
 	totalNone
@@ -2991,29 +2995,34 @@ func searchKindFilters(index int) []searchFilter {
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
 // TestSearchAnswersMainsRowsOrderTotalAndReachable holds R3: each keyword arm ranks and counts
-// every match whatever its age, and a search answers the rows, the order, the total and the
-// reachable main's statements at 497581c7 answer, which are main's statements at 588af9ce byte for
-// byte, for every set of kinds it names. The fixture (newSearchResultsFixture) gives each of the
-// five kinds 1,500 items holding the kind's word, the oldest of them the best match by ts_rank_cd
-// and by vector, and each kind's word is a query.
+// every match whatever its age, and a search answers what main's statements at 497581c7 answer,
+// which are main's statements at 588af9ce byte for byte, for every set of kinds it names. The
+// fixture (newSearchResultsFixture) gives each of the five kinds 1,500 items holding the kind's
+// word, the oldest of them the best match by ts_rank_cd and by vector, and each kind's word is a
+// query.
 //
-// For each query, each of the four statements - searchQuery, and searchQueryMeaning,
-// searchQueryMeaningScoped and searchQueryMeaningJoined over the vector the fake embedder answers
-// for the word - runs for each project form its caller binds it with (every project and one),
-// with no filter and with each of status, author, updated_since and kinds alone, at offsets 0
-// and 50, this build's text and main's over the same arguments. The live statement uses the
-// route's settings (searchScanSettings over searchKeywordScan or searchMeaningScan), including
-// its 15-second bound (D3). The meaning reference disables index scans and its SQL timeout to
-// find candidates exactly; the test harness still bounds the whole test.
+// For each query, each of the four statements of the present - the keyword statement, and the
+// meaning statements over every project, one project's column and the joined owners, over the
+// vector the fake embedder answers for the word - runs for each project form its caller binds it
+// with (every project and one), with no filter and with each of status, author, updated_since and
+// kinds alone, at offsets 0 and 50, this build's text and main's over the same search, each bound
+// to its own arguments: this build's with the bm25 read's answer (presentSearchArguments), main's
+// with main's own (mainAt4975Arguments). The live statement uses the route's settings
+// (searchScanSettings over searchKeywordScan or searchMeaningScan), including its 15-second bound
+// (D3). The meaning reference disables index scans and its SQL timeout to find candidates exactly;
+// the test harness still bounds the whole test.
 // The kinds are no kind named, each of the five kinds alone, and two
 // pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
 // its set's statement (searchKinds.statements) against main's statement for the same set
-// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. The two answers must be
-// the same rows in the same order. A search narrowed by nothing, or by kinds that include the
-// word's own, must count all 1,500 of the kind's matches, or the 750 of one project; a search
-// naming only other kinds must count none and page none, and is read at offset 0 alone, since
-// no later page holds anything. The first page of a search whose filters keep the oldest item
-// must hold it.
+// (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. Since
+// dispatch://INFRA-8556 a search of the present ranks by BM25 and reciprocal rank fusion, so the
+// order and the scores of its rows are no longer main's, and its answer is held to main's as far
+// as requirePresentAnswer says a search of the present still answers it: the kinds and the words
+// every hit matches, the total, and the same hits wherever both answers end on the page. A search
+// narrowed by nothing, or by kinds that include the word's own, must count all 1,500 of the kind's
+// matches up to searchTotalCap, or the 750 of one project; a search naming only other kinds must
+// count none and page none, and is read at offset 0 alone, since no later page holds anything. The
+// first page of a search whose filters keep the oldest item must hold it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -3037,13 +3046,13 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		generic    bool
 		selectText func(*searchStatements) string
 	}{
-		{"searchQuery", false, []string{every, one}, false,
+		{"keyword", false, []string{every, one}, false,
 			func(s *searchStatements) string { return s.keyword }},
-		{"searchQueryMeaning", true, []string{every}, false,
+		{"meaningEvery", true, []string{every}, false,
 			func(s *searchStatements) string { return s.meaningEvery }},
-		{"searchQueryMeaningScoped", true, []string{one}, false,
+		{"meaningScoped", true, []string{one}, false,
 			func(s *searchStatements) string { return s.meaningScoped }},
-		{"searchQueryMeaningJoined", true, []string{every, one}, true,
+		{"meaningJoined", true, []string{every, one}, true,
 			func(s *searchStatements) string { return s.meaningJoined }},
 	}
 	for index, kind := range searchResultsKinds {
@@ -3081,6 +3090,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
 									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 								}
+								mainArguments := mainAt4975Arguments(arguments, statement.meaning)
+								arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
 								if statement.generic && project != every {
 									settings = append(settings, searchGenericPlanSetting)
 								}
@@ -3095,20 +3106,18 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 										"set local enable_indexscan = off",
 										"set local enable_bitmapscan = off")
 								}
-								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, referenceSettings)
+								want := readStatementAnswer(t, ctx, fixture.database, main, mainArguments, referenceSettings)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								if !slices.Equal(got.rows, want.rows) {
-									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
-										strings.Join(got.rows, "\n"), strings.Join(want.rows, "\n"))
-								}
+								requirePresentAnswer(t, ctx, fixture.database, parameters, got, want)
 								switch filter.total {
 								case totalEvery:
 									matches := int64(searchResultsItems)
 									if project != every {
 										matches /= 2
 									}
-									if got.total != matches {
-										t.Fatalf("total = %d, want every one of the %d matches of %q", got.total, matches, kind.word)
+									if counted := min(matches, searchTotalCap); got.total != counted {
+										t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
+											got.total, counted, matches, kind.word, searchTotalCap)
 									}
 								case totalNone:
 									if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
@@ -3260,7 +3269,9 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					live:       live,
 					arguments:  arguments,
 					settings:   settings,
-					main:       readStatementAnswer(t, ctx, w.database, main, arguments, settings),
+					// main's statements at 588a open q with the broadened run's two values, as main's
+					// at 497581c7 do, before the four this build's opener binds (mainAt4975Arguments).
+					main: readStatementAnswer(t, ctx, w.database, main, mainAt4975Arguments(arguments, statement.meaning), settings),
 				})
 			}
 		}
@@ -3290,9 +3301,11 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := readStatementAnswer(t, ctx, w.database, c.live, c.arguments, c.settings)
-			if !slices.Equal(got.rows, c.main.rows) {
+			// This build's page carries total_capped last (searchPageAndTailReading), which main's
+			// text predates, so the rows are compared without it.
+			if !slices.Equal(got.uncapped, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
-					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
+					strings.Join(got.uncapped, "\n"), strings.Join(c.main.rows, "\n"))
 			}
 			if c.unfiltered && (!slices.Contains(got.items, "comment/"+edited) || slices.Contains(got.items, "comment/"+late)) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the comment %s edited after the cut and not "+

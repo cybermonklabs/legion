@@ -1481,20 +1481,17 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 
 // A search's request line names the keyed hash of its request as search_key, 16 hex characters,
 // and the statement it chose as search_shape, in each shape a search takes: keywords alone,
-// keywords because no embedder answered, each of the three meaning statements, a broadened run
-// of a keyword and of a meaning search, and none for a query of stop words alone, which runs no
-// statement. A keyword fallback is recorded separately from the original meaning shape.
+// keywords because no embedder answered, each of the three meaning statements, and none for a
+// query of stop words alone, which runs no statement. A keyword fallback is recorded separately
+// from the original meaning shape.
 // The line holds no query text and no hash of it a reader could make without the key
 // (R5b): not the SHA-256 of q, not the SHA-256 of the normalized request, and not its HMAC under
 // the empty key. The fixture is TestEverySearchStatementRunsInsideItsBoundedTransaction's, which
 // reaches each shape.
 func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	const degradedQuery, broadenedQuery = "lighthouse keeper", "lighthouse zzzabsent"
-	embedder := refusingQueryEmbedder{
-		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{broadenedQuery: queryVector()}},
-		refused:      degradedQuery,
-	}
+	const degradedQuery = "lighthouse keeper"
+	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, refused: degradedQuery}
 	// The query's embedding runs under searchEmbedTimeout on the server's clock (embedQuery),
 	// which a held clock never makes due, so a slow machine cannot end it and turn a meaning
 	// shape into a keyword one.
@@ -1521,10 +1518,6 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "project": {"SHAPE"}}, "meaning-scoped"},
 		{"meaning joined for a filtered search", "/api/v1/search/results",
 			url.Values{"q": {"lighthouse"}, "author": {"alice"}}, "meaning-joined"},
-		{"keywords only, broadened", "/api/v1/search/results",
-			url.Values{"q": {broadenedQuery}, "keywords_only": {"true"}}, "keyword+broadened"},
-		{"meaning, broadened", "/api/v1/search",
-			url.Values{"q": {broadenedQuery}}, "meaning-every+broadened"},
 		{"stop words alone", "/api/v1/search",
 			url.Values{"q": {"the of"}}, "none"},
 	} {
