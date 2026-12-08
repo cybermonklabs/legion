@@ -83,6 +83,7 @@
   - TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination  # 3.0 s
   - TestAFailingListenerIsAskedOnceWithinTheSilenceWindow  # 0.6 s
   - TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage  # 0.3 s
+  - TestAForceStartScopeSurvivesAMixedBuild
   - TestAForeignOriginIsRefused  # 0.3 s
   - TestAFrameThatIsNotJSONIsSkipped  # 0.1 s
   - TestAGroupNameRefusesATitleOutsideIt  # 0.5 s
@@ -583,6 +584,7 @@
   - TestFileUploadNamesTheTokenOfTheVersionItReplaces  # 7.5 s
   - TestFileUploadNeedsNoBase  # 0.6 s
   - TestFirstUploadOfANameNoArtifactHoldsNeedsNoToken  # 0.8 s
+  - TestForceStartIsGrantedOnlyExplicitly
   - TestFreshnessIsSentOnlyWhenItsVerdictChanges  # 1.8 s
   - TestGatedStepsOnTheProjectRow  # 1.4 s
   - TestGetDeliveryMeasuresComputesTheFixture  # 0.8 s
