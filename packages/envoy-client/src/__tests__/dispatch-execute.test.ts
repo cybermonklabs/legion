@@ -2826,7 +2826,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(requests).toEqual(["/api/v1/agents/session-1/answers"]);
+    expect(requests).toEqual(["/api/v1/agents/session-1/answers?command_outcomes=true"]);
     expect(result.text).toBe(renderSessionAnswersList(items, { now: Date.now() }));
     expect(result.text.length).toBeGreaterThan(10_000);
     expect(result.text.split("\n")[0]).toBe(
@@ -6748,7 +6748,7 @@ describe("executeDispatchTool", () => {
               slug: "spec",
               name: "spec.md",
               primary: true,
-              approval: { state: "draft", latest_version: 3 },
+              approval: { state: "draft", latest_version: 3, carries_version: null },
             },
           ],
           open_asks: [],
@@ -10820,7 +10820,7 @@ describe("executeDispatchTool", () => {
               slug: "spec",
               name: "spec.md",
               primary: true,
-              approval: { state: "draft", latest_version: 3 },
+              approval: { state: "draft", latest_version: 3, carries_version: null },
             },
           ],
           open_asks: [],
@@ -10897,7 +10897,7 @@ describe("executeDispatchTool", () => {
                 slug: "spec",
                 name: "spec.md",
                 primary: true,
-                approval: { state: "draft", latest_version: 3 },
+                approval: { state: "draft", latest_version: 3, carries_version: null },
               },
             ],
             open_asks: [],
@@ -10979,7 +10979,7 @@ describe("executeDispatchTool", () => {
               slug: "spec",
               name: "spec.md",
               primary: true,
-              approval: { state: "awaiting", latest_version: 3 },
+              approval: { state: "awaiting", latest_version: 3, carries_version: null },
             },
           ],
           open_asks: [],
@@ -11044,7 +11044,7 @@ describe("executeDispatchTool", () => {
               slug: "spec",
               name: "spec.md",
               primary: true,
-              approval: { state: "approved", latest_version: 3, version: 3 },
+              approval: { state: "approved", latest_version: 3, version: 3, carries_version: null },
             },
           ],
           open_asks: [],
@@ -11060,6 +11060,7 @@ describe("executeDispatchTool", () => {
             latest_version: 3,
             version: 3,
             by: { kind: "user", id: "sjawhar" },
+            carries_version: null,
           },
         });
       }
@@ -11124,7 +11125,7 @@ describe("executeDispatchTool", () => {
                 slug: "spec",
                 name: "spec.md",
                 primary: true,
-                approval: { state: "draft", latest_version: 4 },
+                approval: { state: "draft", latest_version: 4, carries_version: null },
               },
             ],
             open_asks: [],
@@ -11637,7 +11638,7 @@ describe("executeDispatchTool", () => {
         name: "notes.md",
         kind: "doc",
         primary: false,
-        approval: { state: "draft", latest_version: 2 },
+        approval: { state: "draft", latest_version: 2, carries_version: null },
         created_by: { kind: "session", id: "session-1" },
         created_at: "2026-09-18T00:00:00Z",
         versions: [],
@@ -12187,6 +12188,7 @@ describe("executeDispatchTool", () => {
                     ...(source === undefined
                       ? {}
                       : { content_sha256: hash, content_sha256_source: source }),
+                    carries_version: null,
                   },
                 },
               ],
@@ -12238,6 +12240,7 @@ describe("executeDispatchTool", () => {
           latest_version: 2,
           version: 2,
           by: { kind: "session", id: session },
+          carries_version: null,
         },
         line: `Approval: approved v2 by plan review (${session}), content sha256:${hash}`,
       },
@@ -12248,6 +12251,7 @@ describe("executeDispatchTool", () => {
           latest_version: 4,
           version: 3,
           by: { kind: "session", id: session },
+          carries_version: null,
         },
         line: `Approval: approved v3 by plan review (${session}), changed since (now v4) - a plan review of this version records a new approval with dispatch plan-approve, content sha256:${hash}`,
       },
@@ -12258,6 +12262,7 @@ describe("executeDispatchTool", () => {
           latest_version: 2,
           version: 2,
           by: { kind: "user", id: "alice" },
+          carries_version: null,
         },
         line: `Approval: approved v2 by alice, content sha256:${hash}`,
       },
@@ -12338,6 +12343,7 @@ describe("executeDispatchTool", () => {
                 by: { kind: "user", id: "alice" },
                 content_sha256: hash,
                 content_sha256_source: "insert",
+                carries_version: null,
               },
             },
           ],
@@ -12389,6 +12395,7 @@ describe("executeDispatchTool", () => {
       by: { kind: "user", id: "alice" },
       content_sha256: hash,
       content_sha256_source: "insert",
+      carries_version: null,
     };
     const versions = [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }];
     const issuePlan = {
@@ -12492,6 +12499,7 @@ describe("executeDispatchTool", () => {
       version: 3,
       content_sha256: hash,
       content_sha256_source: "insert",
+      carries_version: null,
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -12614,6 +12622,7 @@ describe("executeDispatchTool", () => {
                 latest_version: 4,
                 version: 2,
                 by: { kind: "user", id: "sjawhar" },
+                carries_version: null,
               },
             },
           ],
@@ -12665,6 +12674,7 @@ describe("executeDispatchTool", () => {
                   ask_id: "ask-9",
                   requested_by: { kind: "session", id: "session-1" },
                   waiting_on: waitingOn,
+                  carries_version: null,
                 },
               },
             ],
@@ -20531,6 +20541,7 @@ describe("executeDispatchTool", () => {
               reason: null,
               ask_id: null,
               kind: "plan_review",
+              carries_version: null,
             },
           },
           {
@@ -20547,6 +20558,7 @@ describe("executeDispatchTool", () => {
                 "The rollout section names no owner.\nSay who runs the migrations, and who signs off before the second region goes live.\n\nThe load test the summary promises is missing too.",
               ask_id: "ask-13",
               kind: "person",
+              carries_version: null,
             },
           },
           {
@@ -20592,6 +20604,7 @@ describe("executeDispatchTool", () => {
               reason: "",
               ask_id: null,
               kind: "robot",
+              carries_version: null,
             },
           },
         ]);
@@ -23689,7 +23702,7 @@ test("the open ask block test refuses another caller in that caller's own words"
               slug: "spec",
               name: "spec.md",
               primary: true,
-              approval: { state: "draft", latest_version: 4 },
+              approval: { state: "draft", latest_version: 4, carries_version: null },
             },
           ],
         });
