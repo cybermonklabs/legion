@@ -1028,10 +1028,9 @@ type rateLimit struct {
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
 // calls (an issue branch's create, a task branch's create and merges) the REST core's, and every
 // call GitHub's secondary limit. A row of a kind it does not name is never deferred for a limit
-// another row met, and every such kind but two calls no GitHub API. The two are the rows that
-// read one pull request, the merge-queue read (record.MergeQueueRead, mergeQueueRead) and the
-// second read of a conflicting head (record.ConflictConfirm, conflictConfirm), which stay out of
-// this map on purpose: a deferral is a retry, which spends one of the read's
+// another row met. The merge-queue read (record.MergeQueueRead, mergeQueueRead) and the
+// second read of a conflicting head (record.ConflictConfirm, conflictConfirm) read a pull
+// request outside this map on purpose: a deferral is a retry, which spends one of the read's
 // mergeStateLadderReads attempts with no read made. A read GitHub refuses for its rate limit is a
 // failed read instead, and the next read waits for the longer of the runtime's wait and GitHub's
 // Retry-After. The read of the base's rules either makes on a conflicting answer (readBaseRules)
@@ -1041,6 +1040,8 @@ type rateLimit struct {
 // GitHub's Retry-After. The merge read of an older issue's merge (record.MergeRead, mergeRead) is
 // in the map: it counts its attempts in its own progress, so a deferral spends none, and a later
 // shared rate-limit deadline holds it.
+// CloseRead also calls GitHub: it completes missing merge snapshots and compares a selected
+// later basis with the recorded merge. Its existing failed-read retry handles a refusal.
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
 	record.OutboxKindIssueBranch: {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskBranch:  {githubrest.BudgetCore, githubrest.BudgetSecondary},
