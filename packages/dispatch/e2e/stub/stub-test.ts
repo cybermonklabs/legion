@@ -147,36 +147,36 @@ export function stubbed<Scene = unknown>(): StubTest<Scene> {
         const sockets = await createRowSocketAnswerer(servedItems);
         const heldRoutes = new Map<number, Route>();
 
-        await context.route(
-          (url) => isApiRequest(url.href),
-          async (route) => {
-            const request = route.request();
-            const method = request.method().toUpperCase();
-            const url = request.url();
-            const pathname = requestUrl(url).pathname;
+        // Playwright serializes function matchers as **/*; this native prefilter avoids routing
+        // every document and asset through Node.
+        await context.route(/\/(api\/v1\/|api\/github\/|auth\/whoami)/, async (route) => {
+          const request = route.request();
+          const method = request.method().toUpperCase();
+          const url = request.url();
+          if (!isApiRequest(url)) return route.fallback();
+          const pathname = requestUrl(url).pathname;
 
-            if (method === "GET" && pathname === "/api/v1/dashboard/builds") {
-              const entry = await readLoadedEntryChunk(route);
-              await fulfilStubAnswer(route, dashboardBuilds({ live: [entry], serving: entry }));
-              return;
-            }
-
-            const decision = server.serve({
-              method,
-              url,
-              body: parseRequestBody(route),
-            });
-            if (decision.action === "fulfil") {
-              await fulfilStubAnswer(route, decision.answer);
-              return;
-            }
-            if (decision.action === "hold") {
-              heldRoutes.set(decision.ticket, route);
-              return;
-            }
-            await route.abort("blockedbyclient").catch(() => undefined);
+          if (method === "GET" && pathname === "/api/v1/dashboard/builds") {
+            const entry = await readLoadedEntryChunk(route);
+            await fulfilStubAnswer(route, dashboardBuilds({ live: [entry], serving: entry }));
+            return;
           }
-        );
+
+          const decision = server.serve({
+            method,
+            url,
+            body: parseRequestBody(route),
+          });
+          if (decision.action === "fulfil") {
+            await fulfilStubAnswer(route, decision.answer);
+            return;
+          }
+          if (decision.action === "hold") {
+            heldRoutes.set(decision.ticket, route);
+            return;
+          }
+          await route.abort("blockedbyclient").catch(() => undefined);
+        });
 
         await context.routeWebSocket(isLiveSocketUrl, (socket) => {
           socket.onMessage((sent) => {

@@ -9,6 +9,10 @@ Each file declares its `test` with `stubbed<Scene>()` (`e2e/stub/stub-test.ts`),
 each row's list in `e2e/stub/answers/rows/` names the inventory entries it is served, `bun run e2e:stub:inventory` prints every entry with its route, status and builder, and `bun run e2e:stub:values` (CI's `stub-values` job) checks each entry against the real server.
 Nothing records: no row replays a recording, and no command writes one.
 
+The HTTP fixture uses a native URL prefilter, so unrelated page and asset URLs do not enter Playwright's route handler.
+The handler keeps `isApiRequest` as the exact classifier and calls `route.fallback()` for prefilter false positives.
+Only the exact API paths reach the row matcher and read-back guard.
+
 A builder's return type is the generated contract's type for its route and status
 (`e2e/stub/answers/contract.ts`), with a default for each field and an override for each field a row sets,
 so `bun run typecheck` refuses a field the contract does not hold or a value of the wrong type.
