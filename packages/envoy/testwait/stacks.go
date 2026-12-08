@@ -225,7 +225,7 @@ type goroutine struct {
 }
 
 var (
-	traceHeader  = regexp.MustCompile(`^goroutine (\d+)(?: [^\[]*)? \[(.*)\]:$`)
+	traceHeader  = regexp.MustCompile(`^goroutine (\d+)(?: [^\[]*)? \[([^\]]*)\](?: \{.*\})?:$`)
 	traceCreator = regexp.MustCompile(`^created by (.*) in goroutine (\d+)$`)
 	waitedFor    = regexp.MustCompile(`, \d+ minutes?`)
 	frameArgs    = regexp.MustCompile(`\([^()]*\)$`)

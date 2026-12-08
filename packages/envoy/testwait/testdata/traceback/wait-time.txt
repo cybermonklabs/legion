@@ -1,29 +1,29 @@
 captured by `go test -run '^TestTracebackFixtures$' ./testwait/ -update` from go1.27.3 linux/amd64, from the goroutines runtime.Stack dumped; file paths are written as -trimpath writes them
 
-=== GOTRACEBACK=single goroutine=wait id=20 creator=19
-goroutine 20 [select, 1 minutes]:
+=== GOTRACEBACK=single goroutine=wait id=8 creator=7
+goroutine 8 [select, 1 minutes]:
 github.com/sjawhar/envoy/testwait.parkedInASelect(...)
-	github.com/sjawhar/envoy/testwait/traceback_test.go:452
-created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
-	github.com/sjawhar/envoy/testwait/traceback_test.go:363 +0x125
+	github.com/sjawhar/envoy/testwait/traceback_test.go:468
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 7
+	github.com/sjawhar/envoy/testwait/traceback_test.go:373 +0x125
 
-=== GOTRACEBACK=all goroutine=wait id=20 creator=19
-goroutine 20 [select, 1 minutes]:
+=== GOTRACEBACK=all goroutine=wait id=8 creator=7
+goroutine 8 [select, 1 minutes]:
 github.com/sjawhar/envoy/testwait.parkedInASelect(...)
-	github.com/sjawhar/envoy/testwait/traceback_test.go:452
-created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
-	github.com/sjawhar/envoy/testwait/traceback_test.go:363 +0x125
+	github.com/sjawhar/envoy/testwait/traceback_test.go:468
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 7
+	github.com/sjawhar/envoy/testwait/traceback_test.go:373 +0x125
 
 === GOTRACEBACK=system goroutine=wait id=20 creator=19
 goroutine 20 [select, 1 minutes]:
 github.com/sjawhar/envoy/testwait.parkedInASelect(...)
-	github.com/sjawhar/envoy/testwait/traceback_test.go:452
+	github.com/sjawhar/envoy/testwait/traceback_test.go:468
 created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
-	github.com/sjawhar/envoy/testwait/traceback_test.go:363 +0x125
+	github.com/sjawhar/envoy/testwait/traceback_test.go:373 +0x125
 
-=== GOTRACEBACK=crash goroutine=wait id=8 creator=7
-goroutine 8 [select, 1 minutes]:
+=== GOTRACEBACK=crash goroutine=wait id=20 creator=19
+goroutine 20 [select, 1 minutes]:
 github.com/sjawhar/envoy/testwait.parkedInASelect(...)
-	github.com/sjawhar/envoy/testwait/traceback_test.go:452
-created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 7
-	github.com/sjawhar/envoy/testwait/traceback_test.go:363 +0x125
+	github.com/sjawhar/envoy/testwait/traceback_test.go:468
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:373 +0x125
