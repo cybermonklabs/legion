@@ -158,9 +158,9 @@ func TestAnOperatorCredentialEnrollsItsOwnOperator(t *testing.T) {
 	}
 }
 
-// TestOperatorCredentialRefusesPodEnrollment is the regression for review finding 2: an operator
-// credential enrols boxes and machine sessions only, per Create's doc comment. Matching operator and
-// an otherwise-valid pod token must still be refused for kind: pod.
+// TestOperatorCredentialRefusesPodEnrollment: an operator credential enrols boxes and machine
+// sessions only, per Create's doc comment. Matching operator and an otherwise-valid pod token
+// must still be refused for kind: pod.
 func TestOperatorCredentialRefusesPodEnrollment(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -281,8 +281,8 @@ func TestRevokeThenLookupReportsNotLive(t *testing.T) {
 	}
 }
 
-// TestRevokeNonexistentEnrollmentReturnsErrNotLive is the regression for review finding 1a:
-// revoking an id with no enrollment row must not proceed to write an audit row.
+// TestRevokeNonexistentEnrollmentReturnsErrNotLive: revoking an id with no enrollment row must
+// not proceed to write an audit row.
 func TestRevokeNonexistentEnrollmentReturnsErrNotLive(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -301,8 +301,8 @@ func TestRevokeNonexistentEnrollmentReturnsErrNotLive(t *testing.T) {
 	}
 }
 
-// TestRevokeTwiceReturnsErrNotLive is the regression for review finding 1b: revoking an
-// already-revoked enrollment a second time must not write a second audit row.
+// TestRevokeTwiceReturnsErrNotLive: revoking an already-revoked enrollment a second time must
+// not write a second audit row.
 func TestRevokeTwiceReturnsErrNotLive(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -328,10 +328,10 @@ func TestRevokeTwiceReturnsErrNotLive(t *testing.T) {
 	}
 }
 
-// TestRevokeRevokesLiveGrantsUnderEnrollment is the regression for review finding 1c: Revoke's
-// "every live grant under it" behavior had zero test coverage. It inserts a request and a live
-// grant directly (grant issuance belongs to a later task's service, not this package) and checks
-// Revoke sets revoked_at/revoked_by on the grant in the same call.
+// TestRevokeRevokesLiveGrantsUnderEnrollment checks that Revoke revokes every live grant under
+// the enrollment in the same call. The test inserts a request and a live grant directly,
+// because grant issuance belongs to another service, not this package, then checks
+// that Revoke sets revoked_at/revoked_by on the grant.
 func TestRevokeRevokesLiveGrantsUnderEnrollment(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -357,10 +357,10 @@ func TestRevokeRevokesLiveGrantsUnderEnrollment(t *testing.T) {
 	}
 }
 
-// TestRevokeRefusesWrongOperator is the regression for the review's Critical finding: without an
-// ownership check in Revoke, any live launcher credential could revoke any enrollment by guessing
-// or knowing its id. An operator A credential must not be able to revoke operator B's enrollment,
-// and the enrollment must remain untouched (still live) afterward.
+// TestRevokeRefusesWrongOperator: without an ownership check in Revoke, any live launcher
+// credential could revoke any enrollment by guessing or knowing its id. An operator A credential
+// must not be able to revoke operator B's enrollment, and the enrollment must remain untouched
+// (still live) afterward.
 func TestRevokeRefusesWrongOperator(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -538,10 +538,10 @@ func TestPodEnrollmentWithAnExpiredTokenNamesItsExpiry(t *testing.T) {
 	}
 }
 
-// TestCreateRetriesWhenConflictingRowIsRevokedBeforeRecovery is the regression for review
-// finding 3: the conflicting live row can be revoked between createAttempt's failed insert and
-// its recovery lookup (a concurrent Revoke racing this Create), which otherwise makes that lookup
-// return pgx.ErrNoRows and propagate as a raw internal error instead of retrying.
+// TestCreateRetriesWhenConflictingRowIsRevokedBeforeRecovery: the conflicting live row can be
+// revoked between createAttempt's failed insert and its recovery lookup (a concurrent Revoke
+// racing this Create), which otherwise makes that lookup return pgx.ErrNoRows and propagate
+// as a raw internal error instead of retrying.
 //
 // Building a genuine goroutine race that lands inside that narrow window deterministically isn't
 // practical — it depends on winning a real interleaving between a second connection's Revoke and
@@ -587,11 +587,11 @@ func TestCreateRetriesWhenConflictingRowIsRevokedBeforeRecovery(t *testing.T) {
 	}
 }
 
-// TestLookupRejectsNonUUIDWithoutError is the regression for the cross-task finding recorded
-// against Task 3's proof.Verifier review: an attacker-controlled eid claim in a forged session
-// proof must fail Lookup as "not live" (so proof.Verifier.Verify answers 401), never propagate a
-// raw Postgres type-mismatch error (SQLSTATE 22P02 from the enrollments.id uuid column), which
-// proof.Verifier.Verify would otherwise surface as a 500.
+// TestLookupRejectsNonUUIDWithoutError: an attacker-controlled eid claim in a forged session
+// proof that is not a UUID must fail Lookup as "not live", so that proof.Verifier.Verify
+// answers 401. It must never propagate a raw Postgres type-mismatch error (SQLSTATE 22P02
+// from the enrollments.id uuid column), which proof.Verifier.Verify would otherwise surface
+// as a 500.
 func TestLookupRejectsNonUUIDWithoutError(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()

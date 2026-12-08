@@ -1418,7 +1418,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	})
 }
 
-// /healthz says this build judges a write's Idempotency-Key (INFRA-258), which the deploy check
+// /healthz says this build judges a write's Idempotency-Key, which the deploy check
 // reads (scripts/e2e/lib/dispatch-keyed-comment.ts): an earlier Dispatch ignores the header and
 // would run a retried write again. It is the binary's fact, so a probe that answers 503 - its
 // database down, closed or never configured - carries it in its body as a 200 does, and the check
@@ -1783,8 +1783,8 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 // slowPostgresFirstMessage returns postgresDelay for the health pool's startup and
 // postgresForward for another application's startup or a CancelRequest. It returns
 // postgresRejectSSL for an SSLRequest.
-// The fixtures come from pgx v5.13.0 through a recording proxy (INFRA-6336's plan, "The fixtures of
-// the slow proxy"). The other application's message is the health message with dispatch-health
+// The fixtures come from pgx v5.13.0 through a recording proxy.
+// The other application's message is the health message with dispatch-health
 // replaced by dispatch and its length field rewritten. Dispatch's shared pool sets no
 // application_name of its own.
 func TestTheSlowPostgresProxyReadsEachFirstMessagePgxWrites(t *testing.T) {

@@ -123,9 +123,9 @@ func TestVerifyClassifiesRejection(t *testing.T) {
 // A verifier of a list of audiences judges a token by the listed audience it carries, so a token
 // fails for the reason a verifier of that one audience fails it: an expired token of the second
 // listed audience is expired, and a token of an audience the list does not hold is for another
-// audience, expired or not. A verifier of one audience judges as it always has. Each row is a row
-// of the state table of dispatch://INFRA-5514/artifact/plan-md, O1 to O15: "list" is the verifier
-// of a and b, "one" the verifier of a alone, both on the one key set.
+// audience, expired or not. A verifier of one audience judges by the same rule. Each row's name
+// starts with its row id, O1 to O15: "list" is the verifier of a and b, "one" the verifier of a
+// alone, both on the one key set.
 func TestAVerifierOfAListOfAudiencesJudgesATokenByTheAudienceItCarries(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, signing := keysFor(t, issuer, "signing-key")

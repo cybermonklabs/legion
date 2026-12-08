@@ -282,11 +282,11 @@ main so that the entry a run saved after a Go bump held nothing the older Go bui
 of this workflow saves a family any more (the two check actions below fall back only to an entry
 of their own Go version, and a ci-caches.yaml fill's restore-keys hold its Go version; its key's
 own prefix match can reach go1.27.30 for go1.27.3, whose objects Go keys on that other toolchain
-and so never uses). There is no browser cache beside the Go
-families any more: dispatch-browser.yaml's shard and alone jobs run in the image this
+and so never uses). No browser cache sits beside the Go
+families: dispatch-browser.yaml's shard and alone jobs run in the image this
 repository builds, which carries Chromium, WebKit and Firefox at /ms-playwright, so a
 ~/.cache/ms-playwright restore would carry nothing they do not already have, and
-ci-caches.yaml's browsers job, the only writer of that entry, is gone with the restores
+no job saves or restores such an entry
 (dispatch://INFRA-1443). setup-bun reads and writes its cache only on main
 (.github/actions/setup-bun), and
 not in the tool-fallback and tool-fallback-arm jobs at all: that action reads the id of the
@@ -603,9 +603,8 @@ v35.39.0 to v35.54.0, read 2026-11-28 23:19Z, the merge group's dispatch-two-bui
 by its filter at 9 release commits, and at 3 more it passed beside an older release than the one
 before (its group's base predated that release's tag): legion-envoy-v35.50.0 beside v35.48.1,
 v35.51.0 beside v35.49.0, v35.42.0 beside v35.41.0. A dispatch at a release's commit without the
-input cannot pair it either: once the release is tagged it is the newest release in its own
-history, so `--previous-release`, the resolve the job runs without the input, names the release itself
-(workflow_dispatch run 46190613120 at legion-envoy-v35.53.0's commit 66566668d5 named 66566668d5),
+input cannot pair it either. Once tagged, the release is the newest in its own
+history, so `--previous-release`, the resolve the job runs without the input, names the release itself,
 and a tag dispatch selects every job, about 100 of them, any of which can fail the run.
 
 The changes job's scope step writes `two_builds_alone=true` and `every_job` empty on a
@@ -761,9 +760,9 @@ so release_publish's run at a release's tag, which names the release before it, 
 person or another workflow starts at that tag beside another release are two groups, and neither
 cancels the other: the deployment repository's move of Dispatch can read a run of either kind.
 Two dispatches of one ref that name the same previous build share a group, and the newer cancels
-the older. Keyed on the ref alone, the second cancelled the first: on 2026-11-29, run 46273103161
-at legion-envoy-v35.60.2, naming legion-envoy-v35.51.1's commit, cancelled that tag's
-release_publish run 46271851086, which named legion-envoy-v35.60.1's. A dispatch of main
+the older. A ref-only key would let a dispatch naming another previous build cancel that tag's
+release_publish run. That run names the release before the tag.
+A dispatch of main
 without `formal-models-deep` keys on its commit and is never cancelled: each bypass check's
 run answers for its own push. That one comparison is GitHub's
 `github.ref != 'refs/heads/main'`, which ignores case, so a dispatch of a branch spelled
@@ -993,15 +992,15 @@ either reads `success` for a step that did not run.
 
 ## Why the daemon's Go suite has an output of its own
 
-The daemon's Go suite, a job of its own since dispatch://INFRA-1413: the test job used
-to carry it behind the `test` output, so a change to a shell script ran it too. It is a slow
+The daemon's Go suite runs in its own job (dispatch://INFRA-1413). Under the test job's
+`test` output, a shell-script change would run the Go suite too. It is a slow
 suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): 43.1 minutes at
 the 90th percentile of a pull request's run on 2026-11-22.
 
 ## Why the plugin pack has an output of its own
 
 The one test of that suite that packs the two plugin releases, in a job of its own: its
-pack reads bun.lock, so with it in daemon-go a lockfile change ran the daemon's whole Go
+pack reads bun.lock, so with it in daemon-go a lockfile change would run the daemon's whole Go
 suite (dispatch://INFRA-1413, A4).
 
 ## Why the step-models chain is a job of its own
@@ -1031,7 +1030,7 @@ job while its companion stays off. Such a run is not the paired result
 ## Why the private-name port harness has an output of its own
 
 The private-name port harness, in a job of its own: it builds the `legion` binary of
-this head, so as a step of the test job it put that build's whole closure on the test
+this head, so as a step of the test job it would put that build's whole closure on the test
 filter (dispatch://INFRA-1413).
 
 ## Why the session message-wait suite has an output of its own
@@ -1311,10 +1310,7 @@ the new head is approved. A smaller pull request is not changed, and its approva
 Why: a pull request's run holds the slow suites back for the queue
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), so a
 defect only a slow suite finds fails first in the queue, which takes the entry out and rebuilds
-every group behind it. Of the 23 queue removals in the first hours after that rule (2026-11-23
-22:13Z to 2026-11-24 02:35Z), 3 were failed checks, and one of them failed in a job its pull
-request's run had skipped: #3125, 769 files and 70,803 lines, in envoy-go-docs-finalizers, about
-1,140 runner-minutes and 5 rebuilt groups. A large change is the likeliest to carry such a
+every group behind it. A large change is the likeliest to contain such a
 defect and the costliest to rebuild behind. The two lines are from the 360 pull requests merged
 from 2026-11-21: changed files p95 98 and p99 340, changed lines p95 8,702, so about 7 pull
 requests a day cross one of them.
@@ -1410,8 +1406,8 @@ Two workflows make it:
 
 What an approval's run runs beside a merge group's. The jobs and steps of ci.yaml's tree that
 test the event, read at this head: dispatch-two-builds-same runs on both
-(ci-job-dispatch-two-builds.yaml); `pr-title` runs on an approval's run too, since #5231 left
-its `if:` the draft term alone, and it gates nothing (CI_OK_EXEMPT); the daemon API contract
+(ci-job-dispatch-two-builds.yaml); `pr-title` runs on an approval's run too, since its `if:` holds
+the draft term alone (PR #5231), and it gates nothing (CI_OK_EXEMPT); the daemon API contract
 step of lint runs on a pull request and on a merge group (ci-job-lint.yaml), and
 dispatch-browser-pr, whose legs run the reference rows, on a pull request, so an approval's run
 skips both, and each ran at the same head on that head's push run; worker-image runs on a
@@ -1431,11 +1427,11 @@ the entries ahead of it in the queue.
 
 What keeps the pull request out of the queue while the run is going, and what is not known. A
 required check of the pull request's own event that exists and is pending makes GitHub refuse
-`enqueuePullRequest`: at 2026-11-24T16:11:03Z the coordinator tried it on #5380 (approved, base
-main) while its required `pr-title` was queued after an edit, and GitHub answered
-UNPROCESSABLE, "Pull request Required status check \"pr-title\" is queued." pr-title.yaml's
-header records a review's run that waited for a runner holding the required pr-title pending
-until the queue took the pull request (dispatch://INFRA-1825). This mechanism's case differs from
+`enqueuePullRequest`: while a required `pr-title` is queued after an edit, GitHub answers
+UNPROCESSABLE, "Pull request Required status check \"pr-title\" is queued." A pr-title run
+started by a review would hold the required check pending while waiting for a runner.
+The queue would take the pull request only once it passed, so reviews start no pr-title run
+(pr-title.yaml's header, dispatch://INFRA-1825). This mechanism's case differs from
 both: the head holds the push run's ci-ok, passed, under the `pull_request` event, beside this
 workflow's ci-ok, pending, under `pull_request_review`. Whether GitHub refuses
 `enqueuePullRequest` then is UNKNOWN: no large pull request has been approved on main with this
@@ -1489,8 +1485,7 @@ What it leaves as it was:
   the new head. Legion's review step does so, since it approves each head it reviews.
 - An approval sent before the `Large PR label` run has put `large-pr` on a head that has just
   become large runs nothing, because the review's event carries no size, so its run reads no
-  label (#5944: review 6095318330 at 03:02:51Z, Large PR lanes run 46100963090 skipped every
-  job, and run 46100958913 put the label on at 03:05:48Z). That head reaches the queue with its
+  label, and its Large PR lanes run skips every job. That head reaches the queue with its
   fast lane alone, as before this rule, and the queue runs its slow suites. Approve a head that
   has just become large only after its `Large PR label` run has concluded, and where an
   approval came first, approve it again once the label is on.
@@ -1817,12 +1812,7 @@ The cost of the shared output: such a change also runs the notices step and the 
 
 Every step that runs Biome over a tree links here, and each but lint's whole-tree check carries
 `--diagnostic-level=warn --max-diagnostics=none`. Biome prints 20 diagnostics by default, and
-infos count among the 20, so the error that fails a step can be one it does not print. #5195's
-lint run
-(https://github.com/cybermonklabs/legion/actions/runs/45179104499/job/137708378563) printed 20
-infos, then `Diagnostics not shown: 17.` and `Found 1 error.`: the error, a formatting error in
-packages/envoy/internal/dispatch/api/testdata/visual-shot-reads.json, was among the 17, and the
-log did not name it.
+infos count among the 20. The error that fails a step can be one the log does not print.
 
 `--max-diagnostics=none` removes the limit. `--diagnostic-level=warn` leaves out the infos, and
 an info fails no step: of Biome's flags, only `--error-on-warnings` makes a diagnostic below an
@@ -1916,12 +1906,11 @@ The live proof of the second source every tool install of this repository now ha
 the host the first source is on, installs all ten tools through the source
 .github/ci-tools.yaml names for each, and then serves twenty corrupted payloads and reads
 the refusal of every one of them.
-It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
-nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
-work answers is the hour nobody wants to learn that in (dispatch://INFRA-1873). This
-repository's own principle is that testing means booting and running it, so what says the
-fallback works on the day the assets are down is a job that takes them down and installs
-anyway.
+A test of the second source must remain part of CI (dispatch://INFRA-1873).
+Without it, a missing copy, a removed code path or an unchecked digest can remain undetected
+until the first source answers 504s. The repository requires testing by booting and running
+the software. This job blocks the first source and installs the tools from the second source
+to check that it works during an outage.
 
 Once the fault is up, no step of this job needs a GitHub release host to answer.
 Every install that must succeed reads a source the fault does not hold — the ghcr copy, npm,
@@ -1972,12 +1961,12 @@ and a runner the service stops hearing from never finalises, while a job that wa
 keeps its log. What outlives the log is the check run's annotation, which the service
 writes:
   gh api `repos/<owner>/<repo>/check-runs/<job id>/annotations`
-On 2026-11-10 that answered, for this job: "The hosted runner lost communication with the
+For a lost runner it answers: "The hosted runner lost communication with the
 server. Anything in your workflow that terminates the runner process, starves it for
 CPU/Memory, or blocks its network access can cause this error."
 Read the job record beside it: a lost runner leaves one step `in_progress` and every step
 after it `pending`, and the job ends before its own `timeout-minutes` would have fired.
-Three wrong causes were offered for that one job before anyone ran that command
+Read the annotation before deciding why the runner stopped
 (dispatch://INFRA-2605). `docs/testing/a-ci-job-that-failed-with-no-log-at-all.md` says the same for any job of this repository.
 
 BEFORE YOU PUT A BOUND ON A STEP OF THIS JOB: A BOUND BELONGS ONLY WHERE FIRING IT IS LOUD.
@@ -2226,9 +2215,9 @@ hold the pool and the reader to this.
 ## Why the daemon's Go suite is a job of its own
 
 The Go daemon's own suite: the plain step, the race step and the Stage 1 proof, with the
-Postgres, the tools and the cache they need. It left the test job in dispatch://INFRA-1413,
-where one filter had to cover both: a change to a shell script, to packages/claude-envoy or
-to bun.lock ran 1,083 s (median) of Go tests that could not see it. Fail-open with typecheck
+Postgres, the tools and the cache they need. The suite runs separately from the test job (dispatch://INFRA-1413).
+A shared filter would run 1,083 s (median) of unrelated Go tests for a change to a shell script,
+packages/claude-envoy or bun.lock. Fail-open with typecheck
 and test, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives.
 
 It runs in legs of `.github/workflows/ci-job-daemon-go.yaml`, all at the same time: the race
@@ -2249,12 +2238,11 @@ their own Bazel target and `daemon-go`'s `daemon_test` skips them by name
 
 The harness that holds this repository's four private-name rules, as the `legion` binary of
 this head runs them, to the frozen shell script's verdicts case for case
-(.github/scripts/check-private-names-port.test.sh). It left the test job in
-dispatch://INFRA-1413: the harness builds ./cmd/legion, so that job's filter had to name the
-whole closure of that build, and a change to any package of the daemon ran thirty-odd shell
-harnesses and the Bun suites of scripts/ that could not see it. Fail-open with typecheck,
-test, daemon-go and plugin-pack, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives, and as this step
-ran while it was one of the test job's.
+(.github/scripts/check-private-names-port.test.sh). The harness runs separately from the test job
+(dispatch://INFRA-1413). It builds ./cmd/legion, so a shared filter would include that build's whole closure.
+A change to any daemon package would then run thirty-odd unrelated shell harnesses and the Bun suites of scripts/.
+Fail-open with typecheck,
+test, daemon-go and plugin-pack, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives.
 
 ## What the docs job builds, and why it declares no timeout-minutes
 
@@ -2283,9 +2271,9 @@ needs are declared here. `contents: read` is its checkout's; `actions: read` and
 ## Why the session message-wait suite carries a database of its own
 
 The session message-wait suite, which creates a session-store database of its own and
-refuses without one. It was a step of the test job until dispatch://INFRA-1413: the one step
-of that job that needs a database, which is why it has one here instead of a Postgres
-service on a job whose other steps would start it for nothing.
+refuses without one. It runs separately from the test job (dispatch://INFRA-1413).
+The suite needs a database, while the test job's other steps do not.
+Its own Postgres service avoids starting one for steps that do not use it.
 
 ## The pi-legion plugin's suite and its build
 
@@ -2346,9 +2334,9 @@ a second selection the pull-request lane's legs run after their own, are a previ
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs).
 
 Two inputs, each a literal of its caller's. `lane` decides the projects each job of the called
-workflow runs, so nothing here chooses them a second time; it picks no browser to install any
-more: the shard and alone jobs run in the image this repository builds, which carries all three
-engines (dispatch://INFRA-1443), and the two-process job installs Chromium whatever the lane.
+workflow runs, so nothing here chooses them a second time. It chooses no browser to install.
+The shard and alone jobs run in the repository's image, which contains all three
+engines (dispatch://INFRA-1443). The two-process job installs Chromium whatever the lane.
 `job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`, and
 `<outer> / <caller> / <job>` where the caller is itself in a called workflow, as ci.yaml is under
 `.github/workflows/large-pr-lanes.yaml#approval`. An ordinary pull request's browser checks are
@@ -2974,11 +2962,10 @@ envoy-go-race-api's tests drive the Dispatch store, so its job carries the lane'
 service.
 
 pmdoc is not in this lane: its tests run plain only, in envoy-go's unit-test step
-(INFRA-1408). It sat here because LEGION-571's flakes - pmdoc's own under -race and load, not
-a race in production code - cost three review rounds when nothing ran the package under -race
-before a PR claimed it. Its product code is still race-instrumented wherever a race job
-compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
-of pmdoc's own tests.
+(INFRA-1408). Their failures under -race and load are defects in the tests, not races in production
+code (LEGION-571). The product code remains race-instrumented wherever a race job
+compiles it, since envoy-go-race-docs imports pmdoc. Only pmdoc's own tests have no race-built
+run.
 
 Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
 TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
@@ -3013,8 +3000,8 @@ carries a Postgres service.
 
 The document service alone, under the race detector, with a deadline of its own. It is by far
 the slowest package of the race lane - 1773 s of the 1842 s the first step of envoy-go-race
-spent on main at 14d907b6 (job 123461966609) - and sharing a 30-minute step with the other
-five groups left it no headroom: that step died on go test's own deadline at job 123503246603.
+spent on main at 14d907b6 (job 123461966609) - and a 30-minute step shared with the other
+five groups would leave it no headroom before go test's own deadline.
 Its own filter is the closure of this one package, not packages/envoy/**, so a change
 elsewhere in the module does not start this job. No Bun: no test file here runs it. It runs
 under -race because a read that walks a live document without its lock races the room's
@@ -3024,8 +3011,8 @@ LEGION-499).
 
 The same run is the package's run under Go's cleanup detector: GODEBUG=checkfinalizers=1 makes
 the runtime report a cleanup or a finalizer whose closure or argument reaches the object it is
-attached to, a cycle that keeps that object alive for the life of the process, and that is the
-defect that held this package's memory (dispatch://INFRA-1085). This is the only package of the
+attached to. This creates a cycle that keeps the object alive for the life of the process and can retain
+this package's memory (dispatch://INFRA-1085). This is the only package of the
 repository that registers a cleanup, so no other job needs it. The detector is the runtime's own
 bookkeeping and runs beside the race detector in one process, so no job runs the package again
 for it: the job envoy-go-docs-finalizers that ran all of its tests a second time, plain, for this
@@ -3046,7 +3033,7 @@ bound and the auth service's storm, alone", on a runner nothing else loads.
 The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
 row starts a Dispatch server, drives it over HTTP and the document websocket and reads its
 resident memory from /proc, and together they run past go test's default ten-minute deadline,
-which took envoy-go red at 600 s (run 37116639565). They build only under the `memory` tag,
+which fails a run at 600 s. They build only under the `memory` tag,
 which the step sets with `--config=memory`, so envoy-go's unit run leaves them out and this job runs them
 with a deadline of its own (`--test_timeout`). It runs only the tests the tag adds: the tagged
 build of the package's test target holds its untagged tests too, which envoy-go's unit has run
@@ -3079,7 +3066,7 @@ production runs - and drives them over HTTP, their own logs and NATS's own consu
 stream reads. They build only under the `multiprocess` tag, so envoy-go's unit run leaves
 them out, and they are a job of their own for the reason dispatch-memory is: envoy-go's unit
 step runs under go test's default ten-minute package deadline, which the memory tests
-already took red at 600 s (run 37116639565), and one row here waits out a durable hand-over
+run past, and one row here waits out a durable hand-over
 or a maintenance loop's tick, tens of seconds each. Each row's NATS runs in its own test
 process (internal/testnats), so the job needs no container runtime of its own. It runs only
 the tests the tag adds: `-tags multiprocess ./cmd/dispatch` would run the package's untagged
@@ -3215,7 +3202,7 @@ readiness while it serves a request out past the old shutdown budget.
 
 They build only under the `multiprocess` tag, so envoy-go's unit run leaves them out, and
 they could not run there in any case: that step runs under go test's default ten-minute
-package deadline, which the memory tests already took red at 600 s (run 37116639565), and the
+package deadline, which fails a run after 600 s, and the
 rows here wait out a migration race, a ten-second fan-out window and a twelve-second drain,
 tens of seconds each. A job of their own rather than a step in dispatch-multiprocess, whose
 Postgres service and shape this copies, so that each runs only on what it reads: the broker's
@@ -3299,8 +3286,8 @@ Nothing prunes older corpora:
 The container smoke test, the envoy-infra plugin's live tests, and the image both run. Its own
 job, gated on envoy_smoke: the image is built from the Dispatch SPA and the Bun workspace as
 well as the Go sources, so a Dispatch-only change changes the image and must smoke it, without
-running envoy-go's whole Go suite. When the smoke lived in envoy-go, PR #1562 (packages/dispatch
-only) skipped envoy-go and never smoked the image it changed (run 36494702052).
+running envoy-go's whole Go suite. As a step of envoy-go, the smoke would be skipped with
+envoy-go on a change to packages/dispatch alone, and the image it changes would go unsmoked.
 .github/scripts/check-image-trigger-paths.sh fails the build when envoy_smoke misses a file the
 build reads.
 
@@ -3562,7 +3549,7 @@ branch of .github/scripts/ci-ok-report.sh, so the queue reads the verdict and re
 groups above it without waiting for the rest of that run. A group behind the front posts
 nothing early: the queue takes its pull request out only once the groups in front of it have
 ended, and a failing ci-ok makes the queue count the group as no longer building and build
-another on it, which built 41 groups in 28 minutes behind one broken entry on 2026-11-22
+another on it. One broken entry can therefore cause repeated builds on top of the failed group
 (.github/scripts/ci-ok-report.sh's header). Its run's ci-ok job reaches its verdict at the end of
 the run and holds a failing one until the group is the front, for the same reason
 (.github/scripts/ci-ok-hold.sh). The cost: when the group becomes the front before that run
@@ -3593,9 +3580,9 @@ completed between the list and the call, and an act that reclaims nothing is no 
 the run it runs in.
 
 The act reads its run list through .github/scripts/gh-read.sh's gh_read, three attempts, so a
-refusal GitHub lifts by itself is read again: merge-group run 45467602844 (pull request #5331's
-second group) went red whole when that list answered HTTP 500 once, in job 138706588845. A list
-still refused after the three attempts fails the job as before. That is the whole of the
+refusal GitHub lifts by itself is read again. Without it, one HTTP 500 from that list fails the
+whole merge-group run. A list still refused after the three attempts fails the job.
+That is the whole of the
 protection, on purpose: from 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90
 failed, and cancel-started succeeded in all 90, so the act's refusals are not told apart by
 status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
@@ -3771,19 +3758,14 @@ that head is failure already.
 A workflow_dispatch run of a ref other than main tests that ref's own tree, while a pull
 request's run tests the merge of the branch with its base. Both put their check runs on the
 same commit, the branch's head, which is the pull request's head, so under the plain names that
-commit carried two ci-ok check runs with two verdicts over two trees, and a pr-title that the
-dispatched run skips. Pull request #3513 at a368687e is the case, read on 2026-11-21: its
-pull_request run 44860489650, over the merge with main, failed in dispatch-browser / binaries,
-dispatch-ui and docs / build, and its ci-ok check run 136722779787 concluded failure at
-03:58:53Z; workflow_dispatch run 44860519340 of the branch passed, and its ci-ok check run
-136723497213 concluded success at 04:02:35Z; the same run posted pr-title check run
-136712596880, skipped. GitHub's own reading of the pull request did not take the dispatched
-run's: the commit's statusCheckRollup held 74 contexts, 73 check runs of pull_request runs and
-one of CodeQL, and no check run of the dispatched run, ci-ok failure among them. That is
+commit would carry two ci-ok check runs with two verdicts over two trees, and a pr-title that the
+dispatched run skips. GitHub's own reading of the pull request does not take the dispatched
+run's. The commit's statusCheckRollup includes the pull_request runs' check runs, not the
+dispatched run's. This follows
 GitHub's documented rule (docs.github.com, "Troubleshooting
 required status checks", "Checks from some workflow jobs are not evaluated": the checks of a
 workflow_dispatch run's jobs do not appear in a pull request's checks and satisfy no required
-check). A reader that takes the commit's check runs by name did:
+check). A reader that takes the commit's check runs by name does:
 `commits/<sha>/check-runs?check_name=ci-ok` lists both, the dispatched run's first, and a
 record that keeps one check run per name and lets the higher id replace the lower, as
 packages/envoy/internal/cistore's does (cistore.go's check-run update), would hold the
@@ -3801,10 +3783,10 @@ and pr-title on every other run. A draft's run
 skips it, leaves its name unevaluated, and its check run carries the text of the expression,
 `github.event_name == 'workflow_dispatch' && … || 'pr-title'`, with the conclusion skipped:
 check run 136755360755 of draft scratch run 44874260916, whose own ci-ok, 136755360774,
-concluded failure (read 2026-11-21). A dispatch skipped it too until #5231 (check run
-136745386648 of scratch dispatch run 44871030917, and the dispatch run of #5231's head 1bca361a),
+concluded failure (read 2026-11-21). A dispatch's run that skips it leaves the same (check run
+136745386648 of scratch dispatch run 44871030917),
 and a check run named by an expression's literal text reads as a defect on the head, so the job's
-`if:` admits workflow_dispatch and its steps check nothing there. Either way it is not named
+`if:` admits workflow_dispatch and its steps check nothing there (#5231). Either way it is not named
 pr-title, so a draft's head carries no pr-title from this file, and
 marking the pull request ready starts the run that checks it. (pr-title.yaml, which runs on an
 edit of a pull request, draft or not, still posts its own.) pr-title needs no job, so its name

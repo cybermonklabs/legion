@@ -61,7 +61,7 @@ type podSessionResponse struct {
 	// The generation of the write that last set the registration, as it now stands: a write of a
 	// lower one is answered the row it did not change. Absent for one no registrar gave a
 	// generation, so a registrar that sends none, as the session watch does, is answered exactly
-	// the fields it was answered before generations existed (R9); a reader takes absent as 0.
+	// the fields it can read, with no generation. A reader treats an absent generation as 0.
 	Generation int64 `json:"generation,omitempty"`
 	// When the broker stops honouring the registration unless it is written again.
 	ExpiresAt time.Time `json:"expires_at"`
@@ -148,8 +148,8 @@ type podSessionResponse struct {
 // stored, and the thumbprint it replaced when it took a key off the row, by binding the row to
 // another key or by taking whole a released row, or a row of another registrar or of none
 // (oauthstore.Store.RegisterPodSession); one that names no key and no generation, of a row that
-// held no key and names neither after it, logs the line it logged before either existed (R9), the
-// registrar included in neither. A write the generation rule refused changed nothing, so it is
+// held no key and names neither after it, logs only its service, account, pod and session.
+// It omits the registrar to keep that log shape. A write the generation rule refused changed nothing, so it is
 // not logged as registered: it logs a line of its own at Warn, naming the registrar and what it
 // sent beside the row it left as it was.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {

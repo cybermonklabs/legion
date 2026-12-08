@@ -243,7 +243,7 @@ jobs:
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
-      # No go vet in this fill, on purpose (PR #5289): it more than doubled the saved entry.
+      # No go vet in this fill, on purpose: it more than doubles the saved entry.
       - name: Delete the build cache's entries the go-envoy build did not use, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-working-set"
 
@@ -853,7 +853,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
     runs-on: ubuntu-24.04
     # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
-    # dispatch-two-builds (2026-11-22); two misses at most per run.
+    # dispatch-two-builds; two misses at most per run.
     timeout-minutes: 30
     outputs:
       # The key of each build's entry, which dispatch-builds-superseded keeps.

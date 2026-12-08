@@ -339,7 +339,7 @@ type Deps struct {
 	// clocktest.Fake and moves it.
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
-	// a parent's status out of line with its children's (R24) is refused 409
+	// a parent's status out of line with its children's is refused 409
 	// PARENT_STATUS_CONFLICT. The zero value is off.
 	ParentStatusRule ParentStatusRule
 }
@@ -1083,7 +1083,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	//
 	// The decoder and the authority gate hold every route apiRoute.decoded names, a row served
 	// in both versions at its /api/v1 path as at its /api/v2 path, so that path reads, gates and
-	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
+	// answers the row's one declaration as /api/v2 does. The keyed layer does not follow
 	// them: keyedMethod keys a PUT and a DELETE on a route the rules of /api/v2 bind alone
 	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key
 	// (packages/envoy/cmd/dispatch/README.md, "Keyed writes").
@@ -1161,7 +1161,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		// Just inside the route's scope gate, so a query key the route does not declare is
-		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
+		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write.
 		handler = s.readV2Query(decoder, handler)
 	}
 	if len(route.OAuthScopes) > 0 {
@@ -1753,8 +1753,8 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		}
 		// The credential itself proved this session, and for a token the broker scoped to a
 		// person it proved whose session it is too (brokerTokenActor sets Owner from the token
-		// and never from a body). That pair is what R14 calls "a session the server itself
-		// proved theirs", and the store ties the two with an alias_of tuple on the next write
+		// and never from a body). So the credential proves that the session is the owner's,
+		// and the store ties the session to the owner with an alias_of tuple on the next write
 		// (graphstore.aliases). The act names the session the credential proved, exactly as
 		// actingPerson names the agent that acted for a person, and is SessionProven for the same
 		// reason actingPerson's is: the credential, not the request, named that session. The
@@ -1764,7 +1764,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		// A session named in a request body earns none of this: the branch below, which every
 		// credential that proves no session of its own takes, records the session the caller
 		// asked for, no act and no Proven mark, because an actor that merely claims a session
-		// proves nothing about whose it is (R14).
+		// proves nothing about whose it is.
 		if actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
 			authenticated.Credential.Session == authenticated.ID {
 			actor.Act = &model.ActorAct{
@@ -2245,7 +2245,7 @@ func queryNamesAsOf(raw string) bool {
 // parameter names where the caller gives it, the convention messages.go already reads; one that
 // proved a session is refused a parameter naming another, 403 ACTOR_SESSION_MISMATCH, which is
 // what bearerSessionActor answers the same disagreement in a body. On a /api/v2 route the
-// parameter is the one the decoder read (requestSession, R4); on every other route it is read off
+// parameter is the one the decoder read (requestSession); on every other route it is read off
 // the raw query, as it always was.
 func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)

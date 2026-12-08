@@ -121,7 +121,7 @@ func TestEndedRequestOutranksTheTokensOwnFault(t *testing.T) {
 	}
 }
 
-// TestAKeySetOutageIsNotAForgery separates the two failures that both used to read "signature".
+// TestAKeySetOutageIsNotAForgery separates two failures, so that only one of them reads "signature".
 // An issuer whose key set cannot be read reaches no verdict at all, so it is
 // ErrIssuerUnavailable, the class Dispatch answers 503 and retries; a token signed by a key the
 // issuer never published is a verdict — it is a token the issuer never signed — so it stays in

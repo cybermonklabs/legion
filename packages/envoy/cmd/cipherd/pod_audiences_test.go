@@ -183,8 +183,8 @@ func requireRefusal(t *testing.T, who string, got readerRefusal, want readerWant
 // second listed audience, and the enrolment one bound to no pod. The token exchange (X1) refuses a
 // pod's token of each listed audience as minted for another audience and mints for the pod's token
 // of its own. A broker with neither BROKER_K8S_OIDC_ISSUER nor BROKER_K8S_OIDC_AUDIENCE has no
-// token login and no account tokens. The test fails for a member with no row. M1 to M7 and X1 are
-// the plan's names for the readers (dispatch://INFRA-5514/artifact/plan-md).
+// token login and no account tokens. The test fails for a member with no row. Each row's name
+// starts with the id this comment gives its reader, M1 to M7 and X1.
 //
 // The token login spends its source address's bucket (a burst of 10) before it verifies the
 // token, and its account's (a burst of 5) once the token verifies, and each broker process holds

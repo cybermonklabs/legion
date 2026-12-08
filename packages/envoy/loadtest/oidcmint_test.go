@@ -408,11 +408,11 @@ func healthyAt(t *testing.T, what string, p *cmdtest.Process, base string) map[s
 // the runner's token as the runner, not as Dispatch (403 naming it), and the token whose subject
 // ENVOY_OIDC_ACCOUNTS does not list refused (401, logged not_listed). A token signed by the served
 // key with the right key id, subject and audience but another issuer is refused 401, logged
-// reason issuer: the key alone admits no token. The control is the copy's fault before the fix:
-// the same listener given an issuer it cannot reach takes no role mark from Dispatch's token. An
-// older listener exits when it cannot read its issuer; this one, built from this tree, starts,
-// reports "oidc": false on /healthz, answers that issuer's tokens 503 with Retry-After: 1 until it
-// can read it, and logs that it retries.
+// reason issuer: the key alone admits no token. The control is the same listener given an
+// issuer it cannot reach, which takes no role mark from Dispatch's token. A listener that cannot
+// read its issuer still starts and does not exit: it reports "oidc": false on /healthz, answers
+// that issuer's tokens 503 with Retry-After: 1 until it can read it, and logs that it
+// retries.
 //
 // The two listeners start together and run side by side: each has a NATS of its own and an issuer
 // of its own, and nothing either reads or answers is the other's, so the control proves the same
@@ -424,7 +424,7 @@ func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRe
 	// The control: an issuer the listener cannot reach, as the cluster's own is from the fenced
 	// namespace (there a connection that never answers, here one refused). The listener starts and
 	// serves, but answers Dispatch's token for that issuer 503, not the 400 that says it took the
-	// mark: the copy's fault before the fix, a token whose issuer the listener cannot read. The
+	// mark, because the listener cannot read the issuer of that token. The
 	// port is one the test holds and nothing listens on: a closed listener's port is any process's
 	// to take, and an issuer that takes it is reached.
 	strandedIssuer := "http://" + testport.Refused(t)

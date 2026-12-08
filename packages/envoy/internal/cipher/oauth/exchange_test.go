@@ -1104,7 +1104,7 @@ func TestAnUnregisteredPodSessionIsRetryable(t *testing.T) {
 	f.introspectsAs(t, f.exchanged(t, exchangeForm(f.podToken(t, uid, nil), oauthwire.SubjectTokenTypeKubernetes, role), key), role, person, project)
 }
 
-// TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses: the review's reproduction. A pod
+// TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses: a pod
 // writes under a Legion role's session name and its token lapses; a pod of another account, listed
 // for another project and another person, then names the same session and is refused, because the
 // lapse of a token hands no name over. The first pod's next renewal is answered under its own

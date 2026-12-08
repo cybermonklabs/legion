@@ -833,7 +833,7 @@ func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 // is not JSON, are each 400 bad_request, and the message holds no part of the value, which the
 // operator's commands copy into their own errors. The routes store nothing.
 //
-// Run by hand, the control is the routes at bb2b623923, which echo json's message: `body must be
+// Run by hand, the control is a route that echoes json's message, such as `body must be
 // one valid JSON object: json: cannot unmarshal number 1844674407370955161600123456789 into Go
 // struct field holdRecordBody.expected_gen of type int64`.
 func TestAHoldBodyRefusalNamesNoValue(t *testing.T) {

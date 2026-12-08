@@ -411,7 +411,7 @@ type wireDecided struct {
 	CredentialID *string   `json:"credential_id"`
 }
 
-// wireSession is a record's or a pending entry's "session" field (LEGION-587): the request's own
+// wireSession is a record's or a pending entry's "session" field: the request's own
 // override and its requesting enrollment's id, read independently.
 type wireSession struct {
 	Request    *string `json:"request"`
@@ -1304,8 +1304,8 @@ func TestCreateRequestWithAnotherLifetimeWhilePendingIs409RequestPending(t *test
 }
 
 // TestCreateRequestWithInvalidSessionIDIs400SessionIDInput pins, over real HTTP, that a
-// session_id override that is too long is refused 400 SESSION_ID_INPUT at record time
-// (LEGION-587's hardening). requests.TestCreateRefusesAnInvalidSessionID (machine_test.go)
+// session_id override that is too long is refused 400 SESSION_ID_INPUT at record time.
+// requests.TestCreateRefusesAnInvalidSessionID (machine_test.go)
 // already exercises Machine.Create's validSessionID bound directly (too-long, whitespace,
 // control-character, and the exact-128 boundary); this pins the same bound at the HTTP handler
 // boundary, the way UNKNOWN_SECRET and MIXED_APPROVERS are already covered above.

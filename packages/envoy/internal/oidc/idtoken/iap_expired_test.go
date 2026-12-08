@@ -24,9 +24,9 @@ func expiredClaims(change func(map[string]any)) func(map[string]any) {
 }
 
 // An assertion is expired only when IAP signed it and nothing else is wrong with it. go-oidc
-// checks the signature first, but classify used to read a refused token's exp ahead of its
-// signature, so a forged assertion with a past exp came back ErrExpired, which a socket's
-// heartbeat reads as a rotation. Each forged one is refused for its signature instead, an
+// checks the signature first, and classify reads no exp of a refused assertion (skipExpiry),
+// because a socket's heartbeat reads ErrExpired as a rotation, and a forged assertion with a
+// past exp must not read as one. Each forged one is refused for its signature instead, an
 // IAP-signed one with no exp or no iat as malformed, and the control, an assertion IAP signed that
 // is only past its exp, is still ErrExpired.
 func TestIAPVerifierCallsOnlyAnAssertionIAPSignedExpired(t *testing.T) {

@@ -997,7 +997,7 @@ func TestWhoamiUsesHeaderIdentity(t *testing.T) {
 	}
 }
 
-// The GitHub proxy serves people only, reads only, and the GraphQL proxy no longer exists.
+// The GitHub proxy serves people only and reads only, and /api/github/graphql answers 404.
 func TestGitHubProxyServesPeopleOnlyAndOnlyReads(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)

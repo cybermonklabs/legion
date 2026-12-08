@@ -182,14 +182,14 @@ func main() {
 
 	ctx, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopNotify()
-	// again carries this process's signals, registered here before any boot work rather than
-	// inside the drain where it used to be, and held for the life of the process: so "stop it
-	// now" works throughout. signal.NotifyContext's own relay goroutine returns as soon as it has
-	// cancelled ctx, while its channel stays registered, so without this registration every
-	// signal after the first was swallowed instead of taking SIGTERM's default disposition -
-	// kill -TERM twice did nothing at all until the boot had finished. Room for two, because
-	// "stop it now" is two signals in quick succession and signal.Notify drops what a full
-	// channel cannot take.
+	// again is the channel a second signal arrives on. It carries this process's signals,
+	// is registered here, before any boot work, and is held for the life of the process, so
+	// "stop it now" works throughout. signal.NotifyContext's own relay goroutine returns as
+	// soon as it has cancelled ctx, while its channel stays registered. Without this
+	// registration, every signal after the first is lost instead of taking SIGTERM's default
+	// disposition, so a second kill -TERM does nothing until the boot ends. Room for two,
+	// because "stop it now" is two signals in quick succession and signal.Notify drops what
+	// a full channel cannot take.
 	again := make(chan os.Signal, 2)
 	signal.Notify(again, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(again)
@@ -457,13 +457,13 @@ func main() {
 		// The policy and its five-minute reload, on serving rather than on ctx so the backstop
 		// the fan-out leans on goes on reloading while the pod drains: stopped at the signal it
 		// would leave the one pod the load balancer is still choosing with neither the fan-out
-		// nor the reload to narrow the tags it serves. One thing about boot changes with it: the
-		// first load no longer ends early on a signal that arrives while it is running, so a pod
-		// signalled mid-boot finishes that load and then returns without draining at all, there
-		// being nothing bound to drain. NewCurrent's own contract is untouched — its
-		// loop logs no failed-load line once its context has ended, which is now the end of the
-		// shutdown rather than the signal, so the failed-load line still reports only loads that
-		// failed while the broker was meant to be serving.
+		// nor the reload to narrow the tags it serves. No signal cancels serving: it ends once
+		// srv.Shutdown has returned. So the first load does not end early on a signal that
+		// arrives while it is running: a pod signalled mid-boot finishes that load and then
+		// returns without draining at all, since nothing is bound to drain. NewCurrent's loop
+		// logs no failed-load line once its context has ended, which is the end of the shutdown
+		// rather than the signal, so the failed-load line reports only loads that failed while
+		// the broker was meant to be serving.
 		//
 		// Written down so nobody rediscovers it as a hang: one signal does not interrupt this
 		// call. A store that never answers the first load leaves it running - it runs on serving,

@@ -1506,7 +1506,7 @@ var apiV1Roots = []string{"/api/v1"}
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
 // endAPIV1 holds every path under /api/v1 - a route's, an unknown one, a test hook's - to the
-// version's deprecation and to its end, in front of next, which serves mux (R3.1, R3.4): each
+// version's deprecation and to its end, in front of next, which serves mux: each
 // answer carries Deprecation and the Link to /api/v2, and, while the instant AppContext.apiV1End
 // names is ahead, Sunset (RFC 8594) naming it; once it has passed, the path is answered 410
 // API_V1_ENDED, pointing to GET /api/v2, and no route runs. The clock is read on each request, so

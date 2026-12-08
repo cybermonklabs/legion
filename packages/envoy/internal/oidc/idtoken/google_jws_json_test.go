@@ -1,11 +1,11 @@
 package idtoken
 
-// Regression test from the final review of cybermonklabs/legion#4160. At 17da83d280 it failed
-// with EXPLOIT: VerifyGoogleIdentity read email and email_verified from the token's text, between
-// its first and last dot, while the signature check (go-jose's ParseSigned) also verified the JWS
-// JSON serialization, whose text can carry a forged claim set beside the signed members. It
-// passes now that every claim is read from the verified payload and only the compact
-// serialization verifies.
+// TestRedTeamGoogleIdentityJSONSerialization proves that VerifyGoogleIdentity takes no claim
+// from a token's text outside its signed payload. A token signed for the attacker's own account,
+// sent again as a flattened JWS JSON object with one more member whose two dots frame a forged
+// claim set, must not verify as another account. go-jose's ParseSigned verifies the JWS JSON
+// serialization too, so VerifyGoogleIdentity reads every claim from the verified payload and
+// verifies only the compact serialization. Where it does not, the test fails with EXPLOIT.
 
 import (
 	"context"

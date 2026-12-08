@@ -90,9 +90,9 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 // TestNATSPicksTheVerifierByTheTokensExactIssuer: the token's own iss, read before it is verified,
 // picks the one verifier whose issuer is exactly that string. A token naming neither verifier's
 // issuer is refused naming the issuer, and neither verifier is asked, so no token is judged by a
-// verifier of another kind; a Google token is verified by the Google verifier alone (Review focus
-// 1: Google's tokens name accounts.google.com both with and without a scheme, and the auth service
-// takes only the spelling its verifier holds).
+// verifier of another kind; a Google token is verified by the Google verifier alone. Google's
+// tokens name accounts.google.com both with and without a scheme, and the auth service takes
+// only the spelling its verifier holds.
 func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
 	t.Parallel()
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuer: "https://cluster.example"}

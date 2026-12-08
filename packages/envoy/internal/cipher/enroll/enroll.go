@@ -1385,8 +1385,8 @@ const carriesForItsSession = `(e.revoked_at is null or e.dormant_since is not nu
 // The claim rule is the one move by owner (ownerKey), and it is narrower than the session rule on
 // purpose. A Legion role's next pod comes up under a session of its own — a fresh session, a
 // replaced pod — so the session rule cannot follow it, and the role's grants and pending requests
-// would wait on a session that never comes back until the carry sweep revoked them
-// (the gap this change closes). So an enrollment whose owner is a claim also takes everything a
+// would wait on a session that never comes back until the carry sweep revokes them. So an
+// enrollment whose owner is a claim also takes everything a
 // dormant enrollment of the same claim still holds (holdsForItsSession on a row whose box has
 // ended): its grants and its requests, and not its withheld names, which bind a session name
 // rather than whoever runs it (the second part above). A live enrollment of the claim keeps what
