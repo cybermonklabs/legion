@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..4e650dfa6125c696df8e9f613c39e4fe16076ba0 100644
+index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..2a322fffdfbaf29f1893463e47aab8ca08c0af35 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -91,7 +91,7 @@ var TableMap = class {
@@ -11,7 +11,20 @@ index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..4e650dfa6125c696df8e9f613c39e4fe
  			seen[pos] = true;
  			if (col == rect.left && col && this.map[index - 1] == pos || row == rect.top && row && this.map[index - this.width] == pos) continue;
  			result.push(pos);
-@@ -834,11 +834,10 @@ function fixTable(state, table, tablePos, tr) {
+@@ -546,6 +546,12 @@ var CellSelection = class CellSelection extends prosemirror_state.Selection {
+ 			const rowContent = [];
+ 			for (let index = row * map.width + rect.left, col = rect.left; col < rect.right; col++, index++) {
+ 				const pos = map.map[index];
++				if (pos == 0) {
++					const rowNode = table.child(row);
++					const empty = (rowNode.firstChild ? tableNodeTypes(table.type.schema)[rowNode.firstChild.type.spec.tableRole] : rowNode.type.contentMatch.defaultType).createAndFill();
++					if (empty) rowContent.push(empty);
++					continue;
++				}
+ 				if (seen[pos]) continue;
+ 				seen[pos] = true;
+ 				const cellRect = map.findCell(pos);
+@@ -834,11 +840,10 @@ function fixTable(state, table, tablePos, tr) {
  		const end = pos + row.nodeSize;
  		const add = mustAdd[i];
  		if (add > 0) {
@@ -26,7 +39,7 @@ index 6c65eb7d57e207a8cd1f2a2ae3bb99507c405cef..4e650dfa6125c696df8e9f613c39e4fe
  			}
  			const side = (i == 0 || first == i - 1) && last == i ? pos + 1 : end - 1;
 diff --git a/dist/index.js b/dist/index.js
-index 5b4ac25594ba5722409332b1e5c812f108c9bf11..79b3ba20bceb527838c6cd380b9588033e55186c 100644
+index 5b4ac25594ba5722409332b1e5c812f108c9bf11..91de77e670f64f022a1fe7dbb0e3b1da3eff578d 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -91,7 +91,7 @@ var TableMap = class {
@@ -38,7 +51,20 @@ index 5b4ac25594ba5722409332b1e5c812f108c9bf11..79b3ba20bceb527838c6cd380b958803
  			seen[pos] = true;
  			if (col == rect.left && col && this.map[index - 1] == pos || row == rect.top && row && this.map[index - this.width] == pos) continue;
  			result.push(pos);
-@@ -834,11 +834,10 @@ function fixTable(state, table, tablePos, tr) {
+@@ -546,6 +546,12 @@ var CellSelection = class CellSelection extends Selection {
+ 			const rowContent = [];
+ 			for (let index = row * map.width + rect.left, col = rect.left; col < rect.right; col++, index++) {
+ 				const pos = map.map[index];
++				if (pos == 0) {
++					const rowNode = table.child(row);
++					const empty = (rowNode.firstChild ? tableNodeTypes(table.type.schema)[rowNode.firstChild.type.spec.tableRole] : rowNode.type.contentMatch.defaultType).createAndFill();
++					if (empty) rowContent.push(empty);
++					continue;
++				}
+ 				if (seen[pos]) continue;
+ 				seen[pos] = true;
+ 				const cellRect = map.findCell(pos);
+@@ -834,11 +840,10 @@ function fixTable(state, table, tablePos, tr) {
  		const end = pos + row.nodeSize;
  		const add = mustAdd[i];
  		if (add > 0) {

@@ -636,6 +636,10 @@ test("staged link and list-item creation gates refuse the new mark and task inpu
         )
       ).not.toBe(true);
       expect(Y.encodeStateAsUpdate(ydoc)).toEqual(staged);
+      // A plain Enter after the box makes no task either: it reads the same gate.
+      caretIn(view, "[ ]", 3);
+      expect(press(view, "Enter", { keyCode: 13 })).toBe(true);
+      expect(listItem(view.state.doc, "[ ]").node.attrs.checked).toBeNull();
     },
     { blockSchema }
   );

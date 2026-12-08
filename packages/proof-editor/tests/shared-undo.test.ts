@@ -11,6 +11,7 @@ import { endOfTask } from "../src/progressive-build";
 import { EditorUndoManager, sharedUndoBatchPlugin } from "../src/shared-undo";
 import { runTableAction } from "../src/table-commands";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
+import { checkListKeyCarets, type Item, itemsOf, LIST_KEYS, LIST_KINDS } from "./list-key-carets";
 import { keyEvent, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { BLOCKS, everyBlockText, paragraph, paragraphs } from "./progressive-build-fixture";
 import {
@@ -568,5 +569,116 @@ test("U16: Undo puts the caret where the step it takes back saved it, past a ste
       expect(alice.state.selection.$anchor.parentOffset).toBe(1);
     },
     SHARED_UNDO
+  );
+});
+
+for (const kind of LIST_KINDS) {
+  for (const row of LIST_KEYS) {
+    test(`U17: shared Undo and Redo of ${row.name} in a ${kind} list put the caret where the key found and left it`, async () => {
+      await withTwoEditors(
+        row.lists[kind],
+        ({ alice, bob, sync }) => {
+          checkListKeyCarets(
+            alice,
+            (chord) => {
+              expect(pressKey(alice, chord).defaultPrevented).toBe(true);
+              sync();
+            },
+            row
+          );
+          expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
+        },
+        SHARED_UNDO
+      );
+    });
+  }
+}
+
+test("U18: Redo of typing leaves the caret after the redone text", async () => {
+  await withTwoEditors(
+    "Alpha Bravo",
+    ({ alice, sync }) => {
+      const caret = () => [
+        alice.state.selection.$anchor.parent.textContent,
+        alice.state.selection.$anchor.parentOffset,
+      ];
+      // Alice types XY before "vo", at offset 9, in one step.
+      const at = endOfParagraph(alice.state.doc, 0) - "vo".length;
+      alice.dispatch(alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at)));
+      alice.dispatch(alice.state.tr.insertText("XY"));
+      expect(caret()).toEqual(["Alpha BraXYvo", 11]);
+      expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
+      sync();
+      expect(caret()).toEqual(["Alpha Bravo", 9]);
+      // Setting the caret its step saved, as a list key's Redo does, would put it at offset 13.
+      expect(pressKey(alice, "Mod-Shift-z").defaultPrevented).toBe(true);
+      sync();
+      expect(caret()).toEqual(["Alpha BraXYvo", 11]);
+    },
+    SHARED_UNDO
+  );
+});
+
+test("U19: a list key while the first batches build is a shared step of its own, and Redo after the adoption puts it back", async () => {
+  let building: EditorView | undefined;
+  // The items after "XYZ" is typed at the end of Target, and after Tab nests Target under Parent.
+  const typed: Item[] = [
+    ["Parent", null],
+    ["TargetXYZ", null],
+  ];
+  const keyed: Item[] = [
+    ["Parent", null],
+    ["TargetXYZ", "Parent"],
+  ];
+  const shared = (view: EditorView, ydoc: Y.Doc) =>
+    itemsOf(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)));
+  await withMarksEditor(
+    `- Parent\n- Target\n\n${paragraphs(BLOCKS - 1)}`,
+    ({ view, ydoc }) => {
+      const manager = managerOf(view);
+      expect(manager).toBeInstanceOf(EditorUndoManager);
+      expect(itemsOf(view.state.doc)).toEqual(typed);
+      expect(manager.undoStack).toHaveLength(1);
+      expect(manager.redoStack).toHaveLength(1);
+      expect(pressKey(view, "Mod-Shift-z").defaultPrevented).toBe(true);
+      expect(itemsOf(view.state.doc)).toEqual(keyed);
+      expect(shared(view, ydoc)).toEqual(keyed);
+      // One Undo takes back the Tab alone, and the next one the typing before it.
+      expect(pressKey(view, "Mod-z").defaultPrevented).toBe(true);
+      expect(shared(view, ydoc)).toEqual(typed);
+      expect(pressKey(view, "Mod-z").defaultPrevented).toBe(true);
+      expect(shared(view, ydoc)).toEqual([
+        ["Parent", null],
+        ["Target", null],
+      ]);
+    },
+    {
+      undo: "shared",
+      beforeBuild(view) {
+        building = view;
+      },
+      async betweenBatches(done) {
+        await endOfTask();
+        if (done !== 1) return;
+        if (!building) throw new Error("the build never handed over its view");
+        expect(building.state.doc.childCount).toBeLessThan(BLOCKS);
+        // The shared manager is live, and the editor has no binding yet.
+        expect(yUndoPluginKey.getState(building.state)).toBeUndefined();
+        expect(ySyncPluginKey.getState(building.state)).toBeUndefined();
+        let end = -1;
+        building.state.doc.descendants((node, pos) => {
+          if (node.isTextblock && node.textContent === "Target") end = pos + 1 + node.content.size;
+        });
+        building.dom.focus();
+        building.dispatch(
+          building.state.tr.setSelection(TextSelection.create(building.state.doc, end))
+        );
+        building.dispatch(building.state.tr.insertText("XYZ"));
+        expect(pressKey(building, "Tab").defaultPrevented).toBe(true);
+        expect(itemsOf(building.state.doc)).toEqual(keyed);
+        expect(pressKey(building, "Mod-z").defaultPrevented).toBe(true);
+        expect(itemsOf(building.state.doc)).toEqual(typed);
+      },
+    }
   );
 });

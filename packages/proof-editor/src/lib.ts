@@ -65,7 +65,6 @@ import {
   agentCursorPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
 import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
-import { authoredTrackerPlugin } from "proof-sdk-upstream/src/editor/plugins/authored-tracker";
 import {
   collabCursorBuilder,
   collabSelectionBuilder,
@@ -99,6 +98,7 @@ import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
+import { authoredTrackerPlugin } from "./authored-tracker";
 import {
   assertCreatable,
   type BlockSchema,

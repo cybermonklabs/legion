@@ -1,4 +1,10 @@
-import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { gfm, wrapInTaskListInputRule } from "@milkdown/preset-gfm";
@@ -11,8 +17,15 @@ import { itemAt, moveSelectedOutline } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
 import { dispatchAsOwnUndoStep, separateUndoStep } from "./shared-undo";
 
-// Replace only the preset's unguarded task rule. Its schema and checkbox renderer stay.
+// Replace only the preset's unguarded task rule, which made a task on any Enter after a box, with
+// a modifier held too, and where the manifest lets the editor make no list item. A space typed
+// after the box (below) and a plain Enter in the item (./list-tab.ts) make it through
+// `taskFromBox`. The preset's schema and checkbox renderer stay.
 export const outlinerGfm = gfm.filter((plugin) => plugin !== wrapInTaskListInputRule);
+
+/** The outliner actions' plugin, whose state says whether the manifest lets the editor make a list
+ *  item, and so make one a task. */
+const outlinerActionsKey = new PluginKey<boolean>("outliner-actions");
 
 function mayCreate(
   manifest: BlockSchema | undefined,
@@ -47,12 +60,37 @@ function selectedText(view: EditorView): LinkRange | undefined {
   return text && allowed ? { from: selection.from, to: selection.to } : undefined;
 }
 
+/** The task that a box, `[ ]` or `[x]`, at the start of a list item's first paragraph and ending
+ *  at `at` asks for: the box deleted and the item made a task, checked for `[x]`. Null where the
+ *  manifest lets the editor make no list item (`outlinerActionsPlugin`), anywhere else, and in an
+ *  item that is a task already. */
+export function taskFromBox(state: EditorState, at: number): Transaction | null {
+  if (outlinerActionsKey.getState(state) !== true) return null;
+  const $at = state.doc.resolve(at);
+  const item = itemAt($at);
+  if (
+    !item ||
+    item.node.attrs.checked != null ||
+    $at.parent.type.name !== "paragraph" ||
+    $at.before() !== item.pos + 1 ||
+    $at.parentOffset !== 3
+  )
+    return null;
+  const marker = $at.parent.textBetween(0, 3);
+  if (marker !== "[ ]" && marker !== "[x]") return null;
+  return state.tr.delete(at - 3, at).setNodeMarkup(item.pos, undefined, {
+    ...item.node.attrs,
+    checked: marker === "[x]",
+  });
+}
+
 export function outlinerActionsPlugin(manifest?: BlockSchema) {
   const canLink = () => mayCreate(manifest, "mark", "link");
-  const canTask = () => mayCreate(manifest, "node", "list_item");
   return $prose(
     () =>
-      new Plugin({
+      new Plugin<boolean>({
+        key: outlinerActionsKey,
+        state: { init: () => mayCreate(manifest, "node", "list_item"), apply: (_tr, may) => may },
         props: {
           handleDOMEvents: {
             keydown(view, event) {
@@ -97,7 +135,11 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
               } else if (mod && event.key.toLowerCase() === "k" && canLink()) {
                 const range = selectedText(view);
                 handled = range !== undefined && openLinkBox(view, range);
-              } else if (view.editable && event.key === "Enter" && canTask()) {
+              } else if (
+                view.editable &&
+                event.key === "Enter" &&
+                outlinerActionsKey.getState(view.state) === true
+              ) {
                 const item = itemAt(view.state.selection.$from);
                 if (item?.node.attrs.checked != null) {
                   separateUndoStep(view);
@@ -120,24 +162,9 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
             },
           },
           handleTextInput(view, from, to, text) {
-            if (view.isDestroyed || !view.editable || !canTask() || text !== " " || from !== to)
-              return false;
-            const $from = view.state.doc.resolve(from);
-            const item = itemAt($from);
-            if (
-              !item ||
-              item.node.attrs.checked != null ||
-              $from.parent.type.name !== "paragraph" ||
-              $from.before() !== item.pos + 1 ||
-              $from.parentOffset !== 3
-            )
-              return false;
-            const marker = $from.parent.textBetween(0, 3);
-            if (marker !== "[ ]" && marker !== "[x]") return false;
-            const tr = view.state.tr.delete(from - 3, to).setNodeMarkup(item.pos, undefined, {
-              ...item.node.attrs,
-              checked: marker === "[x]",
-            });
+            if (view.isDestroyed || !view.editable || text !== " " || from !== to) return false;
+            const tr = taskFromBox(view.state, from);
+            if (!tr) return false;
             // The existing task plugin owns the sole checkbox renderer.
             dispatchAsOwnUndoStep(view, tr);
             return true;

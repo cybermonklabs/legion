@@ -93,16 +93,97 @@ Keyboard scrolling places a hidden selection end at its fold.
 Formatting Markdown inside a fold does not move the page.
 Place-keeping resumes when the fold opens.
 
+Open the insert menu on an empty editor line with one of these controls:
+
+- The `+` beside the line.
+
+- `/` typed at the start of the line.
+
+- Ctrl+/ (Cmd+/ on a Mac).
+
+In a table, Ctrl+/ opens the table menu instead.
+
+The insert menu offers these items where the line permits them:
+
+- Table
+
+- Image
+
+- Bullet list
+
+- Numbered list
+
+- Task list
+
+- Heading 1, Heading 2 and Heading 3
+
+- Quote
+
+- Code block
+
+- Divider
+
+- Link
+
+Select an item with the pointer.
+Or type the start of its name to filter the list.
+Press Enter to select the filtered item.
+A letter typed into a menu opened with `+` or Ctrl+/ starts that query after `/`.
+Escape closes the menu.
+A `/` typed as text stays text.
+
+Each of these blocks replaces the empty line as typing its Markdown marker there would:
+
+- Bullet list: `- `
+
+- Numbered list: `1. `
+
+- Task list: `- [ ] `
+
+- Heading 1, Heading 2 and Heading 3: `# ` through `### `
+
+- Quote: `> `
+
+- Code block: three backticks and a space
+
+- Divider: `---`
+
+The stored Markdown is the same as typed content.
+Other readers see the block.
+Undo restores the document in one step.
+The caret is in the new block's text.
+
+Link opens the address box on the empty line.
+Press Enter to write a link whose text is the address.
+Press Escape to close the box.
+
 Select editable text and press Mod+K to enter a link address.
 The address box shows the existing link's address.
 Apply writes the link, and Escape or Cancel returns to the selected text without a change.
-While the box is open, another reader's change leaves it open with the typed address, and the link's place moves with the text; a change that removes or rewrites the selected text closes it.
-Pasting a URL over selected text links those words instead of replacing them.
 With no editable selection, Mod+K still opens Dispatch search.
 
+A peer's edit keeps the address box open unless it removes or rewrites the selected text or the menu's empty line.
+This applies to Mod+K and the insert menu's Link action.
+The typed address stays in the open box.
+The link's place moves with the document text.
+
+Pasting a URL over selected text links those words instead of replacing them.
+
 Type `[ ] ` at the start of an existing list item to make a task.
+The same conversion happens when plain Enter follows `[ ]` there.
 Press Mod+Enter in a task's text to toggle its checkbox.
 Read-only and comment-only access permit local folds but no content changes through these actions.
+
+The editor marks each person's typed words with their authorship (`proofAuthored`).
+The document's Yjs state stores those marks.
+The editor draws them as `<span data-proof="authored" data-by="human:<login>">`.
+The server's Markdown writes no such span.
+
+Typing a Markdown marker on an empty line turns the line into that block.
+Examples are `## `, three backticks and a space, and `> `.
+Block conversion adds no author mark.
+The text around it keeps its authorship.
+Text typed into the new block carries the typist's mark.
 
 ## Code in Markdown
 

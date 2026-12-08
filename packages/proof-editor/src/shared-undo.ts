@@ -15,6 +15,7 @@ import type { CollabService } from "@milkdown/plugin-collab";
 import {
   defaultDeleteFilter,
   defaultProtectedNodes,
+  getRelativeSelection,
   ySyncPluginKey,
   yUndoPluginKey,
 } from "y-prosemirror";
@@ -195,41 +196,87 @@ function moveItem(moves: readonly MoveBack[]): UndoItem {
   };
 }
 
+/** A caret as y-prosemirror saves it on a step (`getRelativeSelection`): the selection's kind and
+ *  its two ends as relative positions in the Yjs document. */
+interface SavedCaret {
+  type: string;
+  anchor: Y.RelativePosition;
+  head: Y.RelativePosition;
+}
+
+/** Where a list key found the caret and where it left it (`dispatchListKey`). */
+interface ListKeyCarets {
+  before: SavedCaret;
+  after: SavedCaret;
+}
+
+/** The meta key of a list key's carets, on the key's own step and on each step its Undo and Redo
+ *  push. */
+const listKeyCarets = Symbol("listKeyCarets");
+
 type UndoAction = "undo" | "redo";
 
+/** `view`'s shared manager: yUndoPlugin's once the binding has adopted the build, and before that
+ *  the live one `startSharedUndo` made as the first editable batch went live. */
+function sharedManagerOf(view: EditorView): Y.UndoManager | undefined {
+  return yUndoPluginKey.getState(view.state)?.undoManager ?? liveUndoManagers.get(view);
+}
+
 function runSharedUndo(view: EditorView, action: UndoAction): boolean {
-  const manager: Y.UndoManager | undefined =
-    yUndoPluginKey.getState(view.state)?.undoManager ?? liveUndoManagers.get(view);
+  const manager = sharedManagerOf(view);
   if (!manager) return false;
-  if (action === "redo") manager.redo();
-  else undoWithSavedCaret(view, manager);
+  runWithSavedCaret(view, manager, action);
   // A shared editor never falls back to ProseMirror history, even with an empty stack.
   return true;
 }
 
-/** `manager`'s Undo, with the caret put back where the undone step saved it.
+/** `manager`'s Undo or Redo. An Undo, and a list key's Redo, put the caret back where the step
+ *  saved it.
  *  y-prosemirror puts the caret where a step saved it before its edit, read from
  *  `beforeTransactionSelection`, which its `stack-item-popped` listener sets. Yjs emits that
  *  event only after the undo has redrawn the editor, which then keeps the caret from before the
  *  undo: on another item, or another offset, once the undo removes the item that held it. So set
  *  it as the undo's observers start, from the step Yjs applied: it skips a step a peer's edits
  *  left with nothing to undo. Not a node selection: it can name a node a peer has deleted, which
- *  the restore then fails to select, so the undo keeps the caret it maps. A redo step saves no
- *  caret from before its edit, so a redo keeps the caret it maps too. An outliner move's step is
- *  replayed by `EditorUndoManager` through ProseMirror, whose Yjs writes have the sync plugin,
- *  not `manager`, as their origin, so it carries its own selection and takes nothing here. */
-function undoWithSavedCaret(view: EditorView, manager: Y.UndoManager): void {
+ *  the restore then fails to select, so the undo keeps the caret it maps.
+ *  A redo sets the caret only for a list key's step, where the key left it (`dispatchListKey`).
+ *  Any other redo keeps the caret y-prosemirror gives it: the caret y-prosemirror saves on a redo
+ *  step is read against the document the undo had already changed (`tests/shared-undo.test.ts`
+ *  U18). While the first batches build, the editor has no binding and no step holds a caret, so
+ *  the action keeps the caret it maps. An outliner move's step is replayed by `EditorUndoManager`
+ *  through ProseMirror, whose Yjs writes have the sync plugin, not `manager`, as their origin, so
+ *  it carries its own selection and takes nothing here. */
+function runWithSavedCaret(view: EditorView, manager: Y.UndoManager, action: UndoAction): void {
   const binding = ySyncPluginKey.getState(view.state)?.binding;
+  if (!binding) {
+    if (action === "undo") manager.undo();
+    else manager.redo();
+    return;
+  }
   const handOver = (transaction: Y.Transaction) => {
-    if (!binding) return;
-    const saved = transaction.origin === manager ? manager.currStackItem?.meta.get(binding) : null;
+    if (transaction.origin !== manager) return;
+    const step = manager.currStackItem;
+    if (action === "redo" && !step?.meta.has(listKeyCarets)) return;
+    const saved = step?.meta.get(binding);
     if (saved?.type === "text" || saved?.type === "all") binding.beforeTransactionSelection = saved;
   };
+  // The step this action pushes on the other stack keeps the list key's carets, and saves the one
+  // its own Undo or Redo puts back. y-prosemirror's own `stack-item-added` listener, which its
+  // plugin view added before this one, saved its caret on that step first; this overwrites it.
+  const carryCarets = ({ stackItem }: { stackItem: UndoItem }) => {
+    const carets: ListKeyCarets | undefined = manager.currStackItem?.meta.get(listKeyCarets);
+    if (carets === undefined) return;
+    stackItem.meta.set(listKeyCarets, carets);
+    stackItem.meta.set(binding, action === "undo" ? carets.after : carets.before);
+  };
   manager.doc.on("beforeObserverCalls", handOver);
+  manager.on("stack-item-added", carryCarets);
   try {
-    manager.undo();
+    if (action === "undo") manager.undo();
+    else manager.redo();
   } finally {
     manager.doc.off("beforeObserverCalls", handOver);
+    manager.off("stack-item-added", carryCarets);
   }
 }
 
@@ -511,11 +558,10 @@ export function releaseSharedUndo(view: EditorView): void {
 }
 
 /** Close the Yjs typing group without dispatching an editor transaction. A document's shared
- *  manager ignores `stopCapturing` outside an undo (`EditorUndoManager`), so a caller that must
- *  end its step, as a list key does (`./list-tab.ts`), calls this. */
-export function closeSharedUndoStep(view: EditorView): void {
-  const manager: Y.UndoManager | undefined =
-    yUndoPluginKey.getState(view.state)?.undoManager ?? liveUndoManagers.get(view);
+ *  manager ignores `stopCapturing` outside an undo (`EditorUndoManager`), so this closes its
+ *  step instead. */
+function closeSharedUndoStep(view: EditorView): void {
+  const manager = sharedManagerOf(view);
   if (manager instanceof EditorUndoManager) manager.closeStep();
   else manager?.stopCapturing();
 }
@@ -541,6 +587,36 @@ export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
     view.dispatch(closeHistory(tr));
   }
   separateUndoStep(view);
+}
+
+/**
+ * Record a list key's edit as its own step of the shared history, with where the key found the
+ * caret and where it left it: Undo puts the caret back where the key found it, and Redo where the
+ * key left it. y-prosemirror saves on a step the caret from before the last transaction of the
+ * batch, read against the Yjs document from before the batch. A block id or an item number the
+ * editor appends to the key makes that the caret after the key, read in the wrong document.
+ * While the first batches build, before the adoption, the manager is live and the editor has no
+ * binding to read a caret against (`startSharedUndo`): the key is still a step of its own, whose
+ * Undo and Redo keep the caret they map, as every Undo there does (`runWithSavedCaret`).
+ */
+export function dispatchListKey(view: EditorView, tr: Transaction): void {
+  const manager = sharedManagerOf(view);
+  if (!(manager instanceof EditorUndoManager)) {
+    view.dispatch(tr);
+    return;
+  }
+  const binding = ySyncPluginKey.getState(view.state)?.binding;
+  manager.closeStep();
+  const before: SavedCaret | null = binding ? getRelativeSelection(binding, view.state) : null;
+  const previous = manager.undoStack.at(-1);
+  view.dispatch(tr);
+  const step = manager.undoStack.at(-1);
+  if (before !== null && step !== undefined && step !== previous) {
+    const carets: ListKeyCarets = { before, after: getRelativeSelection(binding, view.state) };
+    step.meta.set(listKeyCarets, carets);
+    step.meta.set(binding, before);
+  }
+  manager.closeStep();
 }
 
 const batchMarker = new PluginKey("sharedUndoBatch");
