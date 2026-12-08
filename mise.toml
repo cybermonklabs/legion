@@ -120,8 +120,10 @@ outputs = []
 # it and 3 s without, in a gVisor issue pod.
 [tasks."check:golangci-boundaries"]
 description = "Dispatch reaches Envoy through public packages: dispatch-modules check and prove, then golangci-lint's boundary rules"
+shell = "bash -c"
 env = { GOPROXY = "off", GOTOOLCHAIN = "local" }
 run = '''
+set -eo pipefail
 mode=${DISPATCH_MODULES_MODE-}
 if [ -z "$mode" ] && [ "${GITHUB_ACTIONS-}" = true ]; then
   echo "DISPATCH_MODULES_MODE is unset or empty; in CI the lint job sets it to the output of .github/scripts/dispatch-modules-mode.sh, check or check --exact, so nothing runs"
@@ -135,18 +137,25 @@ case ${mode:-check} in
     ;;
 esac
 cd packages/envoy
-status=0
-go run ./cmd/dispatch-modules ${mode:-check} || status=1
-go run ./cmd/dispatch-modules prove --golangci-lint "$(command -v golangci-lint)" || status=1
+check_status=0
+go run ./cmd/dispatch-modules ${mode:-check} || check_status=$?
+printf 'go run ./cmd/dispatch-modules check status: %s\n' "$check_status"
+prove_status=0
+go run ./cmd/dispatch-modules prove --golangci-lint "$(command -v golangci-lint)" || prove_status=$?
+printf 'go run ./cmd/dispatch-modules prove status: %s\n' "$prove_status"
+lint_status="not run"
 if ! patterns=$(go run ./cmd/dispatch-modules patterns); then
   echo "go run ./cmd/dispatch-modules patterns failed, so golangci-lint has no packages to lint"
-  status=1
 elif [ -z "$patterns" ]; then
   echo "go run ./cmd/dispatch-modules patterns printed no pattern, so golangci-lint would load nothing"
-  status=1
 else
-  golangci-lint run -c .golangci-boundaries.yml $patterns || status=1
+  lint_status=0
+  golangci-lint run -c .golangci-boundaries.yml $patterns || lint_status=$?
 fi
+status=0
+[ "$check_status" -eq 0 ] && [ "$prove_status" -eq 0 ] && [ "$lint_status" = 0 ] || status=1
+printf 'golangci-lint status: %s\n' "$lint_status"
+printf 'check:golangci-boundaries aggregate status: %s\n' "$status"
 exit "$status"
 '''
 sources = [
