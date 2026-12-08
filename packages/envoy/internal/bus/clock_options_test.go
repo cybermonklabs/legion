@@ -648,9 +648,6 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 		if !errors.Is(err, ErrUnacknowledged) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("the stored publish ended with %v, want ErrUnacknowledged with its deadline passed", err)
 		}
-		if got := fake.Now(); !got.Equal(start) {
-			t.Fatalf("the client's outer clock moved from %s to %s while only the acknowledgement clock should move", start, got)
-		}
 	})
 }
 

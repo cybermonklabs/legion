@@ -284,13 +284,13 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 // setting. Each connect makes the bus's ten attempts, a wait after each, on a dial clock of the
 // row's own (WithDialClock) that the row moves past each wait once the connect has armed it
 // (connectOnClock); the subtests run in parallel. Every proxy is a loopback address: nothing is
-// looked up. The proxy nothing listens on and the server the silent proxy relays to are ports the
-// test holds refusing (testport.Refused), so no other process can answer at either.
+// looked up. The proxy nothing listens on is a port the test holds refusing (testport.Refused),
+// and the silent proxy relays to that same port, so no other process can answer there.
 func TestAFailedConnectThroughAProxyNamesIt(t *testing.T) {
 	t.Parallel()
 	urls := []string{"nats://" + unresolvable}
 	refused := testport.Refused(t)
-	silent := testsocks5.Start(t, testport.Refused(t))
+	silent := testsocks5.Start(t, refused)
 	unreachable := testsocks5.StartRefusing(t, 0x04)
 	for _, proxy := range []struct {
 		name, address string

@@ -14,8 +14,11 @@ Some rows give their own client 5 ms or 10 ms instead (`keeper_test.go`, `stream
 Each of those values is set on that one client, and no verdict of those rows reads how long a reconnect took.
 A client whose requests, start and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
 With a test give-up, `answered` samples the time left once for its request wait and start guard, so a request or start step begun later can run past that original give-up.
-It also supplies an acknowledgement fake whose moment stands still.
-At the give-up, the guard fails the test before moving that fake to end pending stored acknowledgement waits.
+It also supplies an acknowledgement fake whose moment stands still, wrapped by `movedAtTheGiveUp` (`bus.MovedAtTheGiveUp`).
+At the give-up, `movedAtTheGiveUp` marks the test failed.
+It then moves that fake through the deadlines armed on it at that moment, up to the last one.
+This ends stored acknowledgement waits that are pending on that fake.
+With no deadline armed, it moves nothing.
 A test on the real clock sets `WithCorePublishWait(UntilGiveUp(t))` when it needs a core publish answered.
 This sets the publish budget to the time left when the option is made, instead of `publishBound`'s 5 s.
 A later publish reuses that duration, not the original absolute give-up.

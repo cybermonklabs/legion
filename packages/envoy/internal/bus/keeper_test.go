@@ -146,13 +146,15 @@ func restoredLog(t *testing.T, logs *capturedLogs) string {
 	return strings.Join(fields, ", ")
 }
 
-// Two programs start against an R1 stream whose subject list is old: one with three copies and a
-// byte limit, one with the defaults, one copy and no limit. The test saves a real server snapshot
-// before the setting program starts, then gives that snapshot to the default start after the
-// setting start has raised the stream. It reads the server at one copy, no byte limit and the
-// same id after the default start's stale write, before moving the setting program's fake keeper
-// clock (keptOnFake). Only then does it drive the keeper (awaitKeptBy), requiring three copies,
-// the byte limit, the same id and the restore lines.
+// Two programs start against an R1 stream whose subject list is old, so both update it: one with
+// three copies and a byte limit, one with the defaults, one copy and no limit. JetStream's stream
+// update has no compare-and-swap, so a start that writes what it built from a read taken before
+// the setting program's raise writes over that raise. The test forces that order: it reads the
+// deployed stream, starts the setting program, which raises the stream, and then gives that read
+// to the default program's start as its first read, so the default start writes one copy and no
+// byte limit over the raise. It reads the server at one copy, no byte limit and the same id before
+// it moves the setting program's fake keeper clock (keptOnFake). Only then does it drive the keeper
+// (awaitKeptBy), requiring three copies, the byte limit, the same id and the restore lines.
 func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -171,15 +173,14 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 		t.Fatalf("the deployed snapshot = %+v, want one copy, no byte limit, the id and the old subjects", stale.Config)
 	}
 
-	// This start runs on the test goroutine, outside the default start's per-send wait. Its keeper
-	// cannot run until the test moves its own fake clock, which stays held through the stale write.
+	// The setting program's keeper runs no pass until the row moves its fake keep clock
+	// (keptOnFake), which stays held through the default program's stale write and the read that
+	// witnesses it, so no pass can put the settings back before the row has seen them lost.
 	settingClient, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))...)
-	if settingClient != nil {
-		t.Cleanup(func() { closeClient(t, settingClient) })
-	}
 	if err != nil {
 		t.Fatalf("the setting program's start: %v", err)
 	}
+	t.Cleanup(func() { closeClient(t, settingClient) })
 	if left := answeredRead(t, js, Stream); left.err != nil || !keptAtSettings(id)(left.info) {
 		t.Fatalf("the setting program's start left the stream at %v, want three copies, the byte limit and the id", left)
 	}
@@ -187,10 +188,13 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	defaults := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 	_, defaultJS := setUpJetStream(t, cluster.URL())
 	ctx := testwait.Context(t)
-	// An unanswered update may not have applied, and the default start's next read can find the
-	// setting program's settings sufficient. Replay the same snapshot through a fresh wrapper on
-	// each try until a real server read witnesses the stale state. No try moves the keeper clock,
-	// and the shared give-up bounds both the wait and each default start.
+	// Each try gives a fresh wrapper the same stale read and runs the default program's start,
+	// which sends its one update built from that read. An unanswered update may not have applied,
+	// and the start's next read can then find the setting program's settings sufficient. So the row
+	// reads the server through answeredRead, which sends a read again only when nobody answered
+	// the last, and runs another try only when that answer shows the stale write did not land. No
+	// try moves the keeper clock. The default start uses ctx's shared give-up. answeredRead checks
+	// that give-up between reads. An in-flight read still waits pollWait's per-try bound.
 	testwait.Until(t, "the default program's stale write applied at one copy, no byte limit and the id", func() (infoRead, bool) {
 		defaultStart := &interleavedJetStream{JetStreamContext: defaultJS, firstRead: stale}
 		if _, err := ensureStreamWithConfig(ctx, logs.logger, defaultStart, &defaults, capsAnUnsetStream, atStart); err != nil {
@@ -199,11 +203,11 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 		if n := defaultStart.updates.Load(); n != 1 {
 			t.Fatalf("the default program's start sent %d stream updates, want its one stale write", n)
 		}
-		left := readOf(js, Stream, pollWait(js)...)
-		if left.err != nil && !unanswered(left.err) {
+		left := answeredRead(t, js, Stream)
+		if left.err != nil {
 			t.Fatalf("read the stream after the default program's stale write: %v", left.err)
 		}
-		return left, left.err == nil && left.info.Config.Replicas == 1 && left.info.Config.MaxBytes == -1 && left.info.Config.Metadata[StreamIDMetadataKey] == id
+		return left, left.info.Config.Replicas == 1 && left.info.Config.MaxBytes == -1 && left.info.Config.Metadata[StreamIDMetadataKey] == id
 	})
 
 	awaitKeptBy(t, []*Client{settingClient}, js, Stream, "three copies, the byte limit and the id", keptAtSettings(id))
