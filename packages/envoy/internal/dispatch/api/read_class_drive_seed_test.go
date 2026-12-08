@@ -356,6 +356,18 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.values["spec"] = issue.PrimaryArtifactID
 	w.values["specRef"] = url.QueryEscape("dispatch://" + issue.Key + "/spec")
 	w.as(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "session:" + driveSession, "assignee": ada}, http.StatusOK)
+	// The grant inventory and the durable Force start request read. Record through the
+	// transport's writer without waiting for a daemon's decision; the GET reads pending.
+	if _, err := w.raw.SeedForceStartOwner(t.Context(), ada); err != nil {
+		t.Fatal(err)
+	}
+	forceCaller := model.Actor{Kind: "user", ID: ada, Proven: true,
+		Credential: &model.Credential{Scopes: []string{model.ScopeForceStart}}}
+	forceRequest, err := w.rig.served.recordForceStart(t.Context(), issue.Key, forceCaller, forceCaller.Recorded(), "cookie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.values["forceStart"] = forceRequest.RequestID
 	w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": driveProject, "title": "A child the drive issue holds", "parent": issue.Key,
 	}, http.StatusCreated)

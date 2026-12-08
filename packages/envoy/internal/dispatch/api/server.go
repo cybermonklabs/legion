@@ -1112,6 +1112,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		decoder = mustV2Decoder(route)
 	}
 	handler := route.Handler
+	if route.Read.AsOf == asOfCaller {
+		// Snapshot explicit grants before the handler uses or reports the credential.
+		handler = s.withCallerScopes(handler)
+	}
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
@@ -1316,7 +1320,7 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 		ctx := githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)
 		if _, decided := ctx.Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 			if _, present := auth.BearerToken(r); !present {
-				ctx = context.WithValue(ctx, resolvedCallerKey{}, new(cookieCaller))
+				ctx = context.WithValue(ctx, cookieCallerKey{}, new(cookieCaller))
 			}
 		}
 		handler(w, r.WithContext(ctx))
@@ -1553,11 +1557,16 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// cookieCaller is one request's lazy resolution, including an identity or store error.
-// It uses the existing caller context key without replacing an already-decided caller.
+// cookieCaller memoizes identity and explicit grants separately for one request.
+// Ordinary reads and writes need only identity; a scope gate or scope answer reads the grant.
+type cookieCallerKey struct{}
+
 type cookieCaller struct {
 	once sync.Once
 	resolvedCaller
+	scopesOnce sync.Once
+	credential *model.Credential
+	scopesErr  error
 }
 
 // optionalActor resolves the request's caller. The authentication scheme decides the credential
@@ -1575,7 +1584,7 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
 		return caller.actor, caller.human, caller.err
 	}
-	if caller, ok := r.Context().Value(resolvedCallerKey{}).(*cookieCaller); ok {
+	if caller, ok := r.Context().Value(cookieCallerKey{}).(*cookieCaller); ok {
 		caller.once.Do(func() {
 			caller.actor, caller.human, caller.err = s.cookieActor(r)
 		})
@@ -1608,8 +1617,8 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	return s.cookieActor(r)
 }
 
-// cookieActor resolves a sign-in and its live grant. routeContext memoizes this on the
-// request only when optionalActor first needs it; the next request reads the grant anew.
+// cookieActor resolves only the sign-in. Explicit grants are read by callerWithScopes
+// when authorization or the answer needs them, never by an ordinary identity check.
 func (s *server) cookieActor(r *http.Request) (model.Actor, bool, error) {
 	// What is left is credentialSignIn: no Authorization header, or a blank one.
 	if s.deps.Identity == nil {
@@ -1620,17 +1629,43 @@ func (s *server) cookieActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	// The cookie proves the person, not an all-scopes grant. Read that person's current grant
-	// on this request; keep the immutable ordinary credential shared by everyone without one.
-	credential := personCredential
-	granted, err := s.deps.Store.PersonHoldsForceStart(r.Context(), model.CanonicalLogin(login))
-	if err != nil {
-		return model.Actor{}, false, err
+	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
+}
+
+// callerWithScopes adds the cookie person's live explicit grant to the resolved credential.
+// The request's cell keeps the first grant or error, including across layers that replace
+// resolvedCallerKey. No cell survives the request, so the next request sees revocation.
+func (s *server) callerWithScopes(r *http.Request) (model.Actor, bool, error) {
+	actor, human, err := s.optionalActor(r)
+	if err != nil || !human {
+		return actor, human, err
 	}
-	if granted {
-		credential = &model.Credential{Scopes: append(slices.Clip(model.BrowserScopes), model.ScopeForceStart)}
+	caller, ok := r.Context().Value(cookieCallerKey{}).(*cookieCaller)
+	if !ok {
+		caller = new(cookieCaller)
 	}
-	return model.Actor{Kind: "user", ID: login, Credential: credential, Proven: true}, true, nil
+	caller.scopesOnce.Do(func() {
+		caller.credential = personCredential
+		granted, err := s.deps.Store.PersonHoldsForceStart(r.Context(), model.CanonicalLogin(actor.ID))
+		caller.scopesErr = err
+		if err == nil && granted {
+			caller.credential = &model.Credential{Scopes: append(slices.Clip(model.BrowserScopes), model.ScopeForceStart)}
+		}
+	})
+	actor.Credential = caller.credential
+	return actor, human, caller.scopesErr
+}
+
+func (s *server) withCallerScopes(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, human, err := s.callerWithScopes(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		handler(w, r.WithContext(context.WithValue(
+			r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})))
+	}
 }
 
 // credentialKind is the credential a request presents, as credentialOf names it.
@@ -1920,8 +1955,12 @@ func missingScopeError(scope, message string) *apiError {
 // The caller it resolved rides along (resolvedCallerKey), so no layer behind it verifies the
 // same bearer twice or presents the same DPoP proof twice.
 func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http.HandlerFunc {
+	resolve := s.optionalActor
+	if slices.Contains(scopes, model.ScopeForceStart) {
+		resolve = s.callerWithScopes
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, human, err := s.optionalActor(r)
+		actor, human, err := resolve(r)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return

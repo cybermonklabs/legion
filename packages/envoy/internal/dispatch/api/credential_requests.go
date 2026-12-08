@@ -177,7 +177,7 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 	decision := cipher.Decision{Approver: model.CanonicalLogin(actor.ID), Code: input.Code}
 	if approve {
 		if input.Scopes != nil && slices.Contains(*input.Scopes, model.ScopeForceStart) {
-			caller, _, err := s.optionalActor(r)
+			caller, _, err := s.callerWithScopes(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
 				return cipher.Decision{}, false

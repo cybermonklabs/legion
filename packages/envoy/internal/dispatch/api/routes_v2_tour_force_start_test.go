@@ -142,7 +142,10 @@ func forceStartTourSteps() []tourStep {
 					Body: map[string]any{"state": "refused", "generation": 1, "code": "DESIGN_GATE_CLOSED", "message": "design approval is required"},
 				}
 			},
-			Missing: []tourMissing{{Param: "request_id", Value: uuid.NewString(), Code: apicode.ForceStartRequestNotFound}},
+			Missing: []tourMissing{
+				{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound},
+				{Param: "request_id", Value: uuid.NewString(), Code: apicode.ForceStartRequestNotFound},
+			},
 		},
 	}
 }

@@ -141,7 +141,11 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, r, apicode.AgentTokenInput, "name is required")
 		return
 	}
-	caller, _, err := s.optionalActor(r)
+	resolve := s.optionalActor
+	if input.Scopes != nil && slices.Contains(*input.Scopes, model.ScopeForceStart) {
+		resolve = s.callerWithScopes
+	}
+	caller, _, err := resolve(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -236,7 +240,11 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	// Resolve before locking the target: the caller may present that very token.
-	caller, _, err := s.optionalActor(r)
+	resolve := s.optionalActor
+	if slices.Contains(*input.Scopes, model.ScopeForceStart) {
+		resolve = s.callerWithScopes
+	}
+	caller, _, err := resolve(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
