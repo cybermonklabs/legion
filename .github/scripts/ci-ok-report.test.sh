@@ -11,8 +11,9 @@
 # posts the verdict, where a refused post fails the step; and the ci-ok job's hold lets a failing
 # verdict go up the moment the group is the front and not before, waits through the tips of the
 # groups in front of it, lets it go up once the queue no longer holds the group, never lets a
-# group built on a broken entry conclude while the queue holds it behind the front, and lets the
-# verdict go up at once on every refusal.
+# group built on a broken entry conclude while the queue holds it behind the front, lets the
+# verdict go up at once on every refusal, and cuts a creation read GitHub holds open at that one
+# attempt of its retries, so the next attempt and the reads of the refs still run.
 #
 # Each case writes the run's jobs as the jobs route lists them and the `changes` and `job.status`
 # the reporting job saw, and runs the real scripts with a stand-in `gh` first on PATH: it answers
@@ -77,6 +78,19 @@ case "\$*" in
       *) head -n "\$per_page" "$work/jobs" ;;
     esac ;;
   *"repos/o/r/actions/runs/41 --jq .created_at"*)
+    # A created-held file names the one attempt of this read that GitHub holds open, counted in
+    # the calls file, which remote empties: an attempt before it is refused as a 502, and that
+    # attempt writes its own pid, then answers nothing for 90 s, past run_hold's 60-second guard.
+    # An attempt after it reads the created file, as every attempt does with no created-held.
+    if [ -e "$work/created-held" ]; then
+      attempt=\$(grep -c -- 'repos/o/r/actions/runs/41 --jq .created_at' "$work/calls")
+      held=\$(cat "$work/created-held")
+      if [ "\$attempt" -lt "\$held" ]; then echo "HTTP 502" >&2; exit 1; fi
+      if [ "\$attempt" -eq "\$held" ]; then
+        echo "\$\$" > "$work/created-held.pid"
+        exec sleep 90
+      fi
+    fi
     if [ ! -e "$work/created" ]; then echo "HTTP 502" >&2; exit 1; fi
     cat "$work/created" ;;
   *"/commits/abc123/check-runs"*)
@@ -754,6 +768,67 @@ check "and says it counted from its own start" \
   "$(contains "$out" "^::warning::GitHub did not give this run's creation time (refused), so the hold counts from its own start")"
 check "having made the creation read with no deadline to wait within: three attempts" \
   "$(is "$(calls 'repos/o/r/actions/runs/41 --jq .created_at')" 3)"
+
+echo "case: a held creation request is cut inside its retry ladder"
+# GitHub can hold a request open and answer nothing. The hold reads its run's creation through
+# gh-read.sh's ladder of three attempts, and each attempt is bounded as each git read is, so a
+# held attempt costs the hold that one attempt: the next attempt runs, and the hold goes on to
+# read the refs and end at the front. In each row the creation attempts before the held one are
+# refused as a 502, the held one writes its pid and answers nothing past run_hold's 60-second
+# guard, the attempts after it answer the run's creation, and the queue's branch is at the
+# group's base. A read with no bound of its own leaves the hold to that guard, which kills it
+# before it reads the refs, and a bound around the whole ladder leaves no attempt after the held
+# one. When the held attempt is the ladder's last, the hold counts from its own start, as on any
+# refused creation. Only the creation reads are counted: after each 502, gh-read.sh also asks
+# the rate_limit route, which the stand-in refuses.
+#
+# held_runs <pid>: whether the held attempt's sleep still runs at that pid, read off
+# /proc/<pid>/cmdline (docs/testing/a-test-that-looks-for-a-process-it-started.md). A process
+# that has ended, a zombie its parent has not reaped among them, has an empty command line or
+# none, and a pid another process took since names another command.
+held_runs() { [[ $(tr '\0' ' ' 2> /dev/null < "/proc/$1/cmdline") == 'sleep '* ]]; }
+# Each row: the attempt GitHub holds open, the creation reads the hold makes, and what the hold
+# counts the group's age from.
+for row in 1:2:creation 2:3:creation 3:3:start; do
+  IFS=: read -r attempt creations basis <<<"$row"
+  failed=$FAIL
+  remote base123:abc123
+  echo "$attempt" > "$work/created-held"
+  run_hold
+  pid=$(cat "$work/created-held.pid" 2> /dev/null) || pid=''
+  [[ $pid =~ ^[0-9]+$ ]] || pid=''
+  # A guard that kills the hold can end it before the held process's parent reaps that process:
+  # up to 5 s for it to end.
+  waits=0
+  while [ -n "$pid" ] && held_runs "$pid" && [ "$waits" -lt 50 ]; do
+    sleep 0.1
+    waits=$((waits + 1))
+  done
+  check "held attempt $attempt: exits 0" "$(is "$status" 0)"
+  check "held attempt $attempt: reads the run's creation $creations times" \
+    "$(is "$(calls 'repos/o/r/actions/runs/41 --jq .created_at')" "$creations")"
+  if [ "$basis" = creation ]; then
+    check "held attempt $attempt: counts the group's age from the run's creation" \
+      "$(contains "$out" '^This run was created at .*, so the hold ends at the latest at .*, when the group is 3600 s old$')"
+  else
+    check "held attempt $attempt: with no attempt left, counts from its own start" \
+      "$(contains "$out" "^::warning::GitHub did not give this run's creation time (refused), so the hold counts from its own start")"
+  fi
+  check "held attempt $attempt: says the group is the front" "$(contains "$out" "$front_line")"
+  check "held attempt $attempt: reads the refs once" "$(is "$(reads)" 1)"
+  gone=false
+  if [ -n "$pid" ] && ! held_runs "$pid"; then gone=true; fi
+  check "held attempt $attempt: the held request has ended, at the pid it wrote" "$gone"
+  # Only the process this row recorded, and only while it still runs the held sleep.
+  if [ -n "$pid" ] && held_runs "$pid"; then kill -s KILL "$pid" 2> /dev/null || true; fi
+  if [ "$FAIL" -gt "$failed" ]; then
+    echo "  held attempt $attempt: the hold exited $status after these calls:"
+    sed 's/^/    | /' "$work/calls" 2> /dev/null || true
+    echo "  and printed:"
+    sed 's/^/    | /' <<<"$out"
+  fi
+  rm -f "$work/created-held" "$work/created-held.pid"
+done
 
 echo "case: one entry that breaks every group built on it builds no group more"
 # The 2026-11-22 cascade: #4812's entry broke every group built on it, and each group's failing
