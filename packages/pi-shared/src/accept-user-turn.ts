@@ -109,9 +109,29 @@ export type AcceptedUserTurnDelivery = {
 
 /** How long after a Stop recorded a withdrawal Dispatch may still record that Stop's answer: its
  *  wait for the answer and its window for a late one. A withdrawal this process recorded is owed
- *  its answer only once this has passed (`UserTurnWithdrawals.owedFrom`). */
+ *  its answer only once this has passed (`stopAnswerOwed`). */
 export const STOP_ANSWER_WINDOW_MS =
   AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS;
+
+/** What a host saved of when the answer of the Stop that withdrew an attempt is owed to Dispatch.
+ *  The host reports the facts, and `stopAnswerOwed` applies the rule to them. */
+export type StopAnswerDue =
+  /** Owed at once: a process before this one recorded the withdrawal, or no answer of the Stop
+   *  names the Send, so Dispatch never records that Stop's answer for it. */
+  | { readonly owed: "at-once" }
+  /** This process recorded the withdrawal at `recordedAt`, on the host's clock
+   *  (`UserTurnWithdrawals.now`), and the Stop's answer may name the Send. */
+  | { readonly owed: "after-window"; readonly recordedAt: number };
+
+/** Whether the answer of a Stop's withdrawal whose saved due is `due` is owed at `at`, on the
+ *  host's clock: at once, or once `STOP_ANSWER_WINDOW_MS` has passed since this process recorded
+ *  it, after which Dispatch records no answer of that Stop. An answer to a request that started
+ *  at `at`, before then, may predate the Stop's own answer, so it finishes nothing. No answer is
+ *  owed where the host saved no due (`due` undefined). */
+export function stopAnswerOwed(due: StopAnswerDue | undefined, at: number): boolean {
+  if (due === undefined) return false;
+  return due.owed === "at-once" || due.recordedAt + STOP_ANSWER_WINDOW_MS <= at;
+}
 
 /** A host's saved record of the Stops that withdrew a person's Send before the host had it, which
  *  every path that could hand the Send to the host, settle its replay or show it as a card reads as
@@ -119,15 +139,13 @@ export const STOP_ANSWER_WINDOW_MS =
 export interface UserTurnWithdrawals {
   /** Whether a Stop withdrew the attempt `key` names: no path hands its Send to the host. */
   withdrawn(key: string): boolean;
-  /** The host's clock, in milliseconds, which `owedFrom` reads too. */
+  /** The host's clock, in milliseconds, on which `stopAnswerDue` times a withdrawal. */
   now(): number;
-  /** From when the answer of the Stop that withdrew the attempt `key` names is owed to Dispatch,
-   *  on `now`'s clock, or undefined while none is: a withdrawal a process before this one recorded
-   *  is owed at once, and one this process recorded once `STOP_ANSWER_WINDOW_MS` has passed since
-   *  its record, after which Dispatch records no answer of that Stop. None is owed once a
-   *  recovery answer showed Dispatch holding the attempt's outcome, or for a withdrawal whose
+  /** When the answer of the Stop that withdrew the attempt `key` names is owed to Dispatch
+   *  (`stopAnswerOwed`). Undefined while no answer is owed: for an attempt no Stop withdrew, once
+   *  a recovery answer showed Dispatch holding the attempt's outcome, or for a withdrawal whose
    *  answer is a refusal the host posts itself. */
-  owedFrom(key: string): number | undefined;
+  stopAnswerDue(key: string): StopAnswerDue | undefined;
   /** Posts on the attempt the Stop's error reply, which says a Stop withdrew the Send before it
    *  reached the session, and resolves once Dispatch holds it, a post Dispatch made and gave no
    *  copy of its answer for among them. Its caller holds the attempt's owner. */
@@ -142,13 +160,35 @@ function isWithdrawn(withdrawals: UserTurnWithdrawals | undefined, key: string):
   return withdrawals?.withdrawn(key) === true;
 }
 
-/** Whether the answer of the Stop that withdrew the attempt `key` names was owed when a request
- *  that started at `asked` (`UserTurnWithdrawals.now`) did: the answer of a request that started
- *  while Dispatch could still record the Stop's answer may predate it, and finishes nothing. */
-function withdrawalOwed(withdrawals: UserTurnWithdrawals, key: string, asked: number): boolean {
-  return (
-    withdrawals.withdrawn(key) && (withdrawals.owedFrom(key) ?? Number.POSITIVE_INFINITY) <= asked
-  );
+/** What a host saved of one attempt of a person's Send, which each handoff of the Send to the host
+ *  reads as its action on the attempt (`actOnAttempt`), right before it would hand the Send over:
+ *  the answer from Dispatch that the handoff acts on may predate each of them. */
+export interface SavedSendFacts {
+  /** A Stop withdrew the Send (`UserTurnWithdrawals.withdrawn`). */
+  readonly withdrawn: boolean;
+  /** The host wrote the Send, and Dispatch does not hold its write receipt yet. */
+  readonly written: boolean;
+  /** Dispatch holds the attempt's outcome: the Send's write receipt, a reply or a host failure. */
+  readonly confirmed: boolean;
+  /** The host holds the Send unwritten, handed by an earlier frame of the attempt. */
+  readonly held: boolean;
+}
+
+/** A saved outcome of an attempt that keeps its handoff from handing the Send to the host. */
+export type SavedSendOutcome = keyof SavedSendFacts;
+
+/** The saved outcome of an attempt (`facts`) that keeps its handoff from handing the Send to the
+ *  host, or undefined when none stands and the handoff hands the Send over. A withdrawn Send
+ *  settles as withdrawn. A written one settles as taken: the host posts its write receipt where
+ *  Dispatch does not hold it yet (`written`), and posts nothing where it does (`confirmed`). A Send
+ *  the host holds settles as taken too: the earlier frame's handoff is the one that writes it.
+ *  Every host's handoff applies this one rule, so a person's Send reaches its host once. */
+export function savedSendOutcome(facts: SavedSendFacts): SavedSendOutcome | undefined {
+  if (facts.withdrawn) return "withdrawn";
+  if (facts.written) return "written";
+  if (facts.confirmed) return "confirmed";
+  if (facts.held) return "held";
+  return undefined;
 }
 
 export type UserTurnAcceptFrame = Pick<ConsumerFrame, "storedAt" | "receivedAtMonotonicMs">;
@@ -451,7 +491,8 @@ type AttemptRecovery =
   | { readonly outcome: "unaccepted"; readonly answer: AcceptedMessageDelivery }
   /** Dispatch refused the recovery or the unaccepted path's accept for good (`error`), and the
    *  reservation is retired, or `retireFailure` says why it could not be: the refusal stays final
-   *  either way, so a frame keeps its card and a pass reports the failure. */
+   *  either way, so a frame keeps its card, or settles as withdrawn where a Stop withdrew the
+   *  attempt, and a pass reports the failure. */
   | { readonly outcome: "retired"; readonly error: unknown; readonly retireFailure?: unknown };
 
 /**
@@ -459,14 +500,18 @@ type AttemptRecovery =
  * recovery pass (`recoverReservations`) run as their action on the attempt (`actOnAttempt`), so
  * no accept of the attempt is open in this process meanwhile. It asks Dispatch to recover this
  * session's acceptance; on Dispatch's "no acceptance" it takes the unaccepted path: one ordinary
- * accept, whose 200 is handled as a recovery's. An attempt a Stop withdrew (`withdrawn`, read
- * once that answer is in) takes no such path, since no accept is made for a Send that never
- * reaches the host: the answer retires its reservation, and nothing is left to answer. An attempt
- * whose unaccepted path this process already settled is never recovered again: a frame of it
- * makes that accept directly, and so does a pass for one whose withdrawal's answer is owed, which
- * asks Dispatch nothing else of it. A final refusal of either request retires the reservation,
- * and a final refusal of the accept also settles the path; a failure to retire leaves the refusal
- * final. Any other failure throws, leaving the reservation to the next frame or pass.
+ * accept, whose 200 is handled as a recovery's. Dispatch serializes it with an earlier process's
+ * accept on the message's lock. The accepts are idempotent for this session, whichever acquires
+ * the lock first. An attempt a Stop withdrew takes this path too: an accept the dead process sent
+ * can commit after "no acceptance", and this accept's answer tells the caller whether Dispatch
+ * holds the attempt accepted. The caller then answers the
+ * withdrawal where its answer is owed (`finishWithdrawal`), and hands the Send to the host in no
+ * case. An attempt whose unaccepted path this process already settled is never recovered again:
+ * a frame of it makes that accept directly, and so does a pass for one whose withdrawal's answer
+ * is owed, which asks Dispatch nothing else of it. A final refusal of either request retires the
+ * reservation, and a final refusal of the accept also settles the path; a failure to retire
+ * leaves the refusal final. Any other failure throws, leaving the reservation to the next frame
+ * or pass.
  * `beforeFirstSend` is a frame's recipient check, run before each request's first POST.
  */
 async function recoverAttempt(
@@ -477,7 +522,6 @@ async function recoverAttempt(
     readonly messageId: string;
     readonly attempt: number;
     readonly actorId: string;
-    readonly withdrawn: () => boolean;
     readonly beforeFirstSend?: () => void;
   }
 ): Promise<AttemptRecovery> {
@@ -494,7 +538,6 @@ async function recoverAttempt(
         if (!isFinalUserTurnRefusal(error, "recover")) throw error;
         return retiredAfter(reservations, key, error);
       }
-      if (request.withdrawn()) return retiredAfter(reservations, key, error);
     }
   }
   try {
@@ -562,11 +605,13 @@ export async function recoverOnAttempt(
  *  leaves alone an attempt that is no longer reserved, or whose handoff a frame accepted here
  *  still owns. Once an attempt's unaccepted path is settled no pass asks for its recovery again:
  *  its native write, once seen, is confirmed directly. An attempt a Stop withdrew is never handed
- *  to the host, and one whose withdrawal's answer is owed is finished (`finishWithdrawal`), from
- *  the unaccepted path's accept where that path is settled. Only a final refusal, of the recovery
- *  or of the unaccepted path's accept, retires a reservation; configuration, persistence,
- *  confirmation and handoff failures leave it recoverable. Every failure of a step goes to
- *  `warn`. */
+ *  to the host, also where Dispatch finds no acceptance of it and the unaccepted path's accept
+ *  answers. One whose withdrawal's answer is owed (`stopAnswerOwed`) is finished
+ *  (`finishWithdrawal`), from the unaccepted path's accept where Dispatch holds no acceptance of
+ *  it or that path is settled. One whose answer is not owed yet waits for a later step. Only a
+ *  final refusal, of the recovery or of the unaccepted path's accept, retires a reservation;
+ *  configuration, persistence, confirmation and handoff failures leave it recoverable. Every
+ *  failure of a step goes to `warn`. */
 export async function recoverReservations(options: {
   readonly state: UserTurnReservations;
   readonly dispatch: () => Promise<DispatchClient | undefined>;
@@ -598,7 +643,7 @@ export async function recoverReservations(options: {
 }
 
 /** Finishes the withdrawal of the attempt `key` names whose Stop answer is owed
- *  (`withdrawalOwed`), from Dispatch's answer `accepted`: an attempt Dispatch holds accepted and
+ *  (`stopAnswerOwed`), from Dispatch's answer `accepted`: an attempt Dispatch holds accepted and
  *  not settled gets the Stop's error reply, and one Dispatch settled, by the Stop's own answer
  *  among others, gets nothing. Either way no answer is owed after it. Its caller holds the
  *  attempt's owner. */
@@ -629,7 +674,8 @@ async function recoveryStep(
   // withdrawal whose answer is owed: its step makes that path's accept, as a frame of it does.
   if (
     unacceptedPathsTaken.has(key) &&
-    (withdrawals === undefined || !withdrawalOwed(withdrawals, key, withdrawals.now()))
+    (withdrawals === undefined ||
+      !stopAnswerOwed(withdrawals.stopAnswerDue(key), withdrawals.now()))
   ) {
     if (state.nativeWritten(key))
       await state
@@ -641,14 +687,7 @@ async function recoveryStep(
     const client = await dispatch();
     if (client === undefined) return;
     const asked = withdrawals?.now();
-    const recovery = await recoverAttempt(state, {
-      client,
-      key,
-      messageId,
-      attempt,
-      actorId,
-      withdrawn,
-    });
+    const recovery = await recoverAttempt(state, { client, key, messageId, attempt, actorId });
     if (recovery.outcome === "retired") {
       if (recovery.retireFailure !== undefined) options.warn(messageId, recovery.retireFailure);
       return;
@@ -673,7 +712,7 @@ async function recoveryStep(
     if (
       asked !== undefined &&
       withdrawals !== undefined &&
-      withdrawalOwed(withdrawals, key, asked)
+      stopAnswerOwed(withdrawals.stopAnswerDue(key), asked)
     ) {
       await finishWithdrawal(withdrawals, key, accepted);
       return;
@@ -699,7 +738,9 @@ async function recoveryStep(
 
 /**
  * The stored turn, or undefined for a frame that keeps its card, or "withdrawn" for a frame of an
- * attempt a Stop withdrew, which hands nothing to the host and shows no card. Unresolved
+ * attempt a Stop withdrew that holds no delivery Dispatch accepted: it hands nothing to the host
+ * and shows no card. A frame of a withdrawn attempt that Dispatch answered accepted comes back as
+ * that delivery, and the host reads the withdrawal itself before any handoff. Unresolved
  * acceptance rejects with UserTurnAcceptanceUnresolvedError: no card or native action, and no
  * wait beyond this call but the attempt's turn at its owner (`actOnAttempt`), which the accept
  * holds throughout. A frame of an attempt this session holds a reservation of recovers it
@@ -756,7 +797,7 @@ async function frameAccept(
         new Error("another frame of this attempt holds its handoff")
       );
     }
-    accepted = await recoveredUserTurn(options, delivery, key, alreadyHandled, withdrawn);
+    accepted = await recoveredUserTurn(options, delivery, key, alreadyHandled);
   } else if (withdrawn()) {
     return "withdrawn";
   } else if (alreadyHandled) {
@@ -767,7 +808,7 @@ async function frameAccept(
   }
   if (withdrawals === undefined || asked === undefined || !withdrawn()) return accepted;
   if (accepted === undefined) return "withdrawn";
-  if (withdrawalOwed(withdrawals, key, asked)) {
+  if (stopAnswerOwed(withdrawals.stopAnswerDue(key), asked)) {
     try {
       await finishWithdrawal(withdrawals, key, accepted);
     } catch (error) {
@@ -848,8 +889,7 @@ async function recoveredUserTurn(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
   key: string,
-  alreadyHandled: boolean,
-  withdrawn: () => boolean
+  alreadyHandled: boolean
 ): Promise<AcceptedUserTurnDelivery | undefined> {
   if (!alreadyHandled) await options.handle(key, delivery);
   let recovery: AttemptRecovery;
@@ -864,7 +904,6 @@ async function recoveredUserTurn(
       messageId: delivery.id,
       attempt: delivery.attempt,
       actorId: options.actorId,
-      withdrawn,
       beforeFirstSend: options.checkRecipient,
     });
   } catch (error) {

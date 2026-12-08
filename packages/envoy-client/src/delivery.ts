@@ -158,6 +158,14 @@ export function messageDelivery(
   };
 }
 
+/** What a reply to a delivery reads of it (`postDeliveryReply`): the item and attempt it answers,
+ *  and the fields its reply carries. A caller that holds no delivery, only the attempt it
+ *  answers, builds this and nothing more. */
+export type DeliveryReplyTarget = Pick<
+  DispatchDelivery,
+  "resource" | "id" | "attempt" | "replyFields"
+>;
+
 /**
  * Answers a targeted Dispatch delivery on the sender's behalf: the reply body when the
  * host delivered it, or the error when it could not (so the sender sees the attempt fail
@@ -173,7 +181,7 @@ export function messageDelivery(
 export async function postDeliveryReply(
   config: Pick<ActiveDispatchConfig, "url" | "credential">,
   sessionId: string,
-  delivery: DispatchDelivery,
+  delivery: DeliveryReplyTarget,
   result: {
     readonly body?: string;
     readonly error?: string;

@@ -55,8 +55,8 @@ interface UnwrittenCard extends Unwritten {
 /** A person's turn waiting to be written; a `pi.sendUserMessage` turn is found by its text. */
 interface UnwrittenTurn extends Unwritten {
   readonly via: "text" | "typed";
-  /** The Dispatch attempt of the person's message the turn is, where the extension named it. */
-  readonly attempt?: number;
+  /** The Dispatch attempt of the person's message the turn is (`holdsTurn`). */
+  readonly attempt: number;
   /**
    * The host moments counted when the host took it into its queue (`handBackWithdrawn`): a
    * `pi.sendUserMessage` turn's at the send, a typed input's once `pi.sendUserInput` answers that
@@ -76,7 +76,7 @@ export interface HandedTurn {
    *  `pi.sendUserInput`, in the queue only once the host answers that it submitted a message. */
   readonly via: "text" | "typed";
   /** The Dispatch attempt of the person's message the turn is (`holdsTurn`). */
-  readonly attempt?: number;
+  readonly attempt: number;
 }
 
 /** A replay notice not handed yet, for the session it was raised for. `recorded`: the session's
@@ -379,7 +379,10 @@ export class UnwrittenFrames {
 
   /** Commit a Stop withdrawal for an accepted turn never handed to the host or held here.
    *  The caller cancels its preparation before abort and calls this only after abort returns. */
-  async withdrawUnhanded(messageID: string, turn: Omit<HandedTurn, "via">): Promise<void> {
+  async withdrawUnhanded(
+    messageID: string,
+    turn: Omit<HandedTurn, "via" | "attempt">
+  ): Promise<void> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
     if (turn.identity === undefined) turn.claim?.settle();
     else await this.#recordWritten({ ...turn, identity: turn.identity });

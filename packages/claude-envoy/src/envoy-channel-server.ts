@@ -2813,16 +2813,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     else void heartbeat()
   }
 
-  // The session's delivery record comes first, so a redelivery of a frame it was shown before is
-  // dropped against it. The topics it followed come back with it: a session the listener reaped
-  // (ten minutes after it stopped) still follows them, and its consumer still holds them. Its
-  // relay comes with it too, restored and subscribed before the first registration asks for it;
-  // on a connection already closed for good it is subscribed on the one that replaces it
-  // (`subscribeRelay`), as the flush below finds.
-  const remembered = await restoreDelivery()
-  // What this session has already done with the messages Dispatch sent it, before any frame can
-  // arrive: an attempt a process before this one spent must not be spent again.
+  // What this session has already done with the messages Dispatch sent it comes first, before its
+  // relay is subscribed and so before any frame can arrive: an attempt a process before this one
+  // spent must not be spent again, and a person's message that arrived before the record would
+  // find no router and arrive as a card. A `/clear` keeps the same order (`adoptHandoff`).
   await restoreTurns()
+  // The session's delivery record comes next, still before any frame, so a redelivery of a frame
+  // it was shown before is dropped against it. The topics it followed come back with it: a session
+  // the listener reaped (ten minutes after it stopped) still follows them, and its consumer still
+  // holds them. Its relay comes with it too, restored and subscribed before the first registration
+  // asks for it; on a connection already closed for good it is subscribed on the one that replaces
+  // it (`subscribeRelay`), as the flush below finds.
+  const remembered = await restoreDelivery()
   // The NATS subscription precedes registration so the listener never routes
   // a direct delivery to an advertised but deaf channel process.
   followedTopics.follow(directSubject)

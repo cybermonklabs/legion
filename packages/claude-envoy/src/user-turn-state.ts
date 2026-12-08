@@ -25,7 +25,7 @@
 //     withdrawal again rather than writing the Send after its Stop (`./user-turn-router`,
 //     `prepare`), and a Stop's own withdrawal is owed its answer until Dispatch holds the
 //     attempt's outcome: at once where a restart finds it, and once Dispatch can no longer
-//     record the Stop's answer where this process recorded it (`withdrawalOwedFrom`).
+//     record the Stop's answer where this process recorded it (`stopAnswerDue`).
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -33,7 +33,7 @@
 // attempt's reservation is held, for the same reason: a frame of that attempt can still come back.
 import { join } from "node:path"
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
-import { STOP_ANSWER_WINDOW_MS } from "@legion/pi-shared/accept-user-turn"
+import type { StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { pruneStateDirectory, writeAtomicStateFile, writtenLongAgo } from "./session-state"
@@ -55,6 +55,13 @@ const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema> | "interrupted"
 const ReceiptLifecycleSchema = z.enum(["reserved", "written", "confirmed"])
 type ReceiptLifecycle = z.infer<typeof ReceiptLifecycleSchema>
+
+/** A Stop's withdrawal of an attempt: the reason it gave (`UserTurnState.withdrawal`), and when
+ *  this process recorded it, on the state's clock. One read back from the file has no time. */
+interface Withdrawal {
+  readonly reason: string
+  readonly recordedAt?: number
+}
 
 /**
  * A session's file. The lists are oldest first, and a reader of a file written by another
@@ -119,7 +126,7 @@ export interface UserTurnState {
    *  a queued one and the file records that fact. A command a Stop withdrew never ran: it is
    *  recorded answered with no reply, and its reservation stays for the recovery of the
    *  withdrawal, which posts the Stop's error reply where the Stop's answer is owed
-   *  (`withdrawalOwedFrom`). A replay can retry the same first reply. Each caller holds the
+   *  (`stopAnswerDue`). A replay can retry the same first reply. Each caller holds the
    *  attempt's owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`), so two settlements
    *  of one attempt never post at once. */
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
@@ -155,12 +162,12 @@ export interface UserTurnState {
    *  words, or "" where the Stop held the write back before the host was asked. Undefined for an
    *  attempt no Stop withdrew. */
   withdrawal(key: string): string | undefined
-  /** From when the answer of the Stop that withdrew the attempt `key` names is owed, on `now`'s
-   *  clock (`UserTurnWithdrawals.owedFrom`, `@legion/pi-shared/accept-user-turn`): only a
+  /** When the answer of the Stop that withdrew the attempt `key` names is owed
+   *  (`UserTurnWithdrawals.stopAnswerDue`, `@legion/pi-shared/accept-user-turn`): only for a
    *  withdrawal the Stop recorded itself (`withdrawal` answers "") of an attempt whose
    *  reservation is held and not confirmed. One a process before this one recorded is owed at
-   *  once; one this process recorded once `STOP_ANSWER_WINDOW_MS` has passed since its record. */
-  withdrawalOwedFrom(key: string): number | undefined
+   *  once; one this process recorded is timed from when it recorded it, on `now`'s clock. */
+  stopAnswerDue(key: string): StopAnswerDue | undefined
   /** The clock this state times its withdrawals by, in milliseconds. */
   now(): number
   /** Records that a Stop withdrew the write of the attempt `key` names, for `withdrawal`, and
@@ -185,19 +192,21 @@ export function userTurnState(
   const recoveryKeys = new Set(restored.commands.map(([key]) => key))
   const receipts = new Map<string, ReceiptLifecycle>(restored.receipt_states ?? [])
   const hostQueued = new Set(restored.host_queued ?? [])
-  const withdrawn = new Map(restored.withdrawn ?? [])
-  /** When this process recorded each withdrawal it recorded (`withdrawalOwedFrom`); one read
-   *  back from the file has none. */
-  const withdrawnAt = new Map<string, number>()
+  /** Each withdrawal by its attempt key: the reason the Stop gave, and when this process recorded
+   *  it, for one this process recorded (`stopAnswerDue`). One read back from the file has no
+   *  time: the file holds `[key, reason]`. */
+  const withdrawals = new Map<string, Withdrawal>(
+    (restored.withdrawn ?? []).map(([key, reason]) => [key, { reason }]),
+  )
   const confirmingNative = new Map<string, Promise<void>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
   /** The write the withdrawals made since the last one started wait for (`withdraw`). */
   let withdrawalWrite: Promise<void> | undefined
-  /** Each withdrawal that write carries, with the reason it replaced: what a failed write puts
-   *  back. */
-  const unwrittenWithdrawals = new Map<string, string | undefined>()
+  /** Each withdrawal that write carries, with the withdrawal it replaced: what a failed write puts
+   *  back, reason and time together. */
+  const unwrittenWithdrawals = new Map<string, Withdrawal | undefined>()
 
   /** Bounds apply only to settled history, never to work a restart still has to finish. */
   const pruneSettled = <Status>(records: Map<string, Status>, settled: Status): void => {
@@ -213,13 +222,10 @@ export function userTurnState(
   /** The oldest withdrawals past the bound go, each only once its attempt holds no reservation
    *  a restart still has to settle: a frame of a reserved attempt can still come back. */
   const pruneWithdrawals = (): void => {
-    for (const key of withdrawn.keys()) {
-      if (withdrawn.size <= HANDLED_ATTEMPTS_MAX) break
+    for (const key of withdrawals.keys()) {
+      if (withdrawals.size <= HANDLED_ATTEMPTS_MAX) break
       const reservation = receipts.get(key)
-      if (reservation === undefined || reservation === "confirmed") {
-        withdrawn.delete(key)
-        withdrawnAt.delete(key)
-      }
+      if (reservation === undefined || reservation === "confirmed") withdrawals.delete(key)
     }
   }
 
@@ -228,7 +234,11 @@ export function userTurnState(
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       ...(receipts.size === 0 ? {} : { receipt_states: [...receipts] }),
       ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
-      ...(withdrawn.size === 0 ? {} : { withdrawn: [...withdrawn] }),
+      ...(withdrawals.size === 0
+        ? {}
+        : {
+            withdrawn: [...withdrawals].map(([key, { reason }]): [string, string] => [key, reason]),
+          }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
       // interrupted list distinguishes an unknown result without making the whole file unreadable.
       commands: [...commands].map(([key, receipt]) => [
@@ -293,17 +303,18 @@ export function userTurnState(
       rememberBounded(hostQueued, key, HANDLED_ATTEMPTS_MAX)
       return write()
     },
-    withdrawal: (key) => withdrawn.get(key),
-    withdrawalOwedFrom(key) {
-      if (withdrawn.get(key) !== "" || receipts.get(key) !== "reserved") return undefined
-      const at = withdrawnAt.get(key)
-      return at === undefined ? Number.NEGATIVE_INFINITY : at + STOP_ANSWER_WINDOW_MS
+    withdrawal: (key) => withdrawals.get(key)?.reason,
+    stopAnswerDue(key) {
+      const withdrawal = withdrawals.get(key)
+      if (withdrawal?.reason !== "" || receipts.get(key) !== "reserved") return undefined
+      return withdrawal.recordedAt === undefined
+        ? { owed: "at-once" }
+        : { owed: "after-window", recordedAt: withdrawal.recordedAt }
     },
     now,
     withdraw(key, reason) {
-      withdrawnAt.set(key, now())
-      if (!unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, withdrawn.get(key))
-      withdrawn.set(key, reason)
+      if (!unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, withdrawals.get(key))
+      withdrawals.set(key, { reason, recordedAt: now() })
       pruneWithdrawals()
       withdrawalWrite ??= afterWrites(async () => {
         withdrawalWrite = undefined
@@ -316,10 +327,8 @@ export function userTurnState(
             // A withdrawal made again since this write started rides the next one, whose failure
             // puts back what came before both.
             if (unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, previous)
-            else if (previous === undefined) {
-              withdrawn.delete(key)
-              withdrawnAt.delete(key)
-            } else withdrawn.set(key, previous)
+            else if (previous === undefined) withdrawals.delete(key)
+            else withdrawals.set(key, previous)
           }
           throw error
         }
@@ -375,8 +384,8 @@ export function userTurnState(
       await write()
       // A command a Stop withdrew never ran, and gets no reply here: Dispatch is told of it by
       // the Stop's answer, which the recovery of its withdrawal finishes where it is owed
-      // (`withdrawalOwedFrom`), so its reservation stays for that recovery.
-      const withdrawnCommand = withdrawn.has(key)
+      // (`stopAnswerDue`), so its reservation stays for that recovery.
+      const withdrawnCommand = withdrawals.has(key)
       if (!withdrawnCommand && !(await reply())) return false
       rememberCommand(key, "answered")
       const receipt = withdrawnCommand ? undefined : receipts.get(key)

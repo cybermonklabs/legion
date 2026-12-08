@@ -7,6 +7,7 @@ import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { stopAnswerOwed } from "@legion/pi-shared/accept-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
@@ -443,9 +444,9 @@ test("a withdrawal read back from the file and made again with a write that fail
     },
     () => 1_000_000,
   )
-  expect(state.withdrawalOwedFrom(key)).toBeLessThanOrEqual(state.now())
+  expect(stopAnswerOwed(state.stopAnswerDue(key), state.now())).toBe(true)
   await writeFile(blocker, "")
   await expect(state.withdraw(key, "")).rejects.toThrow()
   expect(state.withdrawal(key)).toBe("")
-  expect(state.withdrawalOwedFrom(key)).toBeLessThanOrEqual(state.now())
+  expect(stopAnswerOwed(state.stopAnswerDue(key), state.now())).toBe(true)
 })

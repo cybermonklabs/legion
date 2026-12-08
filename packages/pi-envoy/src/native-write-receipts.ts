@@ -10,7 +10,8 @@ import {
   confirmWrite,
   type QueuedRecovery,
   recoverReservations,
-  STOP_ANSWER_WINDOW_MS,
+  type StopAnswerDue,
+  stopAnswerOwed,
   type UserTurnReservations,
   type UserTurnWithdrawals,
 } from "@legion/pi-shared/accept-user-turn";
@@ -56,13 +57,12 @@ interface Receipt {
   // Old transcripts have no exact native-write record. Recovery must authorize the attempt
   // before its message tag can be used; a handled card is never positive receipt evidence.
   recoverNative: boolean;
-  // From when the answer of the Stop that withdrew the Send is owed to Dispatch, on `Date.now`'s
-  // clock (`UserTurnWithdrawals.owedFrom`): at once for a withdrawal a process before this one
-  // recorded and did not finish, and `STOP_ANSWER_WINDOW_MS` after its record for one this process
-  // recorded, after which Dispatch records no answer of that Stop. None once the withdrawal is
-  // finished (`withdrawalAnswered`), for one whose Stop answers it itself because its record could
-  // not be written (`withdrawHanded`), or for a Send no Stop withdrew.
-  withdrawalOwedFrom: number | undefined;
+  // When the answer of the Stop that withdrew the Send is owed to Dispatch (`stopAnswerOwed`):
+  // at once for a withdrawal a process before this one recorded and did not finish, or one whose
+  // record this process could not write, which no answer of the Stop names (`withdrawHanded`);
+  // and timed from its record, on `Date.now`'s clock, for one this process recorded. None once
+  // the withdrawal is finished (`withdrawalAnswered`), or for a Send no Stop withdrew.
+  stopAnswerDue: StopAnswerDue | undefined;
   // Whether Dispatch holds the outcome of the attempt a Stop withdrew (`withdrawalAnswered`),
   // saved with the record (`answered`).
   withdrawalAnswered: boolean;
@@ -123,7 +123,7 @@ export class NativeWriteReceipts {
         dirty: false,
         sending: false,
         recoverNative: false,
-        withdrawalOwedFrom: undefined,
+        stopAnswerDue: undefined,
         withdrawalAnswered: false,
       };
       this.receipts.set(key, receipt);
@@ -204,7 +204,7 @@ export class NativeWriteReceipts {
         // answer is owed at once, unless that process finished it.
         if (record.state === "withdrawn" && receipt.state !== "withdrawn") {
           if (record.answered === true) receipt.withdrawalAnswered = true;
-          else receipt.withdrawalOwedFrom = Number.NEGATIVE_INFINITY;
+          else receipt.stopAnswerDue = { owed: "at-once" };
         }
         receipt.state = record.state;
       } else if (!reservations.has(key)) receipt.state = "cancelled";
@@ -246,16 +246,15 @@ export class NativeWriteReceipts {
       receipt.state !== "card" &&
       receipt.state !== "cancelled" &&
       receipt.state !== "confirmed" &&
-      (receipt.state !== "withdrawn" || this.withdrawalOwedNow(receipt))
+      (receipt.state !== "withdrawn" || stopAnswerOwed(receipt.stopAnswerDue, Date.now()))
     );
   }
 
-  /** Whether the Send of `receipt` is one a Stop withdrew whose answer is owed now. */
-  private withdrawalOwedNow(receipt: Receipt): boolean {
-    return (
-      receipt.state === "withdrawn" &&
-      (receipt.withdrawalOwedFrom ?? Number.POSITIVE_INFINITY) <= Date.now()
-    );
+  /** Whether a Stop withdrew the Send of `address` and its answer is owed to Dispatch now
+   *  (`stopAnswerOwed`): a frame of its attempt then goes on to its accept step, which answers
+   *  it. */
+  withdrawalOwed(address: CommandAddress): boolean {
+    return stopAnswerOwed(this.receipts.get(commandAddressKey(address))?.stopAnswerDue, Date.now());
   }
 
   /** Records that a Stop withdrew the Send of `address` before Oh My Pi wrote it, and answers
@@ -272,7 +271,7 @@ export class NativeWriteReceipts {
     receipt.state = "withdrawn";
     receipt.recoverNative = false;
     receipt.dirty = false;
-    receipt.withdrawalOwedFrom = Date.now() + STOP_ANSWER_WINDOW_MS;
+    receipt.stopAnswerDue = { owed: "after-window", recordedAt: Date.now() };
     this.appendRecord(record);
     return true;
   }
@@ -282,8 +281,10 @@ export class NativeWriteReceipts {
    *  accepted. A message no accepted receipt names withdraws nothing. Oh My Pi holds the Send no
    *  more: where its record cannot be written, the receipt still reads as withdrawn in this
    *  process, so no frame of its attempt hands it to Oh My Pi again, and the next flush writes the
-   *  record again. No answer of that withdrawal is owed meanwhile: its Stop leaves the Send out of
-   *  its answer and answers it itself. */
+   *  record again. The Stop then leaves the Send out of its answer, so Dispatch never records
+   *  that Stop's answer for it, and its answer is owed at once: the Stop posts its error reply as
+   *  one action on the attempt's owner, and the next flush's step queues behind that reply. The
+   *  step finds the attempt settled, or posts the reply once where the Stop's post failed. */
   withdrawHanded(session: string, message: string): HandedWithdrawal | undefined {
     const receipt = this.nativeAttempt(session, message);
     if (receipt === undefined) return undefined;
@@ -294,6 +295,7 @@ export class NativeWriteReceipts {
       receipt.state = "withdrawn";
       receipt.recoverNative = false;
       receipt.dirty = true;
+      receipt.stopAnswerDue = { owed: "at-once" };
       return { address: receipt.address, recorded: false, error };
     }
   }
@@ -308,7 +310,7 @@ export class NativeWriteReceipts {
   withdrawalAnswered(address: CommandAddress): void {
     const receipt = this.receipts.get(commandAddressKey(address));
     if (receipt?.state !== "withdrawn" || receipt.withdrawalAnswered) return;
-    receipt.withdrawalOwedFrom = undefined;
+    receipt.stopAnswerDue = undefined;
     receipt.withdrawalAnswered = true;
     receipt.dirty = true;
     try {
@@ -318,13 +320,19 @@ export class NativeWriteReceipts {
     }
   }
 
+  /** Whether Dispatch holds the outcome of the withdrawn attempt of `address`, as a frame or a
+   *  recovery that finished the withdrawal recorded it (`withdrawalAnswered`). */
+  withdrawalFinished(address: CommandAddress): boolean {
+    return this.receipts.get(commandAddressKey(address))?.withdrawalAnswered === true;
+  }
+
   /** The record of the Stop's withdrawal of the Send of `address`, as the accept step and a
    *  recovery read it (`UserTurnWithdrawals`). */
   withdrawals(address: CommandAddress): UserTurnWithdrawals {
     return {
       withdrawn: () => this.withdrawn(address),
       now: () => Date.now(),
-      owedFrom: () => this.receipts.get(commandAddressKey(address))?.withdrawalOwedFrom,
+      stopAnswerDue: () => this.receipts.get(commandAddressKey(address))?.stopAnswerDue,
       answer: (delivery) => this.options.answerWithdrawal(address.session_id, delivery),
       answered: async () => this.withdrawalAnswered(address),
     };
@@ -403,6 +411,11 @@ export class NativeWriteReceipts {
     return this.receipts.get(commandAddressKey(address))?.state === "written";
   }
 
+  /** Whether Dispatch holds this attempt's native write, reply or host failure. */
+  confirmed(address: CommandAddress): boolean {
+    return this.receipts.get(commandAddressKey(address))?.state === "confirmed";
+  }
+
   seen(address: CommandAddress): void {
     const receipt = this.entry(address);
     if (
@@ -441,7 +454,7 @@ export class NativeWriteReceipts {
   private async send(receipt: Receipt): Promise<void> {
     if (!this.options.outcomeSaved(receipt.address)) return;
     if (receipt.dirty) this.persist(receipt);
-    if (this.withdrawalOwedNow(receipt)) {
+    if (stopAnswerOwed(receipt.stopAnswerDue, Date.now())) {
       await this.recoverWithdrawal(receipt);
       return;
     }
@@ -504,7 +517,9 @@ export class NativeWriteReceipts {
 
   /** Recovers a withdrawn attempt whose Stop answer is owed, as one action on its owner
    *  (`recoverOne`): Dispatch's answer that it holds the attempt accepted and unsettled gets the
-   *  Stop's error reply, and any other answer, or Dispatch's final refusal, leaves nothing owed. A
+   *  Stop's error reply, and any other answer, or Dispatch's final refusal, leaves nothing owed.
+   *  Where Dispatch finds no acceptance of the attempt, the unaccepted path's accept gives that
+   *  answer, so an accept a process before this one sent cannot commit after it unanswered. A
    *  step whose `/recover` started before the answer was owed finishes nothing, and the step reads
    *  the owed answer when its turn comes: a frame of the attempt may have finished it meanwhile. */
   private async recoverWithdrawal(receipt: Receipt): Promise<void> {
@@ -514,7 +529,7 @@ export class NativeWriteReceipts {
     await this.recoverOne(
       receipt,
       {
-        receiptAttempts: () => (this.withdrawalOwedNow(receipt) ? [key] : []),
+        receiptAttempts: () => (stopAnswerOwed(receipt.stopAnswerDue, Date.now()) ? [key] : []),
         retireReservation: answered,
         confirmReceipt: answered,
         // A withdrawn Send is never written.
@@ -531,7 +546,7 @@ export class NativeWriteReceipts {
         !receipt.sending &&
         (receipt.dirty ||
           receipt.recoverNative ||
-          this.withdrawalOwedNow(receipt) ||
+          stopAnswerOwed(receipt.stopAnswerDue, Date.now()) ||
           receipt.state === "written")
       ) {
         this.pending.add(receipt);

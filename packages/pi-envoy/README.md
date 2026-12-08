@@ -279,15 +279,35 @@ Each step that acts on a Send's or an Aside's attempt in this process takes the 
 The two are the moved-Send reply, which goes out as a relay closes and must not hold up the returned copies of its frame, and the reply to a command a restart interrupted, which the plugin's record of that command keeps every other path from answering.
 A BTW's reply takes no owner either: no accept, recovery or handoff acts on its attempt.
 A Stop withdraws a Send without taking the owner, and every path that would hand the Send to Pi, settle a frame of it or show it as a card reads that withdrawal, its record on disk or the cancellation of its pending input, as its action on the attempt.
-A Stop that withdraws a Send from Pi's own queue records that withdrawal on disk too, before its answer names the Send, so a recovery answer Dispatch computed before the Stop hands Pi nothing again.
-Where that record cannot be written, the plugin still holds the withdrawal in memory, so no frame in this process hands the Send to Pi, and writes the record again on the next flush; the Stop's answer leaves the Send out, so Dispatch does not mark it Not run, and the Stop posts its error reply on the attempt instead, as one action on the attempt's owner.
-A frame of a Send that Pi still holds unwritten in its queue, handed by an earlier frame of the same attempt, hands Pi nothing again.
-A withdrawal the Stop recorded is owed the Stop's answer once Dispatch can no longer record it: at once after a restart, and 65 seconds after the record (the live view's 5-second wait for the Stop's answer and its 60-second late window) in the process that made it; until then a frame of the attempt settles at once.
-Once it is owed, the session's start, a heartbeat or a frame of the attempt whose recovery starts after that, and that Dispatch answers with the attempt accepted and not settled, because the Stop's answer never reached it, posts the Stop's error reply once; a recovery that started earlier, or that finds Dispatch holding the Stop's answer, posts nothing.
+A Stop that withdraws a Send from Pi's own queue records that withdrawal on disk too, before its answer names the Send.
+So a frame whose recovery answer Dispatch computed before the Stop does not hand the Send to Pi again.
+Where that record cannot be written, the plugin keeps the withdrawal in memory and retries its record on the next flush.
+No frame in that process hands the Send to Pi.
+The Stop's answer leaves the Send out, so Dispatch does not mark it Not run.
+The Stop posts its error reply under the attempt's owner.
+That answer is owed at once because no Stop answer names the Send.
+If the post fails, the next flush queues recovery behind it and either finds the attempt settled or posts the reply once.
+Before a handoff, the attempt's owner reads its saved withdrawal, native write, confirmed outcome and the Send Pi still holds unwritten.
+A second frame hands Pi nothing when any of those stands, even if Dispatch computed its recovery answer before the saved outcome.
+A saved native write settles the frame as taken and flushes its pending write receipt.
+A confirmed outcome needs no post.
+A withdrawal this process recorded is owed the Stop's answer 65 seconds after its record.
+That is the live view's 5-second wait plus its 60-second late window.
+A withdrawal an earlier process recorded is owed at once.
+Before the answer is owed, a frame of the attempt settles without handing it to Pi.
+Once it is owed, startup, a heartbeat or a frame whose request starts after that posts the error reply if Dispatch holds the attempt accepted and unsettled.
+A request that started earlier posts nothing.
+An attempt Dispatch already settled gets no reply.
 For an attempt whose unaccepted path this process took, the heartbeat's step makes that path's accept again, as a frame of it does, and reads its answer the same way.
 The record saves that the withdrawal's answer is finished (`answered`), so a restart asks Dispatch nothing more of it; an older build reads such a record as a plain withdrawal.
 A recovery step for an attempt another step holds waits its turn without holding up the rest, and the log says so (`a recovery of a person's Send waits behind another action on it`) and says again when it has ended; when its turn comes it leaves alone an attempt whose accepting frame has not ended yet.
-When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`), the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it; for an attempt a Stop withdrew it makes none.
+When Dispatch finds no acceptance (`RECOVER_NO_ACCEPTANCE`), recovery makes the ordinary accept, also for a withdrawn attempt.
+Dispatch serializes that request with the earlier process's request on the message's lock.
+The accepts are idempotent for this session, regardless of which acquires the lock first.
+Its answer supplies the turn, or the card on a final refusal, unless a Stop withdrew the attempt.
+A withdrawn Send reaches neither Pi nor card.
+The accepted answer finishes its withdrawal when the answer is owed, also for an attempt Dispatch never accepted before recovery.
+A final refusal retires its reservation without a card.
 After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 A definite token-check refusal, or a local failure before the first POST, can keep its card without giving a later frame recovery authority.

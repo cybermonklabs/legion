@@ -8,6 +8,7 @@ import {
   actOnAttempt,
   isUserTurnCandidate,
   recoverReservations,
+  savedSendOutcome,
   settleReservation,
   type UserTurnReservations,
 } from "@legion/pi-shared/accept-user-turn"
@@ -149,9 +150,35 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     if (confirm !== undefined) await confirm(key)
   }
 
+  /** The settlement of a saved outcome, or undefined when none stands (`savedSendOutcome`).
+   *  A native write gets its receipt posted; an outcome Dispatch holds needs no post.
+   *  This reads synchronously so no native confirmation can slip between the read and a queue.
+   *  Codex has no Stop; its own hold of the Send is read at the queue. */
+  const settleSavedOutcome = (
+    accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
+    key: string,
+  ): Promise<void> | undefined => {
+    const saved = savedSendOutcome({
+      withdrawn: false,
+      written: accepted.receipt === "unwritten" && hostWrote(key),
+      confirmed: state.receiptConfirmed(key),
+      held: false,
+    })
+    if (saved === undefined) return undefined
+    return saved === "written" && accepted.receipt === "unwritten"
+      ? state.settleNativeWrite(key, accepted.confirmWrite)
+      : state.idle()
+  }
+
   /** Hands an accepted Send to Codex, or refuses it where Codex's hook cannot take it. Its caller
    *  holds the attempt's owner: a frame takes it for this (`prepare`), and a recovery pass's step
-   *  already holds it. */
+   *  already holds it. It reads the outcomes this session saved for the attempt
+   *  (`settleSavedOutcome`) before the admission check and again right after it, before any
+   *  refusal or queue: the check reads files and runs Codex, and Codex can write the Send, and
+   *  its write receipt be confirmed, meanwhile. A Send with a saved outcome is neither refused
+   *  nor queued again. Codex's own hold of the Send (`submitted`, the hook's admission record,
+   *  `hostQueued`) is read after the live view is told to expect the Send: a Send Codex holds
+   *  still needs that expectation in a process that restarted since it was queued. */
   const handoff = async (
     accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
     check: () => void,
@@ -160,12 +187,18 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     check()
     const { delivery, turn } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    if (accepted.receipt === "unwritten" && hostWrote(key)) {
-      await state.settleNativeWrite(key, accepted.confirmWrite)
+    let settlement = settleSavedOutcome(accepted, key)
+    if (settlement !== undefined) {
+      await settlement
       return
     }
     const reason = await unavailable()
     check()
+    settlement = settleSavedOutcome(accepted, key)
+    if (settlement !== undefined) {
+      await settlement
+      return
+    }
     if (reason !== undefined) {
       await refuse(
         delivery,

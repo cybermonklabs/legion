@@ -881,7 +881,12 @@ A Stop records its withdrawal without taking the owner, and every path that woul
 A frame Dispatch accepted owns its attempt's handoff until the frame ends: another frame that would recover the attempt meanwhile returns to the listener, and its next copy recovers it once the first frame has ended.
 A recovery pass's step for an attempt another step holds waits its turn without holding up the pass, and stderr says so (`the recovery of attempt <message>#<attempt> waits behind another action on that attempt`) and says again when that step has ended.
 When its turn comes, the step leaves alone an attempt whose accepting frame has not ended yet, and an attempt another step settled.
-When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`), the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code; for an attempt a Stop withdrew it makes none and retires the reservation.
+When Dispatch finds no acceptance (`RECOVER_NO_ACCEPTANCE`), recovery makes the ordinary accept, also for an attempt a Stop withdrew.
+Dispatch serializes that request with the earlier process's request on the message's lock.
+The accepts are idempotent for this session, regardless of which acquires the lock first.
+Its answer supplies the turn, or the card on a final refusal, unless a Stop withdrew the attempt.
+A withdrawn attempt reaches neither host nor card, and its accepted answer finishes the withdrawal when the Stop's answer is owed.
+A final refusal retires its reservation without a card.
 After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 If recovery cannot answer within the existing client call, the current ordered slot ends so later Sends to the same session can arrive.
@@ -898,6 +903,11 @@ For receipt-aware accepts, Claude records each native write before posting its r
 If the receipt fails after the Envoy frame was acknowledged, startup and heartbeat recovery retry it without another host handoff.
 This evidence survives the bounded handled-attempt and row histories until Dispatch confirms the write or answers authoritatively with a stored reply or refusal.
 Delivery and append observation share one pending confirmation and never repeat a successful confirmation.
+Before a handoff, the attempt's owner reads its saved withdrawal, native write, confirmed outcome and the prompt the session still holds unwritten.
+A second frame hands the host nothing when any of those stands, even when Dispatch computed its recovery answer before the saved outcome.
+Codex reads its saved write and confirmed outcome again after its asynchronous admission check, before any refusal or queue.
+The server restores turn state before it subscribes its relay.
+A Send therefore cannot bypass acceptance because it arrived during startup.
 Legacy or null receipt metadata keeps the legacy delivery behavior.
 A Send that a Stop withdrew before Claude Code took it, at the bridge, while it still waited in this server's queue, while its accept was still open, or before its accept started, confirms no write.
 The Stop records the withdrawal in the session's turn state at once, whatever the accept answers, and settles the frame and answers the live view only once that record is on disk, so no restart after the answer can write the Send.
@@ -908,9 +918,13 @@ A redelivered frame of its attempt answers the withdrawal again until Dispatch h
 A frame of an attempt the Stop withdrew before its accept started makes no accept, and no frame of a withdrawn attempt becomes a card, also where Dispatch refuses its recovery for good.
 Where the bridge withdrew the Send, that frame posts the bridge's reason as the refusal.
 A Stop's own withdrawal whose answer never reached Dispatch is owed that answer once Dispatch can no longer record it: at once after a restart, and 65 seconds after the record (the live view's 5-second wait for the Stop's answer and its 60-second late window) in the process that made it.
-The first redelivered frame or recovery pass whose recovery starts after that, and that Dispatch answers with the attempt accepted and not settled, posts that same error reply once, and the attempt is settled.
-A recovery that started earlier posts nothing, and where Dispatch already holds the Stop's answer, nothing is posted.
-A command a Stop withdrew gets no command reply; where the Stop's answer never reached Dispatch, it gets that error reply once by the same rule.
+The first frame or recovery pass whose request starts after that posts the error reply if Dispatch holds the attempt accepted and unsettled.
+If recovery finds no acceptance, it makes the ordinary accept and reads that answer by the same rule.
+This also finishes an attempt an earlier process never accepted, or whose accept commits late.
+A request that started before the answer was owed posts nothing.
+An attempt Dispatch already settled gets no reply, and a final acceptance refusal retires the reservation without a card.
+A command a Stop withdrew gets no command reply.
+Where the Stop's answer never reached Dispatch, it gets the error reply by the same rule.
 
 On resume, the plugin retries a missing command reply without running the command again.
 An interrupted command whose result was lost reports an unknown result.

@@ -19,6 +19,7 @@ import type {
 } from "@legion/envoy-client/delivery-ledger";
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
+import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -393,6 +394,8 @@ function resetFileState(): void {
   // closed with it: one whose trades were failing would go on trading, and logging, into the
   // rows after it.
   forgetBrokerClients();
+  // Attempt owners, frame claims and completed unaccepted paths belong to this row alone.
+  resetUserTurnAcceptsForTests();
   // What a row stands in for a while and puts back in its own `finally` (`rowCheck`): the
   // `AbortSignal.timeout`, `setTimeout` and `console.warn` it replaced, the system time it moved,
   // and the NATS dial it gave a plan of its own (the stand-in's own plan dials once). The

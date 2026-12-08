@@ -35,6 +35,7 @@ import {
   type QueuedRecovery,
   recoverOnAttempt,
   recoverReservations,
+  savedSendOutcome,
   settleReservation,
   type UserTurnAcceptFrame,
   type UserTurnWithdrawals,
@@ -175,7 +176,7 @@ export function withdrawalNotRecorded(messageId: string, error: unknown): string
 /** The error reply of a Send a Stop withdrew that no `stopped` answer Dispatch recorded names:
  *  one whose withdrawal the Stop could not record (`markWaitingPersonMessages`,
  *  `./envoy-channel-server`), and one whose Stop answer is owed, where Dispatch answers the
- *  attempt accepted and unsettled (`UserTurnWithdrawals.owedFrom`). */
+ *  attempt accepted and unsettled (`stopAnswerOwed`, `@legion/pi-shared/accept-user-turn`). */
 export const STOP_WITHDREW_SEND =
   "Claude Code did not run this message: a Stop withdrew it before it reached the session. Send it again to run it."
 
@@ -273,12 +274,15 @@ export function answerBtw(
 }
 
 /** A message whose row of the conversation has not arrived yet: the person's own words, which
- *  is what the row will say, and the Dispatch message that row is. A `/` message has no such
- *  row - the only row it writes is the one Claude Code echoes the command it ran in, which the
- *  live view draws nothing of (`./agent-stream-claude`, `runsCommandRow`). */
+ *  is what the row will say, the Dispatch message that row is, and the attempt it was handed as
+ *  (`handledAttemptKey`). Until the row arrives, the session holds the Send that attempt's frame
+ *  handed it, as the mod holds a prompt Claude Code has not written yet. A `/` message has no
+ *  such row - the only row it writes is the one Claude Code echoes the command it ran in, which
+ *  the live view draws nothing of (`./agent-stream-claude`, `runsCommandRow`). */
 interface AwaitedRow {
   readonly body: string
   readonly messageId: string
+  readonly key: string
   readonly written?: () => Promise<void>
 }
 
@@ -471,9 +475,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const expectRow = (
     body: string,
     messageId: string,
+    key: string,
     written?: () => Promise<void>,
   ): AwaitedRow => {
-    const row = { body, messageId, ...(written === undefined ? {} : { written }) }
+    const row = { body, messageId, key, ...(written === undefined ? {} : { written }) }
     awaited.push(row)
     while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
     return row
@@ -564,26 +569,45 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     const blocks = claudeContentBlocks(pictures.content)
-    /** Starts the write as one action on the attempt (`actOnAttempt`), which first reads the
-     *  attempt's withdrawal: a Stop that recorded one before this turn keeps the Send unwritten.
-     *  The write's answer is awaited once the attempt is free again, since the session takes the
-     *  message in its own time and nothing may wait on the attempt for that. */
-    const begin = <T>(
+    /** Starts the write as one action on the attempt (`actOnAttempt`), which first reads each
+     *  outcome this session saved for the attempt (`savedSendOutcome`), since the answer from
+     *  Dispatch this frame acts on may predate each of them: a Stop's withdrawal, which keeps the
+     *  Send unwritten; the Send's native write, whether Dispatch holds its write receipt or not;
+     *  and this session's hold of the Send an earlier frame of the attempt handed it, the row it
+     *  still waits for (`expectRow`). The mod writes one Envoy event id once, so only this read
+     *  keeps a frame under another event id from writing the Send again. A Send written or held
+     *  settles as taken, with no second write, and a written one gets its write receipt posted
+     *  once the attempt is free again. The write's answer is awaited once the attempt is free
+     *  again too, since the session takes the message in its own time and nothing may wait on the
+     *  attempt for that. */
+    const begin = async <T>(
       start: (expected: AwaitedRow) => Promise<T>,
     ): Promise<
       { readonly expected: AwaitedRow; readonly writing: Promise<T> } | PersonWriteOutcome
-    > =>
-      actOnAttempt(key, () => {
+    > => {
+      const started = await actOnAttempt(key, () => {
         const withdrawal = state.withdrawal(key)
+        const saved = savedSendOutcome({
+          withdrawn: withdrawal !== undefined,
+          written: state.nativeWritten(key),
+          confirmed: state.receiptConfirmed(key),
+          held: awaited.some((row) => row.key === key),
+        })
+        // A withdrawal comes first among the saved outcomes (`savedSendOutcome`).
         if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
         startHandoff()
+        if (saved !== undefined) return saved === "written" ? saved : "taken"
         // Set the match before handing the message over: its transcript event may arrive before
         // the delivery answers. A Stop can still withdraw it before this callback runs.
-        const expected = expectRow(turn.body, turn.messageId, written)
+        const expected = expectRow(turn.body, turn.messageId, key, written)
         const writing = start(expected)
         void writing.catch(() => undefined)
         return { expected, writing }
       })
+      if (started !== "written") return started
+      await written?.()
+      return "taken"
+    }
     const write = async (): Promise<PersonWriteOutcome> => {
       const { inbox } = options
       if (inbox === undefined) {
@@ -692,7 +716,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const withdrawals: UserTurnWithdrawals = {
     withdrawn: (key) => state.withdrawal(key) !== undefined,
     now: state.now,
-    owedFrom: state.withdrawalOwedFrom,
+    stopAnswerDue: state.stopAnswerDue,
     answer: (delivery) => posted(delivery, postHeld(delivery, { error: STOP_WITHDREW_SEND })),
     answered: state.confirmReceipt,
   }
@@ -829,6 +853,24 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
   }
 
+  /** The handoff of a frame of an attempt a Stop withdrew (`UserTurnState.withdrawal`), in this
+   *  process or before its restart, that hands the session nothing: the frame answers the
+   *  withdrawal again, so the Send is never written after its Stop. A write the Stop held back
+   *  settles in silence, and a bridge's withdrawal posts its reason as the refusal
+   *  (`bridgeWithdrew`). A withdrawal whose answer was owed got its error reply from the accept
+   *  step (`withdrawals`). Undefined for an attempt no Stop withdrew. */
+  const withdrawnHandoff = (
+    key: string,
+    startHandoff: () => void,
+  ): (() => Promise<PersonWriteOutcome>) | undefined => {
+    const withdrawal = state.withdrawal(key)
+    if (withdrawal === undefined) return undefined
+    return async () => {
+      startHandoff()
+      return withdrawnOutcome(withdrawal)
+    }
+  }
+
   /**
    * What the channel hands off for a frame Dispatch accepted (`prepare`). The frame owns the
    * attempt's handoff until the frame ends (`preparedFrame`), whatever it hands off.
@@ -850,18 +892,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       ...(accept.receipt === "unwritten" ? { unconfirmedWrite: true } : {}),
       handoff,
     })
-    const withdrawal = state.withdrawal(key)
-    if (withdrawal !== undefined) {
-      // A Stop withdrew this attempt's write, in this process or before its restart, and
-      // Dispatch's answer does not settle it yet. The frame answers the withdrawal again, so the
-      // Send is never written after its Stop: a write the Stop held back settles in silence, and
-      // a bridge's withdrawal posts its reason as the refusal (`bridgeWithdrew`). A withdrawal
-      // whose answer was owed got its error reply from the accept step (`withdrawals`).
-      return plain(async () => {
-        startHandoff()
-        return withdrawnOutcome(withdrawal)
-      })
-    }
+    // A Stop withdrew the attempt, and Dispatch's answer does not settle it yet.
+    const withdrawn = withdrawnHandoff(key, startHandoff)
+    if (withdrawn !== undefined) return plain(withdrawn)
     if (turn.body.startsWith("/")) {
       // The command starts in order but does not hold the queue until its reply.
       return {
@@ -924,7 +957,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (!isUserTurnCandidate(rendered)) return undefined
       const { delivery } = rendered
       const key = handledAttemptKey(delivery.id, delivery.attempt)
-      // A Stop has nothing to withdraw of an attempt handled already, or withdrawn already.
       return state.handled(key) || state.withdrawal(key) !== undefined ? undefined : delivery
     },
     async prepare(rendered, checkRecipient, startHandoff, frameOptions) {
@@ -942,16 +974,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return preparedFrame(frameOptions?.handoffEnds, async (frameEnds) => {
         const accept = await accepted(rendered, checkRecipient, frameOptions?.frame, frameEnds)
         if (accept === "withdrawn") {
-          // A Stop withdrew the attempt before this session held a reservation of it, or
-          // Dispatch refused the attempt for good after its Stop: the frame answers the
-          // withdrawal again, with no accept and no card.
-          const withdrawal = state.withdrawal(key) ?? ""
-          return {
-            handoff: async () => {
-              startHandoff()
-              return withdrawnOutcome(withdrawal)
-            },
+          const handoff = withdrawnHandoff(key, startHandoff)
+          if (handoff === undefined) {
+            throw new Error(
+              `the accept step answered attempt ${key} withdrawn, but this session holds no record of its withdrawal`,
+            )
           }
+          return { handoff }
         }
         if (accept === undefined) return undefined
         return preparedTurn(accept, rendered, startHandoff, frameOptions?.guardWrite)
