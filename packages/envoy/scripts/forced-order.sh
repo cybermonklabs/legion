@@ -40,16 +40,20 @@
 #                    //go:build natslive, natsv2_10_29 for the rows only v2.10.29 runs.
 #   -run <regexp>    the tests to run in place of every TestForcedOrder…, as go test -run takes
 #                    them: the mode that runs a package's tests of another release in the test
-#                    process (the natslive rows of 2.15.3 and 2.10.29). Its top-level part (up to
-#                    the first /) is what the list step checks each package for.
+#                    process (the natslive rows of 2.15.3 and 2.10.29). The list step checks each
+#                    package for a top-level part of any alternative. A pass or fail counts only
+#                    when the test's full name completes a selected path, not when it merely
+#                    matches an ancestor needed to discover a selected child. A passing parent
+#                    with no child matched, or with every selected child skipped, runs none.
 #   -build-only      runs every step up to and including go test -list, which compiles each test
 #                    binary, and stops before the run: the mode forced-order-inputs.sh writes the
 #                    module lists with and the offline row proves them with.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test (no
-# test the -run selection names), or runs none (every one it declares skipped), so a step that
-# names a package whose tests were renamed, moved or skipped goes red rather than green with
-# nothing held; such a package's `ok` line is printed as a FAIL line. GO_TEST_TIMEOUT replaces go
+# test the -run selection names), or runs none (every one it declares skipped, or, for a selection
+# of subtests, no subtest it selects passed or failed), so a step that names a package whose tests
+# were renamed, moved or skipped goes red rather than green with nothing held; such a package's
+# `ok` line is printed as a FAIL line. GO_TEST_TIMEOUT replaces go
 # test's 10-minute -timeout, which the CI jobs that run this script count in their time budgets.
 # The copies of go.mod and go.sum, or of go.work and go.work.sum, take the checksums of the hooked
 # version's committed go.sum (testdata/hooked/v<server>/go.sum, which forced-order-inputs.sh
@@ -140,13 +144,12 @@ command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 # The tests a run takes, and how the list and run steps name them: every TestForcedOrder… by
-# default, the -run selection otherwise. go test -list matches top-level names only, so it takes
-# the selection's top-level part.
+# default, the -run selection otherwise. The selection matcher below checks full selected paths,
+# not partial-match ancestors, using Go's own regexp engine and testing's slash/alternative rules.
 if [ -n "$run" ]; then
   selection="$run"
-  listed_pattern="${run%%/*}"
   list_line='^(Test|Fuzz|Example|Benchmark)'
-  ran_pattern='^[^/]+$'
+  ran_pattern=
   named="test matching -run $run"
 else
   selection='^TestForcedOrder'
@@ -194,6 +197,177 @@ record_sums() {
   } >>"$FORCED_ORDER_SUMS_OUT"
 }
 trap 'status=$?; record_sums || { echo "forced-order.sh: could not append the checksums to $FORCED_ORDER_SUMS_OUT" >&2; status=1; }; rm -rf "$work"; exit "$status"' EXIT
+
+# -run can select alternatives of different depths, so neither a minimum nor a maximum depth
+# establishes that an emitted passing test completes a selected path. This standard-library-only
+# helper splits the filter as testing.splitRegexp does and matches each component with Go's regexp
+# engine, not jq's different regexp dialect. It marks the streamed events after tee, leaving the
+# captured bytes untouched; jq still renders output and refuses packages that ran no selected
+# work. Build it only for -run, in the existing scratch directory, with no module dependency.
+if [ -n "$run" ]; then
+  cat > "$work/selection.go" <<'GO'
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// paths follows testing.splitRegexp: only unescaped separators outside character classes and
+// parentheses split a path or start an alternative.
+func paths(pattern string) [][]string {
+	result := [][]string{nil}
+	start, brackets, parens := 0, 0, 0
+	for i := 0; i < len(pattern); i++ {
+		switch pattern[i] {
+		case '\\':
+			i++
+		case '[':
+			brackets++
+		case ']':
+			if brackets > 0 {
+				brackets--
+			}
+		case '(':
+			if brackets == 0 {
+				parens++
+			}
+		case ')':
+			if brackets == 0 {
+				parens--
+			}
+		case '/', '|':
+			if brackets == 0 && parens == 0 {
+				result[len(result)-1] = append(result[len(result)-1], pattern[start:i])
+				start = i + 1
+				if pattern[i] == '|' {
+					result = append(result, nil)
+				}
+			}
+		}
+	}
+	result[len(result)-1] = append(result[len(result)-1], pattern[start:])
+	return result
+}
+
+// rewrite is testing.rewrite's pattern normalization: whitespace becomes _, and non-printable
+// runes become their quoted Go spelling. Test names in the events are already normalized by Go.
+func rewrite(pattern string) string {
+	var out strings.Builder
+	out.Grow(len(pattern))
+	for _, r := range pattern {
+		switch {
+		case unicode.IsSpace(r):
+			out.WriteByte('_')
+		case !strconv.IsPrint(r):
+			quoted := strconv.QuoteRune(r)
+			out.WriteString(quoted[1 : len(quoted)-1])
+		default:
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
+}
+
+func run() error {
+	selected := paths(os.Args[2])
+	if os.Args[1] == "list" {
+		top := make([]string, len(selected))
+		for i, path := range selected {
+			top[i] = "(" + rewrite(path[0]) + ")"
+		}
+		_, err := fmt.Println(strings.Join(top, "|"))
+		return err
+	}
+	compiled := make([][]*regexp.Regexp, len(selected))
+	for i, path := range selected {
+		compiled[i] = make([]*regexp.Regexp, len(path))
+		for j, component := range path {
+			match, err := regexp.Compile(rewrite(component))
+			if err != nil {
+				return err
+			}
+			compiled[i][j] = match
+		}
+	}
+	completed := func(name string) bool {
+		if name == "" {
+			return false
+		}
+		parts := strings.Split(name, "/")
+		for _, path := range compiled {
+			if len(parts) < len(path) {
+				continue
+			}
+			matches := true
+			for i, component := range path {
+				if !component.MatchString(parts[i]) {
+					matches = false
+					break
+				}
+			}
+			if matches {
+				return true
+			}
+		}
+		return false
+	}
+	reader := bufio.NewReader(os.Stdin)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) != 0 {
+			var event *struct {
+				Action string
+				Test   string
+			}
+			var err error
+			if json.Unmarshal(line, &event) != nil || event == nil || (event.Action != "pass" && event.Action != "fail") {
+				_, err = os.Stdout.Write(line)
+			} else {
+				// Preserve every original field. Only this private mark is added to the stream
+				// jq reads, never to the events file, and each event is emitted immediately.
+				_, err = fmt.Fprintf(os.Stdout, "{\"_forced_order_selected\":%t,%s\n", completed(event.Test), bytes.TrimSpace(line)[1:])
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if readErr == io.EOF {
+			return nil
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintf(os.Stderr, "forced-order.sh: selection matcher: %v\n", err)
+		os.Exit(1)
+	}
+}
+GO
+  GOWORK=off go build -o "$work/selection" "$work/selection.go" ||
+    die "could not build the selection matcher"
+  listed_pattern=$("$work/selection" list "$run")
+fi
+
+mark_selected_tests() {
+  if [ -n "$run" ]; then
+    "$work/selection" events "$run"
+  else
+    cat
+  fi
+}
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
 # a workspace that does not use it, or a workspace that replaces a module with a directory (whose
@@ -384,7 +558,8 @@ run_forced_order_tests() {
 {
   run_forced_order_tests "$@" |
     tee --output-error=exit "$events" |
-    jq --unbuffered -nRj --arg ran "$ran_pattern" --arg named "$named" '
+    mark_selected_tests |
+    jq --unbuffered -nRj --arg ran "$ran_pattern" --arg selection "$run" --arg named "$named" '
       def start_line: if .open_source == null then "" else "\n" end;
 
       # The output of a package (source "" for an event with no Package) can leave a line open, and
@@ -409,7 +584,8 @@ run_forced_order_tests() {
               | ($event.Output // "") as $output
               | if $package == "" then emit($output; $package)
                 elif ($event.Action == "pass" or $event.Action == "fail")
-                  and ($event.Test // "" | test($ran)) then
+                  and (if $selection == "" then ($event.Test // "" | test($ran))
+                       else $event._forced_order_selected == true end) then
                   .ran[$package] = true | emit($output; $package)
                 elif $event.Action == "output" and $event.Test == null
                   and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
@@ -426,7 +602,7 @@ run_forced_order_tests() {
       )
     ' || {
     statuses=("${PIPESTATUS[@]}")
-    # Keep the first failure, in pipeline order: Go, tee, then jq.
+    # Keep the first failure, in pipeline order: Go, tee, selection matcher, then jq.
     for status in "${statuses[@]}"; do
       if [ "$status" -ne 0 ]; then
         exit "$status"

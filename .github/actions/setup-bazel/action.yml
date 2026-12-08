@@ -173,9 +173,12 @@ runs:
           echo "BAZELISK_VERIFY_SHA256=$digest"
         } >> "$GITHUB_ENV"
         if [ "$EXPORT_GO_ENV" = true ]; then
+          gomodcache=$(go env GOMODCACHE)
+          # An explicit writable sandbox mount needs its source even after a cache restore miss.
+          mkdir -p "$gomodcache"
           {
             echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOMODCACHE=$gomodcache"
             echo "GOROOT=$(go env GOROOT)"
           } >> "$GITHUB_ENV"
         fi

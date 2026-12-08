@@ -105,16 +105,16 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
-      # HubImage for the two tests whose subject is the image itself (core_image_health_test), and
-      # testpg.Image for core's linked Dispatch row, whose Postgres testpg.URL starts while the job
-      # passes it no URL; every NATS server of the other rows runs in the test process.
-      - name: Pull the NATS and Postgres test container images
+      # HubImage for the two tests whose subject is the image itself (core_image_health_test).
+      # The other NATS servers run in the test process, and core_test owns its Postgres through
+      # its target's services, from bazel/postgres's pinned archive, not testpg's image fallback.
+      - name: Pull the NATS image the health checks test
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
         uses: ./.github/actions/pull-test-images
         with:
-          consts: |
-            packages/envoy/internal/testnats/nats.go HubImage
-            packages/envoy/internal/testpg/testpg.go Image
+          consts: packages/envoy/internal/testnats/nats.go HubImage
       - name: Ensure patch and jq are installed
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['harness'] != null
         run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -126,12 +126,14 @@ jobs:
       # under -race, so the filter comes from go-tagged-tests.sh at run time.
       - name: List the natslive-tagged tests to run
         id: tagged-tests
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
         run: |
           f1=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/core)
           f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/seed)
           f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/gcp)
           echo "filter=$f1,$f2,$f3" >> "$GITHUB_OUTPUT"
       - name: Live tests of envoy-infra against nats-server (natslive)
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
@@ -144,6 +146,7 @@ jobs:
       # job's module cache, which it writes (--sandbox_writable_path; bazel-test makes GOCACHE
       # writable).
       - name: Live tests of envoy-infra on nats-server 2.15.3 (forced-order.sh)
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['harness'] != null
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-infra-go

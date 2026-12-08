@@ -23,6 +23,19 @@ filegroup(
     ),
 )
 
+# The env of a harness tagged no-test-services, the services inventory's no-service class (rule 8
+# of bazel/services-inventory.sh): its selected tests start no server, so each URL a job or a
+# service of bazel/go/services.bzl gives a test of a Postgres or NATS server is empty, and no URL
+# a job passes reaches it.
+_NO_SERVICE_URLS = {
+    "BROKER_TEST_DATABASE_URL": "",
+    "DISPATCH_PG_STAT_DATABASE_URL": "",
+    "DISPATCH_TEST_DATABASE_URL": "",
+    "LEGION_TEST_NATS_MONITOR_URL": "",
+    "LEGION_TEST_NATS_URL": "",
+    "LEGION_TEST_PG_DSN": "",
+}
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the required-input and result test
 # for airlock-check.sh (no stack or network). Its two control edits copy this tree's airlock.go
 # and anthropicfederation.go.
@@ -229,12 +242,13 @@ harness_test(
 # Job envoy-go (unit envoy-go/skips, its envoy-go-skips runner): the database skip counter's test.
 # It plants skips into real tests of five packages through Go overlays and runs the counter, whose
 # go list and go test run in a git worktree of the checkout (git stash create, git worktree add),
-# against both databases of the job's Postgres service: it runs in the checkout, outside the
-# sandbox, and holds what those runs compile and read: the sources of each package's tests and of
-# every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them; the captured test.log of a go_test with services,
-# which its report row converts; and bazel_patterns.py, which database-skips-targets.py, run by
-# control 7, imports.
+# against both databases of the job's Postgres service, whose URLs it inherits from the job
+# (BROKER_TEST_DATABASE_URL and DISPATCH_TEST_DATABASE_URL, env_inherit): it runs in the checkout,
+# outside the sandbox, and holds what those runs compile and read: the sources of each package's
+# tests and of every package they import, test-only helpers among them (database_skips_go_srcs),
+# and each package's own files, its testdata among them; the captured test.log of a go_test with
+# services, which its report row converts; and bazel_patterns.py, which database-skips-targets.py,
+# run by control 7, imports.
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -251,6 +265,10 @@ harness_test(
         "//packages/envoy/internal/dispatch/api:all_files",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/holdrecord:all_files",
+    ],
+    env_inherit = [
+        "BROKER_TEST_DATABASE_URL",
+        "DISPATCH_TEST_DATABASE_URL",
     ],
     tags = [
         "no-sandbox",
@@ -314,7 +332,8 @@ go_srcs(
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): forced-order-inputs.sh's harness. Its
 # parse case reads the captured query answer testdata/forced-order-targets.jsonproto against the
 # committed selections.txt; its scratch case runs the script on a scratch selection through a
-# file:// module proxy of its own with a stand-in for forced-order.sh. It reaches no network.
+# file:// module proxy of its own with a stand-in for forced-order.sh. It reaches no network and
+# starts no NATS server: no-test-services.
 harness_test(
     name = "forced_order_inputs_test",
     src = "forced-order-inputs.test.sh",
@@ -323,7 +342,11 @@ harness_test(
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
     ],
-    tags = ["block-network"],
+    env = _NO_SERVICE_URLS,
+    tags = [
+        "block-network",
+        "no-test-services",
+    ],
 )
 
 # Job envoy-e2e-local (unit envoy-e2e-local/envoy-e2e-local): the refusal test for e2e-local.sh
@@ -1026,12 +1049,14 @@ go_srcs(
     ],
 )
 
-# Job envoy-go-race (unit envoy-go-race/forced-order): the offline row, which proves the module
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the offline row, which proves the module
 # lists forced-order-inputs.sh wrote whole, one target for each version so that no target compiles
 # every selection under -race. forced-order-offline.test.sh runs forced-order.sh -build-only on
 # every line of internal/testnats/testdata/hooked/selections.txt of its version with the checksum
 # database at a closed port of 127.0.0.1, GOPROXY=file://<the tree>,off and an empty module cache,
-# and its negative controls (the v2.15.3 target also runs the natsgrant selection in full).
+# and its negative controls. A build starts no server, so the v2.15.1 and v2.10.29 targets are
+# tagged no-test-services; the v2.15.3 target also runs the natsgrant selection in full, whose
+# tests run a NATS server in their process, so it owns that server.
 # keep
 harness_test(
     name = "forced_order_offline_v2_15_1_test",
@@ -1051,8 +1076,11 @@ harness_test(
         "@go_proxy_tree//:files",
         "@go_proxy_tree//:tree/MODULE_TREE",
     ],
-    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
-    tags = ["block-network"],
+    env = _NO_SERVICE_URLS | {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = [
+        "block-network",
+        "no-test-services",
+    ],
 )
 
 # keep
@@ -1105,14 +1133,18 @@ harness_test(
         "@go_proxy_tree//:files",
         "@go_proxy_tree//:tree/MODULE_TREE",
     ],
-    env = {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
-    tags = ["block-network"],
+    env = _NO_SERVICE_URLS | {"FORCED_ORDER_MODULE_TREE": "$(rlocationpath @go_proxy_tree//:tree/MODULE_TREE)"},
+    tags = [
+        "block-network",
+        "no-test-services",
+    ],
 )
 
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS
 # auth service on the local stack. dev-stack.sh builds the stack's eight commands with the host go
-# and runs them on the job's Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout:
-# no-sandbox. Its data is those commands' sources (go_srcs) and the scripts it sources.
+# and runs them on the job's Postgres, whose URL the target inherits from its step's environment
+# (LEGION_TEST_PG_DSN, env_inherit), on loopback ports, in the checkout: no-sandbox. Its data is
+# those commands' sources (go_srcs) and the scripts it sources.
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -1125,6 +1157,7 @@ harness_test(
         "//:go_work",
         "//scripts/e2e/lib:all_files",
     ],
+    env_inherit = ["LEGION_TEST_PG_DSN"],
     tags = [
         "no-sandbox",
         "requires-network",

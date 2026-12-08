@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: fourteen cases for refusals, events, verdicts and
+# packages/envoy/scripts/forced-order.test.sh: twenty-one cases for refusals, events, verdicts and
 # the -run mode. Each refusal case requires a non-zero exit and its own message, with nothing
-# printed past the refusal. A stand-in that fails earlier must fail each refusal case. The summary
-# and interleaved cases use the committed module testdata/forced-order-summary/, a line of
+# printed past the refusal. A stand-in that fails earlier must fail each refusal case. The summary,
+# interleaved and subtest cases use the committed module testdata/forced-order-summary/, a line of
 # internal/testnats/testdata/hooked/selections.txt. Needs internal/testnats/hooktest/skiponly/ and
 # internal/testnats's callout test, and, for the missing-archive case, nats-server v2.15.1's .info
 # and .mod from the module tree FORCED_ORDER_MODULE_TREE names (the Bazel target's
@@ -162,6 +162,28 @@ if [ "${FORCED_ORDER_INTERLEAVED_FAILURE:-}" = 1 ]; then
 EVENTS
   exit 1
 fi
+if [ -n "${FORCED_ORDER_SUBTEST:-}" ]; then
+  # One package whose parent test passes: with no subtest matched (unmatched), with its one
+  # matched subtest skipped (skipped), or with that subtest passed (ran).
+  pkg=example.com/summary/pass
+  printf '{"Action":"start","Package":"%s"}\n' "$pkg"
+  printf '{"Action":"run","Package":"%s","Test":"TestForcedOrderPasses"}\n' "$pkg"
+  case $FORCED_ORDER_SUBTEST in
+    skipped) verdict=skip ;;
+    ran) verdict=pass ;;
+    *) verdict= ;;
+  esac
+  if [ -n "$verdict" ]; then
+    printf '{"Action":"run","Package":"%s","Test":"TestForcedOrderPasses/selected"}\n' "$pkg"
+    printf '{"Action":"output","Package":"%s","Test":"TestForcedOrderPasses/selected","Output":"    --- %s: TestForcedOrderPasses/selected (0.00s)\\n"}\n' "$pkg" "${verdict^^}"
+    printf '{"Action":"%s","Package":"%s","Test":"TestForcedOrderPasses/selected","Elapsed":0}\n' "$verdict" "$pkg"
+  fi
+  printf '{"Action":"output","Package":"%s","Test":"TestForcedOrderPasses","Output":"--- PASS: TestForcedOrderPasses (0.00s)\\n"}\n' "$pkg"
+  printf '{"Action":"pass","Package":"%s","Test":"TestForcedOrderPasses","Elapsed":0}\n' "$pkg"
+  printf '{"Action":"output","Package":"%s","Output":"ok  \\t%s\\t0.001s\\n"}\n' "$pkg" "$pkg"
+  printf '{"Action":"pass","Package":"%s","Elapsed":0.001}\n' "$pkg"
+  exit 0
+fi
 for pkg in example.com/summary/pass example.com/summary/mixed; do
   printf '{"Action":"start","Package":"%s"}\n' "$pkg"
   printf '{"Action":"run","Package":"%s","Test":"TestForcedOrderPasses"}\n' "$pkg"
@@ -233,6 +255,71 @@ else
   failed=$((failed + 1))
 fi
 
+# A -run selection of subtests counts a package as run only once a subtest it selects passed or
+# failed. The parent's own pass, with no subtest matched or with the one it matched skipped, runs
+# none: the package's `ok` line is printed as a FAIL line and the run fails, naming it. The
+# selected subtest's pass is the control that the selection itself passes.
+subtest_selection='^TestForcedOrderPasses$/^selected$'
+for subtest in unmatched skipped ran; do
+  status=0
+  env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_SUBTEST="$subtest" \
+    "$here/forced-order.sh" -C "$fixture" -run "$subtest_selection" ./pass \
+    >"$out/subtest-$subtest.log" 2>&1 || status=$?
+  if [ "$subtest" = ran ]; then
+    if [ "$status" -eq 0 ] &&
+      grep -qxF $'ok  \texample.com/summary/pass\t0.001s' "$out/subtest-$subtest.log" &&
+      ! grep -qF 'ran in:' "$out/subtest-$subtest.log"; then
+      echo "PASS subtest-$subtest: a selected subtest that passed runs the package"
+      continue
+    fi
+  elif [ "$status" -ne 0 ] &&
+    grep -qxF $'FAIL\texample.com/summary/pass\t(forced-order.sh: every test matching -run '"$subtest_selection"$' of the package skipped, so none ran)' "$out/subtest-$subtest.log" &&
+    grep -qxF "forced-order.sh: no test matching -run $subtest_selection ran in: example.com/summary/pass" "$out/subtest-$subtest.log" &&
+    ! grep -qE '^ok[[:blank:]]+example\.com/summary/pass[[:blank:]]' "$out/subtest-$subtest.log"; then
+    echo "PASS subtest-$subtest: a parent that passes with its selected subtest $subtest runs none"
+    continue
+  fi
+  echo "FAIL subtest-$subtest: exit $status"
+  cat "$out/subtest-$subtest.log"
+  failed=$((failed + 1))
+done
+
+# Run the real small pass fixture, not synthesized events. Alternatives keep their own depths:
+# its top-level TestForcedOrderPasses is selected directly in the first two rows, but is only an
+# ancestor of the unmatched selected child in the last two. Cover both alternative orders, so
+# neither the deepest nor the shallowest alternative, nor the first alone, can decide the result.
+# The first filter also keeps Go's (?U) regexp flag: the guard must use Go's regexp dialect.
+alternative=0
+while IFS='|' read -r want selection_a selection_b; do
+  alternative=$((alternative + 1))
+  filter="$selection_a|$selection_b"
+  log="$out/alternative-$alternative.log"
+  status=0
+  env -u RUNNER_TEMP GOWORK=off "$here/forced-order.sh" -C "$fixture" -run "$filter" ./pass \
+    >"$log" 2>&1 || status=$?
+  if grep -q '^--- PASS: TestForcedOrderPasses ' "$log"; then
+    if [ "$want" = ran ] && [ "$status" -eq 0 ] &&
+      grep -q '^ok[[:blank:]]\+example.com/summary/pass[[:blank:]]' "$log" &&
+      ! grep -qF 'ran in:' "$log"; then
+      echo "PASS alternative-$alternative: the directly selected top-level test ran"
+      continue
+    elif [ "$want" = none ] && [ "$status" -ne 0 ] &&
+      grep -qxF "forced-order.sh: no test matching -run $filter ran in: example.com/summary/pass" "$log" &&
+      ! grep -q '^ok[[:blank:]]\+example.com/summary/pass[[:blank:]]' "$log"; then
+      echo "PASS alternative-$alternative: a partial-match ancestor did not run the selected child"
+      continue
+    fi
+  fi
+  echo "FAIL alternative-$alternative: exit $status for $filter"
+  cat "$log"
+  failed=$((failed + 1))
+done <<'FILTERS'
+ran|(?U)^TestForcedOrderPasses$|^TestNever$/^selected$
+ran|^TestNever$/^selected$|^TestForcedOrderPasses$
+none|^TestNever$|^TestForcedOrderPasses$/^selected$
+none|^TestForcedOrderPasses$/^selected$|^TestNever$
+FILTERS
+
 # The -run mode runs the tests its selection names, here one of internal/testnats on the linked
 # server, in place of every TestForcedOrder…, and each test binary prints the version its NATS
 # server reports, which the log must show.
@@ -297,5 +384,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 14"
+echo "forced-order.test.sh: $failed failed of 21"
 [ "$failed" -eq 0 ]
