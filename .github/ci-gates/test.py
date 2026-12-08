@@ -61,10 +61,24 @@ GATE = gate("test", "test", runs=[
      "`scripts/e2e/lib/approved-version-news-runs.test.ts#partOneDriverFiles` names it among the files the test copies into the scratch checkout"),
     (".github/actions/install-changie/**", f"{at('test', './.github/actions/install-changie')}, which "
                                            "release-push.test.sh's fold-notes cases render with"),
+    (".github/actions/install-mise/**", f"{at('test', './.github/actions/install-mise')}, whose mise "
+                                        f"{at('test', 'mise-bin')} names to {at('test', E2E_LIB_TESTS)} as LEGION_TEST_MISE_BIN, "
+                                        "the real mise `scripts/e2e/lib/claude-backend-choices.test.ts#realMise` runs"),
     (".github/ci-tools.yaml", "`.github/actions/install-changie/action.yml#ci_tools_field` and `.github/actions/install-changie/action.yml#ci_tools_fetch` installs the tarball of the changie row, "
-                              "or of changie-aarch64 on an arm64 runner"),
-    (".github/scripts/ci-tools.sh", "`.github/actions/install-changie/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
-                                    "reads that row's two sources"),
+                              "or of changie-aarch64 on an arm64 runner; `.github/actions/install-mise/action.yml#ci_tools_field`, "
+                              "`.github/actions/install-mise/action.yml#ci_tools_digest` and `.github/actions/install-mise/action.yml#ci_tools_fetch`: "
+                              "install-mise reads the version and the digest of the mise row, or of mise-aarch64 on an arm64 runner, "
+                              "for jdx/mise-action's `version` and `sha256`, and its fallback fetches that row's two sources where "
+                              "the action left no mise"),
+    (".github/scripts/ci-tools.sh", "`.github/actions/install-changie/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` and "
+                                    "`.github/actions/install-mise/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` source it: "
+                                    "ci_tools_fetch reads the changie row's two sources, and the mise row's in install-mise's fallback"),
+    ("mise.toml", "jdx/mise-action's own mise calls in `.github/actions/install-mise/action.yml#jdx/mise-action` run inside the "
+                  "checkout, where mise reads the root file (measured at mise 2026.12.4 on 2026-12-08: `mise ls` over a root "
+                  "file it cannot parse ends with exit 1)"),
+    ("mise.lock", "`.github/actions/install-mise/action.yml#jdx/mise-action` runs `mise ls` inside the checkout, where mise reads "
+                  "the lock beside the root mise.toml (measured at mise 2026.12.4 on 2026-12-08: a lock it cannot parse draws "
+                  "its warning)"),
 ) + envoy_client_dep("`scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings`, "
                      "`scripts/dispatch/ask-census.ts#DispatchClient`")
   + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test") + bun_test_run("test", "Test the Dispatch census script"))
