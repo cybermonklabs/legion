@@ -1,5 +1,5 @@
 /**
- * The composer census (INFRA-1503), its walk up: from a mount, or from a place a component above
+ * The composer census, its walk up: from a mount, or from a place a component above
  * mounts is drawn, up through what draws it in its component to the top of that component's code
  * or to a route, into the body of each component it is handed to in a slot, through each helper
  * it is drawn through, into each function a page registers for a call it is handed to

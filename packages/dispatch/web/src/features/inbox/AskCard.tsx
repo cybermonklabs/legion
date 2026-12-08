@@ -10,8 +10,7 @@ import type {
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
-import { urgencyAccent, urgencyMarks } from "../../components/list/urgency";
-import { askUrgency } from "../../components/list/urgency-words";
+import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";

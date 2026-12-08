@@ -8,12 +8,12 @@ import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/displa
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
 import {
+  URGENCY_LABELS,
   type UrgencyMarks,
   urgencyAccent,
   urgencyMarks,
   urgencyTint,
-} from "../../components/list/urgency";
-import { URGENCY_LABELS } from "../../components/list/urgency-words";
+} from "../../components/list/urgency-words";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";

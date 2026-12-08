@@ -4,8 +4,6 @@ import type { Ask, AskUrgency } from "../../api/types";
 import { ReadingViewSlotsContext, StripMark } from "../../features/inbox/reading-view-slots";
 import {
   askBlockPill,
-  askBlockTint,
-  askUrgencyAccent,
   badgeHigh,
   badgeLow,
   badgeMed,
@@ -25,14 +23,6 @@ const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
   med: badgeMed,
 };
 
-/** The urgency notch's text colour, matching the urgency badge of the same level. */
-const URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
-  blocking: badgeBlocking.text,
-  high: badgeHigh.text,
-  low: badgeLow.text,
-  med: badgeMed.text,
-};
-
 /** The notch inside `NoTooltips` stands on the page's paper, separate from `main`'s ground so
  *  the page colour-pair test reads each branch against its own background. */
 const ON_PAGE = {
@@ -45,15 +35,6 @@ const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
   high: pageStateText.waiting,
   low: pageQuietText,
   med: "text-page-question",
-};
-
-/** The card's urgency accent inside `NoTooltips`, in the new issue page's colours: blocking
- *  the failed red, high the waiting orange, med the questions' blue, low the hairline grey. */
-const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
-  blocking: "border-l-page-failed",
-  high: "border-l-page-waiting",
-  low: "border-l-page-hair",
-  med: "border-l-page-question",
 };
 
 /** The ask's urgency, in its own colour and word; a thread has none and draws nothing. */
@@ -112,7 +93,7 @@ export function UrgencyNotch({
   const dense = useContext(ReadingViewSlotsContext) !== null;
   if (!hasUrgencyNotch(ask, inBlock)) return null;
   const urgency = askUrgency(ask.urgency);
-  const notchClass = `rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${URGENCY_NOTCH_TEXT[urgency]}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
+  const notchClass = `rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${URGENCY_BADGES[urgency].text}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
   const notch = (
     <span
       aria-hidden="true"
@@ -142,25 +123,4 @@ export function UrgencyWord({
       {URGENCY_LABELS[urgency]}
     </span>
   );
-}
-
-/** The frame's urgency accent on the main canvas or inside `NoTooltips`. */
-export function urgencyAccent(urgency: AskUrgency, surface: "main" | "page"): string {
-  return surface === "main" ? askUrgencyAccent[urgency] : PAGE_URGENCY_ACCENT[urgency];
-}
-
-/** The decision frame's tint, drawn on the same element as its accent. */
-export function urgencyTint(urgency: AskUrgency): string {
-  return askBlockTint[urgency];
-}
-
-/** Attributes of the frame that draws the urgency accent and, for a decision block, its tint. */
-export interface UrgencyMarks {
-  readonly "data-list-part": "urgency";
-  readonly "data-list-form": "accent";
-}
-
-/** A class-only form's markers, stamped on the element that draws its class. */
-export function urgencyMarks(form: "accent"): UrgencyMarks {
-  return { "data-list-part": "urgency", "data-list-form": form };
 }

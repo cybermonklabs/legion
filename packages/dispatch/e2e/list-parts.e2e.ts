@@ -1,5 +1,5 @@
-/** @stack real list parts draw independently seeded marks in Issues, the board and Inbox;
- *  extraction accessibility and pinned merged-main presentation expectations are described below */
+/** @stack real Issues, the board and Inbox draw each list part's mark from the issues, asks and
+ *  claims this file seeds through Dispatch */
 import type { Ask, Comment, Issue } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -33,16 +33,12 @@ import { type BrowserContext, expect, type Locator, type Page, test } from "./te
 import { asUser } from "./users";
 
 /**
- * The rows of the `c-views` matrix of INFRA-8200 (its plan, "The `c-views` matrix"): each mark a
- * view draws is found by the markers of its list part (`data-list-part`, `data-list-form`) inside
- * its scope, and shows the value this file seeded. Existing extraction expectations repeat the
- * pre-extraction browser reading taken at 1440 px and at the `iphone` project's phone width.
- * Open-card and record presentation instead follows pinned merged main
- * `50dd8299199091f54a5d714b1222d6d88d530593`, with independently seeded values; those expectations
- * are source-based, not measurements from the pre-extraction build. A named form is checked by
- * its role, name and description, a text-only form by its scoped `ariaSnapshot()`, a decorative
- * form by its exclusion from assistive technology, and an age as a native `<time>` with its
- * `dateTime`. The head's own output sets none of them.
+ * Each mark a view draws is found by the markers of its list part (`data-list-part`,
+ * `data-list-form`) inside its scope, so a row reads the shared part and no look-alike of the
+ * view's own. Every expected value comes from this file's seed, never from the page: a value read
+ * off the page agrees with whatever the page draws. A named form is checked by its role, name and
+ * description, a text-only form by its scoped `ariaSnapshot()`, a decorative form by its
+ * exclusion from assistive technology, and an age as a native `<time>` with its `dateTime`.
  *
  * Every row runs at both widths (`@phone`): in `chromium` at 1440 px, and in `iphone` at its
  * phone. Where the two widths draw a form differently, the row says so beside the assertion and
@@ -315,7 +311,7 @@ async function expectAge(
   );
 }
 
-/** The words an inherited priority is described by, before and after the extraction. */
+/** The words an inherited priority is described by. */
 function inheritedWords(seeded: Seeded): string {
   return `P0, from ${seeded.parent.key}`;
 }
@@ -844,14 +840,14 @@ test("Every view marks its control row and its rows with their list parts @phone
 });
 
 /**
- * The drawer's hold and release (the plan's state table): the drawer bands by priority and draws
- * each ask as its card in the row (`InboxDrawer`, `pane={false}`), all under one keyed list. A
- * reader picks Ship in OWN's card and types an answer, and while the answer box has the focus
- * another person moves OWN to P0. The row stays in P1 under the reader's hand, with its draft,
- * its pick and the focus. Once the pointer and the focus have both left it, it joins P0 and keeps
- * the draft and the pick: the pick is the card's own state (`useAskAnswerForm`), which a remount
- * would clear while the shared draft (`useAnswerDraft`) brought the words back. No scroll
- * position is promised after the release.
+ * The drawer's hold and release: the drawer bands by priority and draws each ask as its card in
+ * the row (`InboxDrawer`, `pane={false}`), all under one keyed list. A reader picks Ship in OWN's
+ * card and types an answer, and while the answer box has the focus another person moves OWN to
+ * P0. The row stays in P1 under the reader's hand, with its draft, its pick and the focus. Once
+ * the pointer and the focus have both left it, it joins P0 and keeps the draft and the pick: the
+ * pick is the card's own state (`useAskAnswerForm`), which a remount would clear while the shared
+ * draft (`useAnswerDraft`) brought the words back. No scroll position is promised after the
+ * release.
  */
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then waits on a live priority change.
 test("Inbox drawer holds an editing card and preserves its local option after release @phone", async ({

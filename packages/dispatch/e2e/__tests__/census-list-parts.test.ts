@@ -148,7 +148,7 @@ function fixture(ledger = false): Fixture {
     files["features/issue-page/IssuePropertiesRow.tsx"] +=
       '\nimport { HeaderLabelChip } from "../../components/list/labels";\nconst selector = "[data-header-label]";\nexport const Header = ({labels}) => labels.slice(0, 3).map(label => <HeaderLabelChip key={label} label={label}/>);\n';
     files["features/doc/typed-block-drawing.ts"] +=
-      '\nimport { urgencyAccent, urgencyTint, urgencyMarks } from "../../components/list/urgency";\nexport const askBlockShell = urgency => ({ class: urgencyAccent(urgency, "main") + urgencyTint(urgency), stamps: {...urgencyMarks("accent")} });\n';
+      '\nimport { urgencyAccent, urgencyTint, urgencyMarks } from "../../components/list/urgency-words";\nexport const askBlockShell = urgency => ({ class: urgencyAccent(urgency, "main") + urgencyTint(urgency), stamps: {...urgencyMarks("accent")} });\n';
     files["features/inbox/Inbox.tsx"] +=
       `\nimport { ListFrame } from "../../components/list/ListFrame";\nimport { ShortRowFrame } from "../../components/list/InboxRowFrame";\nexport const Inbox = () => <ListFrame box={${INBOX_FRAME_BOX}}><ShortRowFrame/></ListFrame>;\n`;
     files["components/list/status.tsx"] +=
@@ -253,10 +253,10 @@ for (const [name, delegated] of [
     rowLimit("short")
   );
 
-// The negative control (a) of INFRA-8200's `c-census` is "IssueBoard.tsx defines its own status
-// mark". A column head drawn as a pill of the board's own, with no raw tone and no StatusPill,
-// beside the board's rail that takes the status mark, is that fault: the census names it in
-// IssueBoard.tsx. The same board drawing its column head with StatusPill passes.
+// A negative control: IssueBoard.tsx defines its own status mark. A column head drawn as a pill
+// of the board's own, with no raw tone and no StatusPill, beside the board's rail that takes the
+// status mark, is that fault: the census names it in IssueBoard.tsx. The same board drawing its
+// column head with StatusPill passes.
 for (const [name, own] of [
   ["a board whose column head draws StatusPill beside its rail passes", false],
   [
@@ -414,13 +414,13 @@ const cases: {
   {
     name: "a spread of urgencyMarks is no hit",
     source:
-      'import {urgencyMarks} from "../../components/list/urgency"; export const Frame = () => <article {...urgencyMarks("accent")}/>;',
+      'import {urgencyMarks} from "../../components/list/urgency-words"; export const Frame = () => <article {...urgencyMarks("accent")}/>;',
   },
   {
     name: "urgencyAccent and urgencyTint consumers pass",
     file: "features/doc/typed-block-drawing.ts",
     source:
-      'import {urgencyAccent, urgencyTint, urgencyMarks} from "../../components/list/urgency"; export const frame = u => ({class: urgencyAccent(u, "main") + urgencyTint(u), stamps: {...urgencyMarks("accent")}});',
+      'import {urgencyAccent, urgencyTint, urgencyMarks} from "../../components/list/urgency-words"; export const frame = u => ({class: urgencyAccent(u, "main") + urgencyTint(u), stamps: {...urgencyMarks("accent")}});',
   },
   {
     name: "an aliased askUrgencyAccent outside the urgency part fails",

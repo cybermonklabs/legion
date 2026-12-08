@@ -22,7 +22,7 @@ import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
-import { boardFocusRing, IssueCard } from "../../components/list/IssueCard";
+import { IssueCard } from "../../components/list/IssueCard";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
@@ -32,6 +32,7 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import { selectedCardBorder, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
+  boardFocusRing,
   borderDefault,
   borderStrong,
   card,

@@ -10,14 +10,11 @@ import { UnreadDot } from "../../features/project/UnreadDot";
 import { buildIssuePath } from "../../features/refs/page-routes";
 import { referenceTriggerProps } from "../../features/refs/reference-trigger";
 import { cardHoverBorder, textPrimaryOnSurface } from "../../theme/classes";
-import { card, focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
+import { boardFocusRing, card, linkHoverText, linkText } from "../../theme/shell-classes";
 import { AttentionBadge } from "../Badge";
 import { ClaimChip } from "./holder";
 import { LabelsGroup } from "./labels";
 import { PriorityControl } from "./priority";
-
-/** The focus ring every board focus target draws: cards, columns and rails alike. */
-export const boardFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 
 /**
  * The whole card is the drag activator: press and move 8 px (mouse) or hold 150 ms (touch)

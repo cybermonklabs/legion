@@ -77,7 +77,7 @@ const chipColours: Record<ChipLook, string> = {
 
 /** `Chip`'s own colours inside `NoTooltips`, the page's: at rest its hairline, its paper and its
  *  muted words, the words in its failed red where the chip warns; selected, filled with its ink,
- *  or with the page's colour for an ask urgency, the colours `list/urgency.tsx`'s
+ *  or with the page's colour for an ask urgency, the colours `list/urgency-words.ts`'s
  *  `PAGE_URGENCY_ACCENT` gives an ask: blocking the failed red, high the waiting orange (in its
  *  darker `page-waiting-text`, which the page's paper words are registered on), med the
  *  questions' blue and low the hairline grey, each under words `theme/classes.ts` registers on

@@ -122,18 +122,12 @@
         "ASK_URGENCIES_ASCENDING",
         "askUrgency",
         "URGENCY_BADGES",
-        "URGENCY_NOTCH_TEXT",
         "PAGE_URGENCY_NOTCH_TEXT",
         "PAGE_URGENCY_ACCENT"
       ],
-      "retiredNames": ["RowUrgencyMark", "AskUrgencyNotch"],
+      "retiredNames": ["RowUrgencyMark", "AskUrgencyNotch", "URGENCY_NOTCH_TEXT"],
       "forms": ["badge", "block-pill", "notch", "word", "accent"],
-      "privateNames": [
-        "URGENCY_BADGES",
-        "URGENCY_NOTCH_TEXT",
-        "PAGE_URGENCY_NOTCH_TEXT",
-        "PAGE_URGENCY_ACCENT"
-      ],
+      "privateNames": ["URGENCY_BADGES", "PAGE_URGENCY_NOTCH_TEXT", "PAGE_URGENCY_ACCENT"],
       "signals": [
         { "module": "theme/classes", "names": ["askBlockPill", "askUrgencyAccent", "askBlockTint"] }
       ]

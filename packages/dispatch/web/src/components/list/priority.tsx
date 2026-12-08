@@ -283,7 +283,7 @@ export function PriorityTag({ priority }: { priority: PriorityView }): ReactNode
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
   return (
     <span
-      className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
+      className={`${badgeSelectBadge} shrink-0 whitespace-nowrap ${tone.bg} ${tone.text}`}
       data-inbox-priority={`P${level}`}
       data-list-part="priority"
       data-list-form="tag"
@@ -304,9 +304,7 @@ export function PriorityBadge({ priority }: { priority: PriorityView }): ReactNo
       data-list-part="priority"
       data-list-form="badge"
     >
-      <span
-        className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold ${tone.bg} ${tone.text}`}
-      >
+      <span className={`${badgeSelectBadge} shrink-0 ${tone.bg} ${tone.text}`}>
         P{priority.level}
       </span>
       {priority.from === null ? null : (

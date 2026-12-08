@@ -1631,7 +1631,7 @@ test("the Details chip shape replaces the chip's class and lets labels wrap", as
 });
 
 // A label chip stays within its line and breaks a long label anywhere, inside `NoTooltips` with
-// the Details shape and without it, and outside without it (today's header, INFRA-5200), because
+// the Details shape and without it, and outside without it (today's header), because
 // a chip that kept a 40-character label with no space whole (the longest label `IssueLabels`
 // takes) ran past Details and widened the page at 360 px. Outside, the Details shape keeps the
 // prefix it had.
@@ -2152,7 +2152,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "PriorityControl badge, none":
       "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-surface-muted text-ink-secondary",
 
-    // components/list/holder.tsx outside `NoTooltips` as INFRA-5200 draws it: the pill in the
+    // components/list/holder.tsx outside `NoTooltips`: the pill in the
     // shape that wraps, its Holder group holding its line, where the name ellipsizes, and its
     // Since group, whose parts - the dots, the age, "not running", an unresponsive holder's
     // words - move to the next line whole, so a board card or a table's cell cuts none of them.
