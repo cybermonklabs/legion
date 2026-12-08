@@ -119,15 +119,16 @@ type SessionPull struct {
 	clock clock.Clock
 	// wake holds a token once receive has queued a message for Next.
 	wake chan struct{}
-	// detachMu guards the detach state: detachStarted once a Detach has begun the drain of the
-	// inbox subscription, with detachReconnects the connection's reconnect count read just before
-	// it; detachConfirmed once the server has answered a flush sent after the drain's UNSUB; and
-	// detachDone once a Detach has reached the drain's terminal outcome, detachErr. A caller whose
-	// own context ended leaves no terminal outcome, so the next caller resumes where it stopped.
-	// It is separate from mu, so receive holding mu never blocks a Detach reading this state, and
-	// no Detach holds it across the drain, the flush, an observer or the wait for the drain.
+	// detachMu guards the detach state: detachInitiated is made once a Detach begins the drain
+	// of the inbox subscription and closed once Drain returns, with detachReconnects the
+	// connection's reconnect count read just before it; detachConfirmed once the server has
+	// answered a flush sent after the drain's UNSUB; and detachDone once a Detach has reached the
+	// drain's terminal outcome, detachErr. A caller whose own context ended leaves no terminal
+	// outcome, so the next caller resumes where it stopped. It is separate from mu, so receive
+	// holding mu never blocks a Detach reading this state, and no Detach holds it across the
+	// drain, the flush, an observer or the wait for the drain.
 	detachMu         sync.Mutex
-	detachStarted    bool
+	detachInitiated  chan struct{}
 	detachConfirmed  bool
 	detachDone       bool
 	detachReconnects uint64
@@ -149,6 +150,9 @@ type SessionPull struct {
 	// and drainBegun its drain observer (SetDrainObserver); both nil outside tests.
 	flushEnded func(SessionPullFlushEnd)
 	drainBegun func()
+
+	// drain, when not nil, wraps the real sub.Drain so a test can hold its initiation.
+	drain func() error
 }
 
 // SessionPullFlushEnd is how the flush Detach sends after its drain's UNSUB ended, as a flush
@@ -466,10 +470,11 @@ func (p *SessionPull) WaitConnected(ctx context.Context) bool {
 // that only returns what the pull holds needs this not at all.
 //
 // The first call begins the drain of the pull's inbox subscription, and no call drains it again.
-// Each call then waits under its own ctx: for the server to confirm the drain's UNSUB, which a call
-// after a confirmed flush does not ask again, and for nats.go to end the drain. A call whose ctx
-// ends first returns that ctx's cause, and the next call resumes where it stopped: a caller's
-// cancellation is that caller's answer, never the pull's. The call that began the drain flushes
+// Each call then waits under its own ctx: for the first Drain call to return before it can flush,
+// for the server to confirm the drain's UNSUB, which a call after a confirmed flush does not ask
+// again, and for nats.go to end the drain. A call whose ctx ends first returns that ctx's cause,
+// and the next call resumes where it stopped: a caller's cancellation is that caller's answer,
+// never the pull's. The call that began the drain flushes
 // whatever its ctx; a later call whose ctx has already ended sends no flush. Once nats.go has ended
 // the drain, its outcome is the pull's, and every later call answers it at once. A caller that
 // gives no deadline waits as long as nats.go makes the drain take, which nats.go bounds (the flush
@@ -487,16 +492,23 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 		p.detachMu.Unlock()
 		return err
 	}
-	begins := !p.detachStarted
+	begins := p.detachInitiated == nil
 	if begins {
-		p.detachStarted = true
+		p.detachInitiated = make(chan struct{})
 		p.detachReconnects = p.watch.conn.Stats().Reconnects
 	}
+	initiated := p.detachInitiated
 	p.detachMu.Unlock()
 	if begins {
 		// The inbox is drained, not unsubscribed: an unsubscribe drops what nats.go holds unread,
 		// which is what Release returns. A drain hands those messages to receive, which queues them.
-		if err := p.sub.Drain(); err != nil {
+		var err error
+		if p.drain != nil {
+			err = p.drain()
+		} else {
+			err = p.sub.Drain()
+		}
+		if err != nil {
 			// Drain fails only on a closed connection (nats.go v1.55.0: ErrConnectionClosed; its
 			// other error, a subscription with no connection, cannot arise here). The close has
 			// already ended the subscription and thrown away what nats.go held unread, so those
@@ -505,13 +517,28 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 			// report nothing, so the failure is the drain's outcome instead. Stop is kept as a guard
 			// for any other drain failure; on a closed connection it does nothing.
 			p.Stop()
-			return p.detachEnded(fmt.Errorf("bus: the inbox subscription of the pull of consumer %q could not be drained, so the messages nats.go held unread are lost: %w", p.name, err))
+			err = p.detachEnded(fmt.Errorf("bus: the inbox subscription of the pull of consumer %q could not be drained, so the messages nats.go held unread are lost: %w", p.name, err))
+			close(initiated)
+			return err
 		}
+		// On a connected link, Drain queues UNSUB before returning (nats.go v1.55.0).
+		// A reuser may flush only after this signal, so its PONG confirms that UNSUB.
+		close(initiated)
 		if p.drainBegun != nil {
 			p.drainBegun()
 		}
+	} else {
+		select {
+		case <-initiated:
+		case <-ctx.Done():
+		}
 	}
 	p.detachMu.Lock()
+	if p.detachDone {
+		err := p.detachErr
+		p.detachMu.Unlock()
+		return err
+	}
 	confirmed, reconnects := p.detachConfirmed, p.detachReconnects
 	p.detachMu.Unlock()
 	// The server reads a connection in order, so its answer to a PING sent after the drain's
