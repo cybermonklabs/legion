@@ -88,7 +88,8 @@ func RoleReferences() promptrefs.Names {
 	return names
 }
 
-// New snapshots the role catalog for every launch.
+// New snapshots the role catalog for every launch. The daemon owns these files; an operator's own
+// texts are the deployment `instructions`, for every agent, and `plan_guidance`, for an owner alone.
 func New(stateDir string) (*Composer, error) {
 	dir := filepath.Join(stateDir, "prompts", partsDir)
 	c := &Composer{dir: dir}
@@ -196,8 +197,9 @@ func ComposedRoles() []claim.Role {
 	return slices.Sorted(maps.Keys(compositions))
 }
 
-// Compose returns the assembled prompt for the role. The runtime appends addressing and
-// deployment instructions.
+// Compose returns the assembled prompt for the role. An owner's composition is the compositions
+// row of claim.RoleArchitect, the role claim.OwnsPlan names. The runtime appends addressing, an
+// owner's plan guidance and the deployment instructions.
 func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")

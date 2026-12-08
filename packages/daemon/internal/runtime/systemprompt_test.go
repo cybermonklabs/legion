@@ -24,16 +24,22 @@ func writePromptFiles(t *testing.T, dir string, files ...[2]string) []string {
 
 // The one text every launch's agent reads from its prompt file: the role prompt files
 // concatenated, the repository's role file under the daemon's preamble, the addressing text as
-// written (no shell reads it any more, so nothing in it is escaped), the deployment instructions,
-// then one instructions file per arm in declaration order, joined by blank lines, each file's
-// trailing newlines dropped. A launch in no experiment ends at the deployment's own, and one whose
-// repository holds no role file, or a blank one, has no repository part at all.
+// written (no shell reads it any more, so nothing in it is escaped), an owner's plan guidance, the
+// deployment instructions, then one instructions file per arm in declaration order, joined by blank
+// lines, each file's trailing newlines dropped. A launch in no experiment ends at the deployment's
+// own, a launch with no guidance has none between, and one whose repository holds no role file, or
+// a blank one, has no repository part at all.
 func TestComposePrompt(t *testing.T) {
 	dir := t.TempDir()
 	roles := writePromptFiles(t, dir, [2]string{"common.md", "Common.\n"}, [2]string{"tester.md", "Tester.\n\n"})
 	extra := writePromptFiles(t, dir, [2]string{"deployment.md", "Deployment.\n"},
 		[2]string{"memory.md", "Memory.\n"}, [2]string{"long.md", "Long plans.\n"})
+	guidance := writePromptFiles(t, dir, [2]string{"plan-guidance.md", "Guidance.\n"})[0]
 	addressing := "Your topic is `notifications.role.legion-omp-LEGION-42-tester` \"$HOME\" \\"
+	// Only an owner's launch names the plan guidance (daemon's workerSpawnSpec), so its row composes
+	// an architect's parts and addressing.
+	architect := []string{roles[0], writePromptFiles(t, dir, [2]string{"architect.md", "Architect.\n\n"})[0]}
+	architectAddressing := "Your topic is `notifications.role.legion-omp-LEGION-42-architect`"
 	for _, tc := range []struct {
 		name  string
 		parts PromptParts
@@ -52,6 +58,9 @@ func TestComposePrompt(t *testing.T) {
 		{name: "a blank repository role file adds nothing",
 			parts: PromptParts{RolePromptPaths: roles, RepositoryRole: " \n\n", Addressing: addressing},
 			want:  "Common.\nTester.\n\n" + addressing},
+		{name: "an owner's plan guidance between the addressing and the deployment's instructions",
+			parts: PromptParts{RolePromptPaths: architect, Addressing: architectAddressing, PlanGuidancePath: guidance, DeploymentInstructionsPath: extra[0], VariantInstructionsPaths: extra[1:]},
+			want:  "Common.\nArchitect.\n\n" + architectAddressing + "\n\nGuidance.\n\nDeployment.\n\nMemory.\n\nLong plans."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := ComposePrompt(tc.parts)

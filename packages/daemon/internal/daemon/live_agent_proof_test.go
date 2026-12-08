@@ -271,7 +271,7 @@ func proofCheckoutRoot(t *testing.T) string {
 	return root
 }
 
-// buildProofLegion builds the `legion` every pane's shim and every operator command in either
+// buildProofLegion builds the `legion` every pane's shim and every operator command of a live
 // proof is, from this checkout, or takes the one a build Job built from it (proofLegionEnv).
 func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()

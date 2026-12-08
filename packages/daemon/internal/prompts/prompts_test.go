@@ -105,7 +105,9 @@ func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
 	}
 }
 
-// A newer binary rewrites a stale part. Restarting the same binary leaves it alone.
+// A newer binary rewrites a stale part. Restarting the same binary leaves it alone. Nothing treats
+// these files as the operator's to edit: the operator's texts are `instructions` and
+// `plan_guidance`.
 func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	stateDir := t.TempDir()
 	if _, err := New(stateDir); err != nil {
