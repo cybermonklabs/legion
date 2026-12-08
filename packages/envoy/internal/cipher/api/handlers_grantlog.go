@@ -51,8 +51,11 @@ const (
 	// least 1 and at most store.WorkPoolSize-1, which newGrantLogPages holds it to, so pages
 	// always leave the exporter at least one work connection. A page holds its place until its
 	// answer is written, so the bound also bounds the memory of the pages being encoded and
-	// written. Bound 1 is the current measurement candidate, not an adopted production value.
-	// The audit driver's separate capacity rigs use the guarded test-only override at 3.
+	// written. Bound 1 with the two-second wait is the adopted value. In the repository's CI run
+	// 48073437478, two racing exporters delivered 25,000 ordinary rows in 60.95 s and a
+	// 12,290,785-byte judged row in 64.33 s, each broker with 500m CPU, 1 GiB and six reader
+	// accounts offering about 30 pages a second. The audit driver's separate capacity rigs use
+	// the guarded test-only override at 3, which is not a production value.
 	GrantLogPageBound = 1
 	GrantLogPageWait  = 2 * time.Second
 )

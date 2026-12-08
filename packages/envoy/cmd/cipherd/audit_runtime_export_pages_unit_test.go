@@ -201,8 +201,8 @@ func TestPagesPastTheBoundWaitAndMeetTheAccountRefusal(t *testing.T) {
 }
 
 // Real relay FETCHes drive the burst hooks. Other active run FETCHes already meet the backend
-// count, but cannot make readiness or collection accept a broker whose burst never launched.
-func TestTheAuditBurstWaitsForEveryRelayLaunchBeforeCollecting(t *testing.T) {
+// count, but cannot make a broker ready before its own relay arms.
+func TestTheAuditBurstIsReadyOnlyOnceEveryRelayArms(t *testing.T) {
 	t.Parallel()
 	for _, brokers := range []int{1, 2} {
 		t.Run(strconv.Itoa(brokers), func(t *testing.T) {
@@ -262,12 +262,22 @@ func TestTheAuditBurstWaitsForEveryRelayLaunchBeforeCollecting(t *testing.T) {
 				launches <- slot
 				return pageAnswer{Slot: slot, Status: http.StatusOK}
 			})
+			requireArmed := func(fetched int) {
+				t.Helper()
+				armed := burst.Armed()
+				if len(armed) != brokers {
+					t.Fatalf("armed relays = %v, want %d slots", armed, brokers)
+				}
+				for slot, got := range armed {
+					if want := slot < fetched; got != want {
+						t.Fatalf("after %d relay FETCHes, armed[%d] = %v, want %v; armed %v", fetched, slot, got, want, armed)
+					}
+				}
+			}
 			for slot := range brokers {
+				requireArmed(slot)
 				if ready, err := burst.activeNow(); err != nil || ready {
 					t.Fatalf("readiness before relay %d launches = %v, %v; active %v", slot, ready, err, burst.Active)
-				}
-				if _, err := burst.answersReceived(); err == nil {
-					t.Fatal("collection accepted an incomplete set of relay launches")
 				}
 				fetch(slot, "audit_projection_v1")
 				for range burstPages {
@@ -278,6 +288,7 @@ func TestTheAuditBurstWaitsForEveryRelayLaunchBeforeCollecting(t *testing.T) {
 				testwait.Eventually(t, "the complete relay launch group", func() bool {
 					return int(burst.launched.Load()) == (slot+1)*burstPages
 				})
+				requireArmed(slot + 1)
 			}
 			if !burst.AwaitActive() {
 				t.Fatalf("complete relay launches never became ready; active %v", burst.Active)

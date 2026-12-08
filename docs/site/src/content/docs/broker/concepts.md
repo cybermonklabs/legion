@@ -2899,7 +2899,8 @@ committed before the review reads it. Each decision and each grant end is also o
 the broker's log, `broker: grant log`, so a period can be read from the log pipeline without the
 database.
 
-Each broker process currently builds at most one grant-log page at a time, the measurement candidate bound 1, not an adopted production value.
+Each broker process builds at most one grant-log page at a time.
+This bound of 1, with the two-second wait below, is the adopted value, measured in [CI run 48073437478](https://github.com/cybermonklabs/legion/actions/runs/48073437478).
 The allowed maximum remains three, leaving the audit exporter at least one connection of the four-connection work pool they share.
 A page holds its place from before its read until its answer is written.
 A page that finds every place taken waits up to 2 seconds for one, and is then refused `429 RATE_LIMITED` with the same answer and `Retry-After` as a listed caller whose address has spent its request bucket.

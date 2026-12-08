@@ -249,9 +249,11 @@ func TestBackfillDoesNotRequireServingConfiguration(t *testing.T) {
 // backfillFixtureRights is what the restricted fixture login holds on the test's database, each a
 // format of the schema and the login: the serving rights the audit expansion's inventory gives
 // (store's audit_rights_test.go, servingInventory), the tables the grant log's join reads, and the
-// read of broker_schema_migrations the backfill's schema check takes. It holds no INSERT on
-// audit_facts_backfill, which only the migrations' login holds. It names no role a later role
-// split will grant.
+// read of broker_schema_migrations the backfill's schema check takes. Of the serving rights, the
+// EXECUTE on audit_projection_spans_v1 at its exact signature is not one of the expansion's
+// original schema rights: the audit projection's span reads require it, as servingInventory says.
+// It holds no INSERT on audit_facts_backfill, which only the migrations' login holds. It names no
+// role a later role split will grant.
 var backfillFixtureRights = []string{
 	"grant usage on schema %[1]s to %[2]s",
 	"grant insert, select on audit to %[2]s",

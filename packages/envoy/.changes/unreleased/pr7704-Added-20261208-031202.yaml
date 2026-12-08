@@ -18,8 +18,8 @@ body: |-
   fingerprint.
   The horizon test waits until PostgreSQL's xmin covers the prior discovery snapshot before
   it requires progress, so a transaction in another test database cannot invalidate that premise.
-  The export test installs burst hooks before committing its fixture and requires all three reads
-  to launch on each broker before it releases held answers or collects them.
+  The export burst serializes each relay hook's launch with its release, so a hook that runs
+  after the release starts no read.
   An airlock process schedules its evidence marks on a clock of its own, the wall clock, apart
   from the clock its connections' idle limits and its decisions read.
   `envoy-broker audit-evidence project --archive DIR --calls FILE --classes FILE --from T --to T

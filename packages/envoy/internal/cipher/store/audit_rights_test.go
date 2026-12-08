@@ -18,11 +18,17 @@ import (
 // servingInventory is what a serving role is granted on the audit expansion's objects, the
 // inventory the role split grants: INSERT and SELECT on audit and USAGE of its sequence, as
 // before; SELECT on the generations and on the backfilled facts; SELECT and UPDATE on the export
-// progress, the exporter's compare-and-set; EXECUTE on the two default helpers and on the
-// projection's span helper, which every fill of the exporter's source runs; and nothing on the
+// progress, the exporter's compare-and-set; EXECUTE on the two default helpers; and nothing on the
 // registry, which a serving role reaches only through audit_source_generation. Beside it, the
 // SELECT on the tables the grant log's join reads that serving already holds, and USAGE of the
 // schema; no DELETE or TRUNCATE on any of them.
+//
+// The EXECUTE on audit_projection_spans_v1, at its exact eight-argument signature, is not one of
+// the expansion's original schema rights: the audit projection's span reads require it. The
+// exporter's per-row fills and its runs (audit_projection.go, audit_projection_run.go) select
+// through it. It is STABLE and SECURITY INVOKER, and its body reads no table, calls only built-in
+// functions and runs no dynamic SQL, so it gives no read that the SELECT on audit does not already
+// give. Its PUBLIC EXECUTE stays revoked, and no other helper or function is granted with it.
 var servingInventory = []string{
 	"grant usage on schema %[1]s to %[2]s",
 	"grant insert, select on audit to %[2]s",

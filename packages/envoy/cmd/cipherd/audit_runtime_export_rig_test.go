@@ -82,6 +82,17 @@ func (x *exportRun) unknownWith(property, name, expected, why string, observed m
 		x.e.record(auditProperty(property), name, auditUnknown, expected, map[string]any{"why": why, "observed": observed})
 	}
 }
+
+// judgeSettled judges property in name as judge does once round, the round its archive read
+// waited for (awaitRoundSettled), settled; one whose settle is a missing observation (missing)
+// records property UNKNOWN with why and observed instead, never PASS or FAIL.
+func (x *exportRun) judgeSettled(round exportRoundSettle, property, name string, ok bool, expected string, observed map[string]any) {
+	if why := round.missing(); why != "" {
+		x.unknownWith(property, name, expected, why, observed)
+		return
+	}
+	x.judge(property, name, ok, expected, observed)
+}
 func (x *exportRun) wants(properties ...string) bool {
 	for _, p := range properties {
 		if x.selected[p] {
@@ -408,15 +419,157 @@ func (r *exportRig) failedRoundClasses() [][]string {
 	}
 	return classes
 }
+
+// exportRoundBound is how long awaitRound waits for a discovery to end, and how long
+// awaitRoundSettled then waits for the round of one that offered candidates to settle.
+const exportRoundBound = 30 * time.Second
+
+// awaitRound reports whether an export discovery on slot's relay that began after after ended
+// within exportRoundBound (exportDiscoveryAfter).
 func (r *exportRig) awaitRound(slot int, after time.Time) bool {
-	return auditWait(30*time.Second, func() bool {
-		for _, tx := range r.relays[slot].Transactions() {
-			if tx.Begin.After(after) && !tx.End.IsZero() && sourceKindOf(tx) == "discovery" {
+	return auditWait(exportRoundBound, func() bool {
+		_, ended := exportDiscoveryAfter(r.relays[slot].Transactions(), after)
+		return ended
+	})
+}
+
+// exportRoundSettle is what awaitRoundSettled observed of a round: whether its discovery ended,
+// how many candidates that discovery offered, and how the round settled.
+type exportRoundSettle struct {
+	ended   bool
+	offered int
+	// settle is "discovery-end" for a discovery that offered none, and "batch-confirmed" or
+	// "round-failed" for the broker's record of the round of one that offered rows; else
+	// "no-discovery" when none ended, "unrecorded" when the relay did not record its keyset reads,
+	// and "unobserved" when no such record came within exportRoundBound.
+	settle string
+}
+
+// missing is why s is no observation of a settled round, which its caller records UNKNOWN; ""
+// when the round settled, and when no discovery ended, which its caller judges as it judges
+// awaitRound's false.
+func (s exportRoundSettle) missing() string {
+	switch s.settle {
+	case "unrecorded":
+		return "the relay recorded no keyset read of the round's discovery, or one whose answer never ended, so what it offered is unknown"
+	case "unobserved":
+		return "the round of a discovery that offered " + strconv.Itoa(s.offered) + " candidates logged neither a confirmed batch nor a failed round within " + exportRoundBound.String()
+	}
+	return ""
+}
+
+// awaitRoundSettled waits, as awaitRound does, for the first export discovery on slot's relay that
+// began after after to end, and then for the round it belongs to to settle, so that its caller
+// judges what that round archived and not what the archive held as the discovery ended: the
+// exporter fills, publishes and confirms a batch only after its discovery's transaction has ended
+// (auditexport's drainGeneration and exportBatch). The discovery's candidates are the DataRows of
+// its keyset reads (exportDiscoveryAfter). One that offered none settles its round at its end.
+// One that offered rows settles once the log of the broker in slot holds an "audit export batch
+// confirmed" or auditRoundFailed record logged after that end (roundLogged), which it waits at
+// most exportRoundBound for. A settle not seen by then, or a discovery whose keyset reads the
+// relay did not record, is a missing observation (missing): its caller records it UNKNOWN, never
+// PASS or FAIL.
+func (r *exportRig) awaitRoundSettled(slot int, after time.Time) exportRoundSettle {
+	s := exportRoundSettle{settle: "no-discovery"}
+	if !r.awaitRound(slot, after) {
+		return s
+	}
+	d, _ := exportDiscoveryAfter(r.relays[slot].Transactions(), after)
+	s.ended, s.offered = true, d.offered
+	switch {
+	case !d.recorded:
+		s.settle = "unrecorded"
+	case d.offered == 0:
+		s.settle = "discovery-end"
+	default:
+		s.settle = "unobserved"
+		auditWait(exportRoundBound, func() bool {
+			b := r.brokers[slot]
+			if b == nil {
+				return false
+			}
+			if logged := roundLogged(b.p.Log(), d.end); logged != "" {
+				s.settle = logged
 				return true
 			}
+			return false
+		})
+	}
+	return s
+}
+
+// exportDiscovery is an ended export discovery as its relay recorded it: when it ended, and the
+// candidates it offered, the DataRows its keyset reads answered (exportKeysetRead); a row of any
+// other statement, its generation-state read's among them, is no candidate. recorded is whether
+// the relay recorded those reads: at least one, each answered to its end.
+type exportDiscovery struct {
+	end      time.Time
+	offered  int
+	recorded bool
+}
+
+// exportDiscoveryAfter is, of txs, the export discovery that began first after after among those
+// that have ended, and whether there is one.
+func exportDiscoveryAfter(txs []pgrelay.Transaction, after time.Time) (exportDiscovery, bool) {
+	first := -1
+	for i, tx := range txs {
+		if tx.Begin.After(after) && !tx.End.IsZero() && sourceKindOf(tx) == "discovery" && (first < 0 || tx.Begin.Before(txs[first].Begin)) {
+			first = i
 		}
-		return false
-	})
+	}
+	if first < 0 {
+		return exportDiscovery{}, false
+	}
+	d := exportDiscovery{end: txs[first].End}
+	reads, answered := 0, true
+	for _, s := range txs[first].Statements {
+		if exportKeysetRead(s.SQL) {
+			reads++
+			d.offered += s.Rows
+			answered = answered && !s.End.IsZero()
+		}
+	}
+	d.recorded = reads > 0 && answered
+	return d, true
+}
+
+// exportKeysetRead reports whether sql is one of the two keyset reads of the store's
+// readCandidates, the legacy phase's or the xid phase's, matched as the discovery's closed
+// statement list matches them (checkSourcePremise).
+func exportKeysetRead(sql string) bool {
+	q := sourceSQL(sql)
+	return strings.HasPrefix(q, "select id, at from audit where source_generation = $1 and xact_id is null") || strings.HasPrefix(q, "select xact_id::text, id, at from audit where source_generation = $1 and xact_id is not null")
+}
+
+// roundLogged is how log records a round ending after since: "batch-confirmed" for an "audit
+// export batch confirmed" record, "round-failed" for an auditRoundFailed one, whichever it holds
+// first, and "" for neither. A record is dated by its own time, so none the log held at since
+// counts.
+func roundLogged(log string, since time.Time) string {
+	// The substring test skips parsing a log that cannot hold either record.
+	if !strings.Contains(log, "audit export batch confirmed") && !strings.Contains(log, auditRoundFailed) {
+		return ""
+	}
+	for line := range strings.Lines(log) {
+		record, ok := logRecord(line)
+		if !ok {
+			continue
+		}
+		var settle string
+		switch record["message"] {
+		case "audit export batch confirmed":
+			settle = "batch-confirmed"
+		case auditRoundFailed:
+			settle = "round-failed"
+		default:
+			continue
+		}
+		stamp, _ := record["time"].(string)
+		if at, err := time.Parse(time.RFC3339Nano, stamp); err == nil && at.After(since) {
+			return settle
+		}
+	}
+	return ""
 }
 func (r *exportRig) cliSession() requesterSession {
 	if r.session.enrollmentID != "" {
