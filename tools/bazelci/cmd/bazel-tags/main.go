@@ -41,7 +41,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/bazelci/configurations"
+	"github.com/cybermonklabs/legion/tools/bazelci/configurations"
 )
 
 func main() {

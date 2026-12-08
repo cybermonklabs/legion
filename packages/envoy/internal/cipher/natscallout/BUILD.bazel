@@ -13,7 +13,7 @@ go_library(
         "scope.go",
         "tokens.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/natscallout",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

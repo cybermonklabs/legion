@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "execlog",
     srcs = ["execlog.go"],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/execlog",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/execlog",
     visibility = ["//visibility:public"],
     deps = [
         "@com_github_klauspost_compress//zstd",

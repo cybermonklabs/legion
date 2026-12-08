@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 // fakeBazel records each command's arguments, working directory and declared base/registry inputs,

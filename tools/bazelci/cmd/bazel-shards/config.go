@@ -1,6 +1,6 @@
 package main
 
-import "github.com/sjawhar/legion/tools/bazelci/configurations"
+import "github.com/cybermonklabs/legion/tools/bazelci/configurations"
 
 // runners is the runner label of each architecture a configuration may name.
 var runners = map[string]string{"x86-64": "ubuntu-24.04", "arm64": "ubuntu-24.04-arm"}

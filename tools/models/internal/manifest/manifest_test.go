@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/internal/testcheckout"
+	"github.com/cybermonklabs/legion/tools/internal/testcheckout"
 )
 
 // TestMain runs the tests in the checkout's directory of this package, as go test does, with a

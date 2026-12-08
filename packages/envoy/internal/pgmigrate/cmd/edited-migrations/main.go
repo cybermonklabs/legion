@@ -29,7 +29,7 @@ import (
 	"strings"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 // stores are the migration sets the check compares, each a directory of the repository. former is

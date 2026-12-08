@@ -9,7 +9,7 @@ go_library(
         "scan.go",
         "store.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/ompsessions",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/ompsessions",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/envoy/fileerr",

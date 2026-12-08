@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/bazelci/configurations"
+	"github.com/cybermonklabs/legion/tools/bazelci/configurations"
 )
 
 // configurationRun is one complete required configuration, before CI splits it into jobs.

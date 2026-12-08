@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "fetch",
     srcs = ["fetch.go"],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/fetch",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/fetch",
     visibility = ["//visibility:public"],
 )
 

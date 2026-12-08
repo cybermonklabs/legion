@@ -7,7 +7,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // PublishTakesJetStream reports whether a publish of topic takes JetStream rather than core NATS:

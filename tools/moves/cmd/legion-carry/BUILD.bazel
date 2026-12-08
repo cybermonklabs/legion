@@ -7,7 +7,7 @@ go_library(
         "main.go",
         "specifiers.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/moves/cmd/legion-carry",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/cmd/legion-carry",
     visibility = ["//visibility:private"],
     deps = [
         "//tools/moves/internal/carry",

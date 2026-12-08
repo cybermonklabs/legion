@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/docnumbers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/docnumbers"
 )
 
 // What the documents state of this package's own cadences, held to the variables that decide

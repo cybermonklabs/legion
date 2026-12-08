@@ -15,9 +15,9 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 // testOrigin is the origin a test hands Bundle; Bundle fills BazelUUID from the build events.

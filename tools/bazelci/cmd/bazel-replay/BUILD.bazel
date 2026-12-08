@@ -16,7 +16,7 @@ go_library(
         "sim.go",
         "times.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-replay",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/cmd/bazel-replay",
     visibility = ["//visibility:private"],
     deps = [
         "//tools/bazelci/bep",

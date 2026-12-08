@@ -15,7 +15,7 @@ go_library(
         "workspace.go",
         "workspace_domains.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/oidc",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/oidc",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",

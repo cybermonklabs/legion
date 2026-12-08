@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/bazelci/configurations"
+	"github.com/cybermonklabs/legion/tools/bazelci/configurations"
 )
 
 // fakeQuery answers each expression from a table and counts the calls; an expression the table

@@ -26,7 +26,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
 )
 
 func main() {

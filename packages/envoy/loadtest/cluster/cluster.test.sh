@@ -1047,7 +1047,7 @@ if [ "${*: -1}" = ./cmd/dispatch ]; then
     exit 1
   }
   if [ -n "${FAKE_DISPATCH_BUILD_ERROR:-}" ]; then
-    printf '%s\n' '# github.com/sjawhar/envoy/cmd/dispatch' 'cmd/dispatch/storedorder.go:42:9: undefined: docs.CheckStoredOrder' \
+    printf '%s\n' '# github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch' 'cmd/dispatch/storedorder.go:42:9: undefined: docs.CheckStoredOrder' \
       'cmd/dispatch/storedorder.go:57:2: undefined: docs.StoredOrderReport' >&2
     exit 1
   fi

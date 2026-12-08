@@ -12,7 +12,7 @@ go_library(
         "template.go",
         "testdb.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/testpg/testdb",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testwait",

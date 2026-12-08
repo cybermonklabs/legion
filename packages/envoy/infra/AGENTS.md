@@ -1,6 +1,6 @@
 # envoy-infra
 
-The Go module `github.com/sjawhar/envoy/infra`:
+The Go module `github.com/cybermonklabs/legion/packages/envoy/infra`:
 the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register).
 Operators read `README.md`, which also has the commands and the tests; `docs/nats-hub.md` says how the NATS hubs run.
 

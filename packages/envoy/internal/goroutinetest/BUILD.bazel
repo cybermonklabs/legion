@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "goroutinetest",
     srcs = ["goroutinetest.go"],
-    importpath = "github.com/sjawhar/envoy/internal/goroutinetest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

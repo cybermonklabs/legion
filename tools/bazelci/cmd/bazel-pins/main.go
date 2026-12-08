@@ -23,7 +23,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/bazelci/pins"
+	"github.com/cybermonklabs/legion/tools/bazelci/pins"
 
 	"gopkg.in/yaml.v3"
 )
