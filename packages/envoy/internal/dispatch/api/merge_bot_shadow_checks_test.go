@@ -209,7 +209,7 @@ func TestTheShadowDayRequiresAnOutcomeNotAMatchingUnknownRun(t *testing.T) {
 
 func TestTheShadowReportSelectsQueueReadableProposalWithinTheEntry(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"event and read together", "event judged before queue read", "timed read before enqueue", "timed read then event judged before queue read", "first entry hours after the proposal", "unnamed read within the same entry", "same head reentered", "earlier entry has the only readable proposal", "older head entered before the current head", "no readable proposal", "first member bounds a two-member entry"} {
+	for _, scenario := range []string{"event and read together", "event judged before queue read", "timed read before enqueue", "timed read then event judged before queue read", "first entry hours after the proposal", "same head reentered", "earlier entry has the only readable proposal", "older head entered before the current head", "no readable proposal", "first member bounds a two-member entry"} {
 		t.Run(scenario, func(t *testing.T) {
 			ready := mergebot.Group{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), BaseSHA: "base", Size: 4,
 				Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1, Head: "h1"}}}
@@ -236,9 +236,6 @@ func TestTheShadowReportSelectsQueueReadableProposalWithinTheEntry(t *testing.T)
 				}
 				records.reads = append(records.reads, shadowQueueRead(shadowAt(7, 0), "g1", 1))
 				started = shadowAt(7, 10)
-			case "unnamed read within the same entry":
-				records.reads = []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 40), "earlier-group", 1),
-					shadowQueueRead(shadowAt(0, 50), "unknown-member", 0), shadowQueueRead(shadowAt(1, 0), "g1", 1)}
 			case "same head reentered", "older head entered before the current head":
 				old := ready
 				old.ID, old.BaseSHA = uuid.Must(uuid.NewV7()), "old-base"
@@ -302,6 +299,40 @@ func TestTheShadowReportSelectsQueueReadableProposalWithinTheEntry(t *testing.T)
 				}
 			} else if run.BotGroup == nil || *run.BotGroup != want || run.BotVerdict != "lands" || len(run.Differences) != 0 {
 				t.Fatalf("want readable proposal %s in this entry, got %+v", want, run)
+			}
+		})
+	}
+}
+
+func TestTheShadowReportRequiresUnambiguousMemberEntries(t *testing.T) {
+	t.Parallel()
+	for _, named := range []bool{true, false} {
+		name := "control member is named beside an unrelated unnamed entry"
+		if !named {
+			name = "unnamed read does not name the member"
+		}
+		t.Run(name, func(t *testing.T) {
+			id := uuid.Must(uuid.NewV7())
+			middle := mergebot.QueueRead{Repo: shadowRepo, ReadAt: shadowAt(0, 50)}
+			if named {
+				middle = shadowQueueRead(shadowAt(0, 50), "earlier-group", 1)
+			}
+			middle.Groups = append(middle.Groups, mergebot.QueueGroup{Entries: []mergebot.QueueEntry{{Position: 2}}})
+			records := &shadowRecords{
+				groups: []mergebot.Group{{Repo: shadowRepo, ID: id, PassAt: shadowAt(0, 30), BaseSHA: "base", Size: 4, Mode: mergebot.ModePrint,
+					Members: []mergebot.Member{{Number: 1, Head: "h1"}}}},
+				reads: []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 40), "earlier-group", 1), middle, shadowQueueRead(shadowAt(1, 0), "g1", 1)},
+				bases: map[string]string{"g1": "base"}, outcomes: []mergebot.Outcome{shadowOutcome(1, mergebot.OutcomeLanded, shadowAt(1, 20), 101, "")},
+			}
+			handler, _ := shadowServer(t, records, []shadowRun{{id: 101, sha: "g1", created: shadowAt(1, 10), conclusion: "success"}}, nil)
+			run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101)
+			if named {
+				if run.BotGroup == nil || *run.BotGroup != id.String() || run.BotVerdict != "lands" || len(run.Differences) != 0 {
+					t.Fatalf("positive member evidence was discarded: %+v", run)
+				}
+			} else if run.BotGroup != nil || run.BotVerdict != "not_tested" ||
+				!slices.Contains(run.Differences, mergeBotShadowDifferenceV2{Kind: "unknown", GitHub: "queue read unnamed", Bot: "not compared", Reason: "fact_not_read"}) {
+				t.Fatalf("ambiguous member entry was compared or not named: %+v", run)
 			}
 		})
 	}

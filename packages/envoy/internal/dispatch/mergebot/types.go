@@ -212,8 +212,9 @@ type Store interface {
 	// from the map has no tested base; the queue reader's fallback is not evidence.
 	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
 	// QueueEntryStart answers the current entry's first read and the end of its previous entry
-	// at this head. The second value is nil without a previous entry. Unnamed reads prove no absence.
-	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, error)
+	// at this head. The second value is nil without a previous entry. The ambiguity result
+	// means an unnamed read in this span did not positively name this member at its head.
+	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error)
 	// DayGroups answers that UTC day's groups in judgement/recheck order.
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome

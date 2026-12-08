@@ -402,3 +402,31 @@ test("dispatch merge-bot-shadow does not call a cancelled match an outcome compa
   expect(result.output).toContain("- groups_not_tested: no known outcome was compared");
   expect(result.output).not.toContain("The day stands as a print-only day.");
 });
+
+test("dispatch merge-bot-shadow names an ambiguous member entry without a standing day", async () => {
+  const ambiguous = structuredClone(report);
+  ambiguous.runs[0].bot_group = null;
+  ambiguous.runs[0].bot_group_at = null;
+  ambiguous.runs[0].bot_members = null;
+  ambiguous.runs[0].bot_verdict = "not_tested";
+  ambiguous.runs[0].differences = [
+    {
+      kind: "unknown",
+      number: 0,
+      github: "queue read unnamed",
+      bot: "not compared",
+      reason: "fact_not_read",
+    },
+  ];
+  ambiguous.failures = [{ kind: "groups_not_tested", detail: "the member's entry is ambiguous" }];
+  const result = await cli(
+    ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
+    ambiguous
+  );
+  expect(result.code, result.output).toBe(0);
+  expect(result.output).toContain(
+    "unknown: GitHub queue read unnamed; bot not compared; reason: fact_not_read"
+  );
+  expect(result.output).toContain("bot verdict: not_tested");
+  expect(result.output).not.toContain("The day stands as a print-only day.");
+});

@@ -29,7 +29,7 @@ type mergeBotShadowReads interface {
 	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.RunCause, error)
 	GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error)
 	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
-	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, error)
+	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error)
 }
 
 // mergeBotShadowWorkflow is the CI workflow whose merge-group runs the report compares. Pushes
@@ -308,12 +308,14 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		var entryAt time.Time
 		var entryAfter *time.Time
 		entryKnown := false
+		entryAmbiguous := false
 		if run.MembersReadAt != nil {
 			for _, member := range run.Members {
-				at, previousEnd, found, err := reads.QueueEntryStart(ctx, repo, member.Number, member.Head, *run.MembersReadAt)
+				at, previousEnd, found, ambiguous, err := reads.QueueEntryStart(ctx, repo, member.Number, member.Head, *run.MembersReadAt)
 				if err != nil {
 					return mergeBotShadowV2{}, fmt.Errorf("read queue entry for #%d in run %d: %w", member.Number, fetched.RunID, err)
 				}
+				entryAmbiguous = entryAmbiguous || ambiguous
 				if found && (!entryKnown || at.Before(entryAt)) {
 					entryAt, entryAfter, entryKnown = at, previousEnd, true
 				} else if found && at.Equal(entryAt) && previousEnd != nil && (entryAfter == nil || previousEnd.After(*entryAfter)) {
@@ -323,7 +325,7 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		}
 		var group mergebot.Group
 		var hasGroup bool
-		if entryKnown {
+		if entryKnown && !entryAmbiguous {
 			memberNumbers := make([]int, len(run.Members))
 			for i, member := range run.Members {
 				memberNumbers[i] = member.Number
@@ -352,7 +354,13 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		if hasGroup && shadowGroupWasTested(run.Members, group.Members, bases[fetched.HeadSHA], group.BaseSHA) {
 			run.BotVerdict = verdict
 		}
-		run.Differences = shadowDifferences(run, group, hasGroup, entryKnown)
+		entryProblem := ""
+		if entryAmbiguous {
+			entryProblem = "queue read unnamed"
+		} else if !entryKnown {
+			entryProblem = "queue entry unknown"
+		}
+		run.Differences = shadowDifferences(run, group, hasGroup, entryProblem)
 		if hasGroup {
 			base := bases[fetched.HeadSHA]
 			switch {
@@ -542,12 +550,12 @@ func shadowGroupWasTested(actual []mergeBotShadowMemberV2, proposed []mergebot.M
 // shadowDifferences compares common heads' outcomes with the bot's decision on this run:
 // lands would merge; leaves would remove named members and retest the rest; splits and
 // runs_again would retest. Missing facts are reported, never counted as agreement.
-func shadowDifferences(run mergeBotShadowRunV2, group mergebot.Group, hasGroup, entryKnown bool) []mergeBotShadowDifferenceV2 {
+func shadowDifferences(run mergeBotShadowRunV2, group mergebot.Group, hasGroup bool, entryProblem string) []mergeBotShadowDifferenceV2 {
 	differences := []mergeBotShadowDifferenceV2{}
 	if !hasGroup {
 		difference := mergeBotShadowDifferenceV2{Kind: "unknown", GitHub: "not compared", Bot: "unknown", Reason: "no_bot_group"}
-		if !entryKnown {
-			difference.GitHub, difference.Bot, difference.Reason = "queue entry unknown", "not compared", "fact_not_read"
+		if entryProblem != "" {
+			difference.GitHub, difference.Bot, difference.Reason = entryProblem, "not compared", "fact_not_read"
 		}
 		differences = append(differences, difference)
 	}

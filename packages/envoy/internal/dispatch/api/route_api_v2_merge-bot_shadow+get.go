@@ -24,6 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Ties use the later previous-entry end. Without a previous entry, retained groups have no lower time bound. " +
 			"Ordinary absent reads before an entry are not removals. Groups leaving any run member out as fact_not_read/queue are skipped. " +
 			"Without an eligible proposal inside that entry, no bot group is compared and the verdict remains not_tested. " +
+			"A member's entry is ambiguous if an unnamed read in its span does not positively name that member at its head. " +
+			"The span runs from its previous removal, or retention's start, through members_read_at. Any ambiguous member means no compared bot group. " +
+			"The proposal stays not_tested, with unknown/fact_not_read and 'queue read unnamed'. Positive member evidence remains valid beside an unrelated unnamed entry. " +
 			"A failed run's cause comes from its run-cause record for that run, attempt and merge-group commit, not from member outcomes. " +
 			"A missing record or unknown verdict leaves the cause unknown. " +
 			"The proposal inherits a verdict only when its base commit, ordered member numbers and heads match the run's group. Otherwise it is not_tested. " +
