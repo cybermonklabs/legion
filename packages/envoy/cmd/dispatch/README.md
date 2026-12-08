@@ -1232,12 +1232,28 @@ A temporary patch failure retains the run; only an answer that the run is gone p
 `merge_window_verdicts` keeps the run each head was last given, written only once GitHub has answered; a row of a head the window no longer judges goes after seven days.
 Create and patch attempts share limits of 60 per rolling minute and 400 per rolling hour across every repository and replica on one App installation.
 Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
-Failures post first among the new runs, which post before every patch.
+Failures post first among planned new runs, which post before every patch.
 Within each conclusion, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their verdict holds the queue, and their check has no delivery rank.
 Groups post by the smallest positive queue position recorded for an entry naming their head, with placed groups before groups without a recorded position.
 Equal positions and unplaced groups use the repository's name, then the head, to break a tie.
 Ordinary pull-request heads keep the higher delivery rank first: each head at the highest effective rank of its pull requests (`mergewindow.postOrder`, which keeps `CompareRank`'s order and puts two projects at one priority by board rank), then the repository's name and the head.
-That order holds across every repository on one App installation, which share its limits, so one repository's successes never delay another's failures; patches post after all new runs in the order above.
+
+That create order applies only to planned creates across all repositories on one App installation, which share its limits.
+An unplanned sibling failure cannot be compared.
+An eligible merge-group success can consume shared capacity while a sibling is unread or token-held.
+
+Patches post after all new runs and use `Evaluator.patch`'s separate order, without merge-group or queue-position priority:
+
+1. Patches other than a wait's numbers go first.
+
+2. Within each class, failures go first.
+
+3. Patches of a wait's numbers use the oldest recorded posting time first.
+
+4. Ties use configured repository order.
+
+5. Remaining ties use the head.
+
 Deferred writes wait until both limits allow them.
 Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the budget stays exhausted.
 A pass first reads each repository's snapshot and stored pass state without calling GitHub, then mints check tokens only for repositories due to be judged.
