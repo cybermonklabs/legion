@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `bus.boundedBeside` carries a panic in its bounded call back to the waiting caller and logs the originating call goroutine's stack once at `ERROR`, while late panics after the wait remain on the call goroutine.
+time: 2026-12-08T23:35:38Z
+custom:
+    Issue: pr8243
