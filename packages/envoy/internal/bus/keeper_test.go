@@ -493,27 +493,48 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 }
 
 // The keeper raises a bucket its program names (WithKeptBuckets) back to the deployment's copies
-// after an operator lowered it, changing nothing else about it, and logs the raise. A bucket it
+// after an operator lowers it, changing nothing else about it, and logs the raise. A bucket it
 // does not name stays lowered. A named bucket that does not exist, as one a program opens only
 // for a feature it has not configured, is skipped: the keeper creates nothing, updates nothing and
 // logs nothing about it. The keeper keeps its period on a fake clock of its own (keptOnFake), which
 // the row moves to each period it arms (awaitKeptBy, heldFor).
+// The missing-bucket create and update count is read from synchronous subscriptions only after the
+// same watcher connection receives a marker the keeper's connection sends after its passes.
+// Every request those passes send is therefore in the count.
 func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	logs := captureLogs()
 	const listed, unlisted, missing = "envoy_keeper_listed", "envoy_keeper_unlisted", "envoy_keeper_missing"
+	const marker = "envoy.keeper.test.marker"
 
 	watcher := testnats.Connect(t, cluster.URL())
 	t.Cleanup(watcher.Close)
-	var missingRequests atomic.Int32
-	for _, subject := range []string{"$JS.API.STREAM.UPDATE.KV_" + missing, "$JS.API.STREAM.CREATE.KV_" + missing} {
-		if _, err := watcher.Subscribe(subject, func(*nats.Msg) { missingRequests.Add(1) }); err != nil {
+	var missingRequests [2]*nats.Subscription
+	for i, subject := range []string{"$JS.API.STREAM.UPDATE.KV_" + missing, "$JS.API.STREAM.CREATE.KV_" + missing} {
+		sub, err := watcher.SubscribeSync(subject)
+		if err != nil {
 			t.Fatalf("watch %s: %v", subject, err)
 		}
+		missingRequests[i] = sub
+	}
+	markers := make(chan *nats.Msg, 1)
+	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
+		t.Fatalf("watch the marker: %v", err)
 	}
 	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch: %v", err)
+	}
+	sent := func() int {
+		total := 0
+		for _, sub := range missingRequests {
+			n, _, err := sub.Pending()
+			if err != nil {
+				t.Fatalf("read the watch's count: %v", err)
+			}
+			total += n
+		}
+		return total
 	}
 
 	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), keptOnFake(), WithLogger(logs.logger))
@@ -541,8 +562,28 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	if read := answeredRead(t, js, "KV_"+missing); !errors.Is(read.err, nats.ErrStreamNotFound) {
 		t.Fatalf("read KV_%s = %v, want it still missing", missing, read)
 	}
-	if n := missingRequests.Load(); n != 0 {
+	// The watch's connection reads what the server sends it in order, and the server relays the
+	// messages of the keeper's connection in the order it sent them, so the marker reaches the
+	// watch after every create or update those passes sent.
+	if err := client.Connection().Publish(marker, nil); err != nil {
+		t.Fatalf("send the marker: %v", err)
+	}
+	testwait.Receive(t, "the marker the keeper's connection sent after its passes", markers)
+	if n := sent(); n != 0 {
 		t.Fatalf("the keeper sent %d create or update requests for the missing bucket, want none", n)
+	}
+
+	// The watch must count a matching request. An empty UPDATE has no stream name, so the server
+	// rejects it without creating a bucket; Publish sends it without a reply subject.
+	if err := client.Connection().Publish("$JS.API.STREAM.UPDATE.KV_"+missing, nil); err != nil {
+		t.Fatalf("send an update for the missing bucket: %v", err)
+	}
+	if err := client.Connection().Publish(marker, nil); err != nil {
+		t.Fatalf("send the marker after the matching request: %v", err)
+	}
+	testwait.Receive(t, "the marker the keeper's connection sent after the matching request", markers)
+	if n := sent(); n != 1 {
+		t.Fatalf("the watch counted %d create or update requests for the missing bucket after one matching request, want 1", n)
 	}
 	if failures := logs.recordsWithMsg(t, "envoy nats keeper could not raise a bucket"); len(failures) != 0 {
 		t.Fatalf("the keeper logged failed raises %v, want none", failures)
