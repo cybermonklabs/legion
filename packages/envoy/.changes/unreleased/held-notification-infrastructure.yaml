@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The broker sends committed request-ending, active judge hand-over and changed-owner hints
+  through its existing PostgreSQL listener. One shared Hub routes request ids directly
+  to active subscribers while an ordered secret-reread worker coalesces queued names
+  without dropping distinct secrets. Boot still waits for the first LISTEN, and the stop
+  sequence now waits for the worker's current reread before closing the store, within the
+  existing shutdown budget. The held HTTP read's timer schedule is unchanged.

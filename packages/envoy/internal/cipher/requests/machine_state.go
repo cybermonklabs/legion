@@ -2281,9 +2281,22 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 	// theirs to decide. A request no judge held is left as it was. A row whose applied is unknown
 	// ends no hold: the approval it could not read may still hold the request's row for update,
 	// and waiting on it would spend the time the row needs; the hold runs out by itself.
+	// The update still clears a lapsed or terminal row's judge_until as before, but only a
+	// hold that OwnerAndState would still call judging (pending, judge_until > now() on this
+	// transaction's clock) sends a hint: the self-join reads the row as it stood before the
+	// update, which this transaction holds for share, so the hint cannot disagree with it.
 	if wrote != JudgedAppliedUnknown {
-		if _, err := tx.Exec(ctx, `update requests set judge_until = null where id=$1 and judge_until is not null`, requestID); err != nil {
+		var handed bool
+		err := tx.QueryRow(ctx, `update requests r set judge_until = null from requests prior
+			where r.id=$1 and r.judge_until is not null and prior.id = r.id
+			returning prior.state = 'pending' and prior.judge_until > now()`, requestID).Scan(&handed)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return JudgedLog{}, err
+		}
+		if handed {
+			if err := store.NotifyRequestDecided(ctx, tx, requestID); err != nil {
+				return JudgedLog{}, err
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -2863,10 +2876,16 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		event, by, next = "denied", PolicyDeniedActor, "denied"
 		detail, decidedBy = denied.Error(), PolicyDeniedActor
 	}
-	if _, err := tx.Exec(ctx, `update requests set state=$2, decided_at=now(), decided_by=$3, decision_detail=$4,
+	updated, err := tx.Exec(ctx, `update requests set state=$2, decided_at=now(), decided_by=$3, decision_detail=$4,
 		lifetime_seconds = case when $2 = 'granted' then $5::int else lifetime_seconds end where id=$1 and state='pending'`,
-		requestID, next, decidedBy, nullable(detail), lifetime); err != nil {
+		requestID, next, decidedBy, nullable(detail), lifetime)
+	if err != nil {
 		return Decision{}, false, err
+	}
+	if updated.RowsAffected() != 0 {
+		if err := store.NotifyRequestDecided(ctx, tx, requestID); err != nil {
+			return Decision{}, false, err
+		}
 	}
 	if _, err := tx.Exec(ctx, `insert into credential_request_events (record_id, event, login, actor, detail) values ($1,$2,$3,$4,$5)`,
 		recordID, event, who.eventLogin(), by, nullable(detail)); err != nil {

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,15 +37,12 @@ func listener(t *testing.T, sender string) (*store.Store, <-chan string) {
 
 	refreshed := make(chan string, 4)
 	listening := make(chan struct{})
-	l := &Listener{
-		Sender: sender,
-		Dial:   st.Listener,
-		Refresh: func(_ context.Context, name string) error {
-			refreshed <- name
-			return nil
-		},
-		OnConnected: sync.OnceFunc(func() { close(listening) }),
-	}
+	hub := &pglisten.Hub{Owner: "broker", Dial: st.Listener}
+	l := Register(hub, sender, func(_ context.Context, name string) error {
+		refreshed <- name
+		return nil
+	})
+	hub.OnConnected(sync.OnceFunc(func() { close(listening) }))
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); l.Run(ctx) }()

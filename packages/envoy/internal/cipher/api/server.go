@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/requestwake"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -63,6 +64,10 @@ type Deps struct {
 	Enroll       *enroll.Service
 	Machine      *requests.Machine
 	MachineLogin *machine.Service
+	// RequestWakes is this process's request-id registry on the shared PostgreSQL Hub.
+	// A nil registry supplies no notification hints. The held route's row reads remain
+	// authoritative; the registry carries no state or authorization.
+	RequestWakes *requestwake.Registry
 	Proof        *proof.Verifier
 	// PodRegistrars is BROKER_POD_REGISTRARS, the registrar and pod account pairs POST
 	// /v1/oauth/exchange/pod-sessions admits: a registration whose caller's login account no

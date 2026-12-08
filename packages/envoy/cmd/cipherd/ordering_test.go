@@ -3,12 +3,15 @@
 // The broker's boot and its stop are two orders, and each step of each one is where it is
 // because the step before it has to have happened first. boot.go holds both as functions whose
 // collaborators are fields (brokerBoot, brokerStop), so every row here drives the real sequence
-// against collaborators of its own and reads back the order the sequence ran them in. The five
-// stop rows need nothing real at all. The seven boot rows bind 127.0.0.1:0 for each port they
-// take, since the binds are among the steps they order, and the one that refuses a boot given no
-// metrics port takes none. The first boot row needs a real Postgres besides, because the race it
-// pins is one Postgres itself decides. Each row's comment names the one edit to boot.go that turns
-// that row red, which is how each of the twelve is measured.
+// against collaborators of its own and reads back the order the sequence ran them in. Five of the
+// seven stop rows need nothing real at all; the two about the notification listener's secret
+// reread run that listener as main starts it (startNotifications) on a real Postgres, because
+// what they pin is that the store its reread reads stays open. The seven boot rows bind
+// 127.0.0.1:0 for each port they take, since the binds are among the steps they order, and the
+// one that refuses a boot given no metrics port takes none. The first boot row needs a real
+// Postgres besides, because the race it pins is one Postgres itself decides. Each row's comment
+// names the one edit to boot.go that turns that row red, which is how each of the fourteen is
+// measured.
 //
 // No row waits on the clock to decide an order: the sequences call each collaborator on one
 // goroutine, so a step recorded as it runs is the order itself, and the one row that does read a
@@ -32,9 +35,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/requestwake"
 	"github.com/sjawhar/envoy/internal/cipher/reread"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,6 +58,9 @@ const (
 	theMetricsShutdownReturned = "the metrics port's shutdown returned"
 	theServingEnded            = "the serving context ended"
 	theStoreClosed             = "the store closed"
+	theNotificationWaitBegan   = "the stop's wait for the notification listener began"
+	theSecretRereadReturned    = "the current secret reread read the store and returned"
+	theSecretRereadFailed      = "the current secret reread found the store closed"
 )
 
 // steps is the order one row's collaborators ran in. It is a record rather than a set of
@@ -150,11 +159,12 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 	secretStore := memory.New(policytest.Secret(retaggedWhileBooting, policy.OwnerShared, policy.TierAgent, "v1"))
 	loader := policytest.Loader(secretStore)
 
-	readTheStore := make(chan struct{})    // the first load has read the secret store
-	releaseTheLoad := make(chan struct{})  // the row has committed the retag and the notification
-	listening := make(chan struct{})       // the listener's first LISTEN has succeeded
-	listenerStopped := make(chan struct{}) // its Run has returned
+	readTheStore := make(chan struct{})   // the first load has read the secret store
+	releaseTheLoad := make(chan struct{}) // the row has committed the retag and the notification
+	listening := make(chan struct{})      // the listener's first LISTEN has succeeded
 	closeListening := sync.OnceFunc(func() { close(listening) })
+	// The join of the listener the boot started, set on the boot's goroutine before it answers.
+	var waitNotifications func(context.Context) error
 
 	// What the boot answers, carried back off its own goroutine.
 	type finished struct {
@@ -193,21 +203,13 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 			// read below is exact rather than a race with boot's next statement. Closing it is
 			// once-only because every redial behind the boot runs OnConnected again.
 			StartListener: func(ctx context.Context, current *policy.Current, onConnected func()) {
-				go func() {
-					defer close(listenerStopped)
-					(&reread.Listener{
-						Sender: "this-pod",
-						Dial:   st.Listener,
-						Refresh: func(ctx context.Context, name string) error {
-							_, err := current.RefreshOne(ctx, name)
-							return err
-						},
-						OnConnected: func() {
-							closeListening()
-							onConnected()
-						},
-					}).Run(ctx)
-				}()
+				waitNotifications = startNotifications(ctx, st.Listener, "this-pod", func(ctx context.Context, name string) error {
+					_, err := current.RefreshOne(ctx, name)
+					return err
+				}, &requestwake.Registry{}, func() {
+					closeListening()
+					onConnected()
+				})
 			},
 			Listen:        func() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") },
 			ListenMetrics: listenTCP("127.0.0.1:0"),
@@ -242,7 +244,9 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		started.EndServing()
-		testwait.Receive(t, "the policy listener's run to return once serving ended", listenerStopped)
+		if err := waitNotifications(testwait.Context(t)); err != nil {
+			t.Errorf("the notification listener did not return once serving ended: %v", err)
+		}
 	})
 	defer started.Listener.Close()
 	defer started.MetricsListener.Close()
@@ -417,6 +421,136 @@ func TestStopClosesTheStoreOnlyAfterServingEnds(t *testing.T) {
 	})
 	if !ran.is(theServingEnded, theStoreClosed) {
 		t.Fatalf("the stop ran %s; want %s", &ran, strings.Join([]string{theServingEnded, theStoreClosed}, " -> "))
+	}
+}
+
+// heldSecretReread is the notification listener main starts (startNotifications) on a real
+// Postgres, with a peer's secret reread in progress inside it: its Refresh has begun and waits
+// for release, as a store read that does not honor its context does, and then reads the store.
+// wait is the listener's join, which main hands the stop sequence, and endServing what
+// booted.EndServing does in production.
+type heldSecretReread struct {
+	st         *store.Store
+	endServing context.CancelFunc
+	wait       func(context.Context) error
+	release    func()
+}
+
+// holdSecretReread starts the listener under ran and returns once the peer's reread has begun.
+// Its cleanup ends serving, lets the reread go and waits for the listener to return.
+func holdSecretReread(t *testing.T, ran *steps) heldSecretReread {
+	t.Helper()
+	st := storetest.Open(t)
+	serving, endServing := context.WithCancel(context.Background())
+	connected, entered, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	wait := startNotifications(serving, st.Listener, "this-pod", func(context.Context, string) error {
+		close(entered)
+		<-released
+		if _, err := st.Pool.Exec(context.Background(), `select 1`); err != nil {
+			ran.record(theSecretRereadFailed)
+			return err
+		}
+		ran.record(theSecretRereadReturned)
+		return nil
+	}, &requestwake.Registry{}, sync.OnceFunc(func() { close(connected) }))
+	t.Cleanup(func() {
+		endServing()
+		release()
+		if err := wait(testwait.Context(t)); err != nil {
+			t.Errorf("the notification listener did not return once its reread was let go: %v", err)
+		}
+	})
+	testwait.Receive(t, "the notification listener's first LISTEN", connected)
+	if err := reread.Notifier(st.Pool, "the-pod-that-served-a-reread")(t.Context(), "HELD_AT_STOP"); err != nil {
+		t.Fatalf("send a peer's reread notification: %v", err)
+	}
+	testwait.Receive(t, "the peer's secret reread to begin", entered)
+	return heldSecretReread{st: st, endServing: endServing, wait: wait, release: release}
+}
+
+// stopBeside runs stop on ctx on a goroutine of its own, with r's listener wired as main wires
+// it and its store as CloseStore, and returns once the stop has begun to wait for the listener.
+// It fails t if the stop returns first: a stop that never waits closes the store under the
+// reread. The answer is closed once the stop returns.
+func stopBeside(t *testing.T, ctx context.Context, ran *steps, r heldSecretReread, log *slog.Logger) <-chan struct{} {
+	t.Helper()
+	waiting, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stop(ctx, brokerStop{
+			Draining: func(bool) {},
+			Shutdown: func(context.Context) error { return nil },
+			EndServing: func() {
+				ran.record(theServingEnded)
+				r.endServing()
+			},
+			WaitNotifications: func(ctx context.Context) error {
+				ran.record(theNotificationWaitBegan)
+				close(waiting)
+				return r.wait(ctx)
+			},
+			CloseStore: func() {
+				ran.record(theStoreClosed)
+				r.st.Close()
+			},
+			Log: log,
+		})
+	}()
+	select {
+	case <-waiting:
+	case <-stopped:
+		t.Fatalf("the stop ran %s and returned without waiting for the notification listener: the store closed under a secret reread still reading it", ran)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the stop neither waited for the notification listener nor returned")
+	}
+	return stopped
+}
+
+// TestStopClosesTheStoreOnlyAfterTheCurrentSecretRereadReturns: a peer's secret reread is in
+// progress when the stop ends serving. The listener's worker returns only once that reread has,
+// and the reread reads through the pools, so while the shutdown's budget lasts the stop waits
+// for it and closes the store after it. The reread reads the real store once it is let go, and
+// would find it closed if the stop had closed it first.
+//
+// The named revert: drop the WaitNotifications call from stop.
+func TestStopClosesTheStoreOnlyAfterTheCurrentSecretRereadReturns(t *testing.T) {
+	t.Parallel()
+	var ran steps
+	r := holdSecretReread(t, &ran)
+	stopped := stopBeside(t, t.Context(), &ran, r, orderingLog())
+	if ran.has(theStoreClosed) {
+		t.Fatalf("the stop ran %s: it closed the store while the secret reread was still running", &ran)
+	}
+	r.release()
+	testwait.Receive(t, "the stop to return once the secret reread did", stopped)
+	if want := []string{theServingEnded, theNotificationWaitBegan, theSecretRereadReturned, theStoreClosed}; !ran.is(want...) {
+		t.Fatalf("the stop ran %s; want %s", &ran, strings.Join(want, " -> "))
+	}
+}
+
+// TestStopClosesTheStoreWhenTheBudgetEndsDuringASecretReread: the wait for the listener is out
+// of the shutdown's budget, so a budget that ends while the secret reread is still running ends
+// the wait. The stop logs that and closes the store under the reread, as every bounded stop
+// does, rather than holding the pod past its grace period. The row ends the budget by ending
+// the context it hangs off once the stop is waiting.
+//
+// The named revert: wait for the listener on a context the budget does not bound.
+func TestStopClosesTheStoreWhenTheBudgetEndsDuringASecretReread(t *testing.T) {
+	t.Parallel()
+	var ran steps
+	logs := &logtest.Buffer{}
+	r := holdSecretReread(t, &ran)
+	budget, endBudget := context.WithCancel(t.Context())
+	defer endBudget()
+	stopped := stopBeside(t, budget, &ran, r, slog.New(slog.NewTextHandler(logs, nil)))
+	endBudget()
+	testwait.Receive(t, "the stop to return once its budget ended", stopped)
+	if want := []string{theServingEnded, theNotificationWaitBegan, theStoreClosed}; !ran.is(want...) {
+		t.Fatalf("the stop ran %s; want %s, the secret reread still running", &ran, strings.Join(want, " -> "))
+	}
+	if !strings.Contains(logs.String(), "was still running when the shutdown's budget ran out") {
+		t.Fatalf("the stop logged %q; want the line saying the secret reread outlived the budget", logs.String())
 	}
 }
 

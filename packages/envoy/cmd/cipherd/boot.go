@@ -7,7 +7,12 @@ import (
 	"net"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/requestwake"
+	"github.com/sjawhar/envoy/internal/cipher/reread"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // brokerBoot is what the boot sequence does its work through: each collaborator a function field,
@@ -23,13 +28,13 @@ type brokerBoot struct {
 	// behind it, on the serving context boot hands it. In production:
 	// policy.NewCurrent(serving, loader, policyRefresh).
 	LoadPolicy func(ctx context.Context) (*policy.Current, error)
-	// StartListener starts the receiving half of the reread fan-out on ctx and returns at once,
-	// the listener redialing behind it for the life of the process. current is the live policy
-	// LoadPolicy answered, the one a reread refreshes a single name in: boot hands it over
-	// rather than leaving a caller to carry it out of its own LoadPolicy, so nothing here
-	// depends on the order boot calls these in. onConnected is what it calls once each LISTEN
-	// statement has returned; the first of those calls is what the wait below is for. In
-	// production: go (&reread.Listener{...}).Run(serving).
+	// StartListener starts the shared notification Hub and its secret worker on ctx and
+	// returns at once, the Hub redialing behind it for the life of the process. current is the
+	// live policy LoadPolicy answered, which the worker refreshes: boot hands it over rather
+	// than leaving a caller to carry it out of its own LoadPolicy, so nothing here depends on
+	// the order boot calls these in. onConnected is what it calls once each LISTEN statement has
+	// returned; the first of those calls is what the wait below is for. In production:
+	// startNotifications, whose join main hands the stop sequence (brokerStop.WaitNotifications).
 	StartListener func(ctx context.Context, current *policy.Current, onConnected func())
 	// Listen binds the address callers reach this broker on. In production:
 	// net.Listen("tcp", cfg.ListenAddr).
@@ -273,6 +278,43 @@ func listenTCP(addr string) func() (net.Listener, error) {
 	return func() (net.Listener, error) { return net.Listen("tcp", addr) }
 }
 
+// startNotifications starts the process's one LISTEN connection on serving (dial: in production
+// st.Listener) and answers the join of the goroutine it starts. The Hub routes each request id
+// to wakes and each secret reread to the ordered worker, which rereads through refresh under
+// sender's suppression, and it runs onConnected after each successful LISTEN. Once serving ends
+// the Hub closes its connection, and the worker returns after its current reread, without
+// starting the names still queued; the join answers nil then, or ctx's error while that reread
+// is still running. It is brokerBoot.StartListener's body in production, and the rows of
+// ordering_test.go about the listener run it as main does.
+func startNotifications(serving context.Context, dial func(context.Context) (*pgx.Conn, error), sender string,
+	refresh func(context.Context, string) error, wakes *requestwake.Registry, onConnected func()) func(context.Context) error {
+	hub := &pglisten.Hub{Owner: "broker", Dial: dial}
+	hub.Handle(requestwake.Channel, wakes.Notify)
+	// The worker's own "listening" line runs before onConnected, as it did when the reread
+	// listener logged its LISTEN and then called its caller's hook.
+	worker := reread.Register(hub, sender, refresh)
+	hub.OnConnected(onConnected)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		worker.Run(serving)
+	}()
+	return func(ctx context.Context) error {
+		// A worker already finished is answered nil even under a budget that has also run out.
+		select {
+		case <-done:
+			return nil
+		default:
+		}
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // brokerStop is what the stop sequence does its work through, the same shape brokerBoot has and
 // for the same reason: a test drives the order these run in with no server to shut down and no
 // store to close.
@@ -302,6 +344,11 @@ type brokerStop struct {
 	ShutdownMetrics func(ctx context.Context) error
 	// EndServing ends the work that outlived the drain. In production: booted.EndServing.
 	EndServing func()
+	// WaitNotifications waits, after EndServing, for the notification listener's secret worker
+	// to finish the reread it is running, which reads through the store CloseStore releases. It
+	// is nil in a row of ordering_test.go about another step. In production: the join
+	// startNotifications answered.
+	WaitNotifications func(ctx context.Context) error
 	// CloseStore releases the database pools. In production: store.Store.Close.
 	CloseStore func()
 	// Log is where every line this sequence logs goes. In production: slog.Default().
@@ -310,7 +357,8 @@ type brokerStop struct {
 
 // stop takes the broker from the signal it has already read to a process with nothing of its own
 // left running: the drain, the shutdown, and then - in that order, which is a dependency - the
-// end of the work that outlived the drain and the close of the store behind it.
+// end of the work that outlived the drain, the wait for the notification listener's current
+// secret reread while the shutdown's budget lasts, and the close of the store behind them.
 //
 // ctx is what the shutdown's own budget hangs off, and it is context.Background() in production:
 // nothing in a stop may be cancelled by the signal that began it, least of all the shutdown that
@@ -375,19 +423,26 @@ func stop(ctx context.Context, s brokerStop) {
 	}
 	// Shutdown has returned, either having answered the last request or having spent the 60
 	// seconds above, so the work kept alive through the drain has nothing left to serve: this is
-	// where the reread listener and the five-minute policy reload stop.
+	// where the notification listener and the five-minute policy reload stop.
 	//
 	// The order is a dependency, and it is not the one the pool makes: st.Listener hands pglisten
 	// a connection hijacked out of the pool (store.go, conn.Hijack), so closing the store never
-	// touches it and would not end a LISTEN. What ends it is pglisten's own deferred
-	// close of that connection when its loop returns, which EndServing asks for by cancelling
-	// serving. EndServing only asks: nothing here waits for that goroutine, and the process
-	// exits with the cancellation delivered and the close in flight, which costs nothing because
-	// Postgres ends a session whose connection goes with the process. The order still matters for
-	// the reload and the pools: EndServing stops the loop that would otherwise read through a
-	// pool CloseStore is about to shut, and CloseStore releases the two pools behind it, each of
-	// whose health checks is a goroutine of its own.
+	// touches it and would not end a LISTEN. What ends it is pglisten's own deferred close of
+	// that connection when its loop returns, which EndServing asks for by cancelling serving.
+	// The secret worker beside it returns only once its current reread has, and that reread
+	// reads through the pools, so the stop waits for it before CloseStore, out of the same
+	// budget as the shutdown, as it waits for a detached reread. A budget already spent ends
+	// that wait at once: the stop then logs the reread still running and closes the store under
+	// it, as it always has, rather than holding the pod past its grace period. The order still
+	// matters for the reload and the pools: EndServing stops the loop that would otherwise read
+	// through a pool CloseStore is about to shut, and CloseStore releases the two pools behind
+	// it, each of whose health checks is a goroutine of its own.
 	s.EndServing()
+	if s.WaitNotifications != nil {
+		if err := s.WaitNotifications(shutdownCtx); err != nil {
+			s.Log.Warn("broker: a secret reread of the notification listener was still running when the shutdown's budget ran out; closing the store under it", "error", err)
+		}
+	}
 	s.CloseStore()
 }
 

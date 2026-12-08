@@ -95,6 +95,30 @@ which a database-URL `idle_in_transaction_session_timeout` overrides.
 The existing metrics endpoint exposes `broker_db_pool_max_connections{pool="request|work"}`
 from the actual pool configurations.
 
+One `pglisten.Hub` owns that dedicated LISTEN connection for both secret rereads and
+request-decision hints.
+Ending writers send `broker_request_decided` with each affected request id inside the
+same transaction as their request, audit and event writes.
+Judge hand-over sends a hint only when it clears a hold that is still active: the request is
+pending and its `judge_until` is later than the database's `now()`.
+A lapsed or terminal row's `judge_until` is still cleared, with no hint.
+Adoption sends a hint only for pending requests whose resolved owner changes.
+Rolled-back writes, zero-row changes, terminal rows and same-owner moves send no hint.
+The request-id registry routes hints directly to its current subscribers, retaining
+nothing for unknown ids and waking nobody on reconnect.
+
+Secret rereads run on one ordered worker, not on the Hub's notification goroutine.
+Queued hints for a secret coalesce in first-pending order; distinct names have no
+dropping cap.
+The worker preserves sender suppression and the refresh timeout.
+On shutdown it starts none of the remaining queue, and the stop sequence waits for its
+current reread before it closes the store, out of the same shutdown budget as the HTTP drain.
+A budget that runs out first ends that wait with a warning, and the store closes under the
+reread, so the stop stays bounded.
+Boot still waits for the first successful LISTEN before its catch-up load and bind,
+with the existing timeout when the database does not answer.
+This notification infrastructure does not change the held HTTP read's timer schedule.
+
 `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the

@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/requestwake"
 	"github.com/sjawhar/envoy/internal/cipher/reread"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
@@ -120,7 +121,7 @@ const agentSecretPendingTTL = 12 * time.Hour
 const policyRefresh = 5 * time.Minute
 
 // rereadListenWait bounds how long the bind waits for the reread listener's first successful
-// LISTEN. What it waits on is pglisten.Listener's OnConnected, which runs only once the LISTEN
+// LISTEN. What it waits on is pglisten.Hub's OnConnected, which runs only once the LISTEN
 // statement itself has returned, so while this waits the pod either becomes one the fan-out can
 // reach or the bound runs out: a pod whose dial or whose LISTEN failed waits the whole of it,
 // logs one warning and serves anyway, which is the other half of what the bound is for - it is
@@ -455,6 +456,11 @@ func main() {
 	// it sends a pod would reread every secret it just reread on behalf of a caller. Both halves of
 	// the fan-out take it: the notifier stamps it, and the listener drops what carries it.
 	senderID := uuid.NewString()
+	requestWakes := &requestwake.Registry{}
+	// waitNotifications is the join of the listener StartListener starts, which the stop sequence
+	// waits on before it closes the store (brokerStop.WaitNotifications). boot calls
+	// StartListener on this goroutine, so it is set by the time boot returns a serving context.
+	var waitNotifications func(context.Context) error
 	started, err := boot(ctx, brokerBoot{
 		// The policy and its five-minute reload, on serving rather than on ctx so the backstop
 		// the fan-out leans on goes on reloading while the pod drains: stopped at the signal it
@@ -488,14 +494,9 @@ func main() {
 		// not on the signal's own context: a draining pod is still being sent requests, so it is
 		// still a pod a peer's reread has to reach, and a listener stopped at the signal would
 		// leave that pod serving the tags it read before the retag for the whole of its drain.
-		// The shutdown ends it instead.
+		// The shutdown ends it instead, and waits for the secret reread it is running.
 		StartListener: func(serving context.Context, current *policy.Current, onConnected func()) {
-			go (&reread.Listener{
-				Sender:      senderID,
-				Dial:        st.Listener,
-				OnConnected: onConnected,
-				Refresh:     peerReread(current, dropAirlockName),
-			}).Run(serving)
+			waitNotifications = startNotifications(serving, st.Listener, senderID, peerReread(current, dropAirlockName), requestWakes, onConnected)
 		},
 		Listen: listenTCP(cfg.ListenAddr),
 		// The proxy port, bound by the same boot and only for a deployment that has an
@@ -752,7 +753,7 @@ func main() {
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
-		Enroll: enr, Machine: reqMachine, MachineLogin: mach,
+		Enroll: enr, Machine: reqMachine, MachineLogin: mach, RequestWakes: requestWakes,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
@@ -976,7 +977,7 @@ func main() {
 	stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: started.EndServing, CloseStore: st.Close,
+		EndServing: started.EndServing, WaitNotifications: waitNotifications, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
 }
@@ -1517,7 +1518,7 @@ func edgeListen(cfg config.Config) func() (net.Listener, error) {
 	return listenTCP(cfg.EdgeListenAddr)
 }
 
-// peerReread is the reread listener's Refresh (reread.Listener): the reread of name another pod
+// peerReread is the secret worker's Refresh (reread.Register): the reread of name another pod
 // told this one to make, current's RefreshOne. A peer served the reread, so this pod's airlock
 // proxy may be holding the old value of that name: it drops each name the reread moved
 // (policy.Lookup.Moved), by the rule the reread route's own drop follows. The proxy holds a
