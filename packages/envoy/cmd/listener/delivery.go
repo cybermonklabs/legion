@@ -965,9 +965,9 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 // (pinnedHolderStands), whose consumer delivers a copy stored on its subject. It carries the
 // resolution of the forward that set the pin (roleHeld.resolvedAt), by which the forwarder judges
 // it as it judged that first forward: a copy stored past its fence is withdrawn as a late one
-// (judgeStoredForward). A pinned holder whose session has no record has no consumer, so a copy on
-// its subject reaches the role's holder only through a takeover: before the pin drops, the pinned
-// forward is made once more and its answer judged as every forward's is
+// (judgeStoredForward). A relay can outlive the loss of its session record, but the listener cannot
+// rely on that holder receiving the copy. Settlement and the claim and withdrawal checks decide
+// whether the pin can drop: the pinned forward is made once more and its answer judged
 // (roleForwarder.settleBeforeTheDrop, judgeStoredForward). A copy a takeover copies to the role's
 // holder ends the message forwarded; one withdrawn first drops the pin, with an INFO line, and the
 // holder is resolved again, which reaches the role's live holder or keeps the message for the next,

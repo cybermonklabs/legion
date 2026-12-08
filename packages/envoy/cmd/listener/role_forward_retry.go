@@ -111,10 +111,9 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 
 // standing reads back the forward the stream holds at seq on the holder's agent subject, which a
 // duplicate acknowledgement or the route's record named (heldCopy), with the time the stream
-// stored it, and whether a late send's withdrawal mark stands for it (lateFrameWithdrawn): at once
-// not for a frame no withdrawal can have marked (frameStoredLate), and for a late one as the
-// stream answers the frame's takeover copy on the kept lane of the role the frame itself names (a
-// send under a key the sender used for another role meets that role's frame). A failed read
+// stored it. It checks a late frame's withdrawal through lateFrameWithdrawn, and a prompt frame's
+// no-record withdrawal through noRecordWithdrawal. Both read the kept lane of the frame's own
+// role: a send under a key the sender used for another role meets that role's frame. A failed read
 // gets the answer from heldCopy. An unsettled forward gets a retryable 503, but a confirmed
 // withdrawal for a different role gets a 409: the sender must use a new key for a new message.
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, withdrawn, answered bool) {
@@ -123,6 +122,9 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 		return held, false, true
 	}
 	withdrawn, err := lateFrameWithdrawn(context.WithoutCancel(ctx), *s.d.delivery, held, seq, storedAt, s.role)
+	if err == nil && !withdrawn && !frameStoredLate(held, storedAt) {
+		withdrawn, err = noRecordWithdrawal(context.WithoutCancel(ctx), *s.d.delivery, held, seq, s.role)
+	}
 	if errors.Is(err, errLateFrameKeyConflict) {
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
@@ -162,15 +164,14 @@ const streamClockAllowance = time.Minute
 // lateFrameAge less streamClockAllowance after the frame's own issued_at: the one test both a
 // withdrawal (answeredLateForward) and a duplicate (lateFrameWithdrawn) make of a frame. The
 // publish route withdraws a frame only when it passes, and so does the role lane for a copy stored
-// past its fence (judgeStoredForward), so the publish route answers a duplicate of a frame that
-// does not pass with no read of the kept lane, whatever its issued_at says. The one frame the lane
-// withdraws at any age is the copy of a message pinned to a holder whose session has no record,
-// while the role's claim names another session or none, where no takeover copies it and the
-// message is kept or forwarded to another holder: a takeover pass and a session relay meet its
-// mark all the same (takenFrameMsgID), the duplicate readers of the kept lane's walk and the role
-// lane look for it on the kept lane past the frame (forwardPastLateFrame, noRecordWithdrawal), and
-// so does the relay of a holder whose claim names it again (sessionRelays.takeOverFrame). The
-// publish route builds its envelope, issued_at with it, before it resolves the holder its forward
+// past its fence (judgeStoredForward). The one frame the lane withdraws at any age is the copy of
+// a message pinned to a holder whose session has no record, while the role's claim names another
+// session or none, where no takeover copies it and the message is kept or forwarded to another
+// holder. A takeover pass and a session relay meet its mark all the same (takenFrameMsgID), so
+// every duplicate reader checks for that no-record withdrawal on the kept lane past a prompt
+// frame (standing, forwardPastLateFrame, noRecordWithdrawal). The relay of a holder whose claim
+// names it again checks too (sessionRelays.takeOverFrame).
+// The publish route builds its envelope, issued_at with it, before it resolves the holder its forward
 // goes to, so a forward the stream stored late for a resolution of its own send passes, the
 // allowance taking up the two clocks' difference. A frame the kept lane's drain forwarded, or
 // Dispatch's outbox from a kept copy, carries the time the copy was kept (KeptAt) and the issued_at

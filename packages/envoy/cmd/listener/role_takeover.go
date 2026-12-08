@@ -1031,7 +1031,9 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 // the role later, a takeover copies the forward, since no mark stands. Withdrawing it would strand
 // it: a takeover's copy would meet the mark, and nothing else reads the frame. So the forward is
 // withdrawn only once the role's claim, read from the leader, names another session or none. A
-// claim that cannot be read is no withdrawal and no answer of delivered. The mark itself is
+// claim that cannot be read is no withdrawal and no answer of delivered. Neither is a mark whose
+// read fails or whose frame cannot be parsed: the lane keeps its pin and held count and retries on
+// its backoff, and the publish route answers 503 maybe_stored. The mark itself is
 // publishWithdrawalMark's.
 //
 // ctx bounds the claim read and every publish and read of the withdrawal, each of which has a
@@ -1077,14 +1079,13 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 //
 // Every duplicate the mark's publish meets is read back at its sequence (keptMarkAt): a mark is a
 // withdrawal - one a send of this call stored that went out unanswered (bus.StoredAck.Resent) -
-// and a copy is not. One that cannot be read back is taken for the mark, since answering it
-// delivered would lose the message. A publish that failed is made once more, because a repeat
-// under the id is itself the read of which came first. When the repeat fails too, the error is
-// returned: the forward may still be copied by a later pass or not at all. The publish route
-// answers that 503 deliberately. Its sender's retry gives the role's holder a second copy under a
-// new event id if a later pass does copy the forward, and that duplicate is preferred to a loss
-// nothing reports. Each publish has roleForwardTimeout of its own on the listener's clock
-// (cfg.clk()), ending by ctx where that is sooner (withdrawLateForward).
+// and a copy is not. A read that fails or cannot parse the frame leaves the withdrawal unsettled:
+// the lane holds the message pinned for another attempt, and the publish route answers 503
+// maybe_stored so its sender retries under the same key. A publish that failed is made once more,
+// because a repeat under the id is itself the read of which came first. When the repeat fails too,
+// the error is returned: the forward may still be copied by a later pass or not at all. Each
+// publish has roleForwardTimeout of its own on the listener's clock (cfg.clk()), ending by ctx
+// where that is sooner (withdrawLateForward).
 //
 // Nothing is deleted. The forward stays on its holder's subject, and the mark stays on the kept
 // lane, where the walk ends it with a line of its own (judgeKeptRoleCopy), so a later reader sees
@@ -1117,7 +1118,11 @@ func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		withdrawn := !ack.Duplicate
 		if ack.Duplicate {
 			mark, err := keptMarkAt(publishCtx, cfg, role, ack.Sequence)
-			withdrawn = err != nil || mark
+			if err != nil {
+				cancel()
+				return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
+			}
+			withdrawn = mark
 		}
 		cancel()
 		cfg.logger.Info("listener withdrew a role forward's stored copy, or met a takeover copy of it first",
@@ -1137,10 +1142,9 @@ func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfi
 }
 
 // keptMarkAt reports whether the message stored at seq on role's kept lane is a withdrawal mark
-// (isWithdrawnFrame) rather than a takeover copy: a message there that does not decode is taken
-// for a mark, since answering it delivered would lose the message. A read that fails, or finds
-// nothing at seq, is the error, which withdrawLateForward takes for the mark and a duplicate of a
-// late frame answers with the 503 that asks again (lateFrameWithdrawn).
+// (isWithdrawnFrame) rather than a takeover copy. A read that fails, finds nothing at seq, or
+// cannot parse the frame or its dedupe key leaves the withdrawal unsettled. Every caller retains
+// the message for another attempt or answers the retryable 503; none treats that error as a mark.
 func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (bool, error) {
 	if read := cfg.takeoverFaults.faults().keptMarkRead; read != nil {
 		if err := read(role, seq); err != nil {
@@ -1154,7 +1158,7 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 	}
 	frame, err := readRoleFrame(stored.Data)
 	if err != nil {
-		return true, nil
+		return false, err
 	}
 	var rawKey []byte
 	_ = eachTopLevelField(frame.data, func(key, value []byte) {
@@ -1163,7 +1167,10 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 		}
 	})
 	dedupeKey, err := fieldText("dedupe_key", rawKey)
-	return err == nil && isWithdrawnFrame(dedupeKey, stored.MsgID, role), nil
+	if err != nil {
+		return false, err
+	}
+	return isWithdrawnFrame(dedupeKey, stored.MsgID, role), nil
 }
 
 // takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and

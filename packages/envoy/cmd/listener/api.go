@@ -308,8 +308,9 @@ const streamFullPrefix = "envoy: the message bus refused the message because its
 // heartbeat, which is the session's liveness, and a Legion session's role claim on the wait it
 // gives a 503, from one second doubling to thirty, since a session that stopped on it would only be
 // launched again into the same refusal (claimRoleAgainOnBusy,
-// packages/pi-shared/src/legion-claim-core.ts). Each lands once an operator unseals the bucket. 413
-// stays bus.ErrTooLarge's: this listener's own payload bound, checked before anything is sent, and
+// packages/pi-shared/src/legion-claim-core.ts). Each can succeed once an operator replaces the
+// sealed bucket's stream. 413 stays bus.ErrTooLarge's: this listener's own payload bound, checked
+// before anything is sent, and
 // a KV value past its bucket's largest value; a sealed or re-configured stream is not the caller's
 // bytes being wrong. A publish to a role with no live holder whose keep the stream refuses that way
 // is not this answer: the keep is that route's own give-up, and a keep a rule refuses is its
@@ -444,11 +445,11 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	case errors.Is(err, errStoredCopyUnread):
 		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
 	}
-	if errors.Is(err, bus.ErrPublishDenied) {
+	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
+	if !stored && !inProcess && errors.Is(err, bus.ErrPublishDenied) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", publishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
-	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
 	if streamRefusesForGood(err) {
 		writeJSON(w, http.StatusConflict, listenerwire.APIError{Code: listenerwire.CodeStreamRefused, Error: fmt.Sprintf("%s: %s", streamRefusedPrefix, err)})
 		return http.StatusConflict

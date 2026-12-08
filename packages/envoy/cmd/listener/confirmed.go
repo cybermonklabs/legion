@@ -143,18 +143,19 @@ func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, sub
 // busRefusesForGood reports whether NATS refused a publish under a rule another attempt repeats:
 // NATS refuses the envelope or subject however often it is sent (bus.ErrRefused), the listener's
 // grant does not allow the subject (bus.ErrPublishDenied), or the stream refuses the message
-// itself and no send of it may have stored it (streamRefusesForGood). It is the one list of those
-// rules: the role lane ends a forward on it (roleForwardEnded) and ends a keep on it
-// (keepFailureHolds), a role send answers a forward it refuses at once, as
+// itself, provided no earlier attempt may have stored the message (streamRefusesForGood). It is
+// the one list of those rules: the role lane ends a forward on it (roleForwardEnded) and ends a
+// keep on it (keepFailureHolds), a role send answers a forward it refuses at once, as
 // requestRecord.refuseBusUnavailable maps it (413 or 400 for a refusal, 403 for a denial, 409 for
 // the stream's refusal), and a kept copy's walk takes a dead letter it refuses as sent
 // (endKeptCopyWithDeadLetter). A refusal class added here reaches every one of them. A send that
 // retried such a forward to its window would answer 504, which a sender that re-sends on a 5xx
-// re-sends for as long as the refusal stands. A stream's refusal that ended a publish an earlier
-// send of which went out unanswered is no such rule: that send may have stored the message, so
-// every one of them holds it or answers the maybe-stored 503, as writeBusUnavailable does.
+// re-sends for as long as the refusal stands. Any refusal after a send went out unanswered or
+// met an earlier publish still in process is no such rule: that send may have stored the message,
+// so every caller holds it or answers the maybe-stored 503, as writeBusUnavailable does.
 func busRefusesForGood(err error) bool {
-	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied) || streamRefusesForGood(err)
+	return !mayHaveStored(err) && !earlierAttemptInProcess(err) &&
+		(errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied) || streamRefusesForGood(err))
 }
 
 // confirm records that the stream stored item, the message under its dedupe key, for sessionID

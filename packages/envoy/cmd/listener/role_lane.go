@@ -62,8 +62,9 @@ const (
 	roleLaneRoomLine = "role lane forward slots have room again"
 )
 
-// roleParkedLine is the line of a held message the listener's stop parked: it makes no further
-// attempt, and is kept once the lane's own client has drained (roleForwarder.keepWhenTheLaneHasDrained).
+// roleParkedLine is the line of a held message the listener's stop parked until the lane's own
+// client has drained (roleForwarder.keepWhenTheLaneHasDrained). It then ends forwarded, kept, or
+// under the stop rule with its ERROR line and count.
 const roleParkedLine = "listener role message parked until the role lane drains"
 
 // rolePinDroppedLine is the INFO line of a held message whose pinned holder's session has no record
@@ -96,13 +97,13 @@ const roleHoldBound = contracts.DeliveryDuplicateWindow - roleKeepWindow
 const roleHeldUnkeptLine = "listener role message the lane stopped holding was not kept"
 
 // roleStopWait is how long the role lane's drain waits, once the lane's own client has drained,
-// for every role message handed over to end (roleLane.drain): the forward window, which every held
-// message's end at the stop runs inside. No forward is published after the stop, and none runs past
-// it: the stop cuts a forward in flight, its publish where it is and its wait for the stream's
-// acknowledgement (roleForwarder.stopCtx, which the forward takes), and the NATS step a delivery
-// off the lane's handler is in, and a forward whose outcome comes after the stop makes no read of
-// the stream (roleForwarder.finish), so each holds and parks at the stop; every parked message then
-// ends under one deadline inside the wait (roleForwarder.keepHeldNow), so none outlasts it. A
+// for every role message handed over to end (roleLane.drain): forwarded, kept, or ended under the
+// stop rule with its ERROR line and count. The stop cuts ordinary forwards in flight and the NATS
+// step a delivery off the lane's handler is in (roleForwarder.stopCtx). A forward whose outcome
+// comes after the stop makes no read of the stream (roleForwarder.finish), so its message holds
+// and parks. Every parked message then ends under one deadline inside the wait
+// (roleForwarder.keepHeldNow), which may settle a pinned forward once more before keeping it.
+// None of those steps outlasts that deadline. A
 // forward left to run out its own window would park after that deadline, its keep given no time,
 // and every forward queued behind it on its holder's worker with it. It is the second of
 // the two waits stopLaneGrace adds (main.go), so a change here moves every pod's grace.
@@ -565,7 +566,8 @@ const roleStoredCopyLine = "listener judged a role forward's stored copy by its 
 // once more before the pin drops (settleBeforeTheDrop) and at its end at the stop or the bound
 // (forwardPinnedOnceMore): the stream stored forward's copy on its holder's own subject, at
 // ack.Sequence, now or, for a duplicate, when the earlier forward under its id was stored.
-// holderGone says the holder's session has no record, so no consumer of its own reads the copy.
+// holderGone says the holder's session has no record: a relay may outlive that record, but the
+// listener cannot rely on the holder receiving the copy.
 //
 // A forward that meets, as a duplicate, a frame that may not be its own (meetsEarlierFrame) - the
 // message's first forward, which no earlier forward of the lane made under its id, or a pin set on
@@ -588,10 +590,11 @@ const roleStoredCopyLine = "listener judged a role forward's stored copy by its 
 // late one passes frameStoredLate too, so every frame this rule withdraws is one a duplicate's
 // reader looks for a mark of (lateFrameWithdrawn).
 //
-// A holder with no session record reads nothing, so its copy reaches the role's holder only
-// through a takeover, and the role's claim is read first. A claim that still names the holder
-// leaves the copy as it is, neither withdrawn nor counted delivered (errPinnedHolderClaims): the
-// holder reads its own subject once its record is back, and a mark under its own claim would
+// A relay can outlive the loss of its session record, but the listener cannot rely on that holder
+// receiving the copy. Settlement and the claim and withdrawal checks decide whether the pin can
+// drop. A claim that still names the holder leaves the copy neither withdrawn nor counted delivered
+// (errPinnedHolderClaims): the holder can read its own subject once its record is back, and a mark
+// under its own claim would
 // strand the copy, so a frame is withdrawn only while the role's claim names another session or
 // none: the message stays held, pinned to it, with no keep and no forward to another holder while
 // the claim names it. While the claim names another session and an unfinished takeover record of
@@ -620,15 +623,26 @@ func judgeStoredForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return storedDelivered, nil
 		}
 	}
-	role, _ := roleOfLaneTopic(forward.item.Topic)
-	subject := contracts.LegacyAgentSubject(forward.sessionID)
 	forwarded := forward.forwarded()
 	if meets {
-		return storedDelivered, forwardPastLateFrame(ctx, cfg, role, subject, forwarded, forward.msgID(subject), ack.Sequence)
+		role, _ := roleOfLaneTopic(forward.item.Topic)
+		subject := contracts.LegacyAgentSubject(forward.sessionID)
+		return forwardPastLateFrame(ctx, cfg, role, forward, forwarded, forward.msgID(subject), ack.Sequence)
 	}
+	forward.item = forwarded
+	return judgeStoredCopy(ctx, cfg, forward, ack, holderGone, late)
+}
+
+// judgeStoredCopy settles a forward's own acknowledged copy once its resolution may be late or
+// its holder has no session record. forward.item is the envelope already forwarded, including
+// its forward mark. Both the first forward (judgeStoredForward) and a forward past a withdrawal
+// mark (forwardPastLateFrame) use the same claim and withdrawal rules.
+func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck, holderGone, late bool) (storedVerdict, error) {
+	role, _ := roleOfLaneTopic(forward.item.Topic)
+	subject := contracts.LegacyAgentSubject(forward.sessionID)
 	if late && ack.Duplicate {
 		readCtx, cancelRead := context.WithTimeout(ctx, roleForwardTimeout)
-		frame, storedAt, err := readStoredFrame(readCtx, cfg.client, cfg.takeoverFaults, subject, forwarded, ack.Sequence)
+		frame, storedAt, err := readStoredFrame(readCtx, cfg.client, cfg.takeoverFaults, subject, forward.item, ack.Sequence)
 		cancelRead()
 		if err != nil {
 			return storedDelivered, fmt.Errorf("read back the copy its forward met at sequence %d on %s: %w", ack.Sequence, subject, err)
@@ -657,11 +671,11 @@ func judgeStoredForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 				return storedDelivered, nil
 			}
 		}
-		withdrawn, err = publishWithdrawalMark(ctx, cfg, role, forwarded, ack.Sequence)
+		withdrawn, err = publishWithdrawalMark(ctx, cfg, role, forward.item, ack.Sequence)
 	case late:
 		why = fmt.Errorf("%w: resolved %s ago, the fence is %s and the wait %s",
 			roles.ErrForwardStoredTooLate, cfg.now().Sub(forward.resolvedAt), roles.ForwardFenceAge, listenerLaneForwardTimeout)
-		withdrawn, err = withdrawLateForward(ctx, cfg, role, forward.sessionID, forwarded, ack.Sequence)
+		withdrawn, err = withdrawLateForward(ctx, cfg, role, forward.sessionID, forward.item, ack.Sequence)
 	default:
 		return storedDelivered, nil
 	}
@@ -871,12 +885,11 @@ func forwardMayBeStored(err error) bool {
 // from the leader of the session bucket's stream (bucketSessionEntry,
 // session.SessionRegistry.RefreshFromLeader), never from this listener's cache of it, which
 // trails a deletion, nor from whichever copy of the bucket a direct get reaches, which can answer
-// a record it has not applied yet as missing. A session with a record has its own consumer, which
-// delivers a copy the stream stored on its agent subject; a session without one has none, so a
-// copy stored there reaches nobody, and the message must be resolved to the role's holder again.
-// A miss here drops the pin, so a record read as missing that stands would give the role's new
-// holder a second copy of a message the pinned holder already has. nats.ErrKeyNotFound is the
-// registry's word that no record stands; any other error is a read that did not answer.
+// a record it has not applied yet as missing. A relay can outlive the loss of its session record,
+// but the listener cannot rely on that holder receiving the copy. A miss here starts settlement:
+// the claim and withdrawal checks decide whether the pin can drop (judgeStoredForward). A stale
+// miss must not give the role's new holder another copy before those checks. nats.ErrKeyNotFound
+// is the registry's word that no record stands; any other error is a read that did not answer.
 func pinnedHolderStands(ctx context.Context, cfg listenerDeliveryHandlerConfig, sessionID string) (bool, error) {
 	_, err := bucketSessionEntry(ctx, cfg.clk(), cfg.sessions, sessionID, roleHolderReadTimeout)
 	switch {
@@ -971,10 +984,10 @@ type streamCapturesRead func(ctx context.Context, subject string, window time.Du
 // to another holder is made while its last forward's outcome is unknown (R5 of
 // dispatch://INFRA-8449), at the cost of a slot held that long.
 //
-// A listener that stops makes no further attempt: the message parks, and keeps once the lane's own
-// client has drained (keepHeldNow), so the handler's keeps of the messages the subscription still
-// holds go first. The wait for that is unbounded by design, and the shutdown bounds it: the drain
-// waits for every message handed over, within roleStopWait, and then goes on (roleLane.drain).
+// A listener that stops parks the message until the lane's own client has drained (keepHeldNow),
+// so the handler's keeps of the messages the subscription still holds go first. Each parked
+// message then ends forwarded, kept, or under the stop rule with its ERROR line and count. The
+// drain waits for every message handed over within roleStopWait, and then goes on (roleLane.drain).
 func (f *roleForwarder) hold(item contracts.Envelope, holder string, held roleHeld, cause error) {
 	if !held.slot {
 		if !f.acquire() {
@@ -1016,8 +1029,8 @@ func (f *roleForwarder) hold(item contracts.Envelope, holder string, held roleHe
 		case <-timer.C():
 		case <-f.stopCtx.Done():
 		}
-		// A stop that came with the timer still wins: the listener is going, so the message is
-		// kept rather than tried once more.
+		// A stop that came with the timer still wins: park the message for settlement under the
+		// stop rule, which ends it forwarded, kept, or with its ERROR line and count.
 		select {
 		case <-f.stopCtx.Done():
 			f.keepWhenTheLaneHasDrained(item, holder, held, cause)
@@ -1032,11 +1045,11 @@ func (f *roleForwarder) hold(item contracts.Envelope, holder string, held roleHe
 }
 
 // keepWhenTheLaneHasDrained parks a held message until the lane's own client has drained
-// (keepHeldNow) and then keeps it on its role's kept lane under roleKeptAtShutdown, within the
-// stop's deadline (roleForwarder.keepBy), logging roleParkedLine, naming holder when one was
-// resolved, when it parks. The handler keeps each message the subscription still holds while the
-// drain runs, on the same main connection: a held message that kept at the stop instead would
-// spend the window those need, and a listener holding its bound would lose them.
+// (keepHeldNow), logging roleParkedLine with holder when one was resolved. Within the stop's
+// deadline (roleForwarder.keepBy), the message then ends forwarded, kept under roleKeptAtShutdown,
+// or under the stop rule with its ERROR line and count. The handler keeps each message the
+// subscription still holds while the drain runs, on the same main connection: a held message
+// that kept at the stop instead would spend the window those need.
 func (f *roleForwarder) keepWhenTheLaneHasDrained(item contracts.Envelope, holder string, held roleHeld, cause error) {
 	f.cfg.logger.DeliveryLog(slog.LevelInfo, roleParkedLine, holder, item.Topic, item.EventID, roleHeldDeliveryStatus,
 		slog.Int("attempts", held.attempts))

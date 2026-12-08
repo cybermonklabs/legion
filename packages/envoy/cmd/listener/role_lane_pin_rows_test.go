@@ -196,11 +196,13 @@ func TestTheHoldOfAForwardWhoseWindowEndedBeforeItsPublishSaysSo(t *testing.T) {
 // A forward the stream stored while its acknowledgement was lost may have been stored, so the
 // message is pinned to that holder; but the holder's session record is deleted and a second
 // session takes the role in the role bucket, with no claim through the claim route and so no
-// takeover record, before the next attempt. A session with no record has no consumer, and no
-// takeover pass copies its subject, so the copy there reaches nobody: the same forward is made
-// once more, its copy is withdrawn so none can be copied later, the pin is dropped, the holder is
-// resolved again, and the second holder gets the message as its one copy. A lane that kept the pin
-// forwards to the first holder again, where the stream drops it as the duplicate it is, and the
+// takeover record, before the next attempt. A relay can outlive the loss of its session record,
+// but the listener cannot rely on that holder receiving the copy, and no takeover pass copies its
+// subject. Settlement and the claim and withdrawal checks decide whether the pin can drop: the
+// same forward is made once more, its copy is withdrawn so none can be copied later, the pin drops,
+// the holder is resolved again, and the second holder gets the message as its one copy. A lane
+// that kept the pin forwards to the first holder again, where the stream drops it as the duplicate
+// it is, and the
 // message is never read.
 func TestAPinnedMessageWhoseHolderIsGoneReachesTheNewHolder(t *testing.T) {
 	t.Parallel()

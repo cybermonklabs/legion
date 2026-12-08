@@ -1579,7 +1579,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 		ack, forwarded := cfg.forwardAndWait(context.Background(), subject, forward, msgID, roleForwardBound())
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
-			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
+			_, forwarded = forwardPastLateFrame(ctx, cfg, role, handed, forward, msgID, ack.Sequence)
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(item.DedupeKey, holder)
@@ -1652,25 +1652,41 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 // under its own event id and the id derived by withdrawnForwardMsgID. A mark for another role
 // returns errLateFrameKeyConflict so the walk can end this copy. Other errors - a read that
 // failed, or one that ran out its bound before it found the frame's mark or the lane's end - leave
-// it for a later walk, which goes on from where that read stopped. ctx bounds every read and the
-// forward past the mark: the walk's window, or the role lane's stop context.
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
+// it for a later walk, which goes on from where that read stopped. attempt carries the held
+// message's resolution and pin; a kept walk leaves them zero. A new forward past a mark must still
+// meet the resolution fence. A pinned retry settles the same forward even past it, since its
+// outcome may be unknown. Every store meets the first forward's late-copy judgement
+// (judgeStoredCopy). A stale new resolution or a withdrawn late store returns storedWithdrawn,
+// so the role lane resolves its holder again. ctx bounds every read and forward: the walk's
+// window, or the role lane's stop context.
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, attempt roleForward, forward contracts.Envelope, msgID string, seq uint64) (storedVerdict, error) {
+	subject := contracts.LegacyAgentSubject(attempt.sessionID)
 	for {
 		frame, storedAt, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
-			return err
+			return storedDelivered, err
 		}
 		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
 		if err == nil && !withdrawn && !frameStoredLate(frame, storedAt) {
 			withdrawn, err = noRecordWithdrawal(ctx, cfg, frame, seq, role)
 		}
 		if err != nil || !withdrawn {
-			return err
+			return storedDelivered, err
+		}
+		if attempt.held.pinned == "" && roles.ResolutionTooOld(attempt.resolvedAt, cfg.now()) {
+			return storedWithdrawn, nil
 		}
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
 		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound())
-		if err != nil || !ack.Duplicate {
-			return err
+		if err != nil {
+			return storedDelivered, err
+		}
+		if !ack.Duplicate || ack.Resent {
+			attempt.item = frame
+			if late := forwardStoredLate(cfg, attempt); late {
+				return judgeStoredCopy(ctx, cfg, attempt, ack, false, late)
+			}
+			return storedDelivered, nil
 		}
 		seq = ack.Sequence
 	}
@@ -1684,10 +1700,9 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 // (withdrawalMarkAfter). A frame a kept copy's forward made (KeptAt) is never one the lane
 // withdrew, and an edge listener, which writes no mark, reads for none. A mark for another role
 // returns errLateFrameKeyConflict, and a read that settled nothing errLateFrameUnsettled, as
-// lateFrameWithdrawn does. The publish route's duplicates make no such read: a duplicate of a frame
-// stored promptly reads nothing of the kept lane (TestWhatADuplicateReadsOfTheKeptLane), and the
-// route meets a role lane frame under the lane's id only for a message whose key names its
-// upstream event (roleForward.msgID).
+// lateFrameWithdrawn does. Every duplicate reader checks for this mark, including the publish
+// route (roleSend.standing), which can meet a role-lane frame under the lane's id when the
+// message's key names its upstream event (roleForward.msgID).
 func noRecordWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, role string) (bool, error) {
 	if frame.KeptAt != nil || cfg.edge != nil {
 		return false, nil

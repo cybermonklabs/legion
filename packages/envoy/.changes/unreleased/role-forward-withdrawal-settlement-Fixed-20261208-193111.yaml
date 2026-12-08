@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The listener now treats an unread or unparseable duplicate withdrawal mark on a role's kept lane
+  as unsettled rather than withdrawn: the role lane keeps the message pinned and counted in
+  `envoy_role_forwards_outstanding` and retries on its backoff, and `POST /v1/messages/publish`
+  answers `503` with `code: "maybe_stored"` and `Retry-After: 1` instead of dropping the pin beside
+  a takeover copy. A role-lane forward sent past a withdrawal mark now carries its message's
+  resolution time, checks the resolution fence for new forwards, and withdraws a late store so the
+  lane resolves the current holder again. `POST /v1/messages/publish` now checks prompt duplicate
+  frames for no-record withdrawal marks on the role's kept lane and forwards past them rather than
+  answering `200` for a withdrawn frame. Any NATS refusal or denied publish after an unanswered
+  send or an earlier publish still in process is no longer final: the role lane holds the message
+  without publishing `delivery_failed`, and `POST /v1/messages/publish` answers `503` with
+  `code: "maybe_stored"` and `Retry-After: 1`.
+time: 2026-12-08T19:31:11Z
+custom:
+  Issue: role-forward-withdrawal-settlement
