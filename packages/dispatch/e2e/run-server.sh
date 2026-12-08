@@ -115,10 +115,7 @@ fi
 # sign-in, the one shape the server reads it in: a suite whose assertions count search hits
 # counts the keyword answers Dispatch gives a deployment with no embedder, which is what every
 # spec but the ones that drive meaning search is written against. The two-process run asks for
-# it (the package script e2e:multiprocess:run). No row of the two-process run reads a vector since
-# INFRA-1554 moved its rollout row to a Go test, so that run's request is for the work ahead of it
-# rather than for a row it has: dispatch://INFRA-558's plan builds on an embedder there, and the
-# dev embedder calls no model service, so leaving it on costs that run nothing.
+# it (the package script e2e:multiprocess:run).
 # DISPATCH_E2E_EMBEDDER=fake is the other embedder a harness can have, the fake below, which this
 # block leaves alone: the server reads it as Bedrock, not as a dev-only setting, so it goes with
 # either sign-in.
@@ -394,15 +391,12 @@ done
 # queue's Run returns at once and no query is embedded. A caller that set the variable itself
 # keeps its own value, as it does for the settle delay above.
 #
-# The runs that do prove the embed path are the ones this harness builds an embedder for: the
-# dev embedder (DISPATCH_DEV_EMBEDDER above, which calls no model service), which the acceptance
-# driver's meaning rows read vectors from and can pass no other way, and the fake embedder above
-# (DISPATCH_E2E_EMBEDDER=fake), whose own rows read back the calls the server made. The default
-# follows that build rather than making each of them say it twice, and for the dev embedder it
-# follows the build rather than the request for it, since the server reads that one beside dev
-# sign-in alone: a run that asks for it under DISPATCH_E2E_SIGNIN=oidc gets no embedder, and
-# defaulting on the request there would leave it building Bedrock's client on the file store's
-# static keys, which is the one thing this setting exists to stop.
+# The default follows the embedder this harness builds: the dev embedder
+# (DISPATCH_DEV_EMBEDDER above) or the fake embedder (DISPATCH_E2E_EMBEDDER=fake).
+# The dev embedder requires dev sign-in. A run that asks for it under
+# DISPATCH_E2E_SIGNIN=oidc gets no embedder, so the default follows the build rather
+# than the request. Defaulting on that request would build Bedrock's client with
+# the file store's static keys.
 if [ "$dev_embedder" = "1" ] || [ "$fake_embedder" = "1" ]; then
   embedder_off="${DISPATCH_TEST_EMBEDDER_OFF:-0}"
 else
