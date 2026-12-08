@@ -22,6 +22,7 @@ go_test(
     name = "schemanodes_test",
     srcs = [
         "atomic_schema_test.go",
+        "main_test.go",
         "read_snapshot_test.go",
         "store_names_test.go",
     ],

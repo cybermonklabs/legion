@@ -62,6 +62,8 @@ go_test(
         "log_restore_test.go",
         "parallel_rule_test.go",
         "refusal_codes_test.go",
+        "router_hooks_test.go",
+        "router_nohooks_test.go",
         "router_test.go",
         "rum_test.go",
         "served_origins_base_test.go",
