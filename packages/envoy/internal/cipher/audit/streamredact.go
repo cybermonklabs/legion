@@ -36,28 +36,42 @@ func (r *scalarReader) reset(ctx context.Context, source *projectionSource, desc
 	*r = scalarReader{descriptor: descriptor, position: offset, piece: -1, lookahead: lookahead}
 	r.batch.reset(ctx, source, descriptor.segment, 0)
 }
-func (r *scalarReader) readByte() (byte, error) {
+
+// seek keeps both the first source error and the revision-checked borrowed piece.
+func (r *scalarReader) seek(offset int64) { r.position = offset }
+
+// nativePiece borrows only until another native read. Callers reacquire it after
+// a regexp trial, which can move this reader through any number of pieces.
+func (r *scalarReader) nativePiece() ([]byte, error) {
 	if r.position == r.descriptor.length {
-		return 0, io.EOF
+		return nil, io.EOF
 	}
 	if r.position < 0 || r.position > r.descriptor.length {
-		return 0, r.failed(errProjectionSpan)
+		return nil, r.failed(errProjectionSpan)
 	}
 	piece := r.position / int64(r.descriptor.pieceBytes)
 	if piece != r.piece || r.revision != r.batch.source.revision {
 		span, err := r.batch.read(r.descriptor.ordinal + 1 + piece)
 		if err != nil {
-			return 0, r.failed(err)
+			return nil, r.failed(err)
 		}
 		offset := piece * int64(r.descriptor.pieceBytes)
 		length := min(int64(r.descriptor.pieceBytes), r.descriptor.length-offset)
 		if span.Segment != r.descriptor.segment || span.Sequence != r.descriptor.sequence || span.Kind != r.descriptor.kind || span.Piece != piece || span.Offset != offset || span.Length != 0 || span.PieceBytes != 0 || span.Boolean || int64(len(span.Data)) != length || len(span.Data) > MaxProjectionPayloadBytes {
-			return 0, r.failed(errProjectionSpan)
+			return nil, r.failed(errProjectionSpan)
 		}
 		r.piece, r.data = piece, span.Data
 		r.revision = r.batch.source.revision
 	}
-	b := r.data[r.position%int64(r.descriptor.pieceBytes)]
+	return r.data, nil
+}
+
+func (r *scalarReader) readByte() (byte, error) {
+	data, err := r.nativePiece()
+	if err != nil {
+		return 0, err
+	}
+	b := data[r.position%int64(r.descriptor.pieceBytes)]
 	if r.lookahead != nil {
 		r.lookahead.record(r.position, b)
 	}
@@ -110,12 +124,52 @@ type scalarLookahead struct {
 
 func (b *scalarLookahead) reset(start int64) { b.start, b.end, b.active = start, start, true }
 func (b *scalarLookahead) record(offset int64, value byte) {
+	if !b.active || offset < b.end {
+		return
+	}
+	if offset != b.end {
+		b.active = false
+		return
+	}
 	b.dirty = true
 	if offset-b.start < int64(len(b.head)) {
 		b.head[offset-b.start] = value
 	}
 	b.tail[offset%int64(len(b.tail))] = value
-	b.end = offset + 1
+	b.end++
+}
+
+// recordBytes appends only the contiguous, consumed frontier. Rescans cannot
+// regress end or overwrite the tail with bytes from an earlier part of a scalar.
+func (b *scalarLookahead) recordBytes(offset int64, data []byte) {
+	if !b.active {
+		return
+	}
+	if offset < b.end {
+		skip := min(b.end-offset, int64(len(data)))
+		offset += skip
+		data = data[skip:]
+	}
+	if len(data) == 0 {
+		return
+	}
+	if offset != b.end {
+		b.active = false
+		return
+	}
+	b.dirty = true
+	if head := offset - b.start; head < int64(len(b.head)) {
+		copy(b.head[head:], data)
+	}
+	b.end += int64(len(data))
+	// Only the final ring's worth survives a bulk append.
+	if len(data) > len(b.tail) {
+		offset += int64(len(data) - len(b.tail))
+		data = data[len(data)-len(b.tail):]
+	}
+	at := int(offset % int64(len(b.tail)))
+	n := copy(b.tail[at:], data)
+	copy(b.tail[:], data[n:])
 }
 func (b *scalarLookahead) at(offset int64) (byte, bool) {
 	if !b.active || offset < b.start || offset >= b.end {
@@ -164,9 +218,8 @@ func exactPatterns(redactor Redactor) []exactPattern {
 	return patterns
 }
 
-// findKnown caches the scalar's next knownCredential match, searching from its known cache's from
-// offset: one FindReaderIndex scan, which it counts in scalar.lookaheads and whose start it keeps
-// in scalar.scanFrom, or none when the cache is ready or the search starts at the scalar's end.
+// findKnown caches the next known-credential interval. Each bounded search counts
+// once, before its first read, even on error. Anchored trials count separately.
 func (p *Projection) findKnown(ctx context.Context, scalar *projectionScalar) error {
 	cache, descriptor := &scalar.matches.known, scalar.descriptor
 	if cache.ready {
@@ -180,16 +233,16 @@ func (p *Projection) findKnown(ctx context.Context, scalar *projectionScalar) er
 	p.lookahead.reset(cache.from)
 	p.matchReader.reset(ctx, &p.source, descriptor, cache.from, &p.lookahead)
 	scalar.lookaheads, scalar.scanFrom = scalar.lookaheads+1, cache.from
-	match := knownCredential.FindReaderIndex(&p.matchReader)
+	start, end := p.searchKnown(scalar)
 	if p.matchReader.firstError != nil {
 		return p.fail("source")
 	}
 	cache.ready = true
-	if match == nil {
+	if start < 0 {
 		cache.eof = true
 		cache.start, cache.end = descriptor.length, descriptor.length
 	} else {
-		cache.start, cache.end = cache.from+int64(match[0]), cache.from+int64(match[1])
+		cache.start, cache.end = start, end
 	}
 	return nil
 }

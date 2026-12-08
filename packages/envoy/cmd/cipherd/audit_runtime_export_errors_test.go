@@ -410,8 +410,8 @@ func exportPrefixReplay(state, site string) bool {
 
 // exportRedactionState is what a failed fill's "audit projection fill" line says of the pure
 // projection's redaction state as the failure left it (audit.Projection.RedactionState): whether
-// the current scalar's next redaction interval was ready, its scalar byte offsets, how many
-// knownCredential scans the scalar had run and the scalar offset the last of them started from.
+// the current scalar's next redaction interval was ready, its scalar byte offsets,
+// how many bounded known-shape searches ran and the last search's scalar origin.
 // Found is false when no single failed line of the fill carries all five.
 type exportRedactionState struct {
 	Found         bool  `json:"found"`
@@ -453,7 +453,7 @@ func exportCachedRedaction(l exportErrorLayout) exportRedactionState {
 	return exportRedactionState{Found: true, Ready: true, Start: e.start, End: e.end, Lookaheads: scans, LastLookahead: last}
 }
 
-// exportKnownScans is how many knownCredential.FindReaderIndex scans the pure projection has run
+// exportKnownScans is how many bounded known-shape searches the pure projection has run
 // for a string whose one confirmed match is e's candidate, once that match's bounds are cached, and
 // the scalar offset the last of them started from (audit/streamredact.go): nextRedaction's first
 // findKnown scans from offset 0 through the match, then it searches one match ahead from the
@@ -608,6 +608,10 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 	// The failed fill's own line: the redaction state the broker's pure projection kept where the
 	// error left it, not the layout's coordinates.
 	retainedState := exportFailedFillRedaction(log, p.Identity.AuditID, failedFill)
+	if lines := recordsWith(log, "audit projection fill", map[string]any{"audit_id": int(p.Identity.AuditID), "fill": failedFill, "success": false}); len(lines) == 1 {
+		trials, observed := lines[0]["redaction_trials"].(float64)
+		placement["failed_fill_anchored_trials"], placement["anchored_trials_observed"] = int(trials), observed
+	}
 	native := strings.Contains(log, marker) && strings.Contains(log, pgrelay.FaultCode)
 	wireError := false
 	for _, statement := range r.relays[0].Steered() {

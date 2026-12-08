@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,8 +20,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/audit"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/gcstest"
 )
@@ -181,24 +178,9 @@ func TestAuditRunReplayCandidateRequiresNativeRewind(t *testing.T) {
 	fixture := resourceRunReplayFixtures()[0]
 	stageAuditFixtures(t, ctx, admin, fixture)
 	published := publishAuditFixture(t, ctx, admin, fixture.Name)
-	u, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("the fixture database URL does not parse")
-	}
-	relay := pgrelay.Start(t, u.Host)
-	through, err := relay.URL(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.Open(ctx, through)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	exportPerRowProjection(t, ctx, st, published.Identity, make([]byte, 8<<20))
-	moves, back := resourceFillMovesBack(relay.Statements())
-	if back == 0 {
-		t.Fatalf("candidate sent %d native MOVEs, none backward; its replay stayed inside the last FETCH", moves)
+	replays, moves := resourceRowReplays(t, &resourceRig{dsn: dsn, ctx: ctx}, published)
+	if !replays {
+		t.Fatalf("candidate sent %d native MOVEs, none backward; its replay stayed inside the last FETCH", moves["per_row_moves"])
 	}
 }
 
