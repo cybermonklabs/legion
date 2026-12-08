@@ -500,14 +500,21 @@ func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 
 // --- GET /api/v1/issues/{key}/proposed ----------------------------------------------------------
 
+// proposedExcerptRead is a proposed node's excerpt with the tree of its text: the excerpt an edge
+// shows (graphExcerptRead), under a type of its own so the document publishes it as GraphExcerpt,
+// the schema the proposed node's excerpt was published under before it carried a tree
+// (schemaNames). It is defined over graphExcerptRead, so it declares exactly the fields and tags
+// the edge's excerpt declares, and the two schemas cannot drift apart.
+type proposedExcerptRead graphExcerptRead
+
 // proposedNode is one proposed node of an issue: the node as every read of the graph answers it -
 // its kind, its address, its state and its visibility among the rest - and the excerpt an edge at
 // it shows, a block's stored excerpt or the head of the node's own text, null where it has none.
 // The excerpt carries its display tree for a caller that sent `Dispatch-Trees: 1`, as an edge's
-// does (graphExcerptRead).
+// does (proposedExcerptRead).
 type proposedNode struct {
-	Node    model.GraphNode   `json:"node"`
-	Excerpt *graphExcerptRead `json:"excerpt"`
+	Node    model.GraphNode      `json:"node"`
+	Excerpt *proposedExcerptRead `json:"excerpt"`
 }
 
 // issueProposed is the nodes under one issue whose state is proposed.
@@ -594,7 +601,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 			if node, found := resolved[target]; found {
 				proposed := proposedNode{Node: node.Node}
 				if node.Excerpt != nil {
-					proposed.Excerpt = &graphExcerptRead{GraphExcerpt: *node.Excerpt}
+					proposed.Excerpt = &proposedExcerptRead{GraphExcerpt: *node.Excerpt}
 					trees.textIn(graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text)
 				}
 				read.Nodes = append(read.Nodes, proposed)

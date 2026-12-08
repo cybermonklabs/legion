@@ -45,6 +45,7 @@ export const TREE_PAIRS: readonly string[] = [
   "DecisionEntry.answer",
   "DecisionEntry.text",
   "GoingRequest.words",
+  "GraphExcerpt.text",
   "GraphExcerptWithTrees.text",
   "GraphNodeRead.text",
   "InboxRow.question",
