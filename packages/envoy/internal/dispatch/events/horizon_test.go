@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -526,7 +525,7 @@ func TestHorizonIsNotHeldByATransactionThatWritesNoEvent(t *testing.T) {
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	holdOtherDatabaseTransactionID(ctx, t)
+	storetest.HoldTransactionIDInThePostgresDatabase(t)
 	holdTransactionIDWithoutAnEvent(ctx, t, database)
 
 	id := commitHorizonEvent(ctx, t, database)
@@ -1697,7 +1696,7 @@ func TestHorizonStallWarningNamesTheOpenEventWriter(t *testing.T) {
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	holdOtherDatabaseTransactionID(ctx, t)
+	storetest.HoldTransactionIDInThePostgresDatabase(t)
 	commitHorizonEvent(ctx, t, database)
 	holder, _ := openEventWriter(ctx, t, database)
 	if _, err := holder.Exec(ctx, `set local application_name = 'horizon-stall-holder'`); err != nil {
@@ -1796,31 +1795,6 @@ func commitHorizonEvent(ctx context.Context, t *testing.T, database *store.Store
 		t.Fatalf("commit event: %v", err)
 	}
 	return id
-}
-
-// holdOtherDatabaseTransactionID opens a transaction in the test cluster's postgres database and
-// takes a transaction id, as another service's job on the instance does, and holds it open until
-// the test ends.
-func holdOtherDatabaseTransactionID(ctx context.Context, t *testing.T) {
-	t.Helper()
-	config, err := pgx.ParseConfig(os.Getenv(storetest.DatabaseURLEnv))
-	if err != nil {
-		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, err)
-	}
-	config.Database = "postgres"
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect to the cluster's postgres database: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	elsewhere, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the other database's transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = elsewhere.Rollback(context.Background()) })
-	if _, err := elsewhere.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-		t.Fatalf("take the other database's transaction id: %v", err)
-	}
 }
 
 // holdTransactionIDWithoutAnEvent opens a transaction in Dispatch's own database that takes a
@@ -2020,24 +1994,7 @@ func TestWriterFloorIgnoresATransactionInAnotherDatabase(t *testing.T) {
 	defer cancel()
 	horizon := NewHorizon(database.Pool)
 
-	config, err := pgx.ParseConfig(os.Getenv(storetest.DatabaseURLEnv))
-	if err != nil {
-		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, err)
-	}
-	config.Database = "postgres"
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect to the cluster's postgres database: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	elsewhere, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the other database's transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = elsewhere.Rollback(context.Background()) })
-	if _, err := elsewhere.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-		t.Fatalf("take the other database's transaction id: %v", err)
-	}
+	storetest.HoldTransactionIDInThePostgresDatabase(t)
 
 	newest := commitHorizonEvent(ctx, t, database)
 	mark, err := horizon.Mark(ctx)
@@ -2280,5 +2237,250 @@ func TestAPersistOfAnOldLogsHorizonWritesNothingAfterTheLogIsReset(t *testing.T)
 	}
 	if got, err := horizon.Persisted(ctx); err != nil || got != 0 {
 		t.Fatalf("Persisted after a reset = %d, %v; want 0", got, err)
+	}
+}
+
+// safeAfterTwoObservations answers H after two observations: a held first observation must be
+// proven by the second once no older event writer is open.
+func safeAfterTwoObservations(ctx context.Context, t *testing.T, horizon *Horizon) int64 {
+	t.Helper()
+	var safe int64
+	for range 2 {
+		var err error
+		if safe, err = horizon.Safe(ctx); err != nil {
+			t.Fatalf("Safe: %v", err)
+		}
+	}
+	return safe
+}
+
+// An event write of another database can hold a table of the same oid, but no event id of this
+// log. The database predicate, not the relation oid alone, must tell the two writers apart.
+func TestHorizonDoesNotWaitOnATransactionInAnotherDatabase(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	other := storetest.Open(t)
+	ctx := t.Context()
+	var here, there uint32
+	if err := database.Pool.QueryRow(ctx, `select 'events'::regclass::oid`).Scan(&here); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Pool.QueryRow(ctx, `select 'events'::regclass::oid`).Scan(&there); err != nil {
+		t.Fatal(err)
+	}
+	if here != there {
+		t.Fatalf("the two events tables have oids %d and %d, so this test cannot prove the database predicate", here, there)
+	}
+	storetest.HoldTransactionIDInThePostgresDatabase(t)
+	otherWriter, _ := openEventWriter(ctx, t, other)
+	insertHorizonEvent(ctx, t, otherWriter)
+	// Make main's per-database fast path read pg_locks, not merely the backend-xid floor.
+	holdTransactionIDWithoutAnEvent(ctx, t, database)
+	id := commitHorizonEvent(ctx, t, database)
+	if safe := safeAfterTwoObservations(ctx, t, NewHorizon(database.Pool)); safe != id {
+		t.Fatalf("Safe with another database's event write open = %d; want the committed id %d", safe, id)
+	}
+}
+
+// An undated write lock proves nothing when the lock table is read. Main's fast path may pass
+// one by the writer invariant; a dated non-event transaction here forces the lock-table path.
+func TestAWriteLockWithNoTransactionIDHoldsTheHorizonBack(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	horizon := NewHorizon(database.Pool)
+	holdTransactionIDWithoutAnEvent(ctx, t, database)
+	before, err := horizon.Mark(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locker := lockEventsWithNoTransactionID(ctx, t, database, "row exclusive")
+	id := commitHorizonEvent(ctx, t, database)
+	if safe := safeAfterTwoObservations(ctx, t, horizon); safe >= id {
+		t.Fatalf("Safe after two observations while an undated write lock is held = %d; want below %d", safe, id)
+	}
+	if floor, ok, err := horizon.WriterFloor(ctx, before); err != nil || ok {
+		t.Fatalf("WriterFloor with an undated write lock = %d, %t, %v; want no mark to count", floor, ok, err)
+	}
+	if err := locker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if safe, err := horizon.Await(ctx); err != nil || safe < id {
+		t.Fatalf("Await after the undated locker ended = %d, %v; want at least %d", safe, err, id)
+	}
+}
+
+// Another lock mode alone draws no event id, with or without a transaction id: maintenance's
+// ShareUpdateExclusiveLock is not the RowExclusiveLock every insert holds.
+func TestALockOfAnotherModeHoldsNoEventID(t *testing.T) {
+	t.Parallel()
+	for _, dated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dated=%t", dated), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := t.Context()
+			horizon := NewHorizon(database.Pool)
+			holdTransactionIDWithoutAnEvent(ctx, t, database)
+			locker := lockEventsWithNoTransactionID(ctx, t, database, "share update exclusive")
+			if dated {
+				if _, err := locker.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := commitHorizonEvent(ctx, t, database)
+			if safe := safeAfterTwoObservations(ctx, t, horizon); safe != id {
+				t.Fatalf("Safe with a share update exclusive lock = %d; want the committed id %d", safe, id)
+			}
+			mark, err := horizon.Mark(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if floor, ok, err := horizon.WriterFloor(ctx, mark); err != nil || !ok || floor != id {
+				t.Fatalf("WriterFloor with a share update exclusive lock = %d, %t, %v; want the mark's %d", floor, ok, err, id)
+			}
+		})
+	}
+}
+
+// An insert still holds RowExclusiveLock under a stronger lock, so narrowing the mode predicate
+// must not lose it when its lock has left the fast-path lock table.
+func TestAnInsertUnderAStrongerLockIsStillAnEventWriter(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	horizon := NewHorizon(database.Pool)
+	committed := commitHorizonEvent(ctx, t, database)
+	writer, _ := openEventWriter(ctx, t, database)
+	if _, err := writer.Exec(ctx, `lock table events in share row exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	open := insertHorizonEvent(ctx, t, writer)
+	mark, err := horizon.Mark(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if safe := safeAfterTwoObservations(ctx, t, horizon); safe >= committed {
+		t.Fatalf("Safe with an insert under a stronger lock = %d; want below %d while event %d is open", safe, committed, open)
+	}
+	if floor, ok, err := horizon.WriterFloor(ctx, mark); err != nil || ok {
+		t.Fatalf("WriterFloor with an insert under a stronger lock = %d, %t, %v; want no mark to count", floor, ok, err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if safe, err := horizon.Await(ctx); err != nil || safe < open {
+		t.Fatalf("Await once the writer committed = %d, %v; want at least %d", safe, err, open)
+	}
+}
+
+func lockEventsWithNoTransactionID(ctx context.Context, t *testing.T, database *store.Store, mode string) pgx.Tx {
+	t.Helper()
+	locker, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = locker.Rollback(context.Background()) })
+	if _, err := locker.Exec(ctx, `lock table events in `+mode+` mode`); err != nil {
+		t.Fatal(err)
+	}
+	var xid *string
+	if err := locker.QueryRow(ctx, `select pg_current_xact_id_if_assigned()::text`).Scan(&xid); err != nil || xid != nil {
+		t.Fatalf("locker's transaction id = %v, %v; want none or this test proves nothing", xid, err)
+	}
+	return locker
+}
+
+// Run the original epoch-boundary cases over lock rows of the test's own: no test server stands
+// at a multiple of 2^32, and a subtransaction's low bits can be below its parent's.
+func TestTheOldestEventWriterIsDatedAcrossAnEpochBoundary(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const epoch = 1 << 32
+	writeLock := func(vxid, mode string) string {
+		return fmt.Sprintf(`('relation', (select oid from pg_database where datname = current_database()), 'events'::regclass::oid, null::xid, '%s', -7, '%s', true)`, vxid, mode)
+	}
+	idLock := func(vxid string, xid uint64) string {
+		return fmt.Sprintf(`('transactionid', null::oid, null::oid, '%d'::xid, '%s', -7, 'ExclusiveLock', true)`, xid%epoch, vxid)
+	}
+	for _, row := range []struct {
+		name  string
+		xmax  uint64
+		locks []string
+		want  string
+	}{
+		{"a top id below 2^32 and a subtransaction past it", epoch + 150,
+			[]string{writeLock("9/1", "RowExclusiveLock"), idLock("9/1", epoch-96), idLock("9/1", epoch+100)}, strconv.FormatUint(epoch-96, 10)},
+		{"a writer above an xmax just below 2^32", epoch - 6,
+			[]string{writeLock("9/1", "RowExclusiveLock"), idLock("9/1", epoch+200)}, strconv.FormatUint(epoch+200, 10)},
+		{"two writers, the older in the epoch before xmax", 3*epoch + 10,
+			[]string{writeLock("9/1", "RowExclusiveLock"), idLock("9/1", 3*epoch+5), writeLock("9/2", "RowExclusiveLock"), idLock("9/2", 3*epoch-1000)}, strconv.FormatUint(3*epoch-1000, 10)},
+		{"an undated writer", epoch + 150,
+			[]string{writeLock("9/1", "RowExclusiveLock"), idLock("9/2", epoch+100)}, "0"},
+		{"another lock mode with no id", epoch + 150,
+			[]string{writeLock("9/1", "ShareUpdateExclusiveLock")}, ""},
+	} {
+		locks := "(values " + strings.Join(row.locks, ", ") + ") as v(locktype, database, relation, transactionid, virtualtransaction, pid, mode, granted)"
+		sql := "with" + eventWritersFrom(locks, fmt.Sprintf("'%d'::xid8", row.xmax)) + oldestEventWriterSelect
+		var oldest *string
+		if err := database.Pool.QueryRow(ctx, sql).Scan(&oldest); err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		got := ""
+		if oldest != nil {
+			got = *oldest
+		}
+		if got != row.want {
+			t.Errorf("%s: oldest writer = %q, want %q", row.name, got, row.want)
+		}
+	}
+}
+
+// A prepared transaction is a writer only if it holds the event insert's lock. Hold a real event
+// writer beside an older prepared non-event transaction: diagnosis must name the real writer,
+// and its commit must let the horizon and the marks pass while the prepared transaction stays.
+func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	prepared, xid := openEventWriter(ctx, t, database)
+	gid := fmt.Sprintf("horizon-no-event-%d", xid)
+	if _, err := prepared.Exec(ctx, `create table no_event_prepared (id int)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepared.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+	id := commitHorizonEvent(ctx, t, database)
+	writer, _ := openEventWriter(ctx, t, database)
+	if _, err := writer.Exec(ctx, `set local application_name = 'actual-event-writer'`); err != nil {
+		t.Fatal(err)
+	}
+	open := insertHorizonEvent(ctx, t, writer)
+	var kind, state, application, name, query string
+	var pid int32
+	var started *time.Time
+	if err := database.Pool.QueryRow(ctx, StallHolderSQL).Scan(&kind, &pid, &started, &state, &application, &name, &query); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "backend" || application != "actual-event-writer" {
+		t.Errorf("stall diagnosis named %s/%s, want the actual event writer, not the prepared non-event transaction", kind, application)
+	}
+	horizon := NewHorizon(database.Pool)
+	if safe := safeAfterTwoObservations(ctx, t, horizon); safe >= id {
+		t.Fatalf("Safe with a real event writer open = %d; want below %d", safe, id)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if safe := safeAfterTwoObservations(ctx, t, horizon); safe != open {
+		t.Fatalf("Safe while only a prepared non-event transaction remains = %d; want %d", safe, open)
+	}
+	mark, err := horizon.Mark(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if floor, ok, err := horizon.WriterFloor(ctx, mark); err != nil || !ok || floor != open {
+		t.Fatalf("WriterFloor with a prepared non-event transaction = %d, %t, %v; want the mark's %d", floor, ok, err, open)
 	}
 }
