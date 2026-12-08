@@ -250,9 +250,10 @@ func TestReportOfAFreshDatabaseIsOneLine(t *testing.T) {
 // rather than printing an empty field. A session that is idle and shows no transaction start was
 // in no transaction, and says so rather than that its age is hidden; one whose state says it is in
 // a transaction or running and that shows none (a WAL sender, whose transaction start Postgres
-// never records) has an age the census cannot see, and says that. An autovacuum worker shows no
-// role, and says what it is. A transaction's age is printed as Postgres measured it, to the
-// microsecond, never rounded.
+// never records) has an age the census cannot see, and says that. One whose transaction's age the
+// census has only an upper bound of (an idle session that shows a transaction start) says its age
+// is unknown, and the bound. An autovacuum worker shows no role, and says what it is. A
+// transaction's age is printed as Postgres measured it, to the microsecond, never rounded.
 func TestSessionStringSaysWhatPostgresHides(t *testing.T) {
 	t.Parallel()
 	age := 59*time.Second + 500123*time.Microsecond
@@ -265,6 +266,7 @@ func TestSessionStringSaysWhatPostgresHides(t *testing.T) {
 		{PID: 86, User: "dispatch", State: "idle in transaction"}:                `pid 86 (user dispatch, application "", idle in transaction, transaction age not visible)`,
 		{PID: 87, User: "dispatch", State: "active"}:                             `pid 87 (user dispatch, application "", active, transaction age not visible)`,
 		{PID: 80, User: "dispatch", State: "idle in transaction", XactAge: &age}: `pid 80 (user dispatch, application "", idle in transaction, transaction open 59.500123s)`,
+		{PID: 88, User: "dispatch", State: "idle", XactAgeAtMost: &age}:          `pid 88 (user dispatch, application "", idle, transaction age unknown, at most 59.500123s)`,
 	} {
 		if got := session.String(); got != want {
 			t.Errorf("Session.String() = %q, want %q", got, want)
@@ -273,8 +275,10 @@ func TestSessionStringSaysWhatPostgresHides(t *testing.T) {
 }
 
 // A lock holder refuses the migration when it would hold up the migration's lock past the
-// lock_timeout it waits under: a transaction open at least the bound, measured unrounded, or one
-// whose age the census cannot see. An autovacuum worker does not, however long it has run, because
+// lock_timeout it waits under: a transaction open at least the bound, measured unrounded, one
+// whose age the census cannot see, or an idle session's whose age the census has only an upper
+// bound of, from the start Postgres shows for it, where that bound reaches the bound; short of it,
+// such a session passes. An autovacuum worker does not, however long it has run, because
 // Postgres cancels it once the migration has waited deadlock_timeout for its lock - unless it is an
 // anti-wraparound vacuum, which Postgres does not cancel, or deadlock_timeout is not shorter than
 // the migration's lock_timeout, so the migration gives up first. Whether a vacuum is
@@ -312,11 +316,13 @@ func TestAHolderRefusesOnlyWhatWouldHoldTheMigrationPastItsLockTimeout(t *testin
 		// A holder whose state the census sees, idle when pg_stat_activity was read in the query
 		// that read pg_locks, was between transactions, so it holds one younger than that query.
 		"a session of a visible role between transactions": {holder: lockHolder{Session: Session{PID: 85, User: "dispatch", State: "idle"}}, cancellation: true},
-		// An idle session handling a catchup or notify interrupt starts an internal transaction
-		// without updating stmtStartTimestamp, so Postgres reports the start of its last finished
-		// client statement as xact_start while state stays idle; that stale timestamp is no age
-		// of the lock.
-		"an idle session showing a stale transaction start from an idle-time interrupt": {holder: lockHolder{Session: Session{PID: 88, User: "dispatch", State: "idle", XactAge: &old}}, cancellation: true},
+		// An idle session that shows a transaction start runs a transaction of its own between its
+		// client's statements, an idle-time interrupt's, which Postgres dates from the start of the
+		// session's last statement, so its age is unknown, at most what that start shows: past the
+		// bound the census cannot rule out a transaction that old, and names the age as unknown.
+		"an idle session showing a transaction start past the bound": {holder: lockHolder{Session: Session{PID: 88, User: "dispatch", State: "idle", XactAgeAtMost: &past}}, cancellation: true, want: "pid 88 (user dispatch, application \"\", idle, transaction age unknown, at most 1m0.5s) holds a lock on things, and its transaction's age is unknown, at most 1m0.5s"},
+		// Short of the bound it passes: its transaction began after that start.
+		"an idle session showing a transaction start short of the bound": {holder: lockHolder{Session: Session{PID: 89, User: "dispatch", State: "idle", XactAgeAtMost: &short}}, cancellation: true},
 		// One whose state says it is in a transaction, or running, yet shows no transaction start
 		// is not: Postgres records none for a WAL sender, to any role.
 		"a session in a transaction with no transaction start": {holder: lockHolder{Session: Session{PID: 86, User: "dispatch", State: "idle in transaction"}}, cancellation: true, want: "pid 86 (user dispatch, application \"\", idle in transaction, transaction age not visible) holds a lock on things, and Postgres records no transaction start for it though its state is idle in transaction (it records none for a WAL sender, to any role), so the census cannot rule out a transaction older than 1m0s"},
@@ -392,12 +398,15 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 	}
 }
 
-// A session waiting for its client outside a transaction (state = 'idle') holds no client
-// transaction, yet Postgres can still report a non-null xact_start for it: an idle-time interrupt
-// (ProcessCatchupEvent on a shared-invalidation catchup, or ProcessIncomingNotify on LISTEN/NOTIFY)
-// starts an internal transaction without updating stmtStartTimestamp, so StartTransaction stamps
-// xact_start with the start time of the session's last finished client statement. Census must not
-// count such an idle session as a long transaction, while still reporting a genuine open one.
+// Postgres shows a session idle with an xact_start while an idle-time interrupt runs a transaction
+// of its own (ProcessIncomingNotify for LISTEN, ProcessCatchupEvent for a shared-invalidation
+// catchup), which StartTransaction stamps with the start of the session's last client statement.
+// That transaction is real and can stay open while the session waits to write to its client, but
+// it began after the stamp, so its age is unknown, at most the age the stamp shows. The census
+// lists such a session, holding its virtual transaction id and stamped at least the bound ago,
+// with no age and that upper bound, and names its age unknown; it lists an ordinary open
+// transaction with its measured age; and it leaves out a session idle with no transaction start
+// and no virtual transaction id.
 //
 // The test triggers the exact PostgreSQL behaviour with LISTEN/NOTIFY: listener runs LISTEN, sits
 // idle past the bound, and stops reading its socket (with a small receive buffer so TCP flow
@@ -409,9 +418,10 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 // buffers between the backend and listener take, a userland proxy's among them. A proxy's buffers
 // can still drain while the census runs and let the round end, and a census that read listener in
 // no transaction proves nothing, so the census counts only when listener reads blocked on
-// ClientWrite, idle and stale past the bound both before and after it; a census it did not hold
-// across is run again, after another flood.
-func TestCensusDoesNotReportAnIdleSessionShowingAStaleTransactionStart(t *testing.T) {
+// ClientWrite, idle, stale past the bound and holding its virtual transaction id, and idler reads
+// idle with no xact_start and no virtual transaction id, both before and after it; a census they
+// did not hold across is run again, after another flood where listener no longer reads blocked.
+func TestCensusReportsAnIdleNotificationTransactionWithUnknownAge(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	dbURL := testdb.DatabaseOn(t, fixtureServer(t, "DISPATCH_TEST_DATABASE_URL must be set to run the census's database tests"), "", "pgmigrate_idle_xact")
@@ -450,7 +460,7 @@ func TestCensusDoesNotReportAnIdleSessionShowingAStaleTransactionStart(t *testin
 	}
 	listenerPID := listener.PgConn().PID()
 
-	// A real open transaction alongside the idle listener: Census must still report this one.
+	// A real open transaction alongside the idle listener, which the census lists with its age.
 	holder := connect(t, ctx, dbURL)
 	held, err := holder.Begin(ctx)
 	if err != nil {
@@ -461,6 +471,13 @@ func TestCensusDoesNotReportAnIdleSessionShowingAStaleTransactionStart(t *testin
 		t.Fatalf("holder select: %v", err)
 	}
 	holderPID := holder.PgConn().PID()
+
+	// A session idle in no transaction, which the census leaves out.
+	idler := connect(t, ctx, dbURL)
+	if _, err := idler.Exec(ctx, "select 1"); err != nil {
+		t.Fatalf("idler select: %v", err)
+	}
+	idlerPID := idler.PgConn().PID()
 
 	const bound = 200 * time.Millisecond
 	// The holder began its transaction after the listener's last statement, so once the holder's
@@ -489,58 +506,115 @@ func TestCensusDoesNotReportAnIdleSessionShowingAStaleTransactionStart(t *testin
 	}
 
 	notifier := connect(t, ctx, dbURL)
-	// readListener says what listener's activity reads, its xact_start's age, and whether it is
-	// blocked on ClientWrite, idle with an xact_start past the bound.
-	readListener := func() (string, time.Duration, bool) {
+	// readListener says what listener's activity and locks read, and whether it is blocked on
+	// ClientWrite, idle with an xact_start past the bound, holding its virtual transaction id.
+	readListener := func() (string, bool) {
 		t.Helper()
 		var st, wait string
 		var age *time.Duration
-		if err := censusConn.QueryRow(ctx,
-			"select coalesce(state, ''), clock_timestamp() - xact_start, coalesce(wait_event, '') from pg_stat_activity where pid = $1",
+		var vxid bool
+		if err := censusConn.QueryRow(ctx, `
+			select coalesce(a.state, ''), clock_timestamp() - a.xact_start, coalesce(a.wait_event, ''),
+				exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'virtualxid' and l.granted)
+			from pg_stat_activity a where a.pid = $1`,
 			listenerPID,
-		).Scan(&st, &age, &wait); err != nil {
+		).Scan(&st, &age, &wait, &vxid); err != nil {
 			t.Fatalf("read listener activity: %v", err)
 		}
 		if age == nil {
-			return fmt.Sprintf("listener pid %d reads state=%q age=<nil> wait_event=%q", listenerPID, st, wait), 0, false
+			return fmt.Sprintf("listener pid %d reads state=%q age=<nil> wait_event=%q virtualxid=%v", listenerPID, st, wait, vxid), false
 		}
-		reading := fmt.Sprintf("listener pid %d reads state=%q age=%v wait_event=%q", listenerPID, st, *age, wait)
-		return reading, *age, st == idleState && *age >= bound && wait == "ClientWrite"
+		reading := fmt.Sprintf("listener pid %d reads state=%q age=%v wait_event=%q virtualxid=%v", listenerPID, st, *age, wait, vxid)
+		return reading, st == idleState && *age >= bound && wait == "ClientWrite" && vxid
+	}
+	// readIdler says what idler's activity and locks read, and whether it is idle with no
+	// xact_start and no virtual transaction id.
+	readIdler := func() (string, bool) {
+		t.Helper()
+		var st string
+		var started, vxid bool
+		if err := censusConn.QueryRow(ctx, `
+			select coalesce(a.state, ''), a.xact_start is not null,
+				exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'virtualxid' and l.granted)
+			from pg_stat_activity a where a.pid = $1`,
+			idlerPID,
+		).Scan(&st, &started, &vxid); err != nil {
+			t.Fatalf("read idler activity: %v", err)
+		}
+		reading := fmt.Sprintf("idler pid %d reads state=%q has_xact_start=%v virtualxid=%v", idlerPID, st, started, vxid)
+		return reading, st == idleState && !started && !vxid
 	}
 	// The listener shows idle with a stale xact_start for as long as ProcessIncomingNotify runs, which
 	// is only a moment while its socket still takes the notifications. Only a listener blocked on its
 	// full socket (wait_event ClientWrite) keeps that state, until the buffers between it and its
 	// client, which reads nothing here, take the rest of its round; so each attempt runs the census
-	// only between two reads that find it blocked.
+	// only between two reads that find it blocked, and idler idle in no transaction.
 	var report *Report
-	var staleAge time.Duration
-	testwait.Until(t, "a census that listener reads blocked on ClientWrite, idle with a stale xact_start past the bound, both before and after", func() (string, bool) {
-		reading, _, blocked := readListener()
+	var readings string
+	testwait.Until(t, "a census that listener reads blocked on ClientWrite, idle with a stale xact_start past the bound and its virtual transaction id, and idler reads idle in no transaction, both before and after", func() (string, bool) {
+		reading, blocked := readListener()
 		if !blocked {
 			if _, err := notifier.Exec(ctx,
 				"select pg_notify('idle_xact_probe', repeat('x', 7000) || g::text) from generate_series(1, 1000) g",
 			); err != nil {
 				t.Fatalf("send notify flood: %v", err)
 			}
-			if reading, _, blocked = readListener(); !blocked {
+			if reading, blocked = readListener(); !blocked {
 				return "before Census " + reading, false
 			}
+		}
+		if idling, idle := readIdler(); !idle {
+			return "before Census " + idling, false
 		}
 		censused, err := Census(ctx, censusConn, nil, "schema_migrations", CensusOptions{LongTransaction: bound})
 		if err != nil {
 			t.Fatalf("Census: %v", err)
 		}
-		reading, age, blocked := readListener()
-		if !blocked {
+		if reading, blocked = readListener(); !blocked {
 			return "after Census " + reading, false
 		}
-		report, staleAge = censused, age
-		return "after Census " + reading, true
+		idling, idle := readIdler()
+		if !idle {
+			return "after Census " + idling, false
+		}
+		report, readings = censused, reading+"; "+idling
+		return "after Census " + readings, true
 	})
 
-	if len(report.LongTransactions) != 1 || report.LongTransactions[0].PID != holderPID {
-		t.Fatalf("LongTransactions = %v, want only holder pid %d (idle listener pid %d had stale xact_start age %v)",
-			report.LongTransactions, holderPID, listenerPID, staleAge)
+	listed := func(pid uint32) (Session, bool) {
+		i := slices.IndexFunc(report.LongTransactions, func(s Session) bool { return s.PID == pid })
+		if i < 0 {
+			return Session{}, false
+		}
+		return report.LongTransactions[i], true
+	}
+	age := func(d *time.Duration) string {
+		if d == nil {
+			return "none"
+		}
+		return d.String()
+	}
+
+	if session, ok := listed(listenerPID); !ok {
+		t.Errorf("long transactions = %v, want listener pid %d, whose notifications' transaction stays open while it waits on its client (%s)", report.LongTransactions, listenerPID, readings)
+	} else {
+		if session.XactAge != nil {
+			t.Errorf("listener listed as %s with age %s, want no age: its transaction began at a time Postgres does not show", session, age(session.XactAge))
+		}
+		if session.XactAgeAtMost == nil || *session.XactAgeAtMost < bound {
+			t.Errorf("listener listed as %s with upper bound %s, want one at least %s, the age its stale xact_start shows (%s)", session, age(session.XactAgeAtMost), bound, readings)
+		}
+		if !strings.Contains(session.String(), "transaction age unknown, at most ") {
+			t.Errorf("listener named %q, want it to say transaction age unknown, at most the age its xact_start shows", session.String())
+		}
+	}
+
+	if session, ok := listed(holderPID); !ok || session.XactAge == nil || *session.XactAge < bound || session.XactAgeAtMost != nil {
+		t.Errorf("long transactions = %v, want holder pid %d listed with its measured age, at least %s, and no upper bound", report.LongTransactions, holderPID, bound)
+	}
+
+	if session, ok := listed(idlerPID); ok {
+		t.Errorf("long transactions list idler as %s, want it left out: it read idle with no xact_start and no virtual transaction id before and after the census (%s)", session, readings)
 	}
 }
 
