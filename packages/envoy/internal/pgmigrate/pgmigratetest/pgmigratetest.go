@@ -172,9 +172,9 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 //   - a table a statement of the migration is read to name that the migration never locks: a
 //     misread statement, which would refuse a deploy over a table the migration leaves alone. A
 //     table a foreign key reaches is not held to this, since it is locked only when the migration
-//     writes a row there or in the table it is reached from; nor is one only a DO block's body
-//     names (TouchedTable.Conditional), since the block can branch on rows the audit's database
-//     does not hold.
+//     writes a row there or in the table it is reached from; nor is one only a DO block or code
+//     reaches (TouchedTable.Conditional), since the body can branch on rows the audit's database
+//     does not hold. A missing write lock is still refused for every table the reading misses.
 //
 // The locks a foreign key takes are taken on rows: a row the migration writes is checked against,
 // or cascades into, the tables its keys connect. The audit sees them only where the set's earlier

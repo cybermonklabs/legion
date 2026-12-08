@@ -5284,6 +5284,21 @@ Those tables are:
 
 - the table behind each index it drops or alters;
 
+- every table a called function or procedure, or a fired trigger, writes, locks or alters:
+  SQL and PL/pgSQL bodies come from pending definitions in statement order or from `pg_get_functiondef` in the census's catalog.
+  Calls in statements, `CALL`, and every expression in a `DO` block or a called body are followed, including `PERFORM` and assignments.
+  A body with its own `search_path` resolves string-body names there; a body without one inherits the caller's path.
+  An SQL-standard body (`BEGIN ATOMIC` or `RETURN`) keeps its definition-time bound names, while calls it makes still run under its runtime path.
+  Constant-generated SQL is read by the same resolver as a `DO` block's.
+  Enabled row and statement triggers are followed for the write's event, including both events of an upsert, `UPDATE OF` columns and foreign-key cascades; `WHEN` does not hide a route.
+  Operators contribute every candidate visible on the search path, or every candidate in an explicitly named schema, and casts contribute every cast function to their target type.
+  Each candidate is judged or followed as a call.
+  Unchanged built-ins (OID below 16384) marked stable or immutable write no table; volatile natives need an entry in `volatileNativeEffects`.
+  Other natives need an explicit entry regardless of volatility; the immutable functions of `vector` 0.8.1 have one rule.
+  The report prints `touches <table> through code (<route>)`, naming the statement, calls and triggers.
+  Above the limit such a table is refused even beside a bounded write or a reviewed trigger, and no catalog-only or concurrent-index exemption admits it.
+  The runner's first locks still cover only the migration's own statements, not those code routes;
+
 - every table a foreign key reaches from a table whose rows it writes, or from a table it drops, read from `pg_constraint` when the census is taken, and from the `references` an earlier pending migration adds, which applies first at boot (in a `create table` or `alter table`, inside a `DO` block too, behind an `if not exists` over `pg_constraint` or not):
   a row inserted or updated (an upsert's `do update` included) is checked against the table its key references, a dropped table's own foreign keys go with it and take ACCESS EXCLUSIVE on each table they reference, and a row deleted, or one whose key an update changes, is checked against every table that references it or cascades into it, and on from there.
   The report prints such a table as `touches <table>
@@ -5295,8 +5310,8 @@ Each store's tests apply every migration in its declared execution mode and requ
 A migration written in a form the census's reader does not know (`reindex`, `cluster`, `create policy … on`, `merge into`) fails the audit, and the reader must learn the form.
 They apply the real set to an empty database, where a foreign key locks nothing, since it locks only the rows it checks or cascades into;
 the audit's own tests seed rows to hold the foreign-key reading to the locks it predicts.
-A table only a `DO` block's body names is not held to the other half, a table read that the migration never locks:
-the block can branch on rows the empty database does not hold (`if exists (select 1 from things) then update others …`).
+A table only a `DO` block or code reaches is not held to the other half, a table read that the migration never locks:
+the body can branch on rows the empty database does not hold (`if exists (select 1 from things) then update others …`).
 The census checks such a table all the same.
 A fresh database, one that records no version and holds no table, has no row a migration could refuse and no session to wait on:
 the census prints `census: fresh database, nothing to check` and passes, so a new stack's first deploy takes the census like every later one.
@@ -5306,6 +5321,8 @@ It refuses:
   a parse tree that holds a field the census does not know, a name of more than three parts, or a `DO` block in a language other than PL/pgSQL, whose body does not parse, or whose body runs dynamic SQL (`execute`) the census cannot resolve, such as a name the block reads from a table.
   A migration whose text does not parse at all is refused once, with the parser's message and the line it points to.
   The tables the census does read in such a migration are still judged;
+  An unreadable code route is refused with `the census cannot read the code that statement <n> of the migration (…) runs`, the route and its reason:
+  a call that cannot resolve to one body, an unknown native effect, an unreadable body or unresolved dynamic SQL.
 
 - a migration whose census answers non-zero, naming the migration, the count and the census file;
 
@@ -5504,7 +5521,7 @@ It refuses:
 
   The census reads every statement that a pending migration's text shows, whoever may run it, a superuser included.
   It also reads the query of every view and every rule of a relation that a statement names, for a relation of `pg_catalog` and for a call of `set_config`.
-  It does not read the body of a function, whether a statement, a view's query or a rule calls it, and it does not read a trigger's body.
+  This exemption classifier does not use function or trigger bodies to keep catalog reads on; the separate code reader follows their table routes.
   Nor does it read the code of a column default, a check or a domain, which changes no later migration's names, and a later statement's only through a cast function ("Database migrations" above).
   The limit is the rest of what stored code does, such as create a type or enable an event trigger.
 
@@ -5564,8 +5581,11 @@ It refuses:
     An index adds no key, rule, row-level security, child table or trigger, a column with nothing on it is in no key and no foreign key references it, an update may not set a primary-key column anyway, and the triggers Postgres makes for a foreign key are internal ones, which the census leaves out of the table's triggers.
     A column with a default still counts, since an insert that leaves the column out runs its default for each row, and so does a key to a column outside the primary key, since an update may set such a column.
     The census reads the primary key in the catalog, so a migration that has no catalog reads still counts for every table its keys reference.
-    An enabled trigger of the table, and the default of a column an insert leaves out, run for each row written, and the census reads neither, as it reads no function's body.
-    A column default does not refuse, but an enabled trigger can read any table, so the admission is refused while the table has one that is not on the census's reviewed list (`reviewedTriggers`), whose entry says why its body is bounded; an admitted table's report prints the number of statements, the bound and the table's enabled triggers.
+    An enabled trigger and the default of a column an insert leaves out run for each row written.
+    The census follows fired trigger bodies for writes, but a body that writes no table can still read an unbounded number of rows.
+    An enabled trigger therefore still needs an entry on the census's reviewed list (`reviewedTriggers`) saying what bounds it, and an admitted table's report prints its triggers.
+    A table those bodies reach gets no bounded-write admission, even beside a reviewed trigger.
+    Column defaults do not refuse this admission.
     The list holds `graph_nodes`' five triggers: `graph_nodes_block_schema_written` and `graph_nodes_block_schema_removed` (migration `20261109051232`), each running `block_schema_changed`, which reads no table and sends one `dispatch_block_schema` notification, one per transaction however many rows it writes, and `graph_nodes_question_revisions_inserted`, `graph_nodes_question_revisions_changed` and `graph_nodes_question_revisions_deleted` (migration `20261203165024`, running the function `20261203165018` creates), each running `graph_nodes_question_revisions` only for an `artifact`, `ask`, `comment` or `message` node inserted or deleted reserved for its author, changing its `visibility`, or changing its `made_by` while either side is reserved, which reads at most one row of the node's own thing for each side and bumps at most eight kept revisions, each bump reading and writing at most 17 rows and waiting on no lock.
     An enabled event trigger does not take the admission away either, since an `insert` and an `update` fire none.
     A migration that writes rows of such a table any other way is refused with what is not bounded (`…, and lock table is not one`, `…, and an insert of 1,001 rows, above the 1,000 a bounded write may hold, is not one`), and one that writes none of its rows and is not exempt above is refused on the size alone;

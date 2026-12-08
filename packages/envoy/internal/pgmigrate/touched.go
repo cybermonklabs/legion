@@ -106,9 +106,11 @@ type TouchedTable struct {
 	// Through is the table a foreign key reaches this one from, when no statement of the migration
 	// names it; empty for a table one names.
 	Through string
-	// Conditional says only statements inside a DO block's body name the table, directly or
-	// through an index: the block can branch on what the database holds, so whether the migration
-	// locks the table can depend on its rows. The census reads it all the same.
+	// Route is the first route through code that reaches the table, empty for direct names alone.
+	// A code-reached table is sized without any exemption, even where a statement also names it.
+	Route string
+	// Conditional says only a DO block or code reaches the table, directly or through an index.
+	// Whether the migration locks it can depend on its rows or a branch; the census reads it all.
 	Conditional bool
 }
 
@@ -132,6 +134,12 @@ func (e *UnreadError) Error() string {
 //     current_schema() (reader.generatedSQL);
 //   - the table of each index the migration drops or alters (an index the database does not have
 //     yet is skipped: the pending migration that creates it names its table);
+//   - every table reached by a function, procedure or fired trigger, with a Route naming the
+//     statement, calls and writes. SQL and PL/pgSQL definitions are followed in statement order
+//     across pending migrations, under their search paths. Operators and casts contribute every
+//     candidate function. Bodies that cannot be read, or natives with unknown effects, refuse the
+//     route. Index expressions stored for later writes and implicit operators and casts absent
+//     from the parse tree are not followed;
 //   - every table a foreign key reaches from rows the migration writes, which a statement locks
 //     only when it writes a row, or from a table it drops, whose own foreign keys go with it and
 //     lock the table each references (ACCESS EXCLUSIVE). A row inserted or updated is checked
@@ -148,7 +156,8 @@ func (e *UnreadError) Error() string {
 // tables of a statement of the migration, or of its whole text, CensusTables answers the tables it
 // did read with an *UnreadError that names each such statement; any other error answers no table.
 func CensusTables(ctx context.Context, q Querier, sql string) ([]TouchedTable, error) {
-	read, err := readMigrationTables(ctx, q, nil, sql)
+	statements, parseErr := parseMigration(sql)
+	read, err := readParsedCode(ctx, q, nil, sql, statements, parseErr, newCodeReader(ctx, q, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -173,10 +182,17 @@ func CensusTables(ctx context.Context, q Querier, sql string) ([]TouchedTable, e
 func censusTables(ctx context.Context, q Querier, read censusReading, keys []foreignKey) ([]TouchedTable, error) {
 	writes := map[string]rowWrite{}
 	unconditional := map[string]bool{}
+	routes := map[string]string{}
 	for _, table := range read.tables {
 		writes[table.name] |= table.writes
 		if !table.conditional {
 			unconditional[table.name] = true
+		}
+	}
+	for _, table := range read.codeTables {
+		writes[table.name] |= table.writes
+		if routes[table.name] == "" {
+			routes[table.name] = table.route
 		}
 	}
 	for _, index := range read.indexes {
@@ -194,9 +210,24 @@ func censusTables(ctx context.Context, q Querier, read censusReading, keys []for
 			unconditional[table] = true
 		}
 	}
+	for _, index := range read.codeIndexes {
+		table, err := indexTable(ctx, q, index.name)
+		if err != nil {
+			return nil, err
+		}
+		if table == "" {
+			continue
+		}
+		if _, named := writes[table]; !named {
+			writes[table] = 0
+		}
+		if routes[table] == "" {
+			routes[table] = index.route
+		}
+	}
 	tables := make([]TouchedTable, 0, len(writes))
 	for name := range writes {
-		tables = append(tables, TouchedTable{Name: name, Conditional: !unconditional[name]})
+		tables = append(tables, TouchedTable{Name: name, Conditional: !unconditional[name], Route: routes[name]})
 	}
 	for name, through := range reachedByForeignKeys(writes, keys) {
 		if _, named := writes[name]; !named {
@@ -326,6 +357,7 @@ func reachedByForeignKeys(writes map[string]rowWrite, keys []foreignKey) map[str
 // (TouchedTable.Conditional).
 type touch struct {
 	name        string
+	route       string
 	writes      rowWrite
 	references  bool
 	conditional bool
@@ -337,15 +369,17 @@ type touch struct {
 // and, for each statement whose tables the census cannot read, its refusal, in the migration's
 // order.
 type censusReading struct {
-	tables, indexes []touch
-	keys            []foreignKey
-	unread          []string
+	tables, indexes         []touch
+	codeTables, codeIndexes []touch
+	keys                    []foreignKey
+	unread                  []string
 }
 
 // writesRows says whether a statement of the reading writes or drops a table, the one case in
 // which CensusTables needs the catalog's foreign keys.
 func (r censusReading) writesRows() bool {
-	return slices.ContainsFunc(r.tables, func(table touch) bool { return table.writes != 0 })
+	return slices.ContainsFunc(r.tables, func(table touch) bool { return table.writes != 0 }) ||
+		slices.ContainsFunc(r.codeTables, func(table touch) bool { return table.writes != 0 })
 }
 
 // dropsTables reports whether a statement of the reading drops a table, which drops the table's
@@ -366,10 +400,19 @@ func readMigrationTables(ctx context.Context, q Querier, schema *string, sql str
 // through a reader on q and schema (readMigrationTables). A text that does not parse reads no
 // table and one refusal (unparsedText).
 func readParsed(ctx context.Context, q Querier, schema *string, sql string, statements []statement, parseErr error) (censusReading, error) {
+	return readParsedCode(ctx, q, schema, sql, statements, parseErr, nil)
+}
+
+// readParsedCode adds calls and fired triggers to the direct reading, in statement order.
+// A nil code reader keeps the runner's first locks and bounded-write proofs on direct names.
+func readParsedCode(ctx context.Context, q Querier, schema *string, sql string, statements []statement, parseErr error, code *codeReader) (censusReading, error) {
 	if parseErr != nil {
 		return censusReading{unread: []string{unparsedText(sql, parseErr)}}, nil
 	}
-	r := &reader{ctx: ctx, q: q, schema: schema, schemaRead: schema != nil}
+	r := &reader{ctx: ctx, q: q, schema: schema, schemaRead: schema != nil, code: code}
+	if code != nil {
+		code.start()
+	}
 	if err := r.readStatements(statements); err != nil {
 		return censusReading{}, err
 	}
@@ -412,16 +455,19 @@ func unparsedText(sql string, err error) string {
 // found at whyLine). readStatement reads one parsed statement node, and readBody a DO block's
 // PL/pgSQL body.
 type reader struct {
-	ctx        context.Context
-	q          Querier
-	schema     *string
-	schemaRead bool
-	reading    censusReading
-	statement  int
-	inDo       bool
-	line       int
-	why        string
-	whyLine    int
+	ctx         context.Context
+	q           Querier
+	schema      *string
+	schemaRead  bool
+	reading     censusReading
+	statement   int
+	inDo        bool
+	line        int
+	why         string
+	whyLine     int
+	code        *codeReader
+	resolveName func(schema, name string) (string, error)
+	resolveErr  error
 }
 
 // readStatements reads the top-level statements of a migration, as parseMigration gives them, each
@@ -437,6 +483,11 @@ func (r *reader) readStatements(statements []statement) error {
 		}
 		if r.why != "" {
 			r.reading.unread = append(r.reading.unread, fmt.Sprintf("the census cannot read the tables of statement %d of the migration (%q): %s", r.statement, firstLine(s.text), r.why))
+		}
+		if r.code != nil {
+			if err := r.code.follow(s, i+1, &r.reading); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -470,6 +521,9 @@ func (r *reader) readStatement(n *pg_query.Node) error {
 			err = r.readMessage(msg)
 		}
 	})
+	if err == nil {
+		err = r.resolveErr
+	}
 	return err
 }
 
@@ -566,7 +620,7 @@ func (r *reader) readMessage(msg protoreflect.Message) error {
 		}
 	case *pg_query.Constraint:
 		if node.GetContype() == pg_query.ConstrType_CONSTR_FOREIGN && node.GetPktable() != nil {
-			r.reading.tables = append(r.reading.tables, touch{name: rangeName(node.GetPktable()), references: true, conditional: r.inDo})
+			r.reading.tables = append(r.reading.tables, touch{name: r.name(node.GetPktable().GetSchemaname(), node.GetPktable().GetRelname()), references: true, conditional: r.inDo})
 		}
 	case *pg_query.DoStmt:
 		return r.readDo(node)
@@ -581,18 +635,27 @@ func rangeName(relation *pg_query.RangeVar) string {
 	return RelationName(relation.GetSchemaname(), relation.GetRelname())
 }
 
+func (r *reader) name(schema, name string) string {
+	if r.resolveName != nil && r.resolveErr == nil {
+		resolved, err := r.resolveName(schema, name)
+		r.resolveErr = err
+		return resolved
+	}
+	return RelationName(schema, name)
+}
+
 // table reads relation, which a statement names, as a table it writes writes of; a statement that
 // gives none reads nothing.
 func (r *reader) table(relation *pg_query.RangeVar, writes rowWrite) {
 	if relation != nil {
-		r.reading.tables = append(r.reading.tables, touch{name: rangeName(relation), writes: writes, conditional: r.inDo})
+		r.reading.tables = append(r.reading.tables, touch{name: r.name(relation.GetSchemaname(), relation.GetRelname()), writes: writes, conditional: r.inDo})
 	}
 }
 
 // index reads relation, which a statement names, as an index it alters.
 func (r *reader) index(relation *pg_query.RangeVar) {
 	if relation != nil {
-		r.reading.indexes = append(r.reading.indexes, touch{name: rangeName(relation), conditional: r.inDo})
+		r.reading.indexes = append(r.reading.indexes, touch{name: r.name(relation.GetSchemaname(), relation.GetRelname()), conditional: r.inDo})
 	}
 }
 
@@ -610,9 +673,9 @@ func (r *reader) relationNamed(parts []*pg_query.Node) (name string, ok bool) {
 		return "", false
 	}
 	if len(strs) == 1 {
-		return RelationName("", strs[0]), true
+		return r.name("", strs[0]), true
 	}
-	return RelationName(strs[len(strs)-2], strs[len(strs)-1]), true
+	return r.name(strs[len(strs)-2], strs[len(strs)-1]), true
 }
 
 // addedKeys reads the foreign keys statement, a create table or an alter table of the table
@@ -625,7 +688,7 @@ func (r *reader) addedKeys(statement protoreflect.Message, relation *pg_query.Ra
 	walk(statement, func(msg protoreflect.Message) {
 		constraint, ok := msg.Interface().(*pg_query.Constraint)
 		if ok && constraint.GetContype() == pg_query.ConstrType_CONSTR_FOREIGN && constraint.GetPktable() != nil {
-			to = append(to, rangeName(constraint.GetPktable()))
+			to = append(to, r.name(constraint.GetPktable().GetSchemaname(), constraint.GetPktable().GetRelname()))
 			cascades = cascades || constraint.GetFkDelAction() == "c"
 		}
 	})
@@ -634,7 +697,7 @@ func (r *reader) addedKeys(statement protoreflect.Message, relation *pg_query.Ra
 		onDelete = "c"
 	}
 	for _, table := range to {
-		r.reading.keys = append(r.reading.keys, foreignKey{from: rangeName(relation), to: table, onDelete: onDelete})
+		r.reading.keys = append(r.reading.keys, foreignKey{from: r.name(relation.GetSchemaname(), relation.GetRelname()), to: table, onDelete: onDelete})
 	}
 }
 

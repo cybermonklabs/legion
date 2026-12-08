@@ -1,6 +1,8 @@
 kind: Fixed
 body: |-
   The pre-deploy census reads each table and index name a migration names as Postgres resolves it, from Postgres's own parse tree, so a write to `public . graph_tuples`, `public/**/./**/graph_tuples`, `public."graph_tuples"`, `"public"."graph_tuples"` or `PUBLIC.GRAPH_TUPLES` is sized and judged exactly as one to `graph_tuples`. It read names from the migration's text before, and took `public . graph_tuples` for a table named `public` and `public."graph_tuples"` for one named `"graph_tuples`, which it found nowhere, so it neither sized nor judged the real table and answered `census: ok`. A quoted name keeps its case (`"Name"` is not `name`), and a name in another schema is read and sized with its schema. A `DO` block's body is read as PL/pgSQL, statement by statement. A statement whose tables the census cannot read (a text the parser refuses, dynamic SQL through `EXECUTE` in a `DO` block, a `DO` block in another language) is refused, naming the statement and why. The runner's first lock and the lock audit of each store read the same names.
+
+  The census also follows functions, procedures and triggers a migration runs, including calls in DO expressions and generated SQL it can resolve. Pending definitions are read in statement order across migrations, with a body's search path, trigger events and foreign-key cascades. Operator and cast candidates are followed too. The report names each route through code; a table reached that way gets no size exemption or bounded-write admission. A route whose body or native effect cannot be read refuses the migration, while the runner's first-lock set stays unchanged.
 time: 2026-12-08T04:53:06Z
 custom:
     Issue: LINUX-3132

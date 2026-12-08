@@ -106,10 +106,10 @@ type boundedVerdict struct {
 //     (boundedTableQuery: the primary key and its types, the columns foreign keys reference,
 //     rules, row-level security, child tables and enabled triggers) in a way that moves it.
 //
-// An enabled trigger of the table runs for each row the writes write, and it can read any table,
-// while the census does not read its body, as it reads no function's. So the table is admitted
-// only where each of its enabled triggers is on reviewedTriggers, whose entry says why the
-// trigger's body is bounded, and the report names each one beside the admission (Report.Write).
+// An enabled trigger can read any table, even when its body writes none. Its body must still
+// have a reviewed bound on its reads for this admission: each enabled trigger must be on
+// reviewedTriggers, and the report names it (Report.Write). The code reader also follows the
+// bodies, and a table they reach is refused above the limit without this admission.
 // A foreign key of the table checks each written row against the table it references, by that
 // table's key, and the census reads that table as one the key reaches. A statement that only reads
 // the table, a select of it or an insert into another table from it, is no touch (TouchedTables),
@@ -198,13 +198,12 @@ type reviewedTrigger struct {
 }
 
 // reviewedTriggers are the enabled triggers boundedWrites admits a table above the limit beside.
-// A trigger runs for each row a write writes and can read any table, and the census does not read
-// its body, so a trigger is admitted only once a person has read that body and written here why
-// it is bounded: what it reads, by which key, and what it writes, for each row. A table with an
-// enabled trigger that is not here is refused, and its trigger is reviewed and added before the
-// migration can pass. An entry names a trigger as the table holds it when the entry is written:
-// a later migration that replaces the trigger's function changes the body the entry reviewed, so
-// that migration reads the entry again.
+// A trigger can read an unbounded number of rows even when it writes no table. It is admitted
+// only once a person has read its body and written here what bounds its reads and writes for
+// each row. A table with an enabled trigger that is not here is refused. An entry names the
+// trigger as the table held it when reviewed, so replacing the function requires reading that
+// review again. Independently, the census follows the current body, and a table it reaches
+// through code gets no size exemption.
 //
 // graph_nodes' two are Dispatch's: the first type migration written after the store's backfill
 // (20261123080000_graph_supertags_plan_task_steps) writes graph_nodes by bounded writes alone, and
@@ -260,9 +259,9 @@ func unreviewedTriggers(table string, triggers []string, reviewed []reviewedTrig
 	case 0:
 		return ""
 	case 1:
-		return fmt.Sprintf("%s has the enabled trigger %s, which is not on the census's reviewed list (reviewedTriggers): a trigger runs for each row a write writes and can read any table, and the census does not read its body", table, unreviewed[0])
+		return fmt.Sprintf("%s has the enabled trigger %s, which is not on the census's reviewed list (reviewedTriggers): a trigger runs for each row a write writes and can read any table, and the census does not prove a bound on its reads", table, unreviewed[0])
 	}
-	return fmt.Sprintf("%s has the enabled triggers %s, which are not on the census's reviewed list (reviewedTriggers): a trigger runs for each row a write writes and can read any table, and the census does not read its body", table, strings.Join(unreviewed, ", "))
+	return fmt.Sprintf("%s has the enabled triggers %s, which are not on the census's reviewed list (reviewedTriggers): a trigger runs for each row a write writes and can read any table, and the census does not prove a bound on their reads", table, strings.Join(unreviewed, ", "))
 }
 
 // statementKinds name, for a refusal, the kinds of statement that touch a table and are no bounded

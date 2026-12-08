@@ -71,8 +71,8 @@ func keywordKind(ident string) (pg_query.KeywordKind, error) {
 	return 0, fmt.Errorf("%q does not scan as one token", ident)
 }
 
-// guarded calls parse, a call of go-pgquery, on text: parseTree, parsePlpgsql and keywordKind, the
-// package's only calls of go-pgquery outside the tests, each make theirs through it. Once a call
+// guarded calls a go-pgquery parser or deparser on text. Every package call outside the tests,
+// including the code reader's function-body parser and deparser, goes through it. Once a call
 // has panicked in this process, it answers every text a parserTrappedError, naming the firstLine
 // of the text that trapped, and calls go-pgquery no more (trappedLine). Otherwise it first checks
 // the whole text with utf8.ValidString and answers errNotUTF8 for a text that is not valid UTF-8,

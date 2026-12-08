@@ -123,6 +123,8 @@ type CensusOptions struct {
 // TableCensus is one table a pending migration touches.
 type TableCensus struct {
 	Name string
+	// Route is the first route through code that reaches this table (TouchedTable.Route).
+	Route string
 	// Through is the table a foreign key reaches this one from (TouchedTable.Through); empty for a
 	// table the migration names. Such a table is read for its holders and its size, and its rows
 	// are not counted: the migration locks it only to check or act on the rows its foreign key
@@ -140,9 +142,8 @@ type TableCensus struct {
 	Holders []Session
 	// BoundedWrites is, for a table above the limit that the migration names, how many of the
 	// migration's statements touch it where every one of them is a bounded write of it, which
-	// admits the table (boundedWrites); 0 otherwise. Triggers are then the table's enabled
-	// triggers, which run for each row those writes write, each of them on reviewedTriggers since
-	// the census does not read their bodies, and the report names them.
+	// admits the table (boundedWrites); 0 otherwise. Triggers then names its enabled triggers,
+	// each on reviewedTriggers. A write those bodies make is followed too, and gets no exemption.
 	BoundedWrites int
 	Triggers      []string
 }
@@ -418,6 +419,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// (boundedTableQuery): its primary key and the key's types, the columns foreign keys
 	// reference, its rules, its row-level security, its child tables and its enabled triggers.
 	changedBy := map[string]string{}
+	code := newCodeReader(ctx, tx, schema)
 	for _, p := range pending {
 		migration := p.migration
 		entry := MigrationCensus{Migration: *migration}
@@ -481,7 +483,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// The census reads the migration's tables from the parse it made above, under the
 		// current_schema() it read (reader), and refuses each statement whose tables it cannot
 		// read, with what it did read still judged.
-		read, err := readParsed(ctx, tx, schema, migration.SQL, p.statements, p.parseErr)
+		read, err := readParsedCode(ctx, tx, schema, migration.SQL, p.statements, p.parseErr, code)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
 		}
@@ -823,7 +825,7 @@ func someTables(names []string) string {
 // refusal a holder causes carries that holder's diagnosis (holderDiagnosis).
 func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTable, options CensusOptions, bounds lockBounds, entry *MigrationCensus, writes *writeReading) error {
 	name := touched.Name
-	table := TableCensus{Name: name, Through: touched.Through}
+	table := TableCensus{Name: name, Through: touched.Through, Route: touched.Route}
 	defer func() { entry.Tables = append(entry.Tables, table) }()
 	var oid uint32
 	var relation string
@@ -891,6 +893,11 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 	}
 	if err := nested.Rollback(ctx); err != nil {
 		return fmt.Errorf("census: end the savepoint of the reads of %s: %w", name, err)
+	}
+	if touched.Route != "" && table.Bytes > options.TableLimit {
+		size, limit := sizesAbove(table.Bytes, options.TableLimit)
+		entry.refuse("%s is %s, above the %s a table a migration touches may be; the migration reaches it through code (%s), which no exemption and no bounded write admits", name, size, limit, touched.Route)
+		return nil
 	}
 	if touched.Through != "" || table.Bytes <= options.TableLimit || entry.TableSizeExemption != "" || entry.ConcurrentIndex {
 		return nil
@@ -1409,6 +1416,9 @@ func (r *Report) Write(w io.Writer) {
 			if table.Through != "" {
 				touches += " through a foreign key with " + table.Through
 			}
+			if table.Route != "" {
+				touches += " through code (" + table.Route + ")"
+			}
 			holders := sessionList(table.Holders)
 			switch {
 			case !table.Exists:
@@ -1417,10 +1427,10 @@ func (r *Report) Write(w io.Writer) {
 				fmt.Fprintf(w, "census: %s touches %s: not read, %s; locks held by other sessions: %s\n", name, touches, table.Unread, holders)
 			case table.Through != "":
 				fmt.Fprintf(w, "census: %s touches %s: %s; locks held by other sessions: %s\n", name, touches, humanBytes(table.Bytes), holders)
-			case table.Bytes > r.TableLimit && entry.ConcurrentIndex:
+			case table.Bytes > r.TableLimit && entry.ConcurrentIndex && table.Route == "":
 				size, limit := sizesAbove(table.Bytes, r.TableLimit)
 				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit; its single CREATE INDEX CONCURRENTLY runs outside a transaction without holding off ordinary writes, so the limit does not apply and its rows were not counted; locks held by other sessions: %s\n", name, touches, size, limit, holders)
-			case table.Bytes > r.TableLimit && entry.TableSizeExemption != "":
+			case table.Bytes > r.TableLimit && entry.TableSizeExemption != "" && table.Route == "":
 				size, limit := sizesAbove(table.Bytes, r.TableLimit)
 				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, from which the migration is exempt because its statements are only %s, which change only the catalog or the transaction's own settings, or take a lock, and read no existing row, so its rows were not counted; locks held by other sessions: %s\n",
 					name, touches, size, limit, entry.TableSizeExemption, holders)
