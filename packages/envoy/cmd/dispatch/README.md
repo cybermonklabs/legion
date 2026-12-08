@@ -7758,7 +7758,7 @@ Each item below names a path with its method and identity, then its purpose.
   A page that stops reading meets the socket's own bounds first (#2449):
   the writer's 10 s write deadline (`liveSocketWriteWait`) ends the socket, which holds at most 16 of the hub's frames (`liveSocketQueue`) and 64 stream frames (`liveSocketStream`);
   the agent view's 8 MiB bounds what it buffers while the socket writes slower than the session produces, and what a held view buffers until the session answers.
-  A socket rotates with 4001 at a random age from 30 to 60 minutes, under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above), and for a broker-issued token also once its check has no answer from the broker one second past the verifier's kept answer (reason `credential expired`);
+  A socket rotates with 4001 at a random age from 30 to 60 minutes, and with reason `credential expired` once the IAP assertion its upgrade carried expires (`DISPATCH_IDENTITY=iap`, Identity, above) or a broker-issued token's check has no broker answer one second past the verifier's kept answer;
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
 
   - The page names its build in the query parameter `web_build`, the entry chunk its `index.html` loaded (`contracts.DashboardEntryChunkPattern`).
