@@ -521,6 +521,7 @@
   - TestTheListenerStartWaitsOutACredentialRefusal  # 0.1 s
   - TestTheListenerStartsOverKeysAnEarlierListenerStored  # 0.4 s
   - TestTheListenerStatesItsWebhookBodyBudgetAtItsStart  # 0.1 s
+  - TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem
   - TestTheNakDelayClimbsWithTheMessagesDeliveryCount  # 0.0 s
   - TestThePublishRouteRefusesDispatchAndGitHubLanes  # 1.1 s
   - TestThePublishRouteRefusesTheLegionWakeTopic  # 0.0 s

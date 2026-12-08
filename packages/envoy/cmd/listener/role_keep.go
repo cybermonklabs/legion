@@ -406,13 +406,23 @@ func roleKeepWriteFailed(err error) (roleKeepDrainEnd, error) {
 // until the goroutine returns. Nothing in the listener decides by the count: it is how a test
 // tells a handover not yet begun from one that has ended, where the guard alone reads both as
 // free (roleKeepGuards.idle, in the tests).
+//
+// It runs every asynchronous handover under a context the listener's stop ends, and counts it
+// until it returns (run, end, await). The stop joins those handovers before draining the clients
+// they use for cursors, forwards and dead letters.
 type roleKeepGuards struct {
-	guards  sync.Map
-	started sync.Map
+	guards    sync.Map
+	started   sync.Map
+	handovers context.Context
+	cancel    context.CancelFunc
+	running   inflight
+	// awaiting, nil outside tests, runs immediately before await waits.
+	awaiting func()
 }
 
 func newRoleKeepGuards() *roleKeepGuards {
-	return &roleKeepGuards{}
+	handovers, cancel := context.WithCancel(context.Background())
+	return &roleKeepGuards{handovers: handovers, cancel: cancel}
 }
 
 // begin counts one handover of role as started, and returns role's count, which the handover's
@@ -430,6 +440,34 @@ func (g *roleKeepGuards) begin(role string) *atomic.Int64 {
 	started := count.(*atomic.Int64)
 	started.Add(1)
 	return started
+}
+
+// run starts a tracked handover under the context the listener's stop ends. A config without
+// guards runs an untracked handover, as begin does for its per-role count.
+func (g *roleKeepGuards) run(handover func(context.Context)) {
+	if g == nil {
+		go handover(context.Background())
+		return
+	}
+	g.running.Go(func() { handover(g.handovers) })
+}
+
+// end cancels existing handovers and any handover started after the stop began.
+func (g *roleKeepGuards) end() {
+	if g != nil {
+		g.cancel()
+	}
+}
+
+// await waits within ctx for tracked handovers to return.
+func (g *roleKeepGuards) await(ctx context.Context) bool {
+	if g == nil {
+		return true
+	}
+	if g.awaiting != nil {
+		g.awaiting()
+	}
+	return g.running.wait(ctx)
 }
 
 // guard is role's own guard, made on the first handover of that role: a channel of one, which the
@@ -834,24 +872,27 @@ func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item co
 // pass's for each other role it copied a message of (runTakeoverPass) - since no route's answer,
 // keep's caller, relay or pass waits for a stream read or a forward. The sweep starts its handovers
 // itself, under the guard it already took (sweepKeptRoleLanes). A copy's age is measured by the
-// listener's clock (cfg.now).
-func runKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
-	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepHandoverWindow)
+// listener's clock (cfg.now). ctx is the context the listener's stop ends, with the handover's
+// own window running within it.
+func runKeptRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
 	reportKeptRoleDrain(cfg, role, drainKeptRole(ctx, cfg, role, cfg.now))
 }
 
 // startHandover runs run, runKeptRoleDrain or runTakenRoleDrain, for role in a goroutine of its
-// own, counted on cfg's guards as started from before that goroutine exists until it returns
-// (roleKeepGuards.begin). Every start of a handover that does not wait for it goes through here.
-func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(listenerDeliveryHandlerConfig, string)) {
+// own, under the context the listener's stop ends and counted for its join (roleKeepGuards.run).
+// The per-role count starts before that goroutine exists and ends when it returns
+// (roleKeepGuards.begin). Every asynchronous handover start but the sweep's
+// (sweepKeptRoleLanes) goes through here.
+func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(context.Context, listenerDeliveryHandlerConfig, string)) {
 	started := cfg.roleKeepDrains.begin(role)
-	go func() {
+	cfg.roleKeepDrains.run(func(ctx context.Context) {
 		if started != nil {
 			defer started.Add(-1)
 		}
-		run(cfg, role)
-	}()
+		run(ctx, cfg, role)
+	})
 }
 
 // reportKeptRoleDrain logs a handover that failed: the one line every start of a handover writes,
@@ -1040,10 +1081,10 @@ type keptRoleHandover struct {
 // listener's shutdown, which cancels ctx, is asked before the read and after it.
 //
 // The one failure carried out of nothing is a read's, or a walk's that forwarded nothing it did
-// not confirm, that this handover's own cancellation ended: the listener is shutting the sweep's
-// handovers down (sweepKeptRoleLanes), where an Error line would raise one on every deploy. A
-// deadline is not a shutdown, and this window usually ends inside a read, whose failure it carries
-// out as any other pass does.
+// not confirm, that this handover's own cancellation ended: the listener's shutdown cancels its
+// handovers (roleKeepGuards.end, sweepKeptRoleLanes), where an Error line would raise one on every
+// deploy. A deadline is not a shutdown, and this window usually ends inside a read, whose failure
+// it carries out as any other pass does.
 //
 // It returns the error of its last walk, the walk with no holder included, or, while that walk has
 // not failed, that of the read it was still retrying when its time ran out, so either is logged

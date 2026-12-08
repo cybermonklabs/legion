@@ -214,14 +214,15 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			<-sweep.slots
 			continue
 		}
-		go func() {
+		// The sweep's context ends with its loop. Track its handover for the listener's join too.
+		cfg.roleKeepDrains.run(func(context.Context) {
 			from := handOverSweptLane(ctx, cfg, role, records, len(copies) != 0)
 			release()
 			if from != 0 {
 				raiseKeptRoleWake(ctx, cfg, role, from)
 			}
 			<-sweep.slots
-		}()
+		})
 	}
 	if walked && ctx.Err() == nil {
 		sweep.advance(cfg, walk, hold)
