@@ -603,6 +603,26 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			return nil
 		})
 	})
+	// ReadReferences reads what a create's texts and block pointers name before its project
+	// owner lock, for the create's writer: the short comment id the readers above resolve
+	// through its Reader's prefix read, the issue a full address names and the document a
+	// block pointer is of through the counted-target reads, the block itself through the
+	// block-target read, and the parent's ancestors through IssueAncestors. Its one pointer is
+	// the block reference the linked document holds (seedBlockLink), read against that document.
+	family("ReadReferences", func(recorder *recordingQueryer, record recordCall) {
+		record("ReadReferences", "ReadReferences of a text, a block pointer and a parent", func() error {
+			origins := text.NewOrigins("https://dispatch.example")
+			const blockRef = "dispatch://LINK/artifact/links-md#b-target"
+			pointer, ok := text.ParseRef(blockRef, origins)
+			if !ok {
+				return fmt.Errorf("%s parses as no reference, so the read reaches no block target", blockRef)
+			}
+			body := shortComment + " It is on dispatch://CORE-1."
+			texts := []ReferenceText{{Text: body, Mentions: text.PrepareMentions(body, origins)}}
+			ReadReferences(ctx, recorder, who, origins, texts, nil, []text.Ref{pointer}, linked, "CORE-1")
+			return nil
+		})
+	})
 	// A document's own scope is its id, answered with no statement; the three kinds whose scope
 	// is read are read here.
 	family("ScopeOf", func(recorder *recordingQueryer, record recordCall) {
