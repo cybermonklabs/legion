@@ -3126,9 +3126,10 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
   `noFloatingPromises` is one.
 - From 2.5.14 Biome stops type inference at 200,000 types and says so in an internal warning.
   packages/contracts/generated/dispatch-api-v1/types.ts, which `bun run contracts` writes, is
-  past it. The directory is in .gitignore, but Biome still reads a file there as a module the
-  checked files import, so biome.json leaves the directory out with `!!`; the whole tree's
-  diagnostics are the same with and without it, less that warning.
+  past it. The directory is in .gitignore, but Biome still reads imported dependencies there.
+  Force-ignore matching tests each dependency's full path, not its ancestor directories.
+  biome.json uses `!!packages/contracts/generated` to skip directory traversal and
+  `!!packages/contracts/generated/**/*` to exclude imported generated files by full path.
 - 2.5.15 panics ("path is expected to be under the root") on a file symlink that points outside
   the project while `vcs.useIgnoreFile` is on (biomejs/biome#12984, fixed in 2.6.9). No tracked
   file is such a link, so the panic is loud where it can happen: a change that adds one fails

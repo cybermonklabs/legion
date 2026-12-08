@@ -4,6 +4,8 @@ body: |-
   each file and its import closure. A program now takes the source files that the preceding program
   of the same configuration parsed and bound, and parses only the rest. Each program caches its
   module resolutions. The scan's results do not change.
+
+  Biome's generated-contract exemption now covers every imported descendant.
 time: 2026-12-08T12:50:28Z
 custom:
   Issue: pr7716
