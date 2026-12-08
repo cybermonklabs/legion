@@ -2626,8 +2626,12 @@ func (f *githubFake) pullRequestFetches() int {
 	return f.fetched
 }
 
-// githubHoldCap bounds the hold whatever the test does, well inside githubapp.RequestTimeout (20
-// s), so a row that fails before it releases leaves no request timing out.
+// githubHoldCap bounds the delivery listing's hold whatever the test does, well inside
+// githubapp.RequestTimeout (20 s), so a row that fails before it releases leaves no request timing
+// out. That hold alone keeps a span: ended at the cap, it answers the listing as Release does, and
+// the lease records the period its pass served however late the pass ends, which is all a row reads
+// of it (requireLeasedOncePerPeriod). The redelivery proxy's and the architecture fake's holds end
+// on the shared wait instead (testwait.Context): a row fails when either ends before it is done.
 const githubHoldCap = 10 * time.Second
 
 // Release lets every held listing answer.
@@ -7815,7 +7819,10 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 // heldRedeliveryProxy stands between the redelivery command and the GitHub webhook fake. It
 // forwards every call but the first redelivery request, which it holds and never forwards: held is
 // closed when that request arrives, and the hold ends when its caller goes away (a killed process)
-// or after githubHoldCap, answered 502 so a process that outlived it records a refusal.
+// or when the shared wait gives up (testwait.Context), answered 502 then so a process that outlived
+// it records a refusal. No span of the proxy's own ends it: a hold that ended before the row killed
+// its caller, as a loaded machine can make it, has that caller record the refusal and exit, and the
+// refusal's backoff leaves the next run nothing to ask GitHub for.
 type heldRedeliveryProxy struct {
 	server *httptest.Server
 	held   chan struct{}
@@ -7830,6 +7837,10 @@ func startHeldRedeliveryProxy(t *testing.T, upstream string) *heldRedeliveryProx
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
 	proxy := &heldRedeliveryProxy{held: make(chan struct{})}
+	// giveUp's cancel, a cleanup registered before the server's Close, runs after that Close, which
+	// waits for a held request. cmdtest kills the caller in a cleanup registered later still, which
+	// runs first, so the hold has ended by the Close.
+	giveUp := testwait.Context(t)
 	proxy.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/attempts") {
 			first := false
@@ -7840,7 +7851,7 @@ func startHeldRedeliveryProxy(t *testing.T, upstream string) *heldRedeliveryProx
 			if first {
 				select {
 				case <-r.Context().Done():
-				case <-time.After(githubHoldCap):
+				case <-giveUp.Done():
 					http.Error(w, `{"message":"held by the test"}`, http.StatusBadGateway)
 				}
 				return
@@ -8195,8 +8206,11 @@ func TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses(t *testing.T) {
 
 // architectureGitHub is the GitHub both processes' architecture syncs read: one repository whose
 // branch head the test moves, each commit answering its own architecture files, and every blob
-// read of one commit held until the test releases it, the caller gives up, or githubHoldCap
-// passes. Any other App call answers an empty list, as githubFake's do.
+// read of one commit held until the test releases it, the caller gives up, or the shared wait gives
+// up (testwait.Context). No span of its own ends the hold: a blob answered before the other process
+// recorded the newer head, as a loaded machine can make it, lets the held sync record the older
+// commit first, the write the row rules out. Any other App call answers an empty list, as
+// githubFake's do.
 type architectureGitHub struct {
 	server      *httptest.Server
 	held        chan struct{}
@@ -8214,6 +8228,7 @@ type architectureGitHub struct {
 func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[string]string) *architectureGitHub {
 	t.Helper()
 	fake := &architectureGitHub{held: make(chan struct{}), release: make(chan struct{}), head: head, commits: commits}
+	giveUp := testwait.Context(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"id":77,"app_slug":"multiprocess","permissions":{"contents":"read"}}`)
@@ -8259,7 +8274,7 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 			select {
 			case <-fake.release:
 			case <-r.Context().Done():
-			case <-time.After(githubHoldCap):
+			case <-giveUp.Done():
 			}
 		}
 		if !ok {
