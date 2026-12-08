@@ -56,6 +56,7 @@ import {
 } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { drawnIds, openField } from "./inbox-view";
+import { loadedDoneIds, showLoadedRow } from "./inbox-window";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { settledState, settledValue } from "./settled";
 import {
@@ -230,72 +231,10 @@ function placement(item: Locator) {
   });
 }
 
-/** Read every loaded row, not just the virtual window, with its announced logical position.
- *  A gap, a duplicate id, a changed total or a scroll that cannot reach a row fails this walk. */
-async function loadedDoneIds(page: Page, expected?: number): Promise<string[]> {
-  const list = inboxList(page);
-  const rows = list.locator("[data-inbox-row]");
-  await expect(rows.first()).toHaveAttribute(
-    "aria-setsize",
-    expected === undefined ? /^[1-9]\d*$/ : String(expected)
-  );
-  const total = Number(await rows.first().getAttribute("aria-setsize"));
-  if (expected !== undefined) expect(total, "the loaded Done count").toBe(expected);
-  const seen = new Map<number, string>();
-  await page.mouse.move(0, 0);
-  await list.evaluate((box) => {
-    if (window.innerWidth >= 1280) box.scrollTop = 0;
-    else window.scrollTo(0, window.scrollY + box.getBoundingClientRect().top);
-  });
-  await frameAndTask(page);
-  for (let step = 0; step <= total; step += 1) {
-    const sample = await rows.evaluateAll((nodes) =>
-      nodes.map((node) => ({
-        id: node.getAttribute("data-inbox-row") ?? "",
-        index: Number(node.getAttribute("aria-posinset")),
-        total: Number(node.getAttribute("aria-setsize")),
-      }))
-    );
-    expect(sample.length, "the Done window draws rows").toBeGreaterThan(0);
-    for (const item of sample) {
-      expect(item.total, item.id).toBe(total);
-      expect(item.index, item.id).toBeGreaterThan(0);
-      expect(item.index, item.id).toBeLessThanOrEqual(total);
-      seen.set(item.index, item.id);
-    }
-    if (seen.size === total) {
-      const ids = [...seen].sort(([left], [right]) => left - right).map(([, id]) => id);
-      expect(new Set(ids).size, "each loaded Done row occurs once").toBe(total);
-      return ids;
-    }
-    const before = await listScrollTop(page);
-    await list.evaluate((box) => {
-      if (window.innerWidth >= 1280) box.scrollTop += box.clientHeight / 2;
-      else window.scrollBy(0, window.innerHeight / 2);
-    });
-    await frameAndTask(page);
-    expect(
-      await listScrollTop(page),
-      "scrolling reaches the remaining loaded Done rows"
-    ).toBeGreaterThan(before);
-  }
-  throw new Error(`Done drew ${seen.size} of ${total} loaded rows`);
-}
-
 /** Bring one of the proven loaded rows into the window before operating on its own controls. */
 async function showDoneRow(page: Page, id: string): Promise<void> {
   const loaded = await loadedDoneIds(page);
-  const index = loaded.indexOf(id);
-  expect(index, `${id} is loaded in Done`).toBeGreaterThanOrEqual(0);
-  await inboxList(page).evaluate(
-    (box, { index, count }) => {
-      const offset = (box.scrollHeight * index) / count;
-      if (window.innerWidth >= 1280) box.scrollTop = offset;
-      else window.scrollTo(0, window.scrollY + box.getBoundingClientRect().top + offset);
-    },
-    { index, count: loaded.length }
-  );
-  await row(page, id).scrollIntoViewIfNeeded();
+  await showLoadedRow(page, loaded, id);
 }
 
 /** Counts the main frame's navigations away from the Inbox from now on: a Change answer that
@@ -1090,11 +1029,11 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         // The answer is loaded, but the window need not draw it until the reader scrolls to it.
         // Walk overlapping half-viewports so no loaded row can be jumped over.
         await frameAndTask(page);
-        for (
-          let step = 0;
-          step < seed.total && (await row(page, seed.oldest).count()) === 0;
-          step += 1
-        ) {
+        for (let step = 0; step < seed.total; step += 1) {
+          const drawn = await settledValue("the oldest loaded answer's drawn count", () =>
+            row(page, seed.oldest).count()
+          );
+          if (drawn > 0) break;
           await inboxList(page).evaluate((box) => {
             if (window.innerWidth >= 1280) box.scrollTop += box.clientHeight / 2;
             else window.scrollBy(0, window.innerHeight / 2);

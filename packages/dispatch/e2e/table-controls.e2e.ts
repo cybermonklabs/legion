@@ -113,7 +113,14 @@ import {
   readingView,
   readingViewOf,
 } from "./inbox-pane";
-import { isThreadRow, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  asSession,
+  isThreadRow,
+  replyRowId,
+  seedAgentThread,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
@@ -2969,13 +2976,34 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(compose).toHaveCount(0);
   await expect(peek).toBeVisible();
 
-  // Mark all read, from the bar's More, while threads are unread. The drawer's bar is narrow, so
-  // More stays for View, and holds no Mark all read once nothing is left unread.
+  // Earlier keyboard and compose actions can legitimately consume the seeded reads. Arrange a
+  // fresh unread reply while the menu, not a thread reader, holds focus. Wait for the actual
+  // Mark all read state rather than assuming the old seed is still unread.
+  const comment = seeded((row) => row.type === "reply" && row.priority === "P3");
+  const thread = (await listMyReplies({ kind: ["reply"], state: "inbox" })).rows?.find(
+    (row) => replyRowId(row.thread_id) === comment.id
+  );
+  if (thread === undefined || comment.issueKey === undefined) {
+    throw new Error("the drawer fixture holds no comment thread for Mark all read");
+  }
   const more = controlRow(peek).getByRole("button", { exact: true, name: "More" });
   const markAll = page
     .getByRole("menu", { name: "More" })
     .getByRole("menuitem", { exact: true, name: "Mark all read" });
   await more.click();
+  await createComment(
+    comment.issueKey,
+    { body: "A fresh reply for the drawer's Mark all read check.", reply_to: thread.thread_id },
+    asSession()
+  );
+  await expect
+    .poll(async () =>
+      ((await listMyReplies({ kind: ["reply"], state: "unread" })).rows ?? []).some(
+        (row) => row.thread_id === thread.thread_id
+      )
+    )
+    .toBe(true);
+  await expect(markAll).toBeVisible();
   await markAll.click();
   await more.click();
   await expect(page.getByRole("menu", { name: "More" })).toBeVisible();
@@ -2991,7 +3019,6 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 
   // The selection bar: two marks, Select all, Clear selection.
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");
-  const comment = seeded((row) => row.type === "reply" && row.priority === "P3");
   const message = seeded((row) => row.type === "reply" && row.project === "MIRROR");
   await rowOf(clock.id).getByRole("checkbox").first().check();
   await rowOf(comment.id).getByRole("checkbox").first().check();

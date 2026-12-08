@@ -26,6 +26,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
+import { showLoadedRow } from "./inbox-window";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
@@ -73,22 +74,6 @@ async function dismissedPage(
   expect(loaded).toHaveLength(count);
   await expect(row(page, loaded[0] ?? "")).toBeVisible();
   return { loaded, page };
-}
-
-/** Scroll near a loaded row by its logical position, then let its drawn box finish the move. */
-async function showLoadedRow(page: Page, loaded: readonly string[], id: string): Promise<void> {
-  const index = loaded.indexOf(id);
-  expect(index).toBeGreaterThanOrEqual(0);
-  await page.mouse.move(0, 0);
-  await inboxList(page).evaluate(
-    (list, { count, index }) => {
-      const offset = (list.scrollHeight * index) / count;
-      if (window.innerWidth >= 1280) list.scrollTop = offset;
-      else window.scrollTo(0, window.scrollY + list.getBoundingClientRect().top + offset);
-    },
-    { count: loaded.length, index }
-  );
-  await row(page, id).scrollIntoViewIfNeeded();
 }
 
 /** Every row the list draws. */

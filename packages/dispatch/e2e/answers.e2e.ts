@@ -27,6 +27,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { drawnIds } from "./inbox-view";
+import { showLoadedRow } from "./inbox-window";
 import { answeredReplyPreview } from "./reference-surfaces";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -68,6 +69,7 @@ test("Show more keeps the focus while the next page of answers is read", async (
     session
   );
   await answerAsk(oldest.id, { expected_edited_at: null, selected: ["Ship"] });
+  const batch: string[] = [];
   for (let index = 0; index < 50; index += 1) {
     const ask = await createAsk(
       issue.key,
@@ -75,35 +77,65 @@ test("Show more keeps the focus while the next page of answers is read", async (
       session
     );
     await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+    batch.push(ask.id);
   }
 
-  const { held } = await holdFirstRequest(
-    page,
-    /\/api\/v1\/me\/answers\?(?:[^#]*&)?offset=50(?:&|$)/u,
-    {
-      method: "GET",
-    }
-  );
-  // Done reads the answers 50 at a time and draws an answered ask once no answer the read has
-  // still to page in can stand above it, so the oldest ask is behind **Show more**.
+  const firstPage = [...batch].reverse();
+  const loaded = [...firstPage, oldest.id];
+  const lastId = firstPage.at(-1);
+  if (lastId === undefined) throw new Error("the answer-page seed holds no newest-page row");
+  const nextPage = /\/api\/v1\/me\/answers\?(?:[^#]*&)?offset=50(?:&|$)/u;
+  const { held } = await holdFirstRequest(page, nextPage, { method: "GET" });
   await page.goto(DONE);
   const older = inboxRow(page, oldest.id);
   const more = page.locator('[data-inbox-show-more="done"]');
-  await expect(doneRows(page)).toHaveCount(50);
+  await expect(doneRows(page).first()).toHaveAttribute("aria-setsize", "50");
   await expect(older).toHaveCount(0);
-  await doneRows(page).last().locator("[data-done-change]").focus();
-  await page.keyboard.press("Tab");
   await expect(more).toHaveText("Show more");
-  await expect(more).toBeFocused();
-  await page.keyboard.press("Enter");
 
+  // Reaching the last loaded row starts main's automatic paging. Tab must still reach the
+  // held fallback, and it must keep that focus until the held next page answers.
+  await showLoadedRow(page, firstPage, lastId);
   const read = await held;
+  await inboxRow(page, lastId).locator("[data-done-change]").focus();
+  await page.keyboard.press("Tab");
+  await expect(more).toBeFocused();
   await expect(more).toHaveText("Loading…");
   await expect.poll(() => focusLabel(more, "Show more")).toBe("Show more");
   await expect(more).toHaveAttribute("aria-disabled", "true");
   await read.continue();
-  await expect(doneRows(page)).toHaveCount(51);
+  await expect(doneRows(page).first()).toHaveAttribute("aria-setsize", "51");
+  await showLoadedRow(page, loaded, oldest.id);
   await expect(older).toContainText("Oldest ask?");
+
+  // The manual fallback is a separate opening. Focus it without scrolling near the end first,
+  // so Enter, rather than automatic paging, is what starts this held read.
+  const manual = await page.context().newPage();
+  try {
+    const { held: manualHeld } = await holdFirstRequest(manual, nextPage, { method: "GET" });
+    await manual.goto(DONE);
+    const manualMore = manual.locator('[data-inbox-show-more="done"]');
+    await expect(doneRows(manual).first()).toHaveAttribute("aria-setsize", "50");
+    await expect(inboxRow(manual, oldest.id)).toHaveCount(0);
+    await expect(manualMore).toHaveText("Show more");
+    await manualMore.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+    await expect(manualMore).toBeFocused();
+    await manual.keyboard.press("Enter");
+    const manualRead = await manualHeld;
+    await expect(manualMore).toHaveText("Loading…");
+    await expect.poll(() => focusLabel(manualMore, "Show more")).toBe("Show more");
+    await expect(manualMore).toHaveAttribute("aria-disabled", "true");
+    await manualRead.continue();
+    await expect(doneRows(manual).first()).toHaveAttribute("aria-setsize", "51");
+    for (const id of loaded) {
+      await showLoadedRow(manual, loaded, id);
+      await expect(inboxRow(manual, id)).toHaveCount(1);
+    }
+    await showLoadedRow(manual, loaded, oldest.id);
+    await expect(inboxRow(manual, oldest.id)).toContainText("Oldest ask?");
+  } finally {
+    await manual.close();
+  }
 });
 
 // SLOW(>=2s): Open the change form through a cold thread read after loading Done.

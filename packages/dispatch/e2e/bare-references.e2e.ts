@@ -16,6 +16,7 @@ import {
 import { seedDecisionBody } from "./decision-bodies";
 import { connectedDot, documentEditor, openSpec } from "./editor";
 import { DONE, inboxList } from "./inbox-pane";
+import { loadedDoneIds } from "./inbox-window";
 import {
   ANCHOR,
   answeredQuestionPreview,
@@ -551,11 +552,16 @@ test("the one-line preview shows each reference the shared table links as its ta
     const more = page.locator('[data-inbox-show-more="done"]');
     await expect(async () => {
       if (await more.isVisible()) {
-        await more.click();
+        await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+        await page.keyboard.press("Enter");
       }
-      expect(await rows.count()).toBe(asks.size);
+      expect(Number(await rows.first().getAttribute("aria-setsize"))).toBe(asks.size);
     }).toPass();
-    for (const [item, ask] of asks) {
+    await expect(more).toHaveCount(0);
+    const byAsk = new Map([...asks].map(([item, ask]) => [ask, item]));
+    const drawn = await loadedDoneIds(page, asks.size, async (ask) => {
+      const item = byAsk.get(ask);
+      if (item === undefined) throw new Error(`Done drew an unseeded answered ask: ${ask}`);
       const preview = answeredQuestionPreview(page, ask);
       await expect
         .poll(() => referenceTargetsIn(preview, FOUND_REFERENCE), { message: rowName(item) })
@@ -567,7 +573,8 @@ test("the one-line preview shows each reference the shared table links as its ta
       await expect(preview.locator("[data-dispatch-ref]:not(a[href])"), rowName(item)).toHaveCount(
         0
       );
-    }
+    });
+    expect(new Set(drawn)).toEqual(new Set(byAsk.keys()));
   } finally {
     await context.close();
   }
