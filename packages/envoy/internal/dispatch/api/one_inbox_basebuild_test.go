@@ -199,6 +199,7 @@ func startBuild(t *testing.T, name, binary, databaseURL, identityHeader string) 
 		agent:          &http.Client{Transport: transport},
 		people:         map[string]*http.Client{},
 	}
+	listenerURL := standInListener(t)
 	cmd := exec.Command(binary)
 	cmd.Dir = home
 	cmd.Env = []string{
@@ -215,7 +216,8 @@ func startBuild(t *testing.T, name, binary, databaseURL, identityHeader string) 
 		"DISPATCH_SERVER_URL=" + server.origin,
 		"DISPATCH_NATS_DISABLED=1",
 		"DISPATCH_WEB_DIST=" + webDist,
-		"ENVOY_URL=" + standInListener(t),
+		"ENVOY_URL=" + listenerURL,
+		"ENVOY_ACCOUNT_TOKEN_FILE=" + testEnvoyAccountTokenFile(t, listenerURL),
 	}
 	if identityHeader == "" {
 		server.signInKey = randomBaselineSecret(t)
