@@ -46,6 +46,7 @@ type connectOpts struct {
 	streamMaxBytes              int64
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
+	pullClock                   clock.Clock
 	keptBuckets                 []string
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
@@ -902,6 +903,10 @@ type Client struct {
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
+	// pullClock is the clock each session consumer pull of this client marks the server heard on
+	// and times its stall by (WithPullClock; nil is the real clock, SessionConsumers.pullClock). It
+	// is set before the client connects and never changed.
+	pullClock clock.Clock
 	// clock is the clock the client's own timers run on (WithClock; clock.Real by default), read
 	// through ownClock. It is set before the client connects and never changed.
 	clock clock.Clock
@@ -1170,6 +1175,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,
 		keepClock:                   opts.keepClock,
+		pullClock:                   opts.pullClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
@@ -2715,7 +2721,7 @@ func (c *Client) Close() {
 // stops the client first, so neither the drain's close nor a recovery already under way reconnects
 // or re-subscribes a process that is shutting down. It then
 // drains the delivery subscriptions while the connection still accepts new ones: a handler
-// finishing its delivery may subscribe (a forward's reply inbox, StartRequestStoredTo), which a
+// finishing its delivery may subscribe (a forward's reply inbox, StartRequestStoredWithin), which a
 // draining connection refuses. Next it runs the drain hooks (AddDrainHook), which end the KV
 // watchers with requests of their own while the connection still carries them, even when the
 // deliveries ran out their share of the timeout (drainHookReserve) or failed to drain. Only then
@@ -4130,7 +4136,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 // JetStream send stamp an envelope that earns a MsgId with it
 // (publishJetStream, window.sendJetStream), so each topic one upstream event
 // is published on keeps its own copy, and a forward passes it to
-// StartRequestStoredTo as the forward's Nats-Msg-Id. A stream that captures
+// StartRequestStoredWithin as the forward's Nats-Msg-Id. A stream that captures
 // subject stores a forward sent again to the same subject once, within its
 // duplicate window, and one sent to another subject again, as a message of its
 // own there.
@@ -4184,7 +4190,28 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // connection not back, the reply inbox not subscribed, the window spent or ctx cancelled, nats.go's
 // refusal to write it - is marked ErrNotSent; a flush cut after the publish is not, since the
 // server may have taken it.
+//
+// This duration form measures timeout on the machine's clock. A caller that holds its own bound
+// gives it to StartRequestStoredWithin instead.
 func (c *Client) StartRequestStoredTo(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (*PendingForward, error) {
+	window, cancel := context.WithTimeout(ctx, timeout)
+	forward, err := c.StartRequestStoredWithin(window, subject, item, msgID)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	forward.caller, forward.cancel = ctx, cancel
+	return forward, nil
+}
+
+// StartRequestStoredWithin publishes a stored-only forward with the caller's own window, ctx:
+// its publish, confirmation and Wait's read of the stream's acknowledgement end when ctx does,
+// on whichever clock made it. ctx must report a deadline: publishConfirmed takes a context that
+// reports none as a window already spent (windowSpent), so a context a fake made, which keeps
+// its deadline to itself, is passed shown one (clock.WithShownDeadline). ctx must stay live until
+// Wait returns. A reply already delivered is read before an ended context is answered (next).
+// Errors before the publish are marked ErrNotSent, as in StartRequestStoredTo.
+func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string) (*PendingForward, error) {
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
@@ -4195,9 +4222,7 @@ func (c *Client) StartRequestStoredTo(ctx context.Context, subject string, item 
 	if err != nil {
 		return nil, err
 	}
-	window, cancel := context.WithTimeout(ctx, timeout)
-	if err := c.ensureConnWithContext(window); err != nil {
-		cancel()
+	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, notSent(err)
 	}
 	conn := c.Connection()
@@ -4205,7 +4230,6 @@ func (c *Client) StartRequestStoredTo(ctx context.Context, subject string, item 
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
 	if err != nil {
-		cancel()
 		return nil, notSent(err)
 	}
 	forward := &nats.Msg{
@@ -4214,16 +4238,16 @@ func (c *Client) StartRequestStoredTo(ctx context.Context, subject string, item 
 		Data:    data,
 		Header:  nats.Header{nats.MsgIdHdr: []string{msgID}},
 	}
-	err = c.publishForwardConfirmed(window, conn, forward, conn.PublishMsg)
+	err = c.publishForwardConfirmed(ctx, conn, forward, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		cancel()
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, life: life, window: window, caller: ctx, cancel: cancel, unconfirmed: err}, nil
+	return &PendingForward{replies: replies, life: life, window: ctx, caller: ctx, unconfirmed: err}, nil
 }
 
-// PendingForward is a forward StartRequestStoredTo published, whose replies Wait reads.
+// PendingForward is a forward StartRequestStoredTo or StartRequestStoredWithin published, whose
+// replies Wait reads.
 type PendingForward struct {
 	// replies is the forward's reply inbox, which the stream answers on.
 	replies *nats.Subscription
@@ -4231,8 +4255,9 @@ type PendingForward struct {
 	// Wait ends replies (endReplies).
 	life <-chan struct{}
 	// window is the forward's window: its deadline, and its caller's context, whose cancel ends
-	// the wait. caller is that caller's context alone, which tells its end from the window's, and
-	// cancel releases window once the wait ends.
+	// the wait. caller is that caller's context alone, which tells its end from the duration
+	// window's. cancel releases a window StartRequestStoredTo made; StartRequestStoredWithin's
+	// caller owns its window.
 	window context.Context
 	caller context.Context
 	cancel context.CancelFunc
@@ -4271,7 +4296,9 @@ type PendingForward struct {
 // so does a wait its window's end or its caller's cancel ended, which took no reply.
 func (f *PendingForward) Wait() (StoredAck, error) {
 	replied := false
-	defer f.cancel()
+	if f.cancel != nil {
+		defer f.cancel()
+	}
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
 	var stopped error
 	for {

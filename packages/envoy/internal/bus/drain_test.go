@@ -154,7 +154,7 @@ func TestDrainDoesNotReconnect(t *testing.T) {
 }
 
 // A drain lets a role-lane delivery finish its forward. The listener's role handler forwards each
-// message to the holder with StartRequestStoredTo, which opens a reply subscription per forward;
+// message to the holder with StartRequestStoredWithin, which opens a reply subscription per forward;
 // a connection that is already draining refuses new subscriptions, so the delivery subscriptions
 // drain first, while the connection still accepts them. Each handler waits until Drain is draining
 // its subscription before it forwards, so both forwards are published after the drain has begun;
