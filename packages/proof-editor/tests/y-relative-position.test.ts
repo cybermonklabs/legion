@@ -2,12 +2,14 @@
  * y-prosemirror's walk from a ProseMirror position to a Yjs relative position,
  * `absolutePositionToRelativePosition`, as the root `package.json` patches it
  * (`patches/y-prosemirror@1.3.7.patch`, listed in `docs/upstream.md`). On every Yjs transaction
- * the sync plugin maps the reader's selection to relative positions (`getRelativeSelection`), and
- * on each view update while the editor has focus the cursor plugin maps it too. Upstream's walk
- * starts at the first top-level block, so a head at the end of a long document (Mod+A) looked up
- * every block before it for each character another reader typed. Given the document the position
- * is in, the patched walk starts at the top-level block that holds the position, where the Yjs
- * child at that index maps to that very block.
+ * the sync plugin maps the reader's selection to relative positions (`getRelativeSelection`), the
+ * undo plugin maps each transaction's old selection, and on each view update while the editor has
+ * focus the cursor plugin maps it too. Upstream's walk starts at the first top-level block, so a
+ * head at the end of a long document (Mod+A) looked up every block before it for each character
+ * another reader typed. Given a document whose top-level blocks the mapping holds, which the
+ * binding keeps while it knows one (`_mappedDocNow()`), the patched walk starts at the top-level
+ * block that holds the position, where the Yjs child at that index maps to that very block.
+ * `tests/y-walk-equivalence.test.ts` holds the answers the editor takes with it to upstream's walk.
  *
  * Each row binds seeded random documents as y-prosemirror's sync binds one, with the mapping
  * filled in both ways the binding fills it: written from the editor's document, as a reader's

@@ -3,20 +3,23 @@
  * the same row gives at `main` (c-selection-cost step 5).
  *
  * On every Yjs transaction y-prosemirror's binding maps the reader's selection to Yjs relative
- * positions (`getRelativeSelection`), and `patches/y-prosemirror@1.3.7.patch` starts that walk at
- * the top-level block that holds each position, given the document the position is in. The undo
- * plugin's own call gives no document and walks from the first block as upstream's does: it also
- * runs in the `apply` of the dispatch a remote or undone change makes (`_typeChanged`), after the
- * binding's mapping holds the new nodes, and the undo stacks keep its answer as the caret a later
- * Undo puts back. So the binding's calls may start at the holding block only where that changes
- * no caret a reader sees, which is what this row compares with `main`.
+ * positions (`getRelativeSelection`), and so does the undo plugin's `apply` for each transaction's
+ * old state, whose answer the undo stacks keep as the caret a later Undo or Redo puts back.
+ * `patches/y-prosemirror@1.3.7.patch` starts each walk at the top-level block that holds its
+ * position, given the document the binding knows its mapping to hold (`_mappedDocNow()`): in the
+ * dispatch of a remote or undone change (`_typeChanged`), the document it draws from the mapping's
+ * nodes, kept until a Yjs transaction begins or the binding rewrites the mapping. That document,
+ * not the old state's, is what upstream's walk from the first block counts, so the answers are
+ * upstream's (`tests/y-walk-equivalence.test.ts` compares the undo plugin's, the binding's and the
+ * cursor plugin's); this row holds the carets a reader sees to `main`'s.
  *
  * The paragraph holding `Alpha` is the third top-level block, after a paragraph and a list, so a
  * walk that starts at the holding block starts elsewhere than upstream's walk from the first. The
  * first Undo leaves the caret at the start of the paragraph after it, which no key changes, so
- * the Redo runs with the caret past the paragraph it makes longer: there a walk given the old
- * document starts at the caret's own paragraph, while the walk from the first block counts the
- * longer paragraph, and the last Undo puts back the undo plugin's answer.
+ * the Redo runs with the caret past the paragraph it makes longer. In the Redo's dispatch, a walk
+ * given the old state's document would start at the caret's own paragraph and the last Undo would
+ * put the caret at 78; the walk over the mapping counts the longer paragraph, as upstream's does,
+ * and the last Undo puts it back at 76.
  */
 
 import { expect, test } from "bun:test";
