@@ -329,26 +329,31 @@ var searchBM25FusedSQL = fmt.Sprintf(`fused as (
 
 // searchBM25Totals is the totals CTE of a search of the present: total is how many items match the
 // query under the search's every narrowing, counted through search_items_search up to
-// searchTotalCap + 1 (capped says the count stopped there and total is the cap), and, for a
-// meaning statement, the meaning hits that match it besides; reachable is how many hits the pages
-// can return. An item matches a query with words where its vector holds a lexeme of one of them:
-// the words of `words`, read as their OR. A query of conditions alone has no word, and an item
-// matches it where it meets the conditions, which the narrowing already tests (searchBM25Filters).
-func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, meaning bool) string {
+// searchTotalCap + 1 (capped says the count stopped there and total is the cap), and the hits the
+// page holds that match no word of it besides; reachable is how many hits the pages can return.
+// An item matches a query with words where its vector holds a lexeme of one of them: the words of
+// `words`, read as their OR. A query of conditions alone has no word, and an item matches it where
+// it meets the conditions, which the narrowing already tests (searchBM25Filters).
+//
+// A hit that matches no word is an issue the query names by key whose own text holds no lexeme of
+// it (the bare number 1042 names SRCH-1042, whose vector holds 'srch-1042'), and, in a meaning
+// statement, a hit the meaning list alone found. Both lists hold only items that match, so these
+// are the hits the count does not count.
+func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	words, must := searchParam(p.words), searchParam(p.must)
 	matches := `(numnode(websearch_to_tsquery('english', ` + words + `)) > 0 and s.search @@ websearch_to_tsquery('english', regexp_replace(` + words + `, '\s+', ' or ', 'g'))
           or numnode(websearch_to_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ websearch_to_tsquery('english', ` + must + `))`
 	count := `(select count(*) from (select 1 from search_items s
    where ` + matches + searchBM25Filters(projects, kinds, p) + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
-	meaningOnly := "0"
-	if meaning {
-		meaningOnly = `(select count(*) from fused f
-    where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `))`
-	}
+	// The page's hits the count did not count: those that fail the count's own predicate, its words
+	// and its conditions. Every hit already meets the search's filters and the reader's visibility.
+	unmatched := `(select count(*) from fused f
+    where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `
+                        and (` + must + ` = '' or s.search @@ websearch_to_tsquery('english', ` + must + `))))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
-  select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + meaningOnly + ` as total,
+  select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,
          (select count(*) from fused) as reachable,
          (select matched from counted) > ` + strconv.Itoa(searchTotalCap) + ` as capped
 ),
@@ -367,7 +372,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, false) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
 // searchBM25LegsUnique is one row of legs for each hit, whatever lists hold it: the row that names
@@ -386,6 +391,12 @@ const searchBM25LegsUnique = `legs_unique as (
 // keyword_top, kinds over the BM25 legs and the meaning arms, each kind's best $7 of each list,
 // fused by rank, one row a hit (legs_unique, the meaning hit's window where one list found it at
 // its window), the capped count and the page.
+//
+// A meaning hit meets the conditions the query writes, as a keyword hit does (searchBM25Filters):
+// it must hold each quoted phrase and none of the excluded words, tested on the item's vector in
+// search_items before the hit takes a place in its list, so a hit the conditions leave out takes no
+// place a hit that meets them would have had. The test reads one search_items row by its key for
+// each meaning candidate, and only for a query that writes a condition.
 func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
@@ -395,14 +406,19 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 			arms.WriteString(kind)
 		}
 	}
+	must := searchParam(p.must)
 	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
-    from kinds
+    from kinds k
+   where k.list <> 'meaning' or ` + must + ` = ''
+      or exists (select from search_items s
+                  where s.kind = k.kind and s.id = k.id
+                    and s.search @@ websearch_to_tsquery('english', ` + must + `))
 ),
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, true) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
 // searchPhrasePattern is a quoted phrase of a query as websearch_to_tsquery reads one: the text
@@ -410,17 +426,22 @@ legs as (
 var searchPhrasePattern = regexp.MustCompile(`"([^"]*)"`)
 
 // searchMustText is the conditions a query writes, as the text websearch_to_tsquery reads them:
-// each quoted phrase, quoted again, and each -word, and the empty text where the query writes
-// none. A phrase of no word of anyone's (`""`) is no condition.
-func searchMustText(q string, reading searchReading) string {
+// each quoted phrase, quoted again, and each -word outside every phrase, and the empty text where
+// the query writes none. A phrase of no word of anyone's (`""`) is no condition. A dash inside a
+// phrase is the phrase's own, as websearch_to_tsquery reads it (`"red -ferry"` is the phrase red
+// ferry), so the -words are read from the text with its phrases taken out, not from
+// readSearchQuery's tokens, which count a dash inside quotes as an excluded word.
+func searchMustText(q string) string {
 	var parts []string
 	for _, match := range searchPhrasePattern.FindAllStringSubmatch(q, -1) {
 		if searchHasWordRune(match[1]) {
 			parts = append(parts, `"`+match[1]+`"`)
 		}
 	}
-	for _, word := range reading.excluded {
-		parts = append(parts, "-"+word)
+	for _, token := range strings.Fields(searchPhrasePattern.ReplaceAllString(q, " ")) {
+		if word, excluded := strings.CutPrefix(token, "-"); excluded && searchHasWordRune(word) {
+			parts = append(parts, "-"+word)
+		}
 	}
 	return strings.Join(parts, " ")
 }
@@ -441,7 +462,7 @@ type searchBM25Read struct {
 func searchBM25ReadArguments(parameters searchParameters) []any {
 	reading := parameters.queryReading()
 	arguments := []any{pgx.QueryExecModeSimpleProtocol, strings.Join(reading.words, " "), parameters.projectArgument(),
-		searchMustText(parameters.text, reading), parameters.status, parameters.author, parameters.since}
+		searchMustText(parameters.text), parameters.status, parameters.author, parameters.since}
 	if parameters.until != nil {
 		arguments = append(arguments, parameters.until)
 	}
@@ -523,7 +544,7 @@ func searchBM25StatementArguments(arguments []any, parameters searchParameters, 
 	if lists == nil {
 		lists, kinds, ids, written = []string{}, []string{}, []string{}, []time.Time{}
 	}
-	return append(arguments, strings.Join(reading.words, " "), searchMustText(parameters.text, reading), lists, kinds, ids, written)
+	return append(arguments, strings.Join(reading.words, " "), searchMustText(parameters.text), lists, kinds, ids, written)
 }
 
 // drainSearchItemsBeforeSearch drains search_items_queue, a batch at a time until a batch comes

@@ -339,8 +339,7 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 			if statement.present != nil {
 				requireBM25ReadThroughItsIndexes(t, statement.name,
 					bm25ReadPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off"), true)
-				meaning := statement.statement != searchKinds(0).statements().keyword
-				if requireSearchItemsReadThroughTheCount(t, statement.name, plan, meaning) == 0 {
+				if requireSearchItemsReadThroughTheCount(t, statement.name, plan) == 0 {
 					t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", statement.name, explaintest.Outline(t, plan))
 				}
 			} else {

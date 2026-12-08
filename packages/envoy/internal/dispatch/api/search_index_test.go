@@ -129,7 +129,7 @@ func meaningPlanOf(
 	parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit}
 	root, planJSON := planTreeOf(t, database, statement,
 		presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity()), settings...)
-	requirePresentSearchReads(t, ctx, database, "the meaning statement", parameters, explaintest.OnePlan(t, planJSON), true, settings...)
+	requirePresentSearchReads(t, ctx, database, "the meaning statement", parameters, explaintest.OnePlan(t, planJSON), settings...)
 	return root, planJSON
 }
 
@@ -682,7 +682,7 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 
 	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit}
 	present := planWithoutSeqScans(t, database, searchKinds(0).statements().keyword, presentKeywordArguments(t, ctx, database, parameters)...)
-	requirePresentSearchReads(t, ctx, database, "the keyword statement of the present", parameters, present, false, "set local enable_seqscan = off")
+	requirePresentSearchReads(t, ctx, database, "the keyword statement of the present", parameters, present, "set local enable_seqscan = off")
 
 	for name, plan := range map[string]json.RawMessage{"the related-item check's keyword statement": related, "the keyword statement of the present": present} {
 		var root planNode
@@ -1188,7 +1188,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
 				for _, plan := range searchStatementPlans(t, connection, prepared, field.text, arguments) {
 					tree := requireKeyed(t, name, plan.mode, plan.plan, false)
-					requireSearchItemsReadThroughTheCount(t, name+", "+plan.mode+" plan", plan.plan, meaning)
+					requireSearchItemsReadThroughTheCount(t, name+", "+plan.mode+" plan", plan.plan)
 					if !meaning {
 						continue
 					}

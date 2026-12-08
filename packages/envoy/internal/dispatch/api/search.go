@@ -1151,13 +1151,21 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // search at a cut runs under the bound its caller passes, a meaning statement under its share of
 // searchStatementBound (searchBounds), and the same connection check as a search of the present,
 // and pays one round trip for each setting.
+//
+// A search of the present runs two statements in this transaction, the bm25 read and the
+// statement that ranks the page from its answer (readBM25), so the transaction is REPEATABLE READ:
+// both read one snapshot, and an item a write moves out of the search's filters between them (an
+// issue's status changed, a comment hidden) is in neither or in both. Under READ COMMITTED the page
+// statement saw the write the read had not, and answered an issue of the status the search left
+// out (dispatch://INFRA-8556's review, 2026-12-08). The transaction writes nothing, so it meets no
+// serialization failure. A search at a cut runs one statement and keeps the default.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
-	tx, err := s.deps.Store.Pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
+		tx, err := s.deps.Store.Pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
 		for _, setting := range settings {
 			if _, err := tx.Exec(ctx, setting); err != nil {
 				_ = tx.Rollback(context.WithoutCancel(ctx))
@@ -1165,6 +1173,10 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 			}
 		}
 		return tx, nil
+	}
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, strings.Join(settings, "; ")); err != nil {
 		_ = tx.Rollback(context.WithoutCancel(ctx))
