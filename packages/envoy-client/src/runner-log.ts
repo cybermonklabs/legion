@@ -10,8 +10,11 @@
  * anywhere in a line. The runner's own reasons for each step of the rule are in runnerlog's doc.
  *
  * Where the two differ:
- * - A string here holds UTF-16 code units, not the input bytes, so this helper cannot write an
- *   invalid input byte as `\xNN`. The command refuses non-UTF-8 file input before the write.
+ * - A string here holds UTF-16 code units, not bytes. Printable writes a byte that is not UTF-8 as
+ *   `\xNN`, but the command decodes an answer leniently, so such a byte of an answer reaches this
+ *   helper as U+FFFD, which `printable` leaves as it is. A file or stdin that is not UTF-8 never
+ *   reaches this helper: the command refuses such input before it sends any request, in its dry
+ *   run and its call alike.
  *   A lone surrogate, which a JSON answer can carry as `\ud800`, is written as that code unit,
  *   `\ud800`.
  * - Which characters are format characters (Cf) is the JavaScript engine's Unicode version here
