@@ -369,8 +369,20 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 //
 // A change of words that keeps every statement's rows keeps the rule, and records its digest in
 // place of the rule's old one, with the test that proves the rows unchanged.
+//
+// The backfill's block selection (graphcensus.BlockRowsStatement), its read of a batch's rows
+// again under the owner locks (graphcensus.HeldBlockRowsStatement) and its stale mark's selection
+// (graphcensus.StaleDocumentsStatement) leave out every row of a document artifact_retirements
+// holds (RetireDocument). The filter moves only retired documents, which take no new version
+// (retiredWriteRefusal), in or out of what the three statements answer, so the documents a pass of
+// rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
+// build drains the same way: a build of either text beside the other reads rule 1's cursors,
+// horizons and marks rightly.
+//
+// The sequence includes the timeout's save, bound and restore statements queued around
+// refs.CommentWrite's graph append. They change no marking rows, so they keep rule 1 too.
 var markingStatementDigests = map[int]string{
-	1: "e22f53cf5116c578821336d6475aff1d3f26f1b3322203c213f77c3c1fd7d8ab",
+	1: "76753e7239874e1b46a4c47f5dc54efb36b41bc23fe2d9a1ddece82d995086c5",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

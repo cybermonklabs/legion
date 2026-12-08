@@ -44,7 +44,7 @@
 // with the database: JIT is off (testdb.WithoutJIT), as on production's database, and the login's
 // role starts each session there at store.RoleStatementTimeout
 // (testdb.WithRoleStatementTimeout), the default that migration
-// 20261207133635_role_statement_timeout gives the server's role in production's database, which a
+// 20261208112525_role_statement_timeout gives the server's role in production's database, which a
 // copy of a database does not keep. So each test runs under production's statement bound, and a
 // statement path that outlasts it fails the test as it would fail its caller. Open's template also
 // turns autovacuum off for one table, embeddings, which each clone copies (embeddingsStatistics).

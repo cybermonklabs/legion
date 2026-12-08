@@ -1,4 +1,4 @@
--- 20261207133635_role_statement_timeout.up.sql
+-- 20261208112525_role_statement_timeout.up.sql
 --
 -- The role this migration runs as, the server's role, gets a default statement_timeout of 30 s in
 -- the database it runs in, so every session of that role there, of every process (the server, its

@@ -1,4 +1,4 @@
--- 20261207133635_role_statement_timeout.down.sql
+-- 20261208112525_role_statement_timeout.down.sql
 --
 -- The rollback an operator runs by hand, as the role the migration ran as, in the database it ran
 -- in: it takes that role's default statement_timeout there away, so each session of the role
@@ -10,4 +10,4 @@ begin
 	execute format('alter role %I in database %I reset statement_timeout', current_user, current_database());
 end
 $$;
-delete from schema_migrations where version = 20261207133635;
+delete from schema_migrations where version = 20261208112525;
