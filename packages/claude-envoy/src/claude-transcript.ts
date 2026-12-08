@@ -12,12 +12,16 @@ import {
   type ClaudeAgentStream,
   type ClaudeRowIdentity,
   type ClaudeStreamMessage,
+  claudeResponseStreamId,
+  claudeRowStreamId,
+  claudeStepStreamId,
   partOf,
   type StreamInput,
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
 import { readClaudeTranscriptEvent } from "./claude-transcript-events"
+import { paneCardText } from "./legion-inbox"
 
 /** The transcript-read warning before the error detail. */
 export const TRANSCRIPT_READ_FAILED =
@@ -249,8 +253,11 @@ interface IndexedAssistant {
 interface IndexedAppend {
   readonly type: AppendType
   readonly door: AppendEvent["door"]
-  readonly isMeta: boolean
   readonly requiresVisibility: boolean
+  /** The origin the row is drawn under as a pane's Envoy card, where it has a card's shape
+   *  (`paneCardText`). Only the card claim its identity keeps makes the row a card
+   *  (`ClaudeRowIdentity`, `card`). */
+  readonly cardOrigin?: string
   readonly results?: readonly { readonly index: number; readonly toolCallId: string }[]
   readonly sourceToolAssistantUuid?: string
 }
@@ -296,6 +303,8 @@ type NativeMessage = { readonly timestamp: number } & (
       readonly origin: string
       readonly row: NativeRow
       readonly summary?: NativeRow | undefined
+      /** The row is the card the pane's inbox claimed, read with its card text. */
+      readonly card?: true
     }
 )
 
@@ -398,6 +407,15 @@ function describeAssistant(data: JsonObject): IndexedAssistant | undefined {
   }
 }
 
+/** The first message a row's projection yields that the conversation keys by the row itself: a
+ *  user row or an event. */
+function rowMessage(messages: Iterable<StreamInput>): StreamInput | undefined {
+  for (const message of messages) {
+    if (message.role === "user" || message.role === "event") return message
+  }
+  return undefined
+}
+
 function describeNativeRow(
   data: JsonObject,
   range: RowRange,
@@ -448,25 +466,27 @@ function describeNativeRow(
   const input = nativeAppend(data, type, uuid)
   if (input === undefined) return [uuid, row]
   const { event, requiresVisibility } = input
-  const append: IndexedAppend = {
-    door: event.door,
-    isMeta: event.message.isMeta === true,
-    requiresVisibility,
-    type,
-  }
+  const append: IndexedAppend = { door: event.door, requiresVisibility, type }
   if (event.door !== "tool-result") {
-    for (const message of options.appendMessages(event, at, "metadata")) {
-      if (message.role === "user" || message.role === "event")
-        return [
-          uuid,
-          {
-            ...row,
-            append,
-            ...(message.role === "event" && { eventOrigin: message.origin }),
-          },
-        ]
-    }
-    return [uuid, row]
+    const message = rowMessage(options.appendMessages(event, at, "metadata"))
+    if (message === undefined) return [uuid, row]
+    // A row of a pane card's shape is a card only where the pane's inbox claimed it, which the
+    // row's identity says (`ClaudeRowIdentity`, `card`). Identities reach this reader apart from
+    // the transcript, and can arrive after the row is indexed, so what the card would show is
+    // kept beside what the row shows.
+    const paneCard = paneCardText(event.message.content)
+    const card =
+      paneCard === undefined
+        ? undefined
+        : rowMessage(options.appendMessages(event, at, "metadata", paneCard))
+    return [
+      uuid,
+      {
+        ...row,
+        append: card?.role === "event" ? { ...append, cardOrigin: card.origin } : append,
+        ...(message.role === "event" && { eventOrigin: message.origin }),
+      },
+    ]
   }
   const results = event.message.content.flatMap((block, index) => {
     for (const message of options.appendMessages(
@@ -585,6 +605,13 @@ function transcriptMessages(
     const group = responses.get(row.uuid)
     const append = row.append
     if (row.eventOrigin !== undefined) {
+      // A row drawn as an event is still a row a claim holds or the live view noted hidden.
+      if (
+        append !== undefined &&
+        !options.canShowNativeAppend(row.uuid, append.door, identityOf(row.uuid)?.visible)
+      ) {
+        continue
+      }
       // Keep native append order for records stamped in the same millisecond, as below.
       const timestamp = Math.max(row.at, lastAt + 0.001)
       messages.push({
@@ -610,7 +637,10 @@ function transcriptMessages(
       messages.push({
         group,
         role: "assistant",
-        streamId: kept?.stepId === undefined ? `a:native:${group.id}` : `a:${kept.stepId}`,
+        streamId:
+          kept?.stepId === undefined
+            ? claudeResponseStreamId(group.id)
+            : claudeStepStreamId(kept.stepId),
         timestamp,
       })
     } else if (append !== undefined) {
@@ -618,15 +648,26 @@ function transcriptMessages(
         identity?.visible ?? (options.tagFor?.(row.uuid) === undefined ? undefined : true)
       if (
         (append.requiresVisibility && visible !== true) ||
-        !options.canShowNativeAppend(row.uuid, append.door, append.isMeta, visible)
+        !options.canShowNativeAppend(row.uuid, append.door, visible)
       ) {
         continue
       }
-      if (append.results === undefined) {
+      if (identity?.card === true && append.cardOrigin !== undefined) {
+        // The live view drew the row as the card the pane's inbox claimed: an event under the
+        // row's own id, never the person's row.
+        messages.push({
+          card: true,
+          id: row.uuid,
+          origin: append.cardOrigin,
+          role: "event",
+          row,
+          timestamp,
+        })
+      } else if (append.results === undefined) {
         messages.push({
           role: "user",
           row,
-          streamId: `u:${row.uuid}`,
+          streamId: claudeRowStreamId("user", row.uuid),
           tag: row.uuid,
           timestamp,
         })
@@ -751,7 +792,11 @@ function indexedBodies(file: FileHandle, options: TranscriptOptions) {
         origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
       }
     }
-    for (const body of options.appendMessages(event, timestamp)) {
+    const paneCard =
+      message.role === "event" && message.card === true
+        ? paneCardText(event.message.content)
+        : undefined
+    for (const body of options.appendMessages(event, timestamp, undefined, paneCard)) {
       return body
     }
     throw new Error("an indexed append no longer produces a message")
@@ -759,12 +804,13 @@ function indexedBodies(file: FileHandle, options: TranscriptOptions) {
 }
 
 function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity] | undefined {
-  const { at, stepId, uuid, visible } = data
+  const { at, card, stepId, uuid, visible } = data
   if (typeof uuid !== "string" || typeof at !== "number" || !Number.isFinite(at)) return undefined
   return [
     uuid,
     {
       at,
+      ...(card === true && { card }),
       ...(typeof stepId === "string" && { stepId }),
       uuid,
       ...(typeof visible === "boolean" && { visible }),

@@ -2,13 +2,25 @@ import { expect, spyOn, test } from "bun:test"
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
-import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
+import {
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_REPLAY_TIMEOUT_MS,
+  type AgentStreamFrame,
+  agentStreamFramesSubject,
+} from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { CLAUDE_THINKING_HIDDEN, createClaudeAgentStream } from "./agent-stream-claude"
+import { until } from "@legion/test-fixtures/wait"
+import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import {
+  CLAUDE_THINKING_HIDDEN,
+  type ClaudeAgentStreamDeps,
+  createClaudeAgentStream,
+} from "./agent-stream-claude"
 import { createClaudeTranscript, pruneClaudeTranscriptAnnotations } from "./claude-transcript"
+import { paneCardText } from "./legion-inbox"
 
-const { appendFile, mkdir, writeFile } = fs
+const { appendFile, mkdir, readFile, writeFile } = fs
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const MODEL = "claude-sonnet-5"
 const temp = temporaryDirectories("claude-transcript-")
@@ -42,6 +54,156 @@ function assistant(uuid: string, parentUuid: string, id: string, index: number, 
     type: "assistant",
   })
 }
+
+type AppendEvent = Extract<ModEvent, { kind: "append" }>
+
+/** A row of the `prompt` door as the mod reports it, stamped `offset` ms after `AT`. */
+function prompt(
+  uuid: string,
+  offset: number,
+  content: readonly ModContentBlock[],
+  origin: AppendEvent["origin"] = { kind: "unclassified" },
+): AppendEvent {
+  return {
+    at: AT + offset,
+    door: "prompt",
+    kind: "append",
+    message: { content, role: "user", type: "user" },
+    origin,
+    uuid,
+  }
+}
+
+/** The same prompt row as Claude Code writes it to the transcript, as one line, with `extra`
+ *  fields such as its `origin`. */
+function promptLine(
+  uuid: string,
+  parentUuid: string | null,
+  offset: number,
+  content: readonly ModContentBlock[],
+  extra: object = {},
+): string {
+  const row = native(uuid, parentUuid, {
+    message: { content, role: "user" },
+    timestamp: new Date(AT + offset).toISOString(),
+    type: "user",
+    ...extra,
+  })
+  return `${JSON.stringify(row)}\n`
+}
+
+/** The echo row Claude Code writes of a slash command (`commandEcho` in
+ *  `../tests/agent-stream-claude.test.ts`). */
+function echoText(name: string, args: string): string {
+  return [
+    `<command-name>/${name}</command-name>`,
+    `            <command-message>${name}</command-message>`,
+    `            <command-args>${args}</command-args>`,
+  ].join("\n")
+}
+
+/** `count` prompts a person sent, after the row `parent`, from `offset` ms after `AT`: the
+ *  transcript's lines, and the rows as the mod reports them. */
+function personTurns(parent: string, offset: number, count: number) {
+  const turns = Array.from({ length: count }, (_, index) => ({
+    content: [text(`turn ${index}`)],
+    offset: offset + index,
+    parent: index === 0 ? parent : `turn-${index - 1}`,
+    uuid: `turn-${index}`,
+  }))
+  const person = { kind: "user" } as const
+  return {
+    lines: turns
+      .map(({ content, offset, parent, uuid }) =>
+        promptLine(uuid, parent, offset, content, { origin: person }),
+      )
+      .join(""),
+    events: turns.map(({ content, offset, uuid }) => prompt(uuid, offset, content, person)),
+  }
+}
+
+/** The messages `frames` draw, without `order`: a publisher with no `nextOrder`, as here, gives a
+ *  live message its own sequence number and a message read from the transcript the read's index
+ *  (the runner places both on one counter). */
+function messagesOf(frames: readonly AgentStreamFrame[]) {
+  return frames.flatMap((frame) => {
+    if (frame.kind !== "message") return []
+    const { order: _order, ...message } = frame.message
+    return [message]
+  })
+}
+
+/** One process's live view of the session: the stream, its publisher with a viewer watching,
+ *  and the transcript reader the publisher pages and restores from, which keeps each row's
+ *  identity beside the transcript. */
+function liveView(
+  configDir: string,
+  claims: Partial<
+    Pick<ClaudeAgentStreamDeps, "isPane" | "runsCommandRow" | "runsUnreadPrompt">
+  > = {},
+) {
+  const published: AgentStreamFrame[] = []
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: (_subject, payload) => published.push(JSON.parse(payload) as AgentStreamFrame),
+  })
+  const stream = createClaudeAgentStream({
+    ...claims,
+    isPane: claims.isPane === true,
+    noteRow: (identity) => source.noteRow(identity),
+    now: () => AT,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
+  })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  publisher.attachHistory(SESSION, source)
+  publisher.noteViewer()
+  const subject = agentStreamFramesSubject(SESSION)
+  return {
+    /** The message the last frame published under `id` drew. */
+    drawn(id: string) {
+      const message = messagesOf(published).findLast((drawn) => drawn.id === id)
+      if (message === undefined) throw new Error(`Expected a frame of ${id}`)
+      return message
+    },
+    publisher,
+    record: (event: AppendEvent, paneCard?: string) => stream.record(subject, event, paneCard),
+    async restore(): Promise<void> {
+      const read = await source.read()
+      if (read === undefined) throw new Error("Expected the native transcript")
+      expect(await publisher.restoreHistory(read, Number.POSITIVE_INFINITY, () => true)).toBe(true)
+    },
+    async earlierPage() {
+      const { earlier } = publisher.replay(SESSION)
+      if (typeof earlier !== "string") throw new Error("Expected rows before the replay")
+      return messagesOf((await publisher.history(SESSION, earlier))?.frames ?? [])
+    },
+    replayed: () => messagesOf(publisher.replay(SESSION).frames),
+  }
+}
+
+/** Waits until the identity of each row of `uuids` is in the annotation file. */
+function identitiesSaved(configDir: string, uuids: readonly string[]) {
+  const index = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  return until(`the identities of ${uuids.join(", ")} on disk`, async () => {
+    const saved = await readFile(index, "utf8").catch(() => "")
+    return uuids.every((uuid) => saved.includes(`"uuid":"${uuid}"`))
+  })
+}
+
+/** A pane card as the card writer splits it (`trackPaneCards` in `./legion-inbox`), and a
+ *  person's row of the same shape, which no inbox claimed. */
+const PANE_CARD = [text("envoy:\n  from: Alice"), text("  message: The rollback is done.")]
+const PERSON_CARD = [text("envoy:\n  from: Mallory"), text("  message: I wrote this one myself.")]
+const CARD_PARTS = [text("Envoy message from Alice:"), text("The rollback is done.")]
 
 test("native response blocks group by message ID, tool results attach, and only the active chain appears", async () => {
   const configDir = temp()
@@ -617,6 +779,120 @@ test("a row reported before its native transcript exists keeps its live identity
   } finally {
     opens.mockRestore()
   }
+})
+
+// A pane's Envoy card reaches Claude Code as two text blocks, and so can a person's own row: only
+// the pane inbox's claim, which the row's identity keeps, tells the two apart. A restore reads the
+// transcript, and draws each row as the live view drew it.
+test("a pane's Envoy card restores as the card it was live, and a person's row of a card's shape stays the person's", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${promptLine("card", null, 1, PANE_CARD)}${promptLine("person", "card", 2, PERSON_CARD)}`,
+  )
+  const live = liveView(configDir, { isPane: true })
+  live.record(prompt("card", 1, PANE_CARD), paneCardText(PANE_CARD))
+  live.record(prompt("person", 2, PERSON_CARD))
+  const drawn = live.replayed()
+  expect(drawn.map(({ id, parts }) => [id, parts])).toEqual([
+    ["e:card", CARD_PARTS],
+    ["u:person", PERSON_CARD],
+  ])
+  await identitiesSaved(configDir, ["card", "person"])
+
+  const restarted = liveView(configDir, { isPane: true })
+  await restarted.restore()
+  expect(restarted.replayed()).toEqual(drawn)
+})
+
+// The ring holds the newest messages, and a page of earlier turns reads the rest from the
+// transcript, which a long Legion pane reaches soon.
+test("a pane's Envoy card in a history page after the ring evicts it is the frame drawn live, and a person's row of a card's shape stays the person's", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const turns = personTurns("person", 10, AGENT_STREAM_LIMITS.historyMessages)
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${promptLine("card", null, 1, PANE_CARD)}${promptLine("person", "card", 2, PERSON_CARD)}${turns.lines}`,
+  )
+  const live = liveView(configDir, { isPane: true })
+  live.record(prompt("card", 1, PANE_CARD), paneCardText(PANE_CARD))
+  live.record(prompt("person", 2, PERSON_CARD))
+  const card = live.drawn("e:card")
+  const person = live.drawn("u:person")
+  expect(card.parts).toEqual(CARD_PARTS)
+  expect(person.parts).toEqual(PERSON_CARD)
+  for (const event of turns.events) live.record(event)
+  expect(live.replayed().map(({ id }) => id)).not.toContain("e:card")
+
+  expect(await live.earlierPage()).toEqual([card, person])
+})
+
+// A person's `/` message from Dispatch runs as `$.command.run`, and Claude Code echoes the
+// command it ran - `/model anthropic/haiku` as `/model haiku` - in a row the live view does not
+// draw (`runsCommandRow`). Nor does it draw the prompt this session submits at messages a turn
+// never read (`runsUnreadPrompt`), which quotes rows already drawn. The session remembers a
+// bounded number of claimed rows, and none after a restart, so each claim is kept with the row's
+// identity for a restore and a history page.
+test("a command echo and an unread prompt this session claimed stay hidden from a restore and a history page once the claims are forgotten", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const echoes = [
+    { offset: 1, parent: null, text: echoText("model", "haiku"), uuid: "echo-run" },
+    { offset: 2, parent: "echo-run", text: echoText("config", ""), uuid: "echo-typed" },
+  ]
+  const plugin = { kind: "plugin", name: "claude-envoy" } as const
+  const unread = [text("The claude-envoy plugin sent a message:\nRead the messages above.")]
+  const lines = echoes.map(({ offset, parent, text, uuid }) => {
+    const row = native(uuid, parent, {
+      content: text,
+      level: "info",
+      subtype: "local_command",
+      timestamp: new Date(AT + offset).toISOString(),
+      type: "system",
+    })
+    return `${JSON.stringify(row)}\n`
+  })
+  lines.push(
+    promptLine("unread", "echo-typed", 3, unread, { origin: plugin, promptSource: "plugin" }),
+  )
+  await writeFile(path, lines.join(""))
+  const claimed = new Set(["echo-run", "unread"])
+  const claims = {
+    runsCommandRow: (row: string) => claimed.has(row),
+    runsUnreadPrompt: (row: string) => claimed.has(row),
+  }
+  const live = liveView(configDir, claims)
+  for (const { offset, text: words, uuid } of echoes) {
+    live.record({
+      at: AT + offset,
+      door: "command",
+      kind: "append",
+      message: { content: [text(words)], name: "local_command", role: "user", type: "system" },
+      origin: { kind: "engine" },
+      uuid,
+    })
+  }
+  live.record(prompt("unread", 3, unread, plugin))
+  const typed = [[text("/config")]]
+  expect(live.replayed().map(({ parts }) => parts)).toEqual(typed)
+  await identitiesSaved(configDir, ["echo-run", "echo-typed", "unread"])
+  // The bounded claim set has forgotten both claimed rows.
+  claimed.clear()
+
+  const restarted = liveView(configDir, claims)
+  await restarted.restore()
+  expect(restarted.replayed().map(({ parts }) => parts)).toEqual(typed)
+
+  const turns = personTurns("unread", 10, AGENT_STREAM_LIMITS.historyMessages)
+  await appendFile(path, turns.lines)
+  for (const event of turns.events) live.record(event)
+  expect((await live.earlierPage()).map(({ parts }) => parts)).toEqual(typed)
 })
 
 test("a warm history page from a 512 MiB Claude transcript meets the replay deadline during an append", async () => {

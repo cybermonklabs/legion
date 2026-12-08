@@ -3,7 +3,7 @@ import { once } from "node:events"
 import { createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { createInboxNotifier, stopTurn, watchTurns } from "../src/legion-inbox"
+import { createInboxNotifier, paneCardText, stopTurn, watchTurns } from "../src/legion-inbox"
 import { waitFor } from "./channel-session-harness"
 
 const scratch = temporaryDirectories("claude-inbox")
@@ -235,4 +235,27 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
     unwatch()
     jest.useRealTimers()
   }
+})
+
+// A pane card reaches Claude Code as the two text blocks the card writer split it into
+// (`trackPaneCards`), and both the inbox's claim and the transcript reader join them again. The
+// join reads each prompt row of that shape, live and at each history read, so its time grows with
+// the row's length and no faster.
+test("a pane card's two blocks join at the writer's split within 1,000 ms for 1,000,000 characters, and no other shape is a card", () => {
+  const text = (value: string) => ({ text: value, type: "text" })
+  const head = "envoy:\n  from: Alice"
+  const tail = `  message: ${"x".repeat(1_000_000)}`
+  const started = performance.now()
+  const joined = paneCardText([text(head), text(tail)])
+  const took = performance.now() - started
+
+  expect(joined).toBe(`${head}\n${tail}`)
+  expect(took).toBeLessThan(1_000)
+  // A person's one block of the same words, a last block of two lines, a first block that opens
+  // no card, an empty last block and a picture are each no card.
+  expect(paneCardText([text(`${head}\n${tail}`)])).toBeUndefined()
+  expect(paneCardText([text(head), text(`${tail}\n  note: more`)])).toBeUndefined()
+  expect(paneCardText([text("from: Alice"), text(tail)])).toBeUndefined()
+  expect(paneCardText([text(head), text("")])).toBeUndefined()
+  expect(paneCardText([text(head), { type: "image" }])).toBeUndefined()
 })

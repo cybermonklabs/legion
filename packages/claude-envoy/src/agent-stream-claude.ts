@@ -110,6 +110,26 @@ export interface ClaudeStreamMessage {
 
 export type StreamInput = ClaudeStreamMessage | AgentStreamEvent
 
+/** The stream id of the assistant message one `turn.step` is, by the step's id
+ *  (`<turnId>:<index>`, the `stepId` a row identity keeps). The live view and the transcript
+ *  reader (`./claude-transcript`) take every message id from these builders: a history page or a
+ *  restore that gave a message another id than the live view gave it would draw it twice. */
+export function claudeStepStreamId(stepId: string): string {
+  return `a:${stepId}`
+}
+
+/** The stream id of an API response the transcript holds that no step identity names, such as
+ *  one written before this process watched the session (`claudeStepStreamId`). */
+export function claudeResponseStreamId(messageId: string): string {
+  return `a:native:${messageId}`
+}
+
+/** The stream id of a row of the conversation, by its role and its own uuid
+ *  (`claudeStepStreamId`). */
+export function claudeRowStreamId(role: "assistant" | "user", uuid: string): string {
+  return `${role === "user" ? "u" : "a"}:${uuid}`
+}
+
 type AppendEvent = Extract<ModEvent, { kind: "append" }>
 
 export interface ClaudeRowIdentity {
@@ -117,6 +137,9 @@ export interface ClaudeRowIdentity {
   readonly at: number
   readonly stepId?: string
   readonly visible?: boolean
+  /** The pane's inbox claimed the row as an Envoy card (`paneCard`). A person can write a row of
+   *  a card's shape, so this claim is what makes the row a card when the transcript is read. */
+  readonly card?: true
 }
 
 /** The effort the last `turn.step` of the session ran under, and the model it ran on. Claude Code
@@ -181,17 +204,20 @@ export interface ClaudeAgentStream {
   /** Record what `event` says on `subject`, which is where the publisher sends its frames. An
    *  event that is no message of the conversation records nothing. */
   readonly record: (subject: string, event: ModEvent, paneCard?: string) => void
-  /** Project the row's content after the caller checks its claims. */
+  /** Project the row's content after the caller checks its claims (`canShowNativeAppend`).
+   *  `paneCard` is the card text the pane's inbox claimed the row as (`./legion-inbox`,
+   *  `paneCardText`). */
   readonly appendMessages: (
     event: AppendEvent,
     at: number,
     mode?: "metadata",
+    paneCard?: string,
   ) => Iterable<StreamInput>
-  /** The claims made by this process can change after a native row has been indexed. */
+  /** Whether a native row may be drawn: no claim of this process's holds it, and the live view
+   *  did not note it hidden (`visible`). The claims can change after the row was indexed. */
   readonly canShowNativeAppend: (
     uuid: string,
     door: AppendEvent["door"],
-    isMeta: boolean,
     visible: boolean | undefined,
   ) => boolean
   /**
@@ -478,7 +504,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     const sourceTime = event.at !== undefined && Number.isFinite(event.at)
     if (!sourceTime) allocated = Math.max(now(), allocated + 1)
     const position = {
-      streamId: `a:${key}`,
+      streamId: claudeStepStreamId(key),
       timestamp: sourceTime ? event.at : allocated,
     }
     steps.set(key, position)
@@ -538,7 +564,26 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     }
   }
 
-  /** Project the same public row for live output and native history. */
+  // Claimed unread prompts quote turns the viewer already has. Claimed command echoes name
+  // what Claude ran (e.g. /usage), not what the person sent (e.g. /cost). The claim is by UUID:
+  // matching the prompt's words would also hide a person's message quoting the same prompt.
+  const appendVisibility = (
+    uuid: string,
+    door: AppendEvent["door"],
+    visible?: boolean,
+  ): "claimed" | "visible" | undefined => {
+    if (
+      (door === "prompt" && deps.runsUnreadPrompt?.(uuid) === true) ||
+      (door === "command" && deps.runsCommandRow?.(uuid) === true)
+    ) {
+      return "claimed"
+    }
+    return visible === false ? undefined : "visible"
+  }
+
+  /** Project the same public row for live output and native history. The live path checks the
+   *  row's claims (`appendVisibility`) before it projects the row, and the native reader before
+   *  it draws one (`canShowNativeAppend`). */
   function* appendMessages(
     event: AppendEvent,
     at: number,
@@ -553,16 +598,13 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     const row = (
       role: "assistant" | "user",
       content: readonly ClaudeStreamPart[],
-    ): ClaudeStreamMessage => {
-      const streamId = `${role === "user" ? "u" : "a"}:${uuid}`
-      return {
-        content,
-        role,
-        tag: uuid,
-        timestamp,
-        streamId,
-      }
-    }
+    ): ClaudeStreamMessage => ({
+      content,
+      role,
+      tag: uuid,
+      timestamp,
+      streamId: claudeRowStreamId(role, uuid),
+    })
     // These rows record runtime or transport metadata, not conversation events.
     if (
       message.name === "prompt_snapshot" ||
@@ -585,13 +627,10 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     const claimed = deps.appendedRow?.(uuid) === true
     const foreignMeta = message.isMeta === true && !claimed
     const dispatchId = deps.tagFor?.(uuid)
-    if (door === "prompt") {
-      if (deps.runsUnreadPrompt?.(uuid) === true) return
-      // The command a pane is seeded with arrives by this door, written to the session's input
-      // by the daemon's bridge before anything else happens in the pane: it names the pane, and
-      // no person sent it.
-      if (isPane && isPaneSeededRename(claudeRowText(message.content))) return
-    }
+    // The command a pane is seeded with arrives by this door, written to the session's input by
+    // the daemon's bridge before anything else happens in the pane: it names the pane, and no
+    // person sent it.
+    if (door === "prompt" && isPane && isPaneSeededRename(claudeRowText(message.content))) return
     if (door === "tool-result") {
       if (foreignMeta) return
       for (const block of message.content) {
@@ -658,7 +697,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       const line = claudeEchoedCommandLine(message.content)
       if (line !== undefined) {
         if (isPane && isPaneSeededRename(line)) return
-        if (deps.runsCommandRow?.(uuid) === true) return
         yield row("user", [{ text: line, type: "text" }])
         return
       }
@@ -731,7 +769,8 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     }
     const sourceTime = event.at !== undefined && Number.isFinite(event.at)
     const at = sourceTime ? event.at : Math.max(now(), allocated + 1)
-    if (event.door === "prompt" && deps.runsUnreadPrompt?.(uuid) === true) {
+    if (appendVisibility(uuid, event.door) === "claimed") {
+      // Keep the claim after the live session's bounded claim set is gone.
       deps.noteRow?.({ at, uuid, visible: false })
       return
     }
@@ -747,13 +786,15 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         event,
       )
     }
-    if (visible) deps.noteRow?.({ at, uuid, visible })
+    if (visible) {
+      deps.noteRow?.({ at, uuid, visible, ...(paneCard !== undefined && { card: true }) })
+    }
   }
 
   return {
     appendMessages,
-    canShowNativeAppend: (uuid, door, _isMeta, visible) =>
-      visible !== false && !(door === "prompt" && deps.runsUnreadPrompt?.(uuid) === true),
+    canShowNativeAppend: (uuid, door, visible) =>
+      appendVisibility(uuid, door, visible) === "visible",
     record(subject, event, paneCard): void {
       if (event.kind === "step") recordStep(subject, event)
       else if (event.kind === "append") recordAppend(subject, event, paneCard)

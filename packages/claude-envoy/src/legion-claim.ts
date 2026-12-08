@@ -1,5 +1,4 @@
-import { lstat, readdir, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { stat } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
 import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
@@ -11,7 +10,7 @@ import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-sh
 import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import pkg from "../package.json" with { type: "json" }
-import { configuredValue } from "./claude-session"
+import { configuredValue, findClaudeTranscript } from "./claude-session"
 import type { ChannelSession } from "./envoy-channel-server"
 import { paneReminderLog } from "./legion-phase-hook"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
@@ -113,18 +112,10 @@ export async function waitForTranscript(
   signal: AbortSignal,
   pollMs = 100,
 ): Promise<string> {
-  const projects = join(configDir, "projects")
-  const name = `${sessionID}.jsonl`
   for (;;) {
     signal.throwIfAborted()
-    const directories = await readdir(projects, { withFileTypes: true }).catch(() => [])
-    for (const directory of directories) {
-      if (!directory.isDirectory()) continue
-      signal.throwIfAborted()
-      const file = join(projects, directory.name, name)
-      const info = await lstat(file).catch(() => undefined)
-      if (info?.isFile()) return file
-    }
+    const file = await findClaudeTranscript(configDir, sessionID)
+    if (file !== undefined) return file
     await delay(pollMs, undefined, { signal })
   }
 }

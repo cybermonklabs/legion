@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
@@ -8,6 +8,7 @@ import type { SetRoleInput, SetRoleResult } from "@legion/envoy-client/transport
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
+import { settled } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import type { RoleRegainHook } from "../src/envoy-channel-server"
 import {
@@ -131,6 +132,39 @@ test("the transcript wait answers the file Claude Code wrote under any project, 
     file,
   )
 })
+
+// A project folder or a transcript can be a link, and the transcript wait reads them as the
+// history reader and the live event follower do (`findClaudeTranscript`), so all three name the
+// same file.
+test.each(["project folder", "transcript"] as const)(
+  "the transcript wait follows a linked %s to the file Claude Code wrote",
+  async (linked) => {
+    const configDir = await tempDir()
+    const elsewhere = join(configDir, "elsewhere")
+    const written = join(elsewhere, `${SESSION}.jsonl`)
+    await mkdir(elsewhere, { recursive: true })
+    await writeFile(written, "{}\n")
+    const project = join(configDir, "projects", "-work")
+    if (linked === "project folder") {
+      await mkdir(join(configDir, "projects"), { recursive: true })
+      await symlink(elsewhere, project)
+    } else {
+      await mkdir(project, { recursive: true })
+      await symlink(written, join(project, `${SESSION}.jsonl`))
+    }
+    const stop = new AbortController()
+    try {
+      expect(
+        await settled(
+          `the wait for the transcript behind the linked ${linked}`,
+          waitForTranscript(configDir, SESSION, stop.signal, 5),
+        ),
+      ).toBe(join(project, `${SESSION}.jsonl`))
+    } finally {
+      stop.abort()
+    }
+  },
+)
 
 test("registers once the transcript exists, claims the claim token's role soft, says ready, and says it again on a regain", async () => {
   const configDir = await tempDir()

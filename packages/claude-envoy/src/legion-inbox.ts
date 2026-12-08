@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
 import type { DeliveryCapability } from "@legion/contracts"
-import type { ModEvent } from "../hooks/mod-protocol"
+import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import type {
   ChannelNotification,
   ChannelNotificationOutcome,
@@ -295,6 +295,29 @@ const PANE_CARD_PREFIX = "envoy:\n"
 const PANE_CARD_LIMIT = 64
 const PANE_CARD_ECHO_MS = 30_000
 
+/** The text of a row of the shape the card writer gives a pane card (`trackPaneCards`, `card`):
+ *  two text blocks, the first opening as a card does and the second one line, joined back at the
+ *  newline the writer split the card at. Undefined for a row of any other shape. A person can
+ *  send a row of this shape too, so the shape is no claim: `take` claims a row by the digest of
+ *  a card it wrote, and a read of the transcript by the claim kept with the row's identity
+ *  (`./claude-transcript`). Read with `startsWith` and one `includes`, forward only. */
+export function paneCardText(content: readonly ModContentBlock[]): string | undefined {
+  if (content.length !== 2) return undefined
+  const [head, tail] = content
+  const first = head?.type === "text" ? head["text"] : undefined
+  const last = tail?.type === "text" ? tail["text"] : undefined
+  if (
+    typeof first !== "string" ||
+    !first.startsWith(PANE_CARD_PREFIX) ||
+    typeof last !== "string" ||
+    last === "" ||
+    last.includes("\n")
+  ) {
+    return undefined
+  }
+  return `${first}\n${last}`
+}
+
 /** The bridge sends cards and people's input as SDK prompts. On 2.1.310 both can reach the mod as
  *  unclassified. Only the card writer splits the rendered text at its last newline; the bridge
  *  already rejoins blocks with newlines when matching its ACK. A person's one text block does
@@ -357,28 +380,17 @@ export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneC
         event.door !== "prompt" ||
         event.origin.kind !== "unclassified" ||
         event.message.type !== "user" ||
-        event.message.isMeta === true ||
-        event.message.content.length !== 2
+        event.message.isMeta === true
       ) {
         return undefined
       }
-      const [head, tail] = event.message.content
-      const first = head?.type === "text" ? head["text"] : undefined
-      const last = tail?.type === "text" ? tail["text"] : undefined
-      if (
-        typeof first !== "string" ||
-        !first.startsWith(PANE_CARD_PREFIX) ||
-        typeof last !== "string" ||
-        last === "" ||
-        last.includes("\n")
-      ) {
-        return undefined
-      }
-      const digest = createHash("sha256").update(first).update("\n").update(last).digest("base64")
+      const text = paneCardText(event.message.content)
+      if (text === undefined) return undefined
+      const digest = createHash("sha256").update(text).digest("base64")
       for (const entry of waiting) {
         if (entry.digest !== digest) continue
         remove(entry)
-        return `${first}\n${last}`
+        return text
       }
       return undefined
     },

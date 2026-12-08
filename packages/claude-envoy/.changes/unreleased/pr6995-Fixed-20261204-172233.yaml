@@ -18,8 +18,8 @@ body: |-
     Claude Code saved no text for them. The view hides transport markers and raw poll data.
     The mod keeps the original input and step times when it sends them in a batch. Clearing a
     conversation under a fixed Envoy ID replaces the history in both the live view and replay.
-    Envoy cards in Legion panes show the sender and their words once, live and on replay,
-    instead of appearing as input the viewer wrote.
+    Envoy cards in Legion panes show the sender and their words once, live, on replay, in the
+    earlier turns a view loads and after a restart, instead of appearing as input the viewer wrote.
     Dispatch event cards also keep the author, issue, event kind, exact message text, and card notes.
     Envoy notices in Legion panes also appear once under Envoy, with their original text.
     Daemon tasks and phase-hook inbox prompts appear under Legion, live and on replay.
@@ -29,6 +29,8 @@ body: |-
     and a slash command's output. A person's `!` command shows as the line they typed. The output
     of a command Dispatch runs for a person, such as the `/model` that the model picker runs in a
     Legion pane, shows too, and every command output shows without the terminal's escape codes.
+    The echo of a command this session ran for Dispatch stays hidden in earlier turns and after a
+    restart, as it is live.
     A `!` command's output shows as Claude Code's own view shows it: `&`, `<` and `>` as
     written, and a saved or pasted output without the tags Claude Code wraps it in.
 time: 2026-12-04T17:22:33.829115677Z
