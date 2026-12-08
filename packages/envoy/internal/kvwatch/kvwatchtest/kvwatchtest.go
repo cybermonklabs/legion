@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 )
 
 // Waits stands in for time.AfterFunc in a watcher (kvwatch.WithAfterFunc). It keeps every wait

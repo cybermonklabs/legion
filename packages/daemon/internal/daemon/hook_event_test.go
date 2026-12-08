@@ -3,8 +3,8 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 )
 
 // The one word a hook's `on` names is spelled twice on purpose: internal/config spells it for the

@@ -4,6 +4,6 @@ go_library(
     name = "natschart",
     srcs = ["chart.go"],
     embedsrcs = ["nats-2.15.1.tgz"],
-    importpath = "github.com/sjawhar/envoy/infra/internal/natschart",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/internal/natschart",
     visibility = ["//packages/envoy/infra:__subpackages__"],
 )

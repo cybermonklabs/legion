@@ -7,7 +7,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // ttlFlag is --ttl's usage line, the request form's and the exec form's alike.

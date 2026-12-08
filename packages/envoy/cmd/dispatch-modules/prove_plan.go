@@ -14,7 +14,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/tables"
 )
 
 // The proof's scratch layout.

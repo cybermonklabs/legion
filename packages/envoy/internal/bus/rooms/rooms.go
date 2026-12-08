@@ -18,8 +18,8 @@ import (
 	"github.com/nats-io/nuid"
 	"golang.org/x/crypto/chacha20poly1305"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // RoomSubjectPrefix starts the document-room subjects. A room subject is
