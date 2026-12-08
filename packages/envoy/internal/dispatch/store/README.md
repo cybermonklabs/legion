@@ -149,10 +149,13 @@ The baseline step uses Git's rename detection and logs each moved glob.
 Git requires at least 50% similarity by default, so a file rewritten below that threshold counts as a new exemption.
 
 An unmarked migration and its version record commit in one transaction.
-A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement; it runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
-Both modes keep the five-second bound on each lock wait, and shared lock diagnostics.
+A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one statement: one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
+It runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
+An unmarked migration waits at most five seconds for each lock (`pgmigrate.LockTimeout`), and a marked one at most five minutes (`pgmigrate.IndexBuildLockTimeout`); both modes share the lock diagnostics.
 Every wait for that key polls `pg_try_advisory_lock` with nothing open between two tries, because a blocking wait deadlocks with the concurrent index build that holds the key.
-The concurrent mode drops an INVALID index of the migration's own name on its own table and builds it again, refuses an index of that name on another table with an explicit `DROP INDEX CONCURRENTLY` recovery command, and refuses a relation of that name that is no index by name, to be renamed or removed, instead of recording a skipped, incomplete build as success.
+For a build, the concurrent mode drops an INVALID index of the migration's own name on its own table and builds it again, refuses an index of that name on another table with an explicit `DROP INDEX CONCURRENTLY` recovery command, and refuses a relation of that name that is no index by name, to be renamed or removed, instead of recording a skipped, incomplete build as success.
+A drop needs neither step: its `IF EXISTS` makes a repeat drop nothing, and the next attempt finishes a drop that failed after Postgres had marked the index INVALID.
+A plain `drop index` takes ACCESS EXCLUSIVE on the table, and every new read of the table queues behind its wait for that lock; the concurrent drop takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, so a drop of an index on a table every request reads is written this way (`20261207080201_drop_issues_in_flight.up.sql`).
 
 `schema_migrations` records, beside each applied migration's version, an identity, a file's name (`name`) and the sha256 of its whole text (`checksum`), and the sha256 of the text the runner applied (`applied_checksum`); the runner adds the columns to a table an earlier runner made.
 The identity is the one the file's first replaces line names, the version's first file, or the file's own where it has none (`pgmigrate.Migration.RecordedIdentity`).
@@ -167,17 +170,23 @@ a database that ran another branch's or an earlier commit's migration, or an edi
 **The census admits three classes of change on a table above 1 GiB.**
 The limit (`pgmigrate.CensusTableLimit`) uses `pg_total_relation_size`, which includes the table, its indexes and its TOAST data.
 
-- A migration made only of statements that change the catalog or session settings or take locks, without reading any existing row, such as a column rename or a `CREATE TRIGGER`.
+- A migration made only of statements that change the catalog or session settings or take locks, without reading any existing row, such as a column rename, a `CREATE TRIGGER` or a marked `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, which needs no flag.
 
-- One non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` with a named index and `-- pgmigrate:non-transactional` on the first line, as in `20261102233630_embeddings_window_owner.up.sql`.
+- One non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` with a named index and `-- pgmigrate:non-transactional` on the first line, as in `20261102233630_embeddings_window_owner.up.sql`, which `pgmigrate/census.go`'s `ConcurrentIndex` flag exempts from the size limit by name.
 
 - Bounded writes: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key, when every enabled trigger on the table is on the census's list of reviewed triggers.
 
-An enabled DDL event trigger voids the catalog-only and concurrent index exemptions.
 `graph_tuples` and `graph_nodes` are unpartitioned so either can take a concurrent index.
 `20261116172615_graph_nodes_proposed_index` is one such index, a partial index of the nodes at `proposed`, and `20261122230407_graph_nodes_interaction_live_index` builds `graph_nodes_interaction_live`, a partial index of the interaction nodes of the source `going_requests` that are not gone, which the sweep reads for the runs past the hour whose row is gone.
 Each has a `.down.sql`, the `DROP INDEX CONCURRENTLY` an operator runs by hand outside a transaction; nothing depends on any of these indexes, so rolling back past one is an image rollback alone.
-See `../../../cmd/dispatch/README.md` ("Pre-deploy census") for the full rules.
+A UNIQUE build is refused, so a unique key on a table that size needs a stop-the-world migration instead.
+The census voids both exemptions, a marked build's and a catalog-only migration's such as a marked drop's, in three cases (`pgmigrate/census.go`, where `runsCode` decides it; `../../../cmd/dispatch/README.md`, "Pre-deploy census", gives each statement of the second case):
+
+- for every pending migration, while the database holds an enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop` whose tags are unset or name one of the tags `ddlEventTriggersQuery` reads (`pgmigrate/exempt.go`);
+
+- for every pending migration after one with a statement that creates or alters an event trigger, or that the census cannot rule out doing so: a DO block, a CALL, a statement of an extension or of any other kind off the census's list, or a statement that names a relation of `pg_catalog` or a relation whose rules read one (`takesLaterExemptions` in `pgmigrate/exempt_first_pass.go`);
+
+- for every pending migration after one that does not parse in the census's Postgres 17 grammar, since the census cannot see whether it creates or alters an event trigger.
 
 For a change the census refuses on size, the migration creates a replacement table, and the release that ships it writes to both tables.
 A background loop fills the replacement table.
