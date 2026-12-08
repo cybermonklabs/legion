@@ -26,8 +26,8 @@
 // page's line carries the build the page names (web_build): its request header, or the one query
 // parameter its live socket names it in, since a browser sets no header on a websocket. A replies
 // read's inbox_state and inbox_page are words the route chose from its parsed query, never the
-// query's text. The text in it a caller wrote - the method, the path, the Host, the session id a
-// bearer names, the address a proxy forwarded, the user agent and the page's build - is each
+// query's text. The text in the line a caller wrote - the method, the path, the Host, the session
+// id a bearer names, the address a proxy forwarded, the user agent and the page's build - is each
 // clipped to fieldBytes (Clip). A search's record names the caller the line names (Caller), and
 // keeps the same cut of the text it shares with it where a database column can store that text;
 // where it cannot, the record replaces first and then cuts (searchorigin).
@@ -828,7 +828,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// The Inbox fields come after every other field, on a signed-in person's request that
 	// succeeded: a refused, failed, aborted or closed request (499) names none of what its
 	// handler noted.
-	if kind == KindUser && status >= http.StatusOK && status <= 299 && !aborted {
+	if kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
 		if inboxDismissedSet {
 			attrs = append(attrs, "inbox_dismissed", inboxDismissed)
 		}

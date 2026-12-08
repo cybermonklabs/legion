@@ -609,7 +609,8 @@ func noteInboxRead(ctx context.Context, state string, past bool, rows []model.My
 	}
 	accesslog.NoteInboxPage(ctx, page)
 	gated, quoted := 0, 0
-	for _, row := range rows {
+	for index := range rows {
+		row := &rows[index]
 		if len(row.ApprovalGate) > 0 {
 			gated++
 		}

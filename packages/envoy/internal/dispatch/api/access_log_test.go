@@ -443,26 +443,32 @@ func requestLineSince(t *testing.T, logged *logBuffer, before int, method, route
 	if len(lines) != 1 {
 		t.Fatalf("the row's request wrote %d access-log lines, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	if fields := strings.Fields(lines[0]); !slices.Contains(fields, "method="+method) || !slices.Contains(fields, "route="+route) {
+	gotMethod, _ := horizontest.Field(lines[0], "method")
+	gotRoute, _ := horizontest.Field(lines[0], "route")
+	if gotMethod != method || gotRoute != route {
 		t.Fatalf("the row's access-log line is not one of %s %s: %s", method, route, lines[0])
 	}
 	return lines[0]
+}
+
+// fieldsNamed is every field of line named name, each as name=value.
+func fieldsNamed(line, name string) []string {
+	var named []string
+	for _, field := range strings.Fields(line) {
+		if strings.HasPrefix(field, name+"=") {
+			named = append(named, field)
+		}
+	}
+	return named
 }
 
 // requireInboxFields fails t unless line names each of fields, each written name=value, once and
 // as written.
 func requireInboxFields(t *testing.T, line string, fields ...string) {
 	t.Helper()
-	got := strings.Fields(line)
 	for _, field := range fields {
 		name, _, _ := strings.Cut(field, "=")
-		var named []string
-		for _, held := range got {
-			if strings.HasPrefix(held, name+"=") {
-				named = append(named, held)
-			}
-		}
-		if len(named) != 1 || named[0] != field {
+		if named := fieldsNamed(line, name); len(named) != 1 || named[0] != field {
 			t.Errorf("the request line names %s as %q, want %s: %s", name, named, field, line)
 		}
 	}
@@ -475,13 +481,34 @@ func requireNoInboxFields(t *testing.T, line string, names ...string) {
 	if len(names) == 0 {
 		names = inboxFieldNames
 	}
-	for _, field := range strings.Fields(line) {
-		for _, name := range names {
-			if strings.HasPrefix(field, name+"=") {
-				t.Errorf("the request line names %s, want no %s field: %s", field, name, line)
-			}
+	for _, name := range names {
+		if value, found := horizontest.Field(line, name); found {
+			t.Errorf("the request line names %s=%s, want no %s field: %s", name, value, name, line)
 		}
 	}
+}
+
+// requireDismissedFieldAlone fails t unless line names want, an inbox_dismissed field, and no
+// other Inbox field, or none of the five where want is empty, and unless it carries no seeded
+// text and none of sent (requireLineCarriesNoSeededText).
+func requireDismissedFieldAlone(t *testing.T, database *store.Store, line, want string, sent ...string) {
+	t.Helper()
+	if want == "" {
+		requireNoInboxFields(t, line)
+	} else {
+		requireInboxFields(t, line, want)
+		requireNoInboxFields(t, line, inboxFieldNames[1:]...)
+	}
+	requireLineCarriesNoSeededText(t, database, line, sent...)
+}
+
+// recordMark reads a mark off the database's clock, in RFC 3339 as the routes read every mark,
+// adds it to marks, the texts no request line may carry, and answers it for a row's request.
+func recordMark(t *testing.T, database *store.Store, marks *[]string) string {
+	t.Helper()
+	at := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
+	*marks = append(*marks, at)
+	return at
 }
 
 // lineOwnFields are the fields of a request line that name a time or an id of the line's own: the
@@ -542,12 +569,6 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 	handler, database := seed.handler, seed.database
 	named := []string{inboxDismissReplyPrefix + seed.first, inboxDismissReplyPrefix + seed.second}
 	var marks []string
-	mark := func(t *testing.T) string {
-		t.Helper()
-		at := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
-		marks = append(marks, at)
-		return at
-	}
 	logged := captureLog(t)
 	for _, row := range []struct {
 		name   string
@@ -567,11 +588,11 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 			body: func(*testing.T) map[string]any { return map[string]any{"threads": named, "restore": true} }},
 		{name: "the list's filters through a mark over three threads", login: "alice", status: http.StatusOK, dismissed: 3, want: "inbox_dismissed=3",
 			body: func(t *testing.T) map[string]any {
-				return map[string]any{"dismiss_through": mark(t), "project": []string{"TEST"}}
+				return map[string]any{"dismiss_through": recordMark(t, database, &marks), "project": []string{"TEST"}}
 			}},
 		{name: "named threads and filters both", login: "alice", status: http.StatusBadRequest,
 			body: func(t *testing.T) map[string]any {
-				return map[string]any{"threads": named, "dismiss_through": mark(t), "project": []string{"TEST"}}
+				return map[string]any{"threads": named, "dismiss_through": recordMark(t, database, &marks), "project": []string{"TEST"}}
 			}},
 		{name: "nobody signed in", status: http.StatusUnauthorized,
 			body: func(t *testing.T) map[string]any { return dismissBody(t, database, "alice", named) }},
@@ -589,13 +610,7 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 					t.Fatalf("the route answered dismissed=%d, want %d", dismissed, row.dismissed)
 				}
 			}
-			if row.want == "" {
-				requireNoInboxFields(t, line)
-			} else {
-				requireInboxFields(t, line, row.want)
-				requireNoInboxFields(t, line, "inbox_state", "inbox_page", "inbox_gated", "inbox_quoted")
-			}
-			requireLineCarriesNoSeededText(t, database, line, marks...)
+			requireDismissedFieldAlone(t, database, line, row.want, marks...)
 		})
 	}
 }
@@ -610,12 +625,6 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 	var marks []string
-	mark := func(t *testing.T) string {
-		t.Helper()
-		at := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
-		marks = append(marks, at)
-		return at
-	}
 	version := func(t *testing.T, thread string) int64 {
 		t.Helper()
 		return threadRowWrites(t, database, "alice", thread).version
@@ -649,7 +658,7 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 			kept: []string{seed.second}},
 		{name: "items that only move a read mark", path: marksRoute, route: marksRoute,
 			body: func(t *testing.T) map[string]any {
-				return items(map[string]any{"kind": "thread", "id": seed.document, "read_through": mark(t)})
+				return items(map[string]any{"kind": "thread", "id": seed.document, "read_through": recordMark(t, database, &marks)})
 			},
 			kept: []string{seed.document}},
 		{name: "one thread's own route that dismisses it", path: marksRoute + "/thread/" + seed.document, route: marksRoute + "/{kind}/{id}",
@@ -660,7 +669,7 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 			dismissed: []string{seed.document}},
 		{name: "the filter form that dismisses two threads", path: marksRoute, route: marksRoute, want: "inbox_dismissed=2",
 			body: func(t *testing.T) map[string]any {
-				return map[string]any{"filter": map[string]any{"project": []string{"TEST"}}, "set": map[string]any{"dismissed_through": mark(t)}}
+				return map[string]any{"filter": map[string]any{"project": []string{"TEST"}}, "set": map[string]any{"dismissed_through": recordMark(t, database, &marks)}}
 			},
 			dismissed: []string{seed.first, seed.second}},
 	} {
@@ -682,13 +691,7 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 					t.Fatalf("thread %s is dismissed at %s after the request, want it in alice's Inbox", thread, at)
 				}
 			}
-			if row.want == "" {
-				requireNoInboxFields(t, line)
-			} else {
-				requireInboxFields(t, line, row.want)
-				requireNoInboxFields(t, line, "inbox_state", "inbox_page", "inbox_gated", "inbox_quoted")
-			}
-			requireLineCarriesNoSeededText(t, database, line, marks...)
+			requireDismissedFieldAlone(t, database, line, row.want, marks...)
 		})
 	}
 }
@@ -793,13 +796,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			}
 			switch row.want {
 			case "":
-				var named []string
-				for _, field := range strings.Fields(line) {
-					if strings.HasPrefix(field, "inbox_dismissed=") {
-						named = append(named, field)
-					}
-				}
-				if len(named) > 1 || (len(named) == 1 && named[0] != "inbox_dismissed=0") {
+				if named := fieldsNamed(line, "inbox_dismissed"); len(named) > 1 || (len(named) == 1 && named[0] != "inbox_dismissed=0") {
 					t.Errorf("the write's line names inbox_dismissed as %q, want no field or inbox_dismissed=0: %s", named, line)
 				}
 			default:
@@ -819,7 +816,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 				}
 				requireInboxFields(t, line, row.want)
 			}
-			requireNoInboxFields(t, line, "inbox_state", "inbox_page", "inbox_gated", "inbox_quoted")
+			requireNoInboxFields(t, line, inboxFieldNames[1:]...)
 			requireLineCarriesNoSeededText(t, f.database, line)
 		})
 	}
@@ -882,10 +879,7 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 			before := len(accessLines(t, logged))
 			var response *httptest.ResponseRecorder
 			if row.bearer {
-				request := httptest.NewRequest(http.MethodGet, target, nil)
-				request.Header.Set("Authorization", "Bearer "+token)
-				response = httptest.NewRecorder()
-				handler.ServeHTTP(response, request)
+				response = tokenRequest(t, handler, http.MethodGet, target, nil, token, "")
 			} else {
 				response = dispatchRequest(t, handler, http.MethodGet, target, nil, row.login)
 			}

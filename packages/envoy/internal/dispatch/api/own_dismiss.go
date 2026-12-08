@@ -90,10 +90,10 @@ var ownAgentDismissal = myAgentMarks + `
 	)`
 
 // queueOwnAgentDismissal queues ownAgentDismissal of the Agent thread root that login (whose
-// actor id is actorID) replied under at at, as what, and notes on ctx's request line how many
-// threads it dismissed, 0 or 1, as queueOwnReplyDismissal does.
-func queueOwnAgentDismissal(ctx context.Context, b *store.WriteBatch, what, login, actorID, root string, at time.Time) {
-	b.Queue(what, ownAgentDismissal, login, actorID, nil, root, at).QueryRow(func(row pgx.Row) error {
+// actor id is actorID) replied under at at, and notes on ctx's request line how many threads it
+// dismissed, 0 or 1, as queueOwnReplyDismissal does.
+func queueOwnAgentDismissal(ctx context.Context, b *store.WriteBatch, login, actorID, root string, at time.Time) {
+	b.Queue("dismiss the writer's Agent thread", ownAgentDismissal, login, actorID, nil, root, at).QueryRow(func(row pgx.Row) error {
 		var dismissed int64
 		if err := row.Scan(&dismissed); err != nil {
 			return err

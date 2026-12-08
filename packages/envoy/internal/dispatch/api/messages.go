@@ -633,7 +633,7 @@ func (s *server) createStoredMessage(
 		}
 		switch dismissal {
 		case dismissAgent:
-			queueOwnAgentDismissal(ctx, b, "dismiss the writer's Agent thread", login, actor.ID, root, createdAt)
+			queueOwnAgentDismissal(ctx, b, login, actor.ID, root, createdAt)
 		case dismissReply:
 			queueOwnReplyDismissal(ctx, b, "dismiss the writer's Reply thread", login, root, createdAt)
 		}

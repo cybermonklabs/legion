@@ -928,9 +928,9 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	dismissals.dismiss.roots = roots
 	updated := 0
 	// dismissed is how many threads the dismiss pass dismissed, which the request line names where
-	// either pass ran (passed): a restore dismisses none, and a request of read marks or snoozes
-	// alone names no count.
-	dismissed, passed := 0, false
+	// either pass ran: a restore dismisses none, and a request of read marks or snoozes alone names
+	// no count.
+	dismissed := 0
 	var events []model.Event
 	for _, pass := range []struct {
 		rows    inboxDismissRows
@@ -944,7 +944,6 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if err != nil {
 			return 0, nil, err
 		}
-		passed = true
 		if !pass.restore {
 			dismissed = changed
 		}
@@ -978,7 +977,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
 	}
-	if passed {
+	if dismissals.dismiss.named() || dismissals.restore.named() {
 		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
 	return updated, appended, nil
