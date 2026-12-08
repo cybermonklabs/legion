@@ -668,7 +668,7 @@ func TestTheShadowVerdictBelongsOnlyToTheTestedGroup(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			records := &shadowRecords{groups: []mergebot.Group{{
-				Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(1, 0), Size: 4,
+				Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(1, 0), BaseSHA: "base", Size: 4,
 				Mode: mergebot.ModePrint, Members: row.proposed,
 			}}}
 			if !row.unknown {
@@ -687,9 +687,11 @@ func TestTheShadowVerdictBelongsOnlyToTheTestedGroup(t *testing.T) {
 				}
 				records.outcomes = append(records.outcomes, shadowOutcome(number, kind, shadowAt(2, 30), 101, ""))
 			}
-			handler, _ := shadowServer(t, records, []shadowRun{
+			handler, database := shadowServer(t, records, []shadowRun{
 				{id: 101, sha: "g1", created: shadowAt(2, 0), conclusion: conclusion},
 			}, nil)
+			seedExec(t, database, "the tested merge-group base",
+				`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, 'g1', 'queue/group', 'base')`, shadowRepo)
 			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("shadow route = %d %s", response.Code, response.Body.String())
@@ -713,6 +715,73 @@ func TestTheShadowVerdictBelongsOnlyToTheTestedGroup(t *testing.T) {
 			}
 			if row.failed && (run.Cause == nil || !run.Cause.Known || run.Cause.Verdict != row.wantActual || !slices.Equal(run.Cause.Named, []int{1})) {
 				t.Errorf("actual failed group's cause was lost: %+v", run.Cause)
+			}
+		})
+	}
+}
+
+func TestTheShadowReportRequiresTheTestedBase(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, proposedBase, actualBase, headRef, repo string
+		record, destroyed                             bool
+		wantBot                                       string
+		wantDifference                                *mergeBotShadowDifferenceV2
+	}{
+		{name: "control same tested base", proposedBase: "base-a", actualBase: "base-a", headRef: "queue/group", record: true, wantBot: "lands"},
+		{name: "same heads but different base", proposedBase: "base-b", actualBase: "base-a", headRef: "queue/group", record: true, wantBot: "not_tested",
+			wantDifference: &mergeBotShadowDifferenceV2{Kind: "head", GitHub: "base base-a", Bot: "base base-b", Reason: "head_changed"}},
+		{name: "actual base absent", proposedBase: "base-a", wantBot: "not_tested",
+			wantDifference: &mergeBotShadowDifferenceV2{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
+		{name: "queue fallback is not the tested base", proposedBase: "base-a", actualBase: "base-a", record: true, wantBot: "not_tested",
+			wantDifference: &mergeBotShadowDifferenceV2{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
+		{name: "webhook base empty", proposedBase: "base-a", headRef: "queue/group", record: true, wantBot: "not_tested",
+			wantDifference: &mergeBotShadowDifferenceV2{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
+		{name: "control historical destroyed group", proposedBase: "base-a", actualBase: "base-a", headRef: "queue/group", record: true, destroyed: true, wantBot: "lands"},
+		{name: "another repository proves no base", proposedBase: "base-a", actualBase: "base-a", headRef: "queue/group", repo: "another/repo", record: true, wantBot: "not_tested",
+			wantDifference: &mergeBotShadowDifferenceV2{Kind: "unknown", GitHub: "base unknown", Bot: "base base-a", Reason: "fact_not_read"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			records := &shadowRecords{
+				groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(2, 10), BaseSHA: row.proposedBase,
+					Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1, Head: "h1"}}}},
+				reads:    []mergebot.QueueRead{shadowQueueRead(shadowAt(2, 0), "g1", 1)},
+				outcomes: []mergebot.Outcome{shadowOutcome(1, mergebot.OutcomeLanded, shadowAt(2, 30), 101, "")},
+			}
+			handler, database := shadowServer(t, records, []shadowRun{
+				{id: 101, sha: "g1", created: shadowAt(2, 0), started: shadowAt(2, 20), conclusion: "success"},
+			}, nil)
+			if row.record {
+				repo := shadowRepo
+				if row.repo != "" {
+					repo = row.repo
+				}
+				seedExec(t, database, "the actual merge-group base",
+					`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha, destroyed_at)
+					 values ($1, 'g1', $2, $3, case when $4 then now() else null end)`, repo, row.headRef, row.actualBase, row.destroyed)
+				var base, headRef string
+				if err := database.Pool.QueryRow(t.Context(),
+					`select base_sha, head_ref from merge_window_merge_groups where repo = $1 and head_sha = 'g1'`, repo).Scan(&base, &headRef); err != nil ||
+					base != row.actualBase || headRef != row.headRef {
+					t.Fatalf("actual group record = %q/%q, %v; want %q/%q", base, headRef, err, row.actualBase, row.headRef)
+				}
+			}
+			run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101)
+			if len(run.Members) != 1 || run.Members[0].Number != 1 || run.Members[0].Head != "h1" {
+				t.Fatalf("actual membership must remain #1 at h1: %+v", run.Members)
+			}
+			if run.BotVerdict != row.wantBot {
+				t.Errorf("actual base %q, proposal base %q, same head h1: verdict = %q, want %q", row.actualBase, row.proposedBase, run.BotVerdict, row.wantBot)
+			}
+			if row.wantDifference == nil {
+				if len(run.Differences) != 0 {
+					t.Errorf("matching base and heads must have no differences: %+v", run.Differences)
+				}
+			} else if !slices.Contains(run.Differences, *row.wantDifference) {
+				t.Errorf("differences = %+v, want %+v", run.Differences, *row.wantDifference)
+			}
+			if run.Conclusion == nil || *run.Conclusion != "success" {
+				t.Errorf("actual run conclusion changed: %+v", run.Conclusion)
 			}
 		})
 	}

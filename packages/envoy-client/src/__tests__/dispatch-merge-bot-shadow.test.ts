@@ -343,3 +343,24 @@ test("dispatch merge-bot-shadow keeps an actual run separate from an untested pr
     expect(result.output).not.toContain("bot verdict: leaves");
   }
 });
+
+test("dispatch merge-bot-shadow prints a changed base as a group-wide head difference", async () => {
+  const comparison = structuredClone(report);
+  comparison.runs = [comparison.runs[0]];
+  comparison.runs[0].bot_verdict = "not_tested";
+  comparison.runs[0].differences = [
+    { kind: "head", number: 0, github: "base base-a", bot: "base base-b", reason: "head_changed" },
+  ];
+  const result = await cli(
+    ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
+    comparison
+  );
+  expect(result.code, result.output).toBe(0);
+  expect(result.output).toContain(
+    "head: GitHub base base-a; bot base base-b; reason: head_changed"
+  );
+  expect(result.output).not.toContain("head #0");
+  expect(result.output).toContain(
+    "bot verdict: not_tested (this run did not test the proposed group)"
+  );
+});
