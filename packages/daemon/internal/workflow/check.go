@@ -222,7 +222,7 @@ func checkGeneration(check record.ProductionCheck) uint64 {
 // checkWorker is the claim of check's checking worker: the claim of the role's open or last run on
 // check.Task at checkGeneration, even after that run ended or a newer generation started at the
 // same place. A taskless check refuses ambiguous discovery. A missing run or another project's
-// claim falls back to the role's own token (runWorker). A key that names no claim has none ("",
+// claim falls back to the role's own token (record.RunWorker). A key that names no claim has none ("",
 // recordsSteps). A legacy check with neither generation keeps the open-run/own-token rule, but
 // still respects a recorded task and refuses several matching open runs. The boot normally gives
 // an open check its generation before reissuing its look (RepairOpenChecks). It is the one rule of
@@ -260,7 +260,7 @@ func (e *Engine) checkWorker(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return "", err
 	}
-	return runWorker(project, issue.Key, check.Role, run, found)
+	return record.RunWorker(project, issue.Key, check.Role, run, found)
 }
 
 // checkWorkerNamed is the claim a supervise row for check's checking worker names: checkWorker's,
@@ -940,9 +940,9 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // checkClosed ends the checking role's work after the check has closed. Its close (issue_close)
 // reaches the claim the looks ran on, the one that worked the checking role's step at the check's
 // generation (lookStart, checkWorkerNamed). The role stays if it serves a retro or another check;
-// if no look is active, a role still needed for a check waits suspended. A new run keeps its claims and pod.
-// A verifying issue stays in its pod, asks for a new read and tells the architect about
-// missing results. A tree past its linger can close after its last blocking check ends.
+// if no look is active, a role still needed for a check waits suspended. A new run keeps its
+// claims and pod. A verifying issue stays in its pod, asks for a new read and tells the architect
+// about missing results. A tree past its linger can close after its last blocking check ends.
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, root, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {

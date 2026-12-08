@@ -75,12 +75,12 @@ func hookCount(hook Hook, counts map[string]int) int {
 }
 
 // fireHook writes one firing, in the move's own transaction: one record.HookPrompt for each role
-// the hook names that a firing of s's task reaches (hookReaches), in the hook's own order with
+// the hook names that a firing of s's task reaches (taskWorks), in the hook's own order with
 // repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
 // and ending with the task's sentence (taskSentence). Each row is written under the key of s's
 // issue. Each prompt names the claim of the worker on its role's step of s's task as the move's
-// transaction reads it (taskWorkerNamed: the claim of that task's open run the role works, the
+// transaction reads it (taskWorkerNamedIn: the claim of that task's open run the role works, the
 // role's own claim where it works none), where that claim is not the role's own token, so a
 // numbered agent hears the words written for its round; a row naming none goes to the role's own
 // claim (the daemon's hookPrompt, record.ClaimOrOwn). A firing that reaches none of the roles it
@@ -105,15 +105,24 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		pull = fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
 	}
 	prompted := make([]string, 0, len(hook.Roles))
+	var runs []record.Run
+	runsRead := false
 	for _, role := range hook.Roles {
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
-		if !hookReaches(s, role) {
+		if !taskWorks(s.walk, role) {
 			continue
 		}
 		prompted = append(prompted, string(role))
-		worker, err := e.taskWorkerNamed(ctx, tx, s, role)
+		if recordsSteps(s.issue) && !runsRead {
+			var err error
+			if runs, err = e.store.OpenRuns(ctx, tx, []string{s.issue.Key}); err != nil {
+				return err
+			}
+			runsRead = true
+		}
+		worker, err := taskWorkerNamedIn(s, role, runs)
 		if err != nil {
 			return err
 		}
@@ -134,17 +143,6 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		hook.Name, count, from, to, strings.Join(prompted, ", ")) + taskSentence(s.walk)})
 }
 
-// hookReaches says whether a work-back hook that s's task's returns fired prompts role: a role that
-// works a phase of the task's line (taskWorks) and no other, whatever the plan's count of tasks,
-// since a role's latest step can be another task's, and a role with no step on the task's line has
-// no work of that task to go round on. A run with no plan rows walks today's line, which every role
-// a hook may name works. This is the one change of behavior of the step-run row (R21 of
-// dispatch://INFRA-4113/spec): a plan of one task whose line leaves out a role the hook names no
-// longer prompts that role, where before it prompted every role the hook names.
-func hookReaches(s TaskScope, role claim.Role) bool {
-	return taskWorks(s.walk, role)
-}
-
 // taskWorks says whether role works a place of w's line: a step of w's task, its retro and its
 // merge among them where the line holds them, each by the role that works that place
 // (record.PlaceRole over the plan step there).
@@ -152,6 +150,5 @@ func taskWorks(w Walk, role claim.Role) bool {
 	if slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return record.PlaceRole(record.PlaceStep, step) == role }) {
 		return true
 	}
-	merges := slices.Contains(w.Line, phase.Merging)
-	return merges && (role == record.PlaceRole(record.PlaceRetro, record.PlanStep{}) || role == record.PlaceRole(record.PlaceMerge, record.PlanStep{}))
+	return w.Merges && (role == record.TodaysRole(phase.Retro) || role == record.PlaceRole(record.PlaceMerge, record.PlanStep{}))
 }

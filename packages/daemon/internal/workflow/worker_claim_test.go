@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// stepTypes is the type a plan step of each role these tests seed is stored with.
-var stepTypes = map[claim.Role]plan.Type{claim.RolePlanner: "planning", claim.RoleImplementer: "implementation", claim.RoleTester: "testing",
-	claim.RoleReviewer: "review"}
-
 // seedStepRun gives key, recorded already, at generation, a plan of one task a whose steps are
 // line, the task running at the step place, and starts the run of that step under token as the
 // daemon's start writes it (startStep: a run inserted at the place's next count, with the claim and
@@ -38,8 +34,9 @@ func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
 		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}
 	steps := make([]record.PlanStep, len(line))
+	roles := plan.BuiltinRoles()
 	for i, role := range line {
-		steps[i] = record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: string(role), Type: stepTypes[role]}
+		steps[i] = record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: string(role), Type: roles[string(role)].Type}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
@@ -47,10 +44,13 @@ func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 			return err
 		}
 		id := storedTaskID(t, tx, records, key, generation, task.Task)
-		_, err := records.StartRun(t.Context(), tx, id, task.Place, record.RunStart{Claim: token,
-			StartedAt: at, Record: func(record.StepRef) record.StepRecord {
-				return record.StepRecord{Task: "a", Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
+		run, err := records.StartRun(t.Context(), tx, id, task.Place, record.RunStart{Claim: token,
+			StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: StepID(key, generation, ref.Place(), ref.Starts()), Task: "a", Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
 			}})
+		if err == nil && run.Kept.ID != StepID(key, generation, run.Ref.Place(), run.Ref.Starts()) {
+			t.Fatalf("the seeded run of %s at %+v keeps the record id %q, want the workflow's", key, run.Ref.Place(), run.Kept.ID)
+		}
 		return err
 	})
 	standAsRows(t, pool, key)
@@ -67,9 +67,12 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 		records := record.NewStore()
 		id := storedTaskID(t, tx, records, key, generation, task)
 		run, err := records.StartRun(t.Context(), tx, id, stepPlace(position), record.RunStart{Claim: token,
-			StartedAt: at, Record: func(record.StepRef) record.StepRecord {
-				return record.StepRecord{Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
+			StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: StepID(key, generation, ref.Place(), ref.Starts()), Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
 			}})
+		if err == nil && run.Kept.ID != StepID(key, generation, run.Ref.Place(), run.Ref.Starts()) {
+			t.Fatalf("the seeded run of task %s of %s at %+v keeps the record id %q, want the workflow's", task, key, run.Ref.Place(), run.Kept.ID)
+		}
 		if err != nil || open {
 			return err
 		}
@@ -339,17 +342,15 @@ func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 		{name: "the tester's own claim", want: []string{string(wakeToken(t, claim.RoleArchitect)), string(wakeToken(t, claim.RoleTester)), string(implementer)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var ownPlan func(pool *pgxpool.Pool)
+			var rig wakeRig
 			if tc.one {
-				ownPlan = func(pool *pgxpool.Pool) {
+				rig = newWakeRigOn(t, func(pool *pgxpool.Pool) {
 					seedStepRun(t, pool, "LEGION-208", wakeIssueGeneration, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, implementer)
-				}
-			}
-			rig := newWakeRigOn(t, ownPlan)
-			if tc.one {
+				})
 				seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 2})
 				seedEntry(t, rig.pool, "LEGION-208", claim.RoleTester, record.RunEntry{Entry: 1}, seededRaisedAt)
 			} else {
+				rig = newWakeRig(t)
 				setWakeIssuePhase(t, rig.pool, phase.Testing)
 			}
 			rig.apply("settled", settlement("head1", "build"))

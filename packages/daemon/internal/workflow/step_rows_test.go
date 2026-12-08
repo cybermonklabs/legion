@@ -611,13 +611,10 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 	})
 }
 
-// The clear of a role's handoff when it starts its next run answers the row it leaves
-// (clearHandoff), the row the store then holds, so a caller that builds on the cleared row takes it
-// rather than build it again: the implementer's row of its step, read while the reviewer's step
-// runs, comes back with no report and as the store holds it; a clear with nothing left to clear
-// answers the row as it stands; and the architect, whose row it reads not, is answered the zero
-// row.
-func TestTheClearOfAHandoffAnswersTheRowItLeaves(t *testing.T) {
+// The clear of a role's handoff leaves its stored row with no report (clearHandoff): the
+// implementer's row of its step, read while the reviewer's step runs, has no report afterward;
+// another clear leaves it unchanged; and the architect, whose row it reads not, has none.
+func TestTheClearOfAHandoffLeavesItsStoredRowUnreported(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
@@ -647,11 +644,16 @@ func TestTheClearOfAHandoffAnswersTheRowItLeaves(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			left, err = engine.clearHandoff(ctx, tx, s.issue, s.walk, tc.role)
+			if err := engine.clearHandoff(ctx, tx, s.issue, s.walk, tc.role); err != nil {
+				return err
+			}
+			if tc.role != claim.RoleArchitect {
+				left, err = engine.phaseRowOn(ctx, tx, s.issue, s.walk, tc.role)
+			}
 			return err
 		})
 		if want := tc.want(); !reflect.DeepEqual(left, want) || left.Completed() {
-			t.Fatalf("%s: the clear answered %+v, want the row it left, with no report: %+v", tc.name, left, want)
+			t.Fatalf("%s: the stored row after clearing = %+v, want the row with no report: %+v", tc.name, left, want)
 		}
 	}
 }

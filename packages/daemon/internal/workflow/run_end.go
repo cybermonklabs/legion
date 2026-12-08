@@ -185,15 +185,15 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // handOn starts the step of task id of the issue keyed key that waits for its agent, where no
 // running step of the issue holds that agent: the issue, the task's scope and the running steps
 // are read again, since each start before it in the same settle changed the issue's running steps.
-// The running steps are read on s.issue, the copy of the issue standing at the task's own place
-// (record.Store.RunningSteps, as waitForAgent reads them), not on the stored issue: while the
-// stored issue stands in awaiting_children holding the start of another task's phase,
-// record.RunningOf answers no steps for it, whereas s.issue stands at its task's step and reads
-// every running step of the issue. A running step of another task whose start the children wait
-// holds (record.StartHeldByChildren, on the stored issue and s.plan) has no start under way, so it
-// does not hold its agent busy (agentBusyIn). A waiting step whose start the children wait holds,
-// by that same rule at the phase of its place (Walk.placePhase), as waitForAgent's scan of the
-// waiters skips it, is skipped here, so its wait settles at the return. The step
+// The running steps are read at the task's own standing (Engine.running over TaskScope.standing),
+// not at the issue's aggregate standing: while the issue waits in awaiting_children for another
+// task's phase, record.RunningOf answers no steps at that aggregate phase, but the selected task's
+// standing reads every running step of the issue. A running step of another task whose start the
+// children wait holds (record.StartHeldByChildren, on the stored issue and s.plan) has no start
+// under way, so it does not hold its agent busy (agentBusyIn). A waiting step whose start the
+// children wait holds, by that same rule at the phase of its place (Walk.placePhase), as
+// waitForAgent's scan of the waiters skips it, is skipped here, so its wait settles at the return.
+// The step
 // starts through Engine.start, the start of every step, which ends its wait where it waited longest
 // for its agent (waitForAgent) and starts it under that agent's claim, raising the entry and
 // telling the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):
@@ -489,9 +489,9 @@ type issueReader func(key string) (*record.Issue, error)
 // (nil for none), stored the plan of run's issue at run's generation, which the caller read (nil
 // for none), restarted whether a start of its place is about to begin, and read how its tree's
 // root is read. A run is over when its issue has no record, or the task of its run stands at
-// another place on the walk of its run or in another generation (standingStep, on the copy of the
-// issue read for that task, scopeOrNoPlan, which a task its plan no longer holds has none of, and
-// which a task its plan holds stands in no step of); when a start of its place begins; or when its
+// another place on the walk of its run or in another generation (standingStep, on the task's
+// scope, scopeOrNoPlan, which a task its plan no longer holds has none of, and which a task its
+// plan holds stands in no step of); when a start of its place begins; or when its
 // tree's root lingers, unless it is a merge that can still land in that linger (mergeCanLand, whose
 // closed lingers runs holds). One run is none of these whatever the issue's standing: the retro of
 // a run whose retro after the close is open (record.RunRetro.Open), which runs after the issue left
@@ -540,7 +540,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if root == nil || !root.Lingers() {
 		return false, nil
 	}
-	if s.standsAt() != phase.Merging {
+	if !s.awaitsMerge() {
 		return true, nil
 	}
 	canLand, err := e.mergeCanLand(ctx, tx, runs, s.issue, *root)

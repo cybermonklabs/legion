@@ -357,7 +357,8 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	issue, w, at := &s.issue, s.walk, s.at()
+	issue, w := &s.issue, s.walk
+	at, hold := s.standing()
 	var reviewer record.PhaseRow
 	if at == phase.Reviewing {
 		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
@@ -367,7 +368,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	if decide {
 		green := classify.GreenContexts(*pr)
-		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
+		why := classify.ConflictNeedsMerge(at, hold, w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {
 			var checks []string
 			if why == record.ConflictCheckNotGreen {
@@ -704,9 +705,9 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // implementer when it needs it. A held task keeps the worker of its step at the phase it is held
 // from. A role named twice is told once, and a task where no step works names no worker of a step
 // (addressRoles).
-// told is what the settlement standing for the head said before this one (settledView), so a second settlement
-// of the same head that leaves the same conclusions tells nobody again, and so does a settlement
-// that stands for no head. Linger holds a member of a closed tree where it stood
+// told is what the settlement standing for the head said before this one (settledView), so a
+// second settlement of the same head that leaves the same conclusions tells nobody again, and so
+// does a settlement that stands for no head. Linger holds a member of a closed tree where it stood
 // (record.TreeLingers): every role of the tree is suspended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
@@ -1615,7 +1616,7 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope
 // another head (handoff). A pull request opened, reopened or moved to another head moves nothing:
 // the completion waits for one at its own commit, or for the implementer's next completion. tells
 // is whether a pull request open at another head is told to the architect
-// (tellPullRequestAtAnotherHead, on s's copy of the issue): for each event that brought pr's head
+// (tellPullRequestAtAnotherHead, on the stored issue held by s): for each event that brought pr's head
 // to the record, an opened, a reopen or a synchronize that moved the head, so the architect is
 // told each time the pull request opens or reopens, or its head moves, at a head other than the
 // completion's commit, a head already told among them, while a synchronize that moves nothing
@@ -1928,7 +1929,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if e.technicalReviewReadOwed(*issue, s.at(), reviewer, pr) {
 		return true, issue, nil
 	}
-	if cause == causeHeadSettled && settlementRedecidesConflict(*issue, s.walk.Line, &reviewer, *pr) {
+	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
 		return true, issue, nil
 	}
 	r := e.reviewRound(s.at(), reviewer, pr)
@@ -1942,14 +1943,15 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 // readMergeStates starts the owed read after the settlement commits. Its newer answer either
 // replaces the stale rollup or makes mergeability drop that older fact by StateReadAt. If the
 // older read was late enough to confirm the conflict, the newer read can confirm it too.
-func settlementRedecidesConflict(issue record.Issue, line []phase.Phase, reviewer *record.PhaseRow, pr record.PullRequest) bool {
+func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr record.PullRequest) bool {
+	at, hold := s.standing()
 	if !classify.ConflictRound(pr) && !classify.FirstConflictReadWaits(pr) {
 		return false
 	}
-	if _, owed := record.OwedMergeForward(pr, record.StandsAt(issue)); owed {
+	if _, owed := record.OwedMergeForward(pr, record.StandsAtOf(at, hold)); owed {
 		return false
 	}
-	return classify.ConflictReadsHeadChecks(issue, line, reviewer, pr)
+	return classify.ConflictReadsHeadChecks(at, hold, s.walk.Line, reviewer, pr)
 }
 
 // recordPass counts s's task one more pass through its steps from the one a move back goes to, which
@@ -2155,14 +2157,14 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		}
 		role := claim.Role(step.Role)
 		place := record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}.StepPlace(w.Task)
-		token, err := record.StepRunClaim(issue.Project, issue.Key, role, step, true)
+		var latest record.Run
+		ran := false
 		if at := slices.IndexFunc(runs, func(run record.Run) bool {
 			return run.Ref.Generation() == issue.Generation && run.Ref.Place() == place
 		}); at >= 0 && projectErr == nil {
-			if ran, ofProject := runs[at].ClaimOf(project); ofProject {
-				token, err = ran, nil
-			}
+			latest, ran = runs[at], true
 		}
+		token, err := latestStepWorker(project, issue, role, step, latest, ran)
 		if err != nil {
 			if err := unnamable(roleRecipient{issue: issue.Key, role: role, row: issue.Key}, err); err != nil {
 				return nil, err

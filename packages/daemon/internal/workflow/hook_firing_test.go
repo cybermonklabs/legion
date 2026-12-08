@@ -218,9 +218,8 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 // prompted every role the hook names.
 //
 // The fault it catches is a hook that prompts a role with no step on its task's line (its control:
-// hookReaches's `return taskWorks(s.walk, role)` read as `return s.plan == nil ||
-// len(s.plan.Tasks) <= 1 || taskWorks(s.walk, role)`, as before this change, under which the
-// tester is prompted too).
+// fireHook's `if !taskWorks(s.walk, role)` read as `if false && !taskWorks(s.walk, role)`, under
+// which the tester is prompted too).
 func TestAWorkBackHookPromptsOnlyTheRolesOfItsTasksLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -503,18 +503,18 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // merge commit, the base it merged into, the repository the fact names and GitHub's merged_at),
 // whichever row of the table the merge then takes. Every handler of a fact of a pull request reads
 // the task whose branch it is on (pullRequestScope), so the merge is taken on that task, where it
-// stands (TaskScope.standsAt; closeMerged), which only the task that merges walks to merging: one in
-// merging, where the merger merges and the
-// merge is what ends that phase, and one held from merging, by a failed merger's claim, an
-// escalation, its owner's stop of its task at its merge or the upgrade's data move, since the merge
-// is the one fact GitHub never sends again. A merge before merging is the architect's to act on, as
-// the shipped daemon routes it: it is told, and the merge is taken once the issue reaches merging
+// stands (TaskScope.standsAt; closeMerged), which only the task that merges walks to merging: one
+// in merging, where the merger merges and the merge is what ends that phase, and one held from
+// merging, by a failed merger's claim, an escalation, its owner's stop of its task at its merge
+// or the upgrade's data move, since the merge is the one fact GitHub never sends again. A merge
+// before merging is the architect's to act on, as the shipped daemon routes it: it is told, and
+// the merge is taken once the issue reaches merging
 // (transition, through startMove). So is a merge while a parent is held from merging for its
-// children, which awaits no merge (it stands at its retro): the release of that hold moves it into merging,
-// which takes the merge (StartHeldRetro, through startMove). A merge into the branch of another
-// issue's pull request (OtherIssueBase) is no merge of the issue: it records the pull request
-// merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge snapshot,
-// and tells the owning architect once (otherIssueBaseReason). It takes no merge, here or at a
+// children, which awaits no merge (it stands at its retro): the release of that hold moves it
+// into merging, which takes the merge (StartHeldRetro, through startMove). A merge into the branch
+// of another issue's pull request (OtherIssueBase) is no merge of the issue: it records the pull
+// request merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge
+// snapshot, and tells the owning architect once (otherIssueBaseReason). It takes no merge, here or at a
 // later move into merging (mergeClosesAtMove), moves no phase and settles no review round. In
 // each case, a merge advances production checks waiting for its branch: they open when a later
 // merge reaches the default branch or a base that is not another issue's branch. A redelivered
@@ -626,7 +626,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		// The issue is read again, and the scope taken again on it, on the plan the scope above
 		// read (pullRequestScopeIn): the snapshot is a field of the issue's row (record.Issue.Merge),
 		// which the put of the pull request may also have written, and the move below reads it on
-		// the scope's copy. The write of the snapshot writes no plan row.
+		// the stored issue held by the scope. The write of the snapshot writes no plan row.
 		fresh, err := e.store.Issue(ctx, tx, pr.Issue)
 		if err != nil || fresh == nil {
 			return intake.Result{}, err
@@ -645,8 +645,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	// The task that merges awaits its merge where it stands in merging, held from it included
-	// (TaskScope.standsAt, as awaitsMerge reads an issue).
-	if s.standsAt() == phase.Merging {
+	// (TaskScope.awaitsMerge).
+	if s.awaitsMerge() {
 		if err := e.closeMerged(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
@@ -878,19 +878,19 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // again, so one that lands while the tree lingers, where no transition runs, still stands the
 // member in verifying: it writes what the move would that a lingering tree allows — the task done
 // at its merge, the issue's own state, the status testing, the stored wait, its document's row
-// and the first read — and tells nobody child-closed, since the member has not closed. It retires nobody and
-// suspends nothing: the linger's own rows already did. Its next change, if one comes, waits until
-// the tree runs again (D10), and its close on its checks comes from the judge, as in a running
-// tree (judgeClose). The boot's sweep takes a migrated issue's merge the same way (sweepMerged).
+// and the first read — and tells nobody child-closed, since the member has not closed. It retires
+// nobody and suspends nothing: the linger's own rows already did. Its next change, if one comes,
+// waits until the tree runs again (D10), and its close on its checks comes from the judge, as in a
+// running tree (judgeClose). The boot's sweep takes a migrated issue's merge the same way
+// (sweepMerged).
 // Its callers never pass a merge recorded as one into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): that merge is no merge of the issue, which stays where
 // it stands. It first completes an incomplete merge snapshot from pr (completeSnapshotFromRow), so
 // every reading of the close at this merge reads the merge the close will read.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-	// A task held from merging is awaiting its merge still (TaskScope.standsAt, as awaitsMerge
-	// reads an issue), and the move goes on from merging itself, so every row below reads one
-	// shape.
-	if s.standsAt() != phase.Merging {
+	// A task held from merging still awaits its merge (TaskScope.awaitsMerge), and the move goes
+	// on from merging itself, so every row below reads one shape.
+	if !s.awaitsMerge() {
 		return nil
 	}
 	// Only the task in hand leaves its hold here: the task keeps its place, its merge, which a hold

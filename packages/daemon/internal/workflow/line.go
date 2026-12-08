@@ -147,15 +147,14 @@ func (w Walk) movesBackReach(at record.TaskPlace) []phase.Phase {
 }
 
 // readWalks is the walk of each task of issue's run as store holds it in tx (walksOf, over
-// record.Store.Plan at the issue's generation), with the plan they were read from: nil, with
-// today's walk alone, for a run with no plan rows. WriteIssue reads it; a scope reads the walk of
-// its own task (walkOfTask).
-func readWalks(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, []Walk, error) {
+// record.Store.Plan at the issue's generation): today's walk alone for a run with no plan rows.
+// WriteIssue reads it; a scope reads the walk of its own task (walkOfTask).
+func readWalks(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]Walk, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return stored, walksOf(issue.Key, stored), nil
+	return walksOf(issue.Key, stored), nil
 }
 
 // walksOf is the walk of each task of stored, the plan of the run of the issue keyed key, in task
@@ -255,6 +254,19 @@ func (w Walk) endingRole(from phase.Phase) claim.Role {
 		return ""
 	}
 	return record.PlaceRoleAt(w.Steps, place)
+}
+
+// storedTask is the stored task name a role-place lookup takes, empty for today's unstored walk.
+func (w Walk) storedTask() string {
+	if w.Stored {
+		return w.Task
+	}
+	return ""
+}
+
+// runPlace is the place of role's run on w, by the rule every role-row and entry lookup uses.
+func (w Walk) runPlace(role claim.Role) (record.StepPlace, bool) {
+	return record.RunPlaceAt(role, w.storedTask(), w.Place, w.Steps, w.Merges, w.placePhase())
 }
 
 // planTask is w's task as its plan row holds it where it stands: its id, state, place, hold reason
@@ -374,6 +386,7 @@ func issuePhaseOfTasks(tasks []Walk) (phase.Phase, *record.Hold) {
 		at, held := taskStanding(w)
 		switch w.State {
 		case record.TaskDone, record.TaskLeft:
+			// Finished tasks wait for nothing and must not take the default waiting case.
 		case record.TaskRunning:
 			if rank := orderRank(at); running < 0 || rank < running {
 				running, runs = rank, at
@@ -470,8 +483,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 			return err
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
-		var none record.StepRef
-		s.run = none
+		s.run = record.StepRef{}
 	}
 	if own != record.IssueStateNone {
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -552,8 +564,7 @@ func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, a
 // (moveTask), and its release moves no task, so each reads them here, and the issue in hand
 // carries the steps a fresh read of it gives.
 func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
-	at, hold := s.standing()
-	running, err := e.runningAt(ctx, tx, s.issue, at, hold)
+	running, err := e.running(ctx, tx, *s)
 	if err != nil {
 		return err
 	}
@@ -571,9 +582,9 @@ func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error
 // retry (retryPhase), which takes a task held at no act back into a wait for its first step
 // (waitAtNoAct), and the start of a retro held for children (StartHeldRetro, releaseTask). A move
 // of the task (moveTask) needs none, since a move of a held task ends its hold
-// (record.Store.MoveTask). So a task held with its
-// issue, as store migration 20261204000100_task_held holds the running task of each issue held at
-// the upgrade, does not stay held once the issue's hold has ended.
+// (record.Store.MoveTask). So a task held with its issue, as store migration
+// 20261204000100_task_held holds the running task of each issue held at the upgrade, does not stay
+// held once the issue's hold has ended.
 func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -606,7 +617,7 @@ func (e *Engine) WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // function computed (putStanding), for a caller that reads the issue standing where the write put
 // it in the same transaction (endChange's read of the close's wait in verifying).
 func (e *Engine) writeIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, error) {
-	_, walks, err := readWalks(ctx, e.store, tx, issue)
+	walks, err := readWalks(ctx, e.store, tx, issue)
 	if err != nil {
 		return record.Issue{}, err
 	}
@@ -756,11 +767,11 @@ func (w Walk) table() []Row {
 	return StoredTableOf(w.Line)
 }
 
-// runPlace is the place of the step of w's task whose run row holds (record.RunPlace), standing as
+// rowPlace is the place of the step of w's task whose run row holds (record.RunPlace), standing as
 // reported, and whether one does: a walk with no plan rows holds each phase once, so there it is
 // the place of reported (Walk.PlaceOf). ok is false where row is of another task, or where the
 // place record.RunPlace gives is no step of reported whose role is row's.
-func (w Walk) runPlace(row record.PhaseRow, reported phase.Phase) (record.TaskPlace, bool) {
+func (w Walk) rowPlace(row record.PhaseRow, reported phase.Phase) (record.TaskPlace, bool) {
 	if !w.Stored {
 		return w.PlaceOf(reported)
 	}

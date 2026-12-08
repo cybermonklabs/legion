@@ -514,7 +514,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return issue, &record.WaitChangeEnd{Generation: carried, PullRequest: number, At: at}, nil
 }
 
-// mergedEntry writes s's copy of the issue, s being the task that merges, as its merge leaves it
+// mergedEntry writes the stored issue held by s, the task that merges, as its merge leaves it
 // entering verifying: the change it merged ended (changeMerged), at GitHub's merged_at where the
 // snapshot holds it and at now otherwise, and whether the merger's completion of the generation
 // that merged is still owed (Issue.MergerCompletionOwed): the merger was started on its step, the

@@ -225,12 +225,11 @@ func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
 	assertOutboxKinds(t, pool, []string{})
 }
 
-// R2: a backward move asked while the issue stands at admitted is refused whoever asks for it,
-// the architect included, and moves, starts and counts nothing. Admitted is the architect's own
-// phase, so the guard's reading of which role runs the phase (backwardRefusal)
-// would let the architect's move through, but that reading is never reached there: admitted is
-// no phase of the working line (phase.Order), so no backward row serves a move out of it, and
-// the refusal names that missing row for both roles.
+// A backward move asked while the issue stands at admitted is refused whoever asks for it, the
+// architect included, and moves, starts and counts nothing. Admitted is no phase of the working
+// line (phase.Order), so no backward row serves a move out of it. Inside backwardRefusal, the
+// missing-row check refuses both roles before the requester/role check. The architect case
+// keeps the issue's owner covered alongside the planner.
 func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 	t.Parallel()
 	for _, requester := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {

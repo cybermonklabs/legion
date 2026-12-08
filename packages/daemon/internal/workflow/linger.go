@@ -225,9 +225,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// names no claim). A spared retro agent holds the pod. The checking role's claim holds it while
 	// the child's check of this generation and merge is still to open or open, or while the check
 	// waits for its base to merge; a check that closed already, as one that closed while the child
-	// waited
-	// in verifying, closed the checking role's claim and deleted nothing of the pod, so the close
-	// writes the one IssueSuspend (podFree).
+	// waited in verifying, closed the checking role's claim and deleted nothing of the pod, so the
+	// close writes the one IssueSuspend (podFree).
 	var spared []claim.Token
 	if plan.kind != retroCloseNone {
 		spared = spareClaim(spared, plan.agent)
@@ -567,6 +566,11 @@ func awaitsMerge(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
 }
 
+// awaitsMerge reads the same merge wait for one task, rather than the aggregate issue.
+func (s TaskScope) awaitsMerge() bool {
+	return s.standsAt() == phase.Merging
+}
+
 // waitsToCloseOnMerge says whether s's task waits to close its issue on a merge the record holds
 // for it, so a pull request opened from its branch later is not recorded over that merge
 // (pullRequestOpened): GitHub never sends the merge again. It awaits its merge, standing in
@@ -578,7 +582,8 @@ func awaitsMerge(issue record.Issue) bool {
 // holds retro_beside_merge false (transition). A task that waits in verifying on its merge keeps
 // that merge too, which pullRequestOpened reads beside this.
 func waitsToCloseOnMerge(s TaskScope) bool {
-	return s.standsAt() == phase.Merging || s.heldFor(record.HoldForChildren)
+	at, hold := s.standing()
+	return record.StandsAtOf(at, hold) == phase.Merging || record.HeldForOf(at, hold, record.HoldForChildren)
 }
 
 // InWorkflow says whether an issue is in the workflow: its status is one the workflow runs in and

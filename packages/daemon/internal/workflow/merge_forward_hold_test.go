@@ -90,7 +90,8 @@ func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 	if !reflect.DeepEqual(asked, want) {
 		t.Errorf("the merge-forward messages are %+v, want %+v: the tester's round withdraws the ask and holds nobody", asked, want)
 	}
-	if worker, held := heldWorker(storedIssue(t, pool, "LEGION-208"), nil, recordedPR(t, pool, "LEGION-208")); held {
+	issue := storedIssue(t, pool, "LEGION-208")
+	if worker, held := heldWorker(issue, nil, recordedPR(t, pool, "LEGION-208"), record.StandsAt(issue)); held {
 		t.Errorf("the fence's held rule names the %s, want nobody: the ask is withdrawn", worker)
 	}
 
@@ -462,7 +463,7 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 		t.Fatalf("after the close the pull request is %s with the ask %+v and the issue in %s, want it closed with the second ask kept, in planning",
 			pr.State, pr.MergeForward, issue.Phase)
 	}
-	if worker, held := heldWorker(issue, nil, pr); held {
+	if worker, held := heldWorker(issue, nil, pr, record.StandsAt(issue)); held {
 		t.Errorf("on the closed pull request the held rule names the %s, want nobody: no landing can come", worker)
 	}
 	fence, fenced := mergedForwardRefusal(issue, nil, claim.RolePlanner, phase.Planning, conflictHead, &pr)

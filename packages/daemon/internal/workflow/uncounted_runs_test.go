@@ -202,13 +202,13 @@ func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 			if tc.uncounted {
 				// An earlier release running after a rollback raises the worker's entry and its
 				// moment on phases, leaving step_starts as the roll forward marked it (uncounted).
-				execSQL(t, pool, `update phases set entry = 2, entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, raised)
+				releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleTester, 2, raised)
 				execSQL(t, pool, `update step_starts set run = 'uncounted' where issue = 'LEGION-208'`)
 			} else {
 				// The release before raised the tester's entry on its row, before the runs held
 				// entries, and kept no run of it.
-				execSQL(t, pool, `update phases set entry = 1, entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, raised)
-				execSQL(t, pool, `delete from step_starts where issue = 'LEGION-208'`)
+				releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleTester, 1, raised)
+				countedNone(t, pool, "LEGION-208")
 			}
 			stepChild(t, pool, "LEGION-209", phase.Accepting, nil)
 			stepChild(t, pool, "LEGION-210", phase.Admitted, nil)

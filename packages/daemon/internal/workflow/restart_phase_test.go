@@ -123,6 +123,9 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			if len(starts) != 1 || starts[0].Role != tc.role || starts[0].Phase != tc.wantPhase {
 				t.Fatalf("the restart queued %+v, want one start of the %s on %s", starts, tc.role, tc.wantPhase)
 			}
+			if !strings.Contains(starts[0].Task, operatorRetryReason) {
+				t.Fatalf("the restart's task %q does not carry the operator's reason %q", starts[0].Task, operatorRetryReason)
+			}
 		})
 	}
 }

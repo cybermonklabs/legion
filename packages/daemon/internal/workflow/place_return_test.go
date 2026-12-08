@@ -100,6 +100,18 @@ func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
 	}
 }
 
+// A missing place of the failed phase is an error, not the valid stop of a step with no earlier
+// implementation. This direct input exercises returnOf's guard without an inconsistent seed.
+func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
+	t.Parallel()
+	steps := []record.PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}}
+	w := Walk{Stored: true, Task: "a", Steps: steps, Line: record.Line(steps, true), Merges: true}
+	_, stops, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{})
+	if err == nil || !strings.Contains(err.Error(), "holds no such return") || stops {
+		t.Fatalf("the return of a missing testing place = stop %t, %v; want the missing-return error", stops, err)
+	}
+}
+
 // A held reviewing that comes back past the implementer's step on an open pull request starts the
 // first step after it, at its place and under the role the plan names there: in `checker
 // implementer linter reviewer` two steps of roles the deployment defines run as step, the

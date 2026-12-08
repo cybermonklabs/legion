@@ -273,7 +273,7 @@ func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 			seedAt(t, pool, root, phase.Implementing)
 			stepChild(t, pool, "LEGION-209", phase.Testing, nil)
-			execSQL(t, pool, `delete from step_starts where issue in ($1, 'LEGION-209')`, root.Key)
+			countedNone(t, pool, root.Key, "LEGION-209")
 			if tc.operator {
 				seedOperatorTree(t, pool, root.Tree)
 			} else {

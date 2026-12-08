@@ -126,8 +126,11 @@ func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t
 	// the rows were written, so that run is seeded as it fills it, open at the reviewer's step of
 	// today's line, and the owed entry is sent from it.
 	seedDefaultPlan(t, pool, "LEGION-208", 1)
-	entry := seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4}, "legion-LEGION-208-reviewer",
+	entry := seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4}, wakeTokenOf(t, "LEGION-208", claim.RoleReviewer),
 		record.RunEntry{Entry: reviewer.Entry, Task: reviewer.EntryTask}, stepClock, true)
+	if project, ok := entry.Claim.Project(); !ok || project != wakeProjectToken(t) {
+		t.Fatalf("the seeded reviewer's claim %q belongs to project %q (%t), want %q", entry.Claim, project, ok, wakeProjectToken(t))
+	}
 	issue := issueRecord(t, pool, "LEGION-208")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {

@@ -35,11 +35,11 @@ func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 	}{
 		{name: "behind the entry its row names", given: silenceEntry - 1,
 			want: silenceEntryTask, entry: silenceEntry,
-			did: fmt.Sprintf("sends the work of phase entry %d its phase row names, which its claim, last given entry %d, never had",
+			did: fmt.Sprintf("sends the work of phase entry %d its run names, which its claim, last given entry %d, never had",
 				silenceEntry, silenceEntry-1)},
 		{name: "level with the entry its row names", given: silenceEntry,
 			entry: 0, resume: true,
-			did: fmt.Sprintf("sends the phase's task again, on phase entry %d its phase row names", silenceEntry)},
+			did: fmt.Sprintf("sends the phase's task again, on phase entry %d its run names", silenceEntry)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

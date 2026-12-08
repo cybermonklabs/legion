@@ -27,9 +27,15 @@ import (
 // act.
 func legacyHeldRoot(t *testing.T, pool *pgxpool.Pool, key string, heldFrom any) {
 	t.Helper()
+	legacyRoot(t, pool, key, phase.Held, heldFrom, "in_progress")
+}
+
+// legacyRoot records a generation-one root in the release-before columns and opens its lifecycle.
+func legacyRoot(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, heldFrom any, status string) {
+	t.Helper()
 	execSQL(t, pool, `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq,
-		repo, default_branch, github_repo) values ($1, $1, 'LEGION', $1, 'held', $2, 1, 'in_progress', 'U', 1, 'sjawhar/legion', 'main',
-		'sjawhar/legion')`, key, heldFrom)
+		repo, default_branch, github_repo) values ($1, $1, 'LEGION', $1, $2, $3, 1, $4, 'U', 1, 'sjawhar/legion', 'main',
+		'sjawhar/legion')`, key, string(at), heldFrom, status)
 	seedTreeLifecycle(t, pool, key)
 }
 
@@ -54,7 +60,7 @@ func legacyHoldRules() (heldKeeps, admittedKeeps record.SlotRule) {
 func assertLegacyHold(t *testing.T, pool *pgxpool.Pool, key string, want record.Hold, stands phase.Phase, state record.TaskState, unknown bool) {
 	t.Helper()
 	issue := storedIssue(t, pool, key)
-	if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != want.From || issue.Hold.Reason != want.Reason {
+	if issue.Phase != phase.Held || !sameHold(issue.Hold, &want) {
 		t.Fatalf("%s stands in %s with hold %+v, want held from %q for %q", key, issue.Phase, issue.Hold, want.From, want.Reason)
 	}
 	if got := record.StandsAt(issue); got != stands {
@@ -71,21 +77,6 @@ func assertLegacyHold(t *testing.T, pool *pgxpool.Pool, key string, want record.
 		t.Fatalf("the task of %s is %s at %+v, its hold's origin unknown %t; want %s at no act, unknown %t",
 			key, task.State, task.Place, task.HoldOriginUnknown, state, unknown)
 	}
-}
-
-// legacyRows is each row query answers on pool, with args, as text, in the query's order: rows the
-// store holds while the release before's schema stands, which no reader of this release reads.
-func legacyRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []string {
-	t.Helper()
-	rows, err := pool.Query(t.Context(), query, args...)
-	if err != nil {
-		t.Fatalf("%s: %v", query, err)
-	}
-	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("%s: %v", query, err)
-	}
-	return got
 }
 
 // legacyTaskAt is the one task of the plan of key at generation, which fails t where that plan
@@ -126,8 +117,8 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 // where it names task-stopped, and knows the origin unknown again, of the held task and of the
 // stopped one, which stand as they stood.
 //
-// The fault it catches is an unknown origin read as the admitted of no act (its control in
-// controls-unknown-hold.json: record.TaskStanding's `from = ""` read as `from = phase.Admitted`,
+// The fault it catches is an unknown origin read as the admitted of no act (its control:
+// record.TaskStanding's `from = ""` read as `from = phase.Admitted`,
 // under which LEGION-321 stands held from admitted, at admitted, and keeps no slot under the rule
 // where held keeps one).
 func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *testing.T) {
@@ -172,16 +163,16 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 		t.Fatalf("read the way back of the step runs: %v", err)
 	}
 	execSQL(t, pool, wayBack)
-	if got, want := legacyRows(t, pool, `select concat_ws(' ', key, phase, coalesce(held_from, '-'), coalesce(hold_reason, '-'))
+	if got, want := textRows(t, pool, `select concat_ws(' ', key, phase, coalesce(held_from, '-'), coalesce(hold_reason, '-'))
 		from issues where key = any($1) order by key`, keys), []string{"LEGION-321 held - -", "LEGION-322 held admitted -",
 		"LEGION-323 held - task-stopped"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the copies after the way back = %q, want %q: each hold as it stood, its null held_from with it", got, want)
 	}
-	if got, want := legacyRows(t, pool, `select concat_ws(' ', issue, task, state, quote_literal(running_kind), position)
+	if got, want := textRows(t, pool, `select concat_ws(' ', issue, task, state, quote_literal(running_kind), position)
 		from plan_tasks where issue = any($1) order by issue`, keys), []string{"LEGION-322 default held '' 0"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan tasks after the way back = %q, want %q: the plan of the hold from admitted stays, each hold of no phase has none", got, want)
 	}
-	if got := legacyRows(t, pool, `select count(*)::text from information_schema.columns
+	if got := textRows(t, pool, `select count(*)::text from information_schema.columns
 		where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'hold_origin_unknown'`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the columns hold_origin_unknown after the way back = %q, want none: the release before names none", got)
 	}
@@ -212,8 +203,10 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 // (plan_tasks_hold_origin_unknown_check).
 //
 // The fault it catches is a release of a hold at no act that leaves the task running at no act,
-// where no role works (its control: ReleaseTask's `case when running_kind = ” then 'waiting' else
-// 'running' end` read as `'running'`, under which LEGION-331's task runs at no act).
+// where no role works. Its control replaces ReleaseTask's expression below with 'running', under
+// which LEGION-331's task runs at no act:
+//
+//	case when running_kind = '' then 'waiting' else 'running' end
 func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	t.Parallel()
 	st, pool := storeBeforeTheStepRuns(t)
@@ -284,7 +277,7 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 		{todoUnknown, &record.Readmission{Issue: todoUnknown, Seq: 2}}, {todoAdmitted, &record.Readmission{Issue: todoAdmitted, Seq: 2}},
 		{retryUnknown, nil}, {retryAdmitted, nil},
 	} {
-		task := legacyTaskAt(t, pool, end.key, 1)
+		task := soleTask(t, pool, end.key)
 		if task.State != record.TaskWaiting || task.Place != (record.TaskPlace{}) || task.HoldReason != "" || task.HoldOriginUnknown ||
 			!reflect.DeepEqual(task.Readmission, end.readmission) {
 			t.Fatalf("the task of %s after the end of its hold is %s at %+v for %q, its hold's origin unknown %t, naming the re-admission %+v; "+

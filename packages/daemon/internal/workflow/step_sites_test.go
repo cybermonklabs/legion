@@ -292,9 +292,7 @@ func TestTheStartAndTheEndOfARunShareAnIDAcrossARestart(t *testing.T) {
 	}
 	t.Run("control", func(t *testing.T) {
 		start, end, _ := run(t, func(pool *pgxpool.Pool) {
-			if _, err := pool.Exec(t.Context(), `delete from step_starts where issue = 'LEGION-208'`); err != nil {
-				t.Fatalf("delete the count: %v", err)
-			}
+			countedNone(t, pool, "LEGION-208")
 		})
 		if start.ID == "" || end.ID == start.ID {
 			t.Fatalf("with the count deleted between the engines the end's id is %s and the start's %s; the count is what carries the id, so they must differ", end.ID, start.ID)

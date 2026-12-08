@@ -113,9 +113,9 @@ func standingStep(s TaskScope) (standing, bool) {
 }
 
 // StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
-// task whose copy stands where issue stands, as store holds it in tx (standingScopeOn,
-// then standingStep): the role that works the step the issue stands at
-// (record.StandsAt) and the identity of the agent that does it (stepAgent as started names it), ""
+// task whose standing is the issue's computed phase, as store holds it in tx (standingScopeOn,
+// then standingStep): the role that works that task's step and the identity of
+// the agent that does it (stepAgent as started names it), ""
 // where the step names no agent of the issue — a walk with no plan rows, a step of the key owner,
 // the merge. ok is false where the issue stands in no step at all.
 func StandingStepAgent(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, plan.AgentID, bool, error) {
@@ -462,7 +462,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step
 	if at == phase.Merging {
 		// The retro's completion is recorded on the row of the role that works the retro, its row
 		// at the retro.
-		retro := phaseRowIn(rows, issue, w, record.PlaceRole(record.PlaceRetro, record.PlanStep{}))
+		retro := phaseRowIn(rows, issue, w, record.TodaysRole(phase.Retro))
 		if raised.IsZero() || raised.Before(retro.CompletedAt) {
 			agent, err := e.startAgent(ctx, tx, s, at)
 			return agent, time.Time{}, err
@@ -591,7 +591,7 @@ func (e *Engine) onceLatestRuns(ctx context.Context, tx pgx.Tx, issue string) la
 	return sync.OnceValues(func() ([]record.Run, error) { return e.store.Runs(ctx, tx, []string{issue}) })
 }
 
-// startNamedStep writes the start of step, the step s's copy stands in on s's walk (standingStep),
+// startNamedStep writes the start of step, the step s's task stands in on s's walk (standingStep),
 // under the agent that step names (startAgent), the one place that decides who runs a start no
 // phase worker's entry names: a move into accepting, whose role is the architect, for which start
 // starts no worker, and admission's promotion of a member whose worker it does not start
@@ -758,10 +758,7 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	for _, s := range scopes {
 		step, ok := standingStep(s)
-		if !ok {
-			continue
-		}
-		if s.run.Kind() != "" {
+		if !ok || s.run.Kind() != "" {
 			continue
 		}
 		if err := e.startNamedStep(ctx, tx, s, step); err != nil {

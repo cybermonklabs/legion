@@ -182,7 +182,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 			keys = append(keys, c.Issue)
 		}
 	}
-	runs, err := s.OpenRuns(ctx, tx, keys)
+	openRuns, err := s.OpenRuns(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +239,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
 		case c.Role != claim.RoleArchitect:
-			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() || !worksItsRolesStep(c, runs) {
+			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() || !worksItsRolesStep(c, openRuns) {
 				continue
 			}
 			step, works, err := strandedStep(ctx, tx, s, issue, c.Role, stopped)

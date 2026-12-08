@@ -38,7 +38,7 @@ import (
 // what brings the pod back is the next wake for its role, not a daemon restart, so a boot that
 // started it would raise a pod nothing asked for. Two other boot steps can start a released claim.
 // Admission's pass at the boot sends the work of an entry to a released claim that stands behind
-// the entry its phases row names (admit's owedEntryRoles), as each of its passes does. And the
+// the entry its run names (admit's owedEntryRoles), as each of its passes does. And the
 // cutover's repair (cutoverMergerRepair), a fact of its own that the boot applies once per project,
 // before its consumers start, owes a start to each merger the `awaiting_merge` cutover left
 // released with no wake to come.
@@ -48,7 +48,7 @@ import (
 // starts each of them whose claim a ByRule source suspended. Each is given the start
 // admission gives a re-admitted tree's mid-phase child, built where every start of a phase worker
 // is built (Engine.started) and so written through the outbox's start like every other
-// (StartOrOwe), and what that start carries is decided by the entry the role's phases row names,
+// (StartOrOwe), and what that start carries is decided by the entry the role's run names,
 // read here as the ready of such a claim reads it (catch_up.go's readyWorkerTask) and admission
 // reads it for the same decision (admit's owedEntryRoles). A claim behind that entry is sent the
 // work of that entry at that entry (startSuspendedOwner: OwedEntry, sendOwedEntry), which is the
@@ -245,11 +245,11 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			if !ok {
 				continue
 			}
-			standing, err := scopeOfStepOn(issue, stored, step)
+			scope, err := scopeOfStepOn(issue, stored, step)
 			if err != nil {
 				return phaseOwners{}, err
 			}
-			owners.suspended = append(owners.suspended, suspendedOwner{scope: standing, root: root, role: step.Role, token: token, run: run})
+			owners.suspended = append(owners.suspended, suspendedOwner{scope: scope, root: root, role: step.Role, token: token, run: run})
 		}
 	}
 	return owners, nil

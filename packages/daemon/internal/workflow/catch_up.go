@@ -77,9 +77,9 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 	} else {
-		// The issue's open runs are read once, here, for the ready's step (readyStepOf), the ask and
-		// the hold, and its phases rows once, for the phase's task (readyWorkerTask), so a ready reads
-		// each once under the fact lock.
+		// This snapshot serves the ready's step (readyStepOf), ask and hold. An owed-entry send
+		// reads the worker again when it builds its start (started, taskWorkerNamed). The phases
+		// rows below are shared by the phase's task and its review-round naming (readyWorkerTask).
 		runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
 		if err != nil {
 			return intake.Result{}, err
@@ -293,11 +293,12 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // pod is given its task back: the turn in which it answered the round retired the task it held
 // though its phase was not complete (supervise's settle), and the round's end sends only what is
 // still pending, so the worker's new process gets its phase's task here, once it is ready, before
-// the silence sweep would give it. A worker whose phase is over is given nothing: the issue has left
-// the phase for one its role does not work (the step's own task stands elsewhere), or the phase's terminating fact has come
-// (PhaseFinished). The ready does not read a phase row's completion (record.PhaseRow.CompletedAt),
-// which the silence repair reads (PhaseWorkerOwedTurn): a merger that the boot relaunches with a
-// READY completion still on its row is owed its merging task at its ready (cutoverMergerRepair).
+// the silence sweep would give it. A worker whose phase is over is given nothing: the issue has
+// left the phase for one its role does not work (the step's own task stands elsewhere), or the
+// phase's terminating fact has come (PhaseFinished). The ready does not read a phase row's
+// completion (record.PhaseRow.CompletedAt), which the silence repair reads (PhaseWorkerOwedTurn):
+// a merger that the boot relaunches with a READY completion still on its row is owed its merging
+// task at its ready (cutoverMergerRepair).
 //
 // The daemon's own delivery of a relaunch's record is no task (supervise.HoldsTask), so a claim
 // that holds that alone is read as holding nothing. The phase's task that this queues takes that
@@ -321,10 +322,10 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // is weighed against is the run whose work is sent. A claim
 // behind that entry — the entry it was given is under the run's and no queued start carries that
 // entry (OwedEntry) — is sent the work of that entry at that entry (sendOwedEntry, unmarked as
-// SendOwedEntry sends it; claimReady holds the worker itself), which is the
-// task the transition wrote on the run when it raised the number. It is sent that rather than the phase's
-// resume task because the resume says to carry the existing phase work on, and the work of an
-// entry this claim was never given is work it does not have; the resume would also spend the turn
+// SendOwedEntry sends it; claimReady holds the worker itself), which is the task the transition
+// wrote on the run when it raised the number. It is sent that rather than the phase's resume task
+// because the resume says to carry the existing phase work on, and the work of an entry this
+// claim was never given is work it does not have; the resume would also spend the turn
 // on the wrong prompt, since the completion it answers with is refused as behind that entry and
 // the entry's own task follows from the next admission pass or the entry sweep anyway.
 //
@@ -334,9 +335,9 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // reads no slot and carries no entry, the claim being on the entry its run names already; the
 // owed entry's start takes the slot mark the slot rule gives its phase, as every start
 // Engine.started builds does (StartOrOwe), so it waits for the issue's admission slot in a phase
-// that keeps a slot and for none in accepting, retro or merging (record.KeepsSlot). Most often such an issue
-// holds that slot already: a claim whose agent has just said it is ready is running, and
-// admission has long since given its tree a slot. The one such issue at work that holds none is
+// that keeps a slot and for none in accepting, retro or merging (record.KeepsSlot). Most often
+// such an issue holds that slot already: a claim whose agent has just said it is ready is running,
+// and admission has long since given its tree a slot. The one such issue at work that holds none is
 // one that gave its row back to wait on another issue (admit's releaseSlotsForWaits,
 // record.Issue.ReleasedForWaitAt), and the two branches still hold for it: the wait stops none of
 // its work, so a level claim's resume is no new work and goes at once, while an owed entry's work
@@ -409,7 +410,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	named := role == claim.RoleReviewer
 	if named {
 		row := phaseRowIn(rows, issue, scope.walk, role)
-		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row.ReviewedHead, roundEntry(entry))
+		resume = namingReviewRun(resume, stood, row, entry)
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -435,7 +436,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // readyStep is the first open step of issue whose role is role (OpenStepsOf, in task id order),
 // and false where none is: the one each reader of a role's open step that holds no claim of it
 // takes (a ready's step is readyStepOf's, of its own claim). Each running step's worker is given
-// its own, at the phase its step runs as (the scope of its task, ScopeOfStep,
+// its own, at the phase its step runs as (the scope of its task, scopeOfStepOn,
 // TaskScope.workPhase), whichever phase the issue stands in.
 func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
 	for _, step := range issue.Running {

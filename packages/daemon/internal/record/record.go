@@ -1570,7 +1570,13 @@ func TodaysRole(p phase.Phase) claim.Role {
 // by its own task (RunningStep.Held) and whose role is not the architect does, since the
 // architect's steps (the owner's acceptance) are its own turn rather than a worker's.
 func (i Issue) TakesWork(step RunningStep) bool {
-	return i.Hold == nil && !step.Held && step.Role != claim.RoleArchitect
+	return StepTakesWork(i.Hold, step)
+}
+
+// StepTakesWork is the phase-worker work rule over an explicit standing's hold and running step.
+// An owner's acceptance is its architect's turn, not a phase worker's work.
+func StepTakesWork(hold *Hold, step RunningStep) bool {
+	return hold == nil && !step.Held && step.Role != claim.RoleArchitect
 }
 
 // FirstOpenStep is the first of the issue's steps that take work (TakesWork), in task id order,

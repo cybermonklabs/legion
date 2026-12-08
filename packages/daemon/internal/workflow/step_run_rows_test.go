@@ -311,10 +311,7 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		if issue.held {
 			stands, heldFrom = phase.Held, string(issue.at)
 		}
-		execSQL(t, pool, `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq,
-			repo, default_branch, github_repo) values ($1, $1, 'LEGION', $1, $2, $3, 1, $4, 'U', 1, 'sjawhar/legion', 'main', 'sjawhar/legion')`,
-			issue.key, string(stands), heldFrom, PhaseStatus(issue.at))
-		seedTreeLifecycle(t, pool, issue.key)
+		legacyRoot(t, pool, issue.key, stands, heldFrom, PhaseStatus(issue.at))
 		// The pull request is written in the release before's columns: this release's write of one
 		// names the run's columns of step_starts (record.Store.PutPullRequest), which that release
 		// has not.

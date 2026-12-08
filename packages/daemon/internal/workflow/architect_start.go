@@ -382,12 +382,12 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // (merged, transition), so the sentence says what the merge's notice says of a root
 // (otherIssueBaseReason), that the merge into that base closes nothing and moves no phase and that
 // a person closes the root. Otherwise it turns on the role that works the root at that phase
-// (record.Issue.RunWorkerAt over its open runs: the role of today's step at that phase, and at step the role of the
-// open run of the root's step there, else of the step its plan names there): the worker of a step
-// a worker works is started by the daemon — by that promotion where the carry put the root there,
-// by the transition that moved it where it moved on — admitted and accepting are the architect's
-// own phases, and a phase no role works, which is held or a wait on a person, starts no worker
-// until the architect retries it or the person answers.
+// (record.Issue.RunWorkerAt over its open runs: the role of today's step at that phase, and at
+// step the role of the open run of the root's step there, else of the step its plan names there):
+// the worker of a step a worker works is started by the daemon — by that promotion where the
+// carry put the root there, by the transition that moved it where it moved on — admitted and
+// accepting are the architect's own phases, and a phase no role works, which is held or a wait on
+// a person, starts no worker until the architect retries it or the person answers.
 func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	gate := ", and that hand-over brought no design gate"
 	if start.GateCarried {

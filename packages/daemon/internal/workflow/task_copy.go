@@ -111,23 +111,25 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 // names no task of the plan.
 func startRun(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, start record.SuperviseRequest) (record.Run, bool, error) {
 	var run record.Run
-	var ran bool
 	if start.Claim != "" {
-		var err error
-		if run, ran, err = store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, start.Claim); err != nil || !ran {
+		selected, ran, err := claimRun(ctx, store, tx, issue, start.Claim)
+		if err != nil || !ran {
 			return record.Run{}, false, err
 		}
+		if selected.Role != start.Role {
+			return record.Run{}, false, nil
+		}
+		run = selected
 	} else {
 		runs, err := store.OpenRuns(ctx, tx, []string{issue.Key})
 		if err != nil {
 			return record.Run{}, false, err
 		}
-		if run, ran = record.RunOfRole(runs, issue.Key, start.Role); !ran {
+		selected, ran := record.RunOfRole(runs, issue.Key, start.Role)
+		if !ran {
 			return record.Run{}, false, nil
 		}
-	}
-	if run.Role != start.Role {
-		return record.Run{}, false, nil
+		run = selected
 	}
 	for _, step := range issue.Running {
 		if step.Place.StepPlace(step.Task) == run.Ref.Place() && step.Phase == start.Phase {

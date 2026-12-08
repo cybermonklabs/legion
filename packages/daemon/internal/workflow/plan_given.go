@@ -675,8 +675,8 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 	for i := range stored.Tasks {
 		task := &stored.Tasks[i]
 		block := task.Block()
-		if tree, ok := read.TaskOf(task.Task); ok {
-			block.PartOf, block.ParentRef, block.Owner = tree.PartOf, tree.ParentRef, tree.Owner
+		if readBlock, ok := read.TaskOf(task.Task); ok {
+			block.PartOf, block.ParentRef, block.Owner = readBlock.PartOf, readBlock.ParentRef, readBlock.Owner
 		}
 		if !task.StepsByDefault {
 			block.Steps = record.NamedSteps(stored.Steps[task.Task])

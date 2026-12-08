@@ -576,8 +576,8 @@ func heldParentReaders() []heldParentReader {
 			pr.ConflictingHead = pr.HeadSHA
 			rules := &record.BaseRules{Required: []string{"ci"}, Strict: true}
 			place, _ := readOnlyWalk(t, h.r.pool, h.r.engine, key).placeIn(record.PlacedAt(issue))
-			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue, h.line, &pr, nil, rules, nil),
-				classify.MergeComesNext(issue, h.line), classify.MergeForwardStands(h.line, place), classify.ConflictDefersForRound(issue))
+			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue.Phase, issue.Hold, h.line, &pr, nil, rules, nil),
+				classify.MergeComesNext(issue.Phase, issue.Hold, h.line), classify.MergeForwardStands(h.line, place), classify.ConflictDefersForRound(issue.Phase, issue.Hold))
 		}},
 		{"classify MergeStateReadOnce, and basePush's batch of reads of a push onto the held parent's base (Config.ReadBaseMergeStates), in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
 			p := heldParentOn(t, h.onOldLine())
@@ -645,7 +645,7 @@ func heldParentReaders() []heldParentReader {
 				}
 				var answers []string
 				for _, ask := range heldParentAsks {
-					worker, held := heldWorker(issue, runs, withAsk(pr, ask))
+					worker, held := heldWorker(issue, runs, withAsk(pr, ask), record.StandsAt(issue))
 					answers = append(answers, fmt.Sprintf("%s ask of %s: held worker %q %t", ask.Role, ask.Phase, worker, held))
 				}
 				return answers, nil
@@ -733,17 +733,21 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
+					entry, err := h.r.engine.entryRunOn(ctx, tx, issue, w, role)
+					if err != nil {
+						return nil, err
+					}
 					of, _, err := h.r.engine.reportedRun(ctx, tx, s, intake.HandoffComplete{Issue: key, Role: role, Claim: token})
 					if err != nil {
 						return nil, err
 					}
-					left, err := h.r.engine.leftItsPhase(ctx, tx, s, row, role, token, of)
+					left, err := h.r.engine.leftItsPhase(ctx, tx, s, row, entry, role, token, of)
 					if err != nil {
 						return nil, err
 					}
 					answer := fmt.Sprintf("%s left %t, past report of", role, left)
 					for _, reported := range []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging} {
-						past, err := h.r.engine.pastReportOf(ctx, tx, s, row, intake.HandoffComplete{Issue: key, Role: role, Claim: token}, reported)
+						past, err := h.r.engine.pastReportOf(ctx, tx, s, row, entry, intake.HandoffComplete{Issue: key, Role: role, Claim: token}, reported)
 						if err != nil {
 							return nil, err
 						}

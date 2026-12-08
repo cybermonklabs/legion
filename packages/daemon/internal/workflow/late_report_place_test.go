@@ -31,7 +31,7 @@ import (
 //
 // (c) lateReport itself, asked of each role as a report of the step the stop ended
 // (stoppedStepReported), refuses the checker's and answers nil for the linter's: the linter's own
-// place, step 2, is not where the task stopped (Walk.runPlace against Walk.Place).
+// place, step 2, is not where the task stopped (Walk.rowPlace against Walk.Place).
 func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -138,7 +138,7 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 // checker` the checker runs steps 2 and 4, and the owner stops task a at step 4. Each step's run
 // holds the entry its start raised (record.RunEntry): step 2's run ended at entry 2, and step 4's
 // run, entry 4, is open until the stop ends it. The report of step 4 is the late report of the run
-// the stop ended (lateReport reads the run by Walk.runPlace, the step the report is of), answered
+// the stop ended (lateReport reads the run by Walk.rowPlace, the step the report is of), answered
 // TASK_STOPPED. The report of step 2, a run the task left while the checker works the stopped step
 // 4, is taken as a left phase and moves nothing (leftItsPhase): its report is recorded on step 2's
 // row, the row of the run whose entry it serves (record.CompletionRow), and step 4's row, the run
