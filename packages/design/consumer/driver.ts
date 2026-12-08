@@ -456,14 +456,7 @@ async function run(withFaults: boolean) {
   await step("font-hash", () =>
     console.log(JSON.stringify(checkFontHash({ built: designApp.builtDir })))
   );
-  await step("copy-search-dispatch", () =>
-    command([
-      "bun",
-      "packages/design/src/checks/copy-search.ts",
-      "--app",
-      "packages/dispatch/web/scripts/design-app.ts",
-    ])
-  );
+  await step("copy-search-dispatch", () => command(["bun", "run", "copy-search"], dispatch));
   await step("copy-search-consumer", () => copySearch(designApp));
   await step("static-server-and-browser", () => browserCheck());
   let faults = 0;

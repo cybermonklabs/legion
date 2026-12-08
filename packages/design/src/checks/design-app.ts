@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import type { FunctionBranches } from "./class-strings";
 
 export interface Finding {
@@ -147,4 +148,17 @@ export function minimumFinding(
 
 export function readSource(file: string): string {
   return readFileSync(file, "utf8");
+}
+
+/** The app a check's command runs against: the `designApp` export of the module its one
+ *  `--app <design-app module>` option names, refused with `command`'s usage line where it names
+ *  none. */
+export async function designAppFromArgs(command: string): Promise<DesignApp> {
+  const { values } = parseArgs({ options: { app: { type: "string" } }, strict: true });
+  if (values.app === undefined) throw new Error(`usage: ${command} --app <design-app module>`);
+  // The command loads the app module selected by its caller, not a fixed application.
+  const { designApp }: { designApp: DesignApp } = await import(
+    pathToFileURL(resolve(values.app)).href
+  );
+  return designApp;
 }

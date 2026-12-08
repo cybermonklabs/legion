@@ -17,12 +17,13 @@ Each entry of PROGRAMS is (filter, project, why):
            typecheck holds the file
 
 The pairs are hand-kept and few; the files of each program are derived, which is the point. A
-job that typechecks a second project is a second entry (dispatch_ui's five programs, the
+job that typechecks a second project is a second entry (dispatch_ui's seven programs: the
 dashboard's four, its app, unit tests, scripts and browser tests, which dispatch-ui-harness
-typechecks with one `tsc -b` over their solution, and the proof editor's, which dispatch-ui
-typechecks, both jobs of the file ci.yaml's dispatch-ui calls; and the tooling-checks job's six,
-its five script directories that are no workspace and the guide checker's project file,
-scripts/tsconfig.guide-layout.json).
+typechecks with one `tsc -b` over their solution, the design package's and its independent
+consumer's, which dispatch-ui-harness typechecks each with its own `bun run typecheck`, and the
+proof editor's, which dispatch-ui typechecks, both jobs of the file ci.yaml's dispatch-ui calls;
+and the tooling-checks job's six, its five script directories that are no workspace and the
+guide checker's project file, scripts/tsconfig.guide-layout.json).
 """
 
 
@@ -68,6 +69,13 @@ PROGRAMS = [
     ("dispatch_ui", "packages/dispatch/web/tsconfig.scripts.json", DASHBOARD_TYPECHECK),
     ("dispatch_ui", "packages/dispatch/e2e/tsconfig.json", DASHBOARD_TYPECHECK),
     ("dispatch_ui", "packages/proof-editor", at("dispatch-ui", "Typecheck proof editor (bun run typecheck: bunx tsc --noEmit)")),
+    # The design package's program leaves consumer/** to the consumer's, so the two hold disjoint
+    # roots; the census beside the dashboard's (check-programs.ts) holds each tracked file of
+    # packages/design to exactly one of them.
+    ("dispatch_ui", "packages/design/tsconfig.json",
+     at("dispatch-ui-harness", "Typecheck design (bun run typecheck: tsc --noEmit -p .)", "dispatch-ui")),
+    ("dispatch_ui", "packages/design/consumer/tsconfig.json",
+     at("dispatch-ui-harness", "Typecheck the design consumer (bun run typecheck: tsc --noEmit -p .)", "dispatch-ui")),
     # The docs site's step runs `bun run typecheck`, whose recipe names a project file of its own
     # rather than the directory's tsconfig.json.
     ("docs", "docs/site/tsconfig.tools.json",
@@ -116,30 +124,40 @@ BUNDLES = [
 ]
 
 # The trees a filter names file by file rather than whole: the changes job's generation writes
-# into the filter a listed block holding one pattern per file under `tree` that the programs
-# PROGRAMS pairs with filters `sources` compile or the bundles BUNDLES pairs with them load, in
-# sorted order, and check-ts-filters.sh lists them again in the lint job and refuses a block that
-# is not exactly those files. A filter that took the whole tree would select its job for a change
-# to a module no program or bundle of it reaches; a hand-kept list of the modules would go stale
-# the day one more is imported. Derived when the changes job runs, it moves with the imports.
+# into the filter one listed block holding one pattern per file under any of `trees` that the
+# programs PROGRAMS pairs with filters `sources` compile or the bundles BUNDLES pairs with them
+# load, the union of every tree's files in sorted order, and check-ts-filters.sh lists them again
+# in the lint job and refuses a block that is not exactly those files. A filter that took a whole
+# tree would select its job for a change to a module no program or bundle of it reaches; a
+# hand-kept list of the modules would go stale the day one more is imported. Derived when the
+# changes job runs, it moves with the imports.
 #
-# Each entry is (filter, tree, sources, why):
-#   filter   the changes filter whose list holds the block
-#   tree     the directory the block lists files of; every other pattern of the filter that matches
-#            a file under it is refused, since which of those files the filter selects is the
+# Each entry is (filter, trees, sources, why):
+#   filter   the changes filter whose list holds the block, one entry per filter
+#   trees    the directories the block lists files of, a tuple of one or more disjoint
+#            repository-relative paths; every other pattern of the filter that matches a file
+#            under any of them is refused, since which of those files the filter selects is the
 #            block's to say
 #   sources  the filters whose PROGRAMS and BUNDLES pairs give the files, one or more, the block
 #            holding the union of theirs: the filter itself where its job runs those programs or
 #            that bundle, another where the job runs none of its own and loads what that filter's
 #            compile or load
-#   why      why `sources`' files are this job's reads of the tree, carried by every refusal
+#   why      why `sources`' files are this job's reads of the trees, carried by every refusal
+#
+# The four filters whose jobs build the dashboard or drive its browser rows list
+# packages/design/src beside packages/contracts/src: the dashboard imports the design package's
+# public entries, whose `packages/design/package.json#exports` name its sources, and the SPA build
+# bundles what those reach. The package's stylesheets, font and other files no program compiles
+# are hand-kept reads of each gate.
 LISTED = [
-    ("dispatch_ui", "packages/contracts/src", ("dispatch_ui",),
+    ("dispatch_ui", ("packages/contracts/src", "packages/design/src"), ("dispatch_ui",),
      "the dashboard's and the proof editor's typechecks, tests and SPA build compile the contracts modules "
      "their five programs import and what those import, and no other: the SPA build resolves each entry the dashboard imports "
      "through the package's own exports, whose `packages/contracts/package.json#browser` condition names the same sources, "
      "and the dashboard imports ./legion-api, which its tsc programs compile: the SPA's sources take its types alone, "
-     "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/legion-api.js"),
+     "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/legion-api.js; "
+     "the design package's typecheck and tests, its consumer's typecheck, tests, build and checks, and the dashboard's programs and SPA build "
+     "compile the design sources `packages/design/package.json#exports` names and what those import"),
     # The browser suite has no tsc program of its own. Its rows drive the SPA built from
     # packages/dispatch, which bundles the proof editor, and the Playwright config and the e2e
     # helpers it loads are packages/dispatch/e2e, which the dashboard's e2e program compiles: that
@@ -158,22 +176,22 @@ LISTED = [
     # compile every one of them, and so the build compiles nothing outside dispatch_ui's set. A
     # change that breaks the package's full `build` fails the contracts job's own
     # `Build contracts` step, whose filter takes the whole tree.
-    ("dispatch_browser", "packages/contracts/src", ("dispatch_ui", "dispatch_two_builds_go"),
+    ("dispatch_browser", ("packages/contracts/src", "packages/design/src"), ("dispatch_ui", "dispatch_two_builds_go"),
      "the browser suite runs the SPA built from packages/dispatch and the Playwright config and e2e helpers of "
-     "packages/dispatch/e2e, which load the contracts modules dispatch_ui's programs compile, and its rows spawn "
+     "packages/dispatch/e2e, which load the contracts modules and the design sources dispatch_ui's programs compile, and its rows spawn "
      "the dispatch command (`packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry` runs `bun packages/envoy-client/bin/dispatch.ts`) "
      "whose bundle dispatch_two_builds_go's row builds; no step loads any other"),
     # The browser suite's pull-request lane runs the same file under ci.yaml's dispatch-browser-pr
     # job, so its filter takes the same block for the same reason.
-    ("dispatch_browser_pr", "packages/contracts/src", ("dispatch_ui", "dispatch_two_builds_go"),
+    ("dispatch_browser_pr", ("packages/contracts/src", "packages/design/src"), ("dispatch_ui", "dispatch_two_builds_go"),
      "the browser suite's pull-request lane runs the SPA built from packages/dispatch and the Playwright config "
-     "and e2e helpers of packages/dispatch/e2e, which load the contracts modules dispatch_ui's programs compile, "
+     "and e2e helpers of packages/dispatch/e2e, which load the contracts modules and the design sources dispatch_ui's programs compile, "
      "and its rows spawn the dispatch command (`packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry` runs "
      "`bun packages/envoy-client/bin/dispatch.ts`) whose bundle dispatch_two_builds_go's row builds; no step loads "
      "any other"),
     # The two-build job's Go step reaches packages/contracts through the one dispatch command its
     # twobuild_cli_test.go runs, which BUNDLES builds.
-    ("dispatch_two_builds_go", "packages/contracts/src", ("dispatch_two_builds_go",),
+    ("dispatch_two_builds_go", ("packages/contracts/src",), ("dispatch_two_builds_go",),
      "the step's cmd/dispatch/twobuild_cli_test.go runs `bun packages/envoy-client/bin/dispatch.ts`, which loads "
      "the contracts modules that entry's bundle loads and no other"),
     # The two-build job runs that Go step and a browser half, which is dispatch_browser's case: it
@@ -181,8 +199,8 @@ LISTED = [
     # packages/dispatch/e2e (`build:web`, then `e2e:multiprocess:run -- cross-build.multiprocess`),
     # and its `Build contracts for dispatch e2e` step runs `build:dispatch`, as dispatch_browser's
     # row says. Its block is the union of the two, so it holds every file the Go step's block holds.
-    ("dispatch_two_builds", "packages/contracts/src", ("dispatch_ui", "dispatch_two_builds_go"),
+    ("dispatch_two_builds", ("packages/contracts/src", "packages/design/src"), ("dispatch_ui", "dispatch_two_builds_go"),
      "the job's browser half runs the SPA built from packages/dispatch and the Playwright config and e2e helpers "
-     "of packages/dispatch/e2e, which load the contracts modules dispatch_ui's programs compile, and its Go step "
+     "of packages/dispatch/e2e, which load the contracts modules and the design sources dispatch_ui's programs compile, and its Go step "
      "runs the dispatch command whose bundle dispatch_two_builds_go's row builds; no step loads any other"),
 ]

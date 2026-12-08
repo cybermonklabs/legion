@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Every `fireEvent` call under packages/dispatch/web/src carries a reason of its own.
+# Every `fireEvent` call under packages/dispatch/web/src and packages/design carries a reason of its
+# own.
 #
-# The Dispatch unit suite performs its interactions with `@testing-library/user-event`, and
-# `biome.json` refuses the `fireEvent` import under `packages/dispatch/web/src/**`. A file that
-# genuinely needs it keeps the import behind one `biome-ignore lint/style/noRestrictedImports`
-# comment naming that file's reasons. That line is the file's claim, and Biome's rule reads imports
-# rather than call sites, so once a file carries it the rule says nothing about how many
-# `fireEvent` calls the file holds or why each is there.
+# The Dispatch and design unit suites perform their interactions with `@testing-library/user-event`,
+# and `biome.json` refuses the `fireEvent` import under `packages/dispatch/web/src/**` and
+# `packages/design/**`. A file that genuinely needs it keeps the import behind one
+# `biome-ignore lint/style/noRestrictedImports` comment naming that file's reasons. That line is
+# the file's claim, and Biome's rule reads imports rather than call sites, so once a file carries
+# it the rule says nothing about how many `fireEvent` calls the file holds or why each is there.
 #
 # A forward merge of the default branch is where that hole opens. A base-side test added to a file
 # whose exemption is already in place arrives with no conflict, no lint error, no type error, and no
@@ -52,7 +53,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path("packages/dispatch/web/src")
+ROOTS = (Path("packages/dispatch/web/src"), Path("packages/design"))
 CALL = re.compile(r"\bfireEvent\b\s*[.(]")
 WINDOW = 5
 # A comment line, and the only thing this reads as one: the trimmed text begins a comment. A `//`
@@ -61,9 +62,10 @@ COMMENT = re.compile(r"^\s*(//|/\*|\*|\{/\*)")
 
 sites = 0
 bare: list[tuple[Path, int, str]] = []
+roots = " and ".join(str(root) for root in ROOTS)
 
-for path in sorted(ROOT.rglob("*")):
-    if path.suffix not in (".ts", ".tsx") or not path.is_file():
+for path in sorted(path for root in ROOTS for path in root.rglob("*")):
+    if path.suffix not in (".ts", ".tsx") or not path.is_file() or "node_modules" in path.parts:
         continue
     lines = path.read_text().splitlines()
     for index, line in enumerate(lines):
@@ -77,7 +79,7 @@ for path in sorted(ROOT.rglob("*")):
 
 if bare:
     print(
-        f"{len(bare)} of {sites} fireEvent calls under {ROOT} carry no reason within the "
+        f"{len(bare)} of {sites} fireEvent calls under {roots} carry no reason within the "
         f"{WINDOW} lines above them:",
         file=sys.stderr,
     )
@@ -89,12 +91,12 @@ if bare:
         "\nEach one is an interaction `@testing-library/user-event` has no form for, or it is not "
         "one. Where user-event has a form, use it: `await user.click(…)`, `await user.type(…)`, "
         "`await user.selectOptions(…)`, with `userEvent.setup()`, or `userOnFakeClock()` from "
-        "web/src/__tests__/user.ts under a held clock. Where it has none, write the reason on the "
-        "line above the call. A file's `biome-ignore` line is the file's claim and reasons no "
+        "@legion/design/testing/user under a held clock. Where it has none, write the reason on "
+        "the line above the call. A file's `biome-ignore` line is the file's claim and reasons no "
         "single call.",
         file=sys.stderr,
     )
     sys.exit(1)
 
-print(f"every one of the {sites} fireEvent calls under {ROOT} carries a reason")
+print(f"every one of the {sites} fireEvent calls under {roots} carries a reason")
 PY

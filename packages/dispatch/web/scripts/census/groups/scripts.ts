@@ -1,9 +1,10 @@
 /**
- * The census group `scripts`: each script of packages/dispatch and packages/proof-editor has
- * a place.
+ * The census group `scripts`: each script of packages/dispatch, packages/proof-editor,
+ * packages/design and packages/design/consumer has a place.
  *
- * The items are each tracked file of the two packages with a directory named `scripts` or `tools`
- * in its path, and each key of `scripts` in their two package.json files. The group prints each
+ * The items are each tracked file of those packages with a directory named `scripts` or `tools`
+ * in its path, and each key of `scripts` in their package.json files. A path belongs to the
+ * innermost package that holds it, so the consumer's files are its own. The group prints each
  * item with every place it finds, in the order of the four kinds, and has a hit for each item
  * with none:
  *
@@ -35,17 +36,25 @@ import { join, posix } from "node:path";
 import ts from "typescript";
 import type { CensusGroup, CensusHit } from "../census";
 
-const PACKAGES = ["packages/dispatch", "packages/proof-editor"];
+/** The packages whose scripts the group places, each a directory holding a package.json. */
+const PACKAGES = [
+  "packages/dispatch",
+  "packages/proof-editor",
+  "packages/design",
+  "packages/design/consumer",
+];
 const TEST_DIRECTORIES = [
   "packages/dispatch/web/src/",
   "packages/dispatch/e2e/__tests__/",
   "packages/proof-editor/src/tests/",
   "packages/proof-editor/tests/",
+  "packages/design/tests/",
+  "packages/design/consumer/",
 ];
 const TEST_FILE = /\.test\.tsx?$/;
 /** A guide's path below its package. */
 const GUIDE = /(^|\/)(README|AGENTS)\.md$|(^|\/)docs\/[^/]+\.md$/;
-/** The rules of the testing guide, which both packages follow. */
+/** The rules of the testing guide, which every package of the group follows. */
 const SHARED_GUIDE_RULES = /^docs\/testing\/[^/]+\.md$/;
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 const CI_SCRIPTS = ".github/scripts/";
@@ -471,10 +480,12 @@ function readTypeScript(path: string, text: string): TypeScriptReads {
   return reads;
 }
 
-/** The package a path is in. */
+/** The package a path is in: the innermost one that holds it. */
 function packageOf(path: string): string {
-  const found = PACKAGES.find((pkg) => path.startsWith(`${pkg}/`));
-  if (found === undefined) throw new Error(`${path} is in neither package`);
+  const found = PACKAGES.filter((pkg) => path.startsWith(`${pkg}/`)).sort(
+    (a, b) => b.length - a.length
+  )[0];
+  if (found === undefined) throw new Error(`${path} is in no package of the group`);
   return found;
 }
 
@@ -715,7 +726,10 @@ const group: CensusGroup = {
     const sharedGuides = tracked.filter((path) => SHARED_GUIDE_RULES.test(path));
     for (const pkg of PACKAGES) {
       const guides = tracked.filter(
-        (path) => path.startsWith(`${pkg}/`) && GUIDE.test(path.slice(pkg.length + 1))
+        (path) =>
+          path.startsWith(`${pkg}/`) &&
+          packageOf(path) === pkg &&
+          GUIDE.test(path.slice(pkg.length + 1))
       );
       guides.push(...sharedGuides);
       const ownScripts = [...scripts].filter(([, script]) => script.pkg === pkg);

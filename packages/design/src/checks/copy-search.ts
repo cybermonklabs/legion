@@ -3,15 +3,20 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
 import * as ts from "typescript";
 import { subsetScriptValue } from "../fonts/subset-script";
 import { oklchToSrgb8 } from "../theme/contrast";
 import * as palette from "../theme/palette";
 import { findColors } from "./css-colors";
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
-import { DESIGN_ROOT, DESIGN_SOURCE, type DesignApp, filesUnder, sourceFiles } from "./design-app";
+import {
+  DESIGN_ROOT,
+  DESIGN_SOURCE,
+  type DesignApp,
+  designAppFromArgs,
+  filesUnder,
+  sourceFiles,
+} from "./design-app";
 
 export interface CopyFinding {
   readonly kind: "swatch" | "token-table" | "font" | "definition" | "re-export" | "structural";
@@ -464,13 +469,7 @@ export async function findCopies(
 
 if (import.meta.main) {
   try {
-    const { values } = parseArgs({ options: { app: { type: "string" } }, strict: true });
-    if (values.app === undefined) throw new Error("usage: copy-search --app <design-app module>");
-    // The command loads the app module selected by its caller, not a fixed application.
-    const { designApp }: { designApp: DesignApp } = await import(
-      pathToFileURL(resolve(values.app)).href
-    );
-    const result = await findCopies(designApp);
+    const result = await findCopies(await designAppFromArgs("copy-search"));
     console.log(
       `Copy search: read ${result.scannedFiles} files; found ${result.copies.length} copies.`
     );

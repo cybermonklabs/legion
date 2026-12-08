@@ -1,7 +1,9 @@
 /**
  * The clone gate refuses a new copy of code, of 50 tokens and 5 lines or more, in the production
- * `.ts`, `.mts`, `.cts` and `.tsx` files of the dashboard (`packages/dispatch/web/src`) and of the
- * proof editor (`packages/proof-editor/src`), and it refuses any growth of the committed baseline,
+ * `.ts`, `.mts`, `.cts` and `.tsx` files of the dashboard (`packages/dispatch/web/src`), of the
+ * proof editor (`packages/proof-editor/src`) and of the shared design package
+ * (`packages/design/src`), so a copy between the dashboard and the controls it imports is one too,
+ * and it refuses any growth of the committed baseline,
  * `web/scripts/jscpd-baseline.json`, which holds the copies that were there before the gate. A
  * copy kept on purpose sits between a `jscpd:ignore-start` mark that says why on its own line and
  * a `jscpd:ignore-end` mark. The removal of a copy the baseline holds passes.
@@ -18,7 +20,7 @@
  * annotation that reads as plain text off CI too:
  *
  * (1) The scan: the scan and the marks read one list of files, the `.ts`, `.mts`, `.cts` and
- *     `.tsx` files under the two `src` folders that git tracks, or that are untracked and not
+ *     `.tsx` files under the three `src` folders that git tracks, or that are untracked and not
  *     ignored by git, less the tests (`SCAN_IGNORE`). jscpd is given those files by path, so no
  *     ignore file and no git attribute hides one from it or from the marks, and each jscpd run
  *     reads a configuration file the gate writes empty for it (`--config`), so no `.jscpd.json`
@@ -78,7 +80,7 @@ const PACKAGE_DIR = realpathSync(resolve(import.meta.dir, "..", ".."));
 
 const BASELINE = "web/scripts/jscpd-baseline.json";
 
-const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
+const SCAN_ROOTS = ["web/src", "../proof-editor/src", "../design/src"] as const;
 
 /** jscpd 5.4.3 reads `.ts`, `.mts` and `.cts` as typescript and `.tsx` as tsx, and compares the
  *  two formats with each other only under `--cross-formats`. */

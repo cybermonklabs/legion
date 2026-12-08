@@ -328,19 +328,21 @@ jobs:
       - name: Check every thing kept for one release is listed and marked
         run: .github/scripts/harness-pool.sh start check-kept-for-one-release .github/scripts/check-kept-for-one-release.sh
 
-      # Biome's own rule refuses the `fireEvent` import under packages/dispatch/web/src, and a file
-      # that needs it keeps one `biome-ignore` naming that file's reasons. The rule reads imports,
-      # so it says nothing about a call added to a file whose exemption is already in place, which
-      # is what a forward merge of main brings: no conflict, no lint error, no type error. This
-      # check asks each call for its own reason instead.
+      # Biome's own rule refuses the `fireEvent` import under packages/dispatch/web/src and
+      # packages/design, and a file that needs it keeps one `biome-ignore` naming that file's
+      # reasons. The rule reads imports, so it says nothing about a call added to a file whose
+      # exemption is already in place, which is what a forward merge of main brings: no conflict,
+      # no lint error, no type error. This check asks each call, in both trees, for its own reason
+      # instead.
       - name: Check every fireEvent call of the Dispatch suite carries its own reason
         run: .github/scripts/harness-pool.sh start check-fireevent-reasons .github/scripts/check-fireevent-reasons.sh
 
       # The other half of the same rule, for where a reader is. A surface that reads
       # `window.scrollY` is right only while the page is the box that scrolls, and one that writes
       # a scroll leaves no record for the landing correction to tell the page's own place-keeping
-      # from the reader, so both go through web/src/features/doc/readers-place.ts. Nothing in the
-      # type system says so: each is one plain line every element offers.
+      # from the reader, so both go through packages/design/src/shell/readers-place.ts, in the
+      # dashboard, the proof editor and the design package alike. Nothing in the type system says
+      # so: each is one plain line every element offers.
       - name: Check every reading of a reader's place and every scroll write goes through one module
         run: .github/scripts/harness-pool.sh start check-readers-place .github/scripts/check-readers-place.sh
 

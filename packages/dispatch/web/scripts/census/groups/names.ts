@@ -12,8 +12,8 @@
  *    import;
  *  - tracked files that name the package's old name, other than `packages/envoy/docker/Dockerfile`,
  *    which is printed on a line of its own and counted nowhere;
- *  - `package.json` files under `packages/dispatch` other than the package's own,
- *    `e2e/package.json` and `web/src/fonts/inter/package.json`.
+ *  - `package.json` files under `packages/dispatch` other than the package's own and
+ *    `e2e/package.json`.
  *
  *  Imports are read from TypeScript's syntax tree (`parsedImports`) in each tracked `.ts`, `.tsx`,
  *  `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs` and `.mdx` file that one of the first three counts
@@ -41,11 +41,7 @@ const oldName = ["@sjawhar", "dispatch"].join("/");
 const dockerfile = "packages/envoy/docker/Dockerfile";
 
 /** The manifests `packages/dispatch` may hold. */
-const allowedManifests = [
-  "packages/dispatch/package.json",
-  "packages/dispatch/e2e/package.json",
-  "packages/dispatch/web/src/fonts/inter/package.json",
-];
+const allowedManifests = ["packages/dispatch/package.json", "packages/dispatch/e2e/package.json"];
 
 /** The name parts that make a file of `web/src` a test file. */
 const testNameParts = [".test.", ".spec.", ".e2e.", "fixture", ".coverage."];
@@ -57,7 +53,7 @@ const kinds = {
   brokerImports: "relative imports into packages/cipher-client/src from packages/dispatch/e2e",
   oldName: "tracked files that name the old package name",
   manifests:
-    "package.json files under packages/dispatch other than the package's own, e2e/package.json and web/src/fonts/inter/package.json",
+    "package.json files under packages/dispatch other than the package's own and e2e/package.json",
 } as const;
 
 /** Whether `path`, repository-relative, is `directory` or under it. */
@@ -206,7 +202,7 @@ const names: CensusGroup = {
       manifests++;
       hits.push({
         path,
-        detail: "a package.json under packages/dispatch beyond the three it holds",
+        detail: "a package.json under packages/dispatch beyond the two it holds",
       });
     }
 

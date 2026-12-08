@@ -1,10 +1,14 @@
 import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
+import { join } from "node:path";
 import { linkedStylesheets, rootTokenNames, themeTokenDeclarations } from "./built-css-tokens";
 import { classStringsOf } from "./class-strings";
-import { branchesOf, classModules, type DesignApp, type Finding } from "./design-app";
+import {
+  branchesOf,
+  classModules,
+  type DesignApp,
+  designAppFromArgs,
+  type Finding,
+} from "./design-app";
 import { stylesheetSources } from "./stylesheet-sources";
 
 export async function collectClassTokens(app: DesignApp): Promise<Set<string>> {
@@ -63,14 +67,7 @@ export async function checkClassesInBuildCss(app: DesignApp): Promise<Finding[]>
 
 if (import.meta.main) {
   try {
-    const { values } = parseArgs({ options: { app: { type: "string" } }, strict: true });
-    if (values.app === undefined)
-      throw new Error("usage: classes-in-build-css --app <design-app module>");
-    // Applications select their configuration module at runtime.
-    const { designApp }: { designApp: DesignApp } = await import(
-      pathToFileURL(resolve(values.app)).href
-    );
-    const findings = await checkClassesInBuildCss(designApp);
+    const findings = await checkClassesInBuildCss(await designAppFromArgs("classes-in-build-css"));
     for (const finding of findings) console.error(`${finding.file}: ${finding.message}`);
     if (findings.length > 0) process.exitCode = 1;
   } catch (error) {

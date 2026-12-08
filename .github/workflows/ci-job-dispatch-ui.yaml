@@ -9,9 +9,11 @@ name: CI job dispatch-ui
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
 # its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build, its
-# asset checks and the clone gate; dispatch-ui-harness runs the contracts build, the dashboard's
-# typecheck, the census of the two packages' programs and the dashboard's e2e/__tests__ lane. The
-# caller's result is the result of both.
+# asset checks and the clone gate, and the design package's tests, its independent consumer's
+# build and checks and the copy search of both apps; dispatch-ui-harness runs the contracts build,
+# the dashboard's, the design package's and its consumer's typechecks, the census of the three
+# packages' programs and the dashboard's e2e/__tests__ lane. The caller's result is the result of
+# both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -93,6 +95,11 @@ jobs:
           ../../.github/scripts/bun_test_run.py web bun run "${web[@]}"
           ../../.github/scripts/bun_test_run.py web-sign-out bun run "${sign_out[@]}"
         working-directory: packages/dispatch
+      # The design package's own rows (packages/design/tests), in random order, which
+      # packages/design/bunfig.toml sets; the lane prints its ` --seed=<n>` in its summary.
+      - name: Test design
+        run: ../../.github/scripts/bun_test_run.py design bun run test
+        working-directory: packages/design
       # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
       # cannot be determined; the listing shows the build shipped it. Every build writes each
       # chunk's hidden source map to `dist/source-maps` (web/vite.config.ts). `--manifest` is for
@@ -101,6 +108,11 @@ jobs:
         run: |
           bun run build:web -- --manifest
           ls -l web/dist/THIRD_PARTY_NOTICES.txt
+        working-directory: packages/dispatch
+      # The Inter subset the build linked from its stylesheet is the design package's own file, by
+      # its SHA-256 (`packages/design/src/checks/font-hash.ts`).
+      - name: Check the dashboard's font
+        run: bun run check:font-hash
         working-directory: packages/dispatch
       - name: Check Dispatch chunk rules
         run: bun web/scripts/today-chunks.ts dist
@@ -113,6 +125,29 @@ jobs:
       # refuse the build here instead.
       - name: Check dispatch dashboard asset sizes
         run: bun run check:asset-sizes
+        working-directory: packages/dispatch
+      # The independent consumer (packages/design/consumer) imports only the package's public
+      # entries. Its build is what the built-class and font checks below read.
+      - name: Build the design consumer
+        run: bun run build
+        working-directory: packages/design/consumer
+      # Its family rows and every portable design check against its own roots, then the classes
+      # and the font its build emitted.
+      - name: Check the design consumer
+        run: |
+          ../../../.github/scripts/bun_test_run.py consumer bun run test
+          bun run check:classes
+          bun run check:font-hash
+        working-directory: packages/design/consumer
+      # The package-owned copy search over each app's source roots: a shared swatch, token table,
+      # font file, control definition or re-export of a package entry is a copy, and so is a
+      # structural copy of package source under another name (the consumer's runs with no
+      # baseline; packages/dispatch/web/scripts/design-app.ts names Dispatch's exemptions).
+      - name: Search the dashboard and the design consumer for copies of the design package
+        run: |
+          bun run copy-search
+          cd ../design/consumer
+          bun run copy-search
         working-directory: packages/dispatch
       # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure. Its
       # 4 minutes are a scan of seconds plus, on a merge group, the 3 minutes the fetch of
@@ -187,14 +222,21 @@ jobs:
       - name: Typecheck dispatch dashboard
         run: bun run typecheck
         working-directory: packages/dispatch
+      - name: Typecheck design
+        run: bun run typecheck
+        working-directory: packages/design
+      - name: Typecheck the design consumer
+        run: bun run typecheck
+        working-directory: packages/design/consumer
       # The census of the programs CI typechecks, packages/dispatch/scripts/check-programs.ts: every
-      # tracked TypeScript file of packages/dispatch and packages/proof-editor is a root file of
-      # exactly one of the dashboard's four programs or the proof editor's, no two tracked files
-      # differ only in their extension, and the dispatch_ui entries of
-      # .github/scripts/ci_ts_programs.py, which it reads with python3, are exactly those programs.
-      # The typecheck above compiles only the files some program holds, so a file that none holds
-      # would pass it unread. The census reads TypeScript's parse of each project file and compiles
-      # nothing, so it takes seconds; it runs after the typecheck, whose failure says more.
+      # tracked TypeScript file of packages/dispatch, packages/proof-editor and packages/design is a
+      # root file of exactly one of the dashboard's four programs, the proof editor's, the design
+      # package's or its consumer's, no two tracked files differ only in their extension, and the
+      # dispatch_ui entries of .github/scripts/ci_ts_programs.py, which it reads with python3, are
+      # exactly those programs. The typechecks above compile only the files some program holds, so a
+      # file that none holds would pass them unread. The census reads TypeScript's parse of each
+      # project file and compiles nothing, so it takes seconds; it runs after the typechecks, whose
+      # failure says more.
       - name: Check every TypeScript file is a root of exactly one program
         run: bun run check:programs
         working-directory: packages/dispatch

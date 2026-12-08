@@ -98,24 +98,28 @@
 # programs reached 42 of packages/contracts/src's 68 modules when this was written,
 # packages/contracts/src/legion-api.ts not among them - the rest start a full run for a change
 # no step of the job sees. So for each entry of ci_ts_programs.py's LISTED the changes job's
-# generation writes into the entry's filter the files under the entry's tree that the programs
-# PROGRAMS pairs with the entry's source filters compile or the bundles BUNDLES pairs with them
-# load - the union, where an entry names more than one source - in sorted order, one pattern
-# each, between a `# BEGIN listed` and a `# END listed` line (ci_filter_coverage.TS_LISTED). This
+# generation writes into the entry's filter the files under any of the entry's trees that the
+# programs PROGRAMS pairs with the entry's source filters compile or the bundles BUNDLES pairs
+# with them load - the union over every tree, and over every source where an entry names more
+# than one - in sorted order, one pattern each, in the filter's one block between a
+# `# BEGIN listed` and a `# END listed` line (ci_filter_coverage.TS_LISTED). This
 # check lists the same sources again, in the lint job, and refuses a block that lacks a file its
 # sources give or holds one they do not, or holds them out of order or twice: the two jobs list one
-# tree, so a difference is one of them listing it wrong. It refuses a block in a filter no entry
-# names; a pattern of an entry's filter outside its block that matches a file under the tree,
-# since which of those files the filter selects is the block's to say, and such a pattern is a
-# read a gate declares over the tree; and a file of the block that only another filter's programs
-# or bundles give, which the filter does not select. An entry's source is another filter where
-# its job runs no program of its own and loads what that filter's programs compile or its bundles
-# load. dispatch_browser and dispatch_browser_pr take the union of dispatch_ui's set and
-# dispatch_two_builds_go's, the bundle of the dispatch command: their rows run the SPA and the e2e
-# helpers that dispatch_ui's
+# tree, so a difference is one of them listing it wrong. It refuses a second entry for one filter,
+# an entry whose trees are no tuple of one or more directories, and a block in a filter no entry
+# names; a pattern of an entry's filter outside its block that matches a file under any of its
+# trees, since which of those files the filter selects is the block's to say, and such a pattern
+# is a read a gate declares over the tree; and a file of the block that only another filter's
+# programs or bundles give, which the filter does not select. An entry's source is another
+# filter where its job runs no program of its own and loads what that filter's programs compile
+# or its bundles load. dispatch_browser and dispatch_browser_pr take the union of dispatch_ui's
+# set and dispatch_two_builds_go's, the bundle of the dispatch command: their rows run the SPA
+# and the e2e helpers that dispatch_ui's
 # programs compile, and they spawn that command (`packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry`).
 # dispatch_two_builds takes the same union, for its browser half and for the command its Go step
-# runs. LISTED says why for each. check-ci-filters.sh's rule 15 reads a block's files as what the
+# runs. Each of the four lists packages/design/src beside packages/contracts/src, the design
+# package's sources the dashboard's programs, the package's own and its consumer's compile.
+# LISTED says why for each. check-ci-filters.sh's rule 15 reads a block's files as what the
 # tag step its filter gates loads: it holds the filter of the job that runs that package's
 # untagged tests to them, envoy_go to dispatch_two_builds_go's block.
 #
@@ -247,27 +251,34 @@ for kind, name, path, why in PAIRS:
     if (kind, path) not in files_of and name in filters and (engine.REPO / path).exists():
         files_of[kind, path] = listing.source_files(kind, path, problems)
 
-# Per LISTED entry's filter, the files its block must hold, or None where a source it is computed
-# from is unknown, a refusal having been recorded then; and per file of the block, the (source
-# filter, kind) pairs that give it, which a refusal names.
+# Per LISTED entry's filter, the files its block must hold, or None where its trees or a source it
+# is computed from is unknown, a refusal having been recorded then; per file of the block, the
+# (source filter, kind) pairs that give it, which a refusal names; and the prefix of each of its
+# trees, `<tree>/`, which a file of the block starts with.
 wanted: dict = {}
 givers: dict = {}
-for name, tree, sources, why in LISTED:
+prefixes_of: dict = {}
+for name, trees, sources, why in LISTED:
     if name in wanted:
         problems.append(engine.error(TABLE, f"LISTED names filter {name} twice; a filter has one listed block"))
         continue
+    prefixes = listing.listed_trees(name, trees, problems)
+    if prefixes is None:
+        wanted[name] = None
+        continue
+    prefixes_of[name] = prefixes
     if not sources:
-        problems.append(engine.error(TABLE, f"LISTED takes filter {name}'s files under {tree} from no filter, so the "
-                                            f"block is computed from nothing"))
+        problems.append(engine.error(TABLE, f"LISTED takes filter {name}'s files under {listing.shown_trees(trees)} "
+                                            f"from no filter, so the block is computed from nothing"))
         wanted[name] = None
         continue
     known, gives = True, {}
     for source in sources:
         pairs = [(kind, path) for kind, pair, path, _ in PAIRS if pair == source]
         if not pairs:
-            problems.append(engine.error(TABLE, f"LISTED takes filter {name}'s files under {tree} from filter {source}, "
-                                                f"which PROGRAMS pairs with no tsc program and BUNDLES with no bundle, "
-                                                f"so the block is computed from nothing"))
+            problems.append(engine.error(TABLE, f"LISTED takes filter {name}'s files under {listing.shown_trees(trees)} "
+                                                f"from filter {source}, which PROGRAMS pairs with no tsc program and "
+                                                f"BUNDLES with no bundle, so the block is computed from nothing"))
             known = False
         for kind, path in pairs:
             files = files_of.get((kind, path))
@@ -275,7 +286,7 @@ for name, tree, sources, why in LISTED:
                 known = False
                 continue
             for file in files:
-                if file.startswith(f"{tree}/") and (source, kind) not in gives.setdefault(file, []):
+                if file.startswith(prefixes) and (source, kind) not in gives.setdefault(file, []):
                     gives[file].append((source, kind))
     wanted[name] = sorted(gives) if known else None
     givers[name] = gives
@@ -311,11 +322,12 @@ for name in sorted(blocks):
     if blocks[name].begin >= 0 and name not in wanted:
         problems.append(engine.error(SHOWN, f"{name} has a listed block, and LISTED of {TABLE} names no such filter, "
                                             f"so nothing says what belongs in it"))
-for name, tree, sources, why in LISTED:
+for name, trees, sources, why in LISTED:
     files = wanted.get(name)
     if name not in filters:
+        shown_trees = listing.shown_trees(trees) if name in prefixes_of else repr(trees)
         problems.append(engine.error(TABLE, f"LISTED names {name}, which is no filter of the changes job, so no "
-                                            f"block holds its files under {tree}"))
+                                            f"block holds its files under {shown_trees}"))
         continue
     if files is None:
         continue
@@ -333,17 +345,18 @@ for name, tree, sources, why in LISTED:
     if set(committed) == set(files) and committed != files:
         problems.append(engine.error(SHOWN, f"{where} holds its files out of sorted order or twice, and the same "
                                             f"sources must write the same text on every run"))
-    under = wp.walk(Path(tree)) if (engine.REPO / tree).is_dir() else []
+    shown_trees = listing.shown_trees(trees)
+    under = [(tree, file) for tree in trees if (engine.REPO / tree).is_dir() for file in wp.walk(Path(tree))]
     for pattern in dict.fromkeys(filters[name]):
         if pattern.startswith("!") or pattern in set(committed):
             continue
         regex = wp.glob_regex(pattern)
-        hit = next((path for path in under if regex.fullmatch(path)), None)
+        hit = next(((tree, file) for tree, file in under if regex.fullmatch(file)), None)
         if hit:
             problems.append(engine.error(SHOWN, f"filter {name} has '{pattern}' outside its listed block, and it "
-                                                f"matches {hit} under {tree}: which files of {tree} the filter "
-                                                f"selects is the block's to say, from {named(sources)}, so drop the "
-                                                f"read of the filter's gate that names them"))
+                                                f"matches {hit[1]} under {hit[0]}: which files of {shown_trees} the "
+                                                f"filter selects is the block's to say, from {named(sources)}, so "
+                                                f"drop the read of the filter's gate that names them"))
     # A file that only another filter's pairs give is held to this filter here; one this filter's
     # own pairs give is held to it by the loop over the pairs above.
     foreign = [path for path in files if all(source != name for source, _ in gives[path])]
@@ -352,7 +365,7 @@ for name, tree, sources, why in LISTED:
         for path in [path for path in foreign if not covers(path)][:engine.SHOWN]:
             problems.append(engine.error(path, f"filter {name} does not select {path}, which {give(gives[path])} "
                                                f"({why}): the filter must select it, or a change to it starts no job"))
-    print(f"filter {name}: {len(files)} listed file(s) under {tree}, from {named(sources)}")
+    print(f"filter {name}: {len(files)} listed file(s) under {shown_trees}, from {named(sources)}")
 
 # Every problem, this check's own and the engine's (changes_quantifier and filter_blocks append
 # theirs to the same list), is an engine Annotation, written as the engine writes one: a

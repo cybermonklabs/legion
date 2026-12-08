@@ -19,6 +19,12 @@ GATE = gate("docs", "docs", runs=[
     ("docs/site/**", f"{at_docs('Typecheck the docs site')}, screenshots (docs/site/media/shots.ts) and build (generate.ts + astro build) in docs/site"),
     ("packages/dispatch/**", f"{at_docs('Build the Dispatch dashboard the screenshots show')}; `docs/site/media/harness.ts#startHarness` boots packages/dispatch/e2e/harness-start.ts"),
     ("packages/proof-editor/src/**", "build:web bundles the sources `packages/proof-editor/package.json#exports` names for each entry the dashboard imports"),
+    # The docs gate has no listed block, so the design package's sources the dashboard's build
+    # bundles are read whole, with its stylesheets, its font and its manifest.
+    ("packages/design/src/**", f"build:web bundles the sources `packages/design/package.json#exports` names for each entry the dashboard imports ({at_docs('Build the Dispatch dashboard the screenshots show')})"),
+    ("packages/design/css/**", "build:web bundles the package stylesheets `packages/dispatch/web/src/styles.css` imports, which the screenshots show"),
+    ("packages/design/fonts/**", "build:web ships the Inter subset `packages/design/css/base.css` names, which the screenshots load"),
+    ("packages/design/package.json", "its `exports` resolve every `@legion/design` import of build:web and of the screenshot harness"),
     (CONTRACTS_SRC, "build:web bundles the sources `packages/contracts/package.json#browser` conditions name for each entry the dashboard imports; `docs/site/generators/dispatch-tools.ts#dispatchToolSpecs`"),
     # This gate is the one reader of envoy-client's sources that does not compile
     # cipher-client with them: every generator entry resolves to src/dispatch-command.ts,

@@ -1142,7 +1142,7 @@ set -euo pipefail
 sed "s|^|$PWD/|" "$4/listed"
 SH
 chmod +x "$root/bin/bunx"
-printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = [("app", "pkg/lib", ("app",), "app loads what its program compiles")]\n' \
+printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = [("app", ("pkg/lib",), ("app",), "app loads what its program compiles")]\n' \
   > "$root/.github/scripts/ci_ts_programs.py"
 base_commit=$(commit_all "$root" base)
 printf '{ "$schema": "https://json.schemastore.org/tsconfig", "compilerOptions": { "paths": { "@lib": ["./pkg/lib/two.ts"] } } }\n' \
@@ -1180,7 +1180,7 @@ mkdir -p "$outdir"
 { printf '{"inputs": {'; sep=; while IFS= read -r line; do printf '%s"%s": {}' "$sep" "$line"; sep=', '; done < "$beside/bundled"; printf '}}\n'; } > "$outdir/meta.json"
 SH
 chmod +x "$root/bin/bun"
-printf 'PROGRAMS = []\nBUNDLES = [("app", "pkg/cli/main.ts", "app runs the CLI")]\nLISTED = [("app", "pkg/lib", ("app",), "app loads what its bundle loads")]\n' \
+printf 'PROGRAMS = []\nBUNDLES = [("app", "pkg/cli/main.ts", "app runs the CLI")]\nLISTED = [("app", ("pkg/lib",), ("app",), "app loads what its bundle loads")]\n' \
   > "$root/.github/scripts/ci_ts_programs.py"
 base_commit=$(commit_all "$root" base)
 printf '{ "compilerOptions": { "paths": { "lib-impl": ["./b.ts"] } } }\n' > "$root/pkg/lib/tsconfig.json"
@@ -1214,7 +1214,7 @@ mkdir -p "$outdir"
 { printf '{"inputs": {'; sep=; while IFS= read -r line; do printf '%s"%s": {}' "$sep" "$line"; sep=', '; done < "$beside/bundled"; printf '}}\n'; } > "$outdir/meta.json"
 SH
 chmod +x "$root/bin/bun"
-printf 'PROGRAMS = []\nBUNDLES = [("app", "pkg/cli/main.ts", "app runs the CLI")]\nLISTED = [("app", "pkg/lib", ("app",), "app loads what its bundle loads")]\n' \
+printf 'PROGRAMS = []\nBUNDLES = [("app", "pkg/cli/main.ts", "app runs the CLI")]\nLISTED = [("app", ("pkg/lib",), ("app",), "app loads what its bundle loads")]\n' \
   > "$root/.github/scripts/ci_ts_programs.py"
 base_commit=$(commit_all "$root" base)
 git -C "$root" mv pkg/lib/tsconfig.json pkg/lib/settings.json.bak
@@ -1632,7 +1632,7 @@ set -euo pipefail
 mkdir -p node_modules/@x && ln -sfn ../../pkg/lib node_modules/@x/lib
 SH
 chmod +x "$root/bin/bunx" "$root/bin/bun"
-printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = [("app", "pkg/lib", ("app",), "app loads what its program compiles")]\n' \
+printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = [("app", ("pkg/lib",), ("app",), "app loads what its program compiles")]\n' \
   > "$root/.github/scripts/ci_ts_programs.py"
 (cd "$root" && PATH="$root/bin:$PATH" bun install)
 workspace_filters=$'app:\n  - mod/cmd/**\n  - mod/lib/**\n  - pkg/lib/**\n'
@@ -1686,7 +1686,7 @@ sed "s|^|$PWD/|" "$4/listed"
 SH
 printf '#!/bin/sh\nexit 0\n' > "$root/bin/bun"
 chmod +x "$root/bin/bunx" "$root/bin/bun"
-printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = [("app", "pkg/lib", ("app",), "app loads what its program compiles")]\n' \
+printf 'PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]\nBUNDLES = []\nLISTED = [("app", ("pkg/lib",), ("app",), "app loads what its program compiles")]\n' \
   > "$root/.github/scripts/ci_ts_programs.py"
 replace "$root/.github/ci-gates/app.py" 'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")]' \
   'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition"), Read("pkg/other.ts", "the app reads it")]'
@@ -1701,6 +1701,46 @@ check "  the lost file outside the tree carried as a read of its own" \
   "$(contains "$(<"$root/.github/ci-gates/app.py")" "^    Read('pkg/other.ts', ")"
 check "  and no read matches a file of the tree" \
   "$(is "$(grep -cE "Read\('pkg/(\*\*|lib)" "$root/.github/ci-gates/app.py")" 0)"
+
+echo "case: converter refuses a restored hand pattern under either listed tree"
+for tree in lib design; do
+  root=$(fixture "convert-kept-two-trees-$tree")
+  table_with_reads "$root"
+  mkdir -p "$root/pkg/app" "$root/pkg/lib" "$root/pkg/design" "$root/bin"
+  printf 'export const one = 1;\n' > "$root/pkg/$tree/one.ts"
+  printf 'export const two = 2;\n' > "$root/pkg/$tree/two.ts"
+  printf 'export const other = 3;\n' > "$root/pkg/other.ts"
+  printf '{}\n' > "$root/pkg/app/tsconfig.json"
+  printf 'pkg/%s/one.ts\n' "$tree" > "$root/pkg/app/listed"
+  cat > "$root/bin/bunx" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1 $2 $3" = "--no-install tsgo -p" ] || { echo "stand-in bunx: unexpected argv: $*" >&2; exit 64; }
+while IFS= read -r file; do printf '%s/%s\n' "$PWD" "$file"; done < "$4/listed"
+SH
+  printf '#!/bin/sh\nexit 0\n' > "$root/bin/bun"
+  chmod +x "$root/bin/bunx" "$root/bin/bun"
+  cat > "$root/.github/scripts/ci_ts_programs.py" <<'PY'
+PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]
+BUNDLES = []
+LISTED = [("app", ("pkg/lib", "pkg/design"), ("app",), "app loads what its program compiles")]
+PY
+  replace "$root/.github/ci-gates/app.py" 'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")]' \
+    'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition"), Read("pkg/other.ts", "the app reads it")]'
+  listed_filters=$'app:\n  - mod/cmd/**\n  - mod/lib/**\n  - pkg/**\n'
+  old_filters "$root" "$listed_filters" "# the branch restores its broad hand pattern"$'\n'"$listed_filters"
+  replace "$root/.github/ci-gates/app.py" ', Read("pkg/other.ts", "the app reads it")' ''
+  printf 'pkg/%s/two.ts\n' "$tree" > "$root/pkg/app/listed"
+  out=$(PATH="$root/bin:$PATH" filters_step "$root")
+  check "$tree lost input is a conflict naming the actual file" \
+    "$(contains "$out" "^CONFLICT filter app: .*pkg/$tree/one.ts")"
+  check "$tree tuple is not a converter crash" \
+    "$(is "$(contains "$out" 'Traceback|AttributeError|TypeError')" false)"
+  check "$tree conflict writes no broad or listed-tree read" \
+    "$(is "$(grep -cE "Read\('pkg/(\*\*|lib|design)" "$root/.github/ci-gates/app.py")" 0)"
+  check "the outside-tree input is still carried" \
+    "$(contains "$(<"$root/.github/ci-gates/app.py")" "^    Read('pkg/other.ts', ")"
+done
 
 # An excluded filter's file takes a pattern the branch added inside its list, after its last
 # element and before any comment that follows that element, whatever text follows the call, a
@@ -3518,7 +3558,7 @@ PY
   printf '%s\n' 'TAG_RUNS = [TagRun("tagged", "tagged", "Test what the live tag adds", "app", "app", "the app job runs ./lib untagged")]' \
     >> "$root/.github/ci-gates/tagged.py"
   printf '{}\n' > "$root/tsconfig.json"
-  printf 'PROGRAMS = [("tagged", "tsconfig.json", "the tagged job typechecks it")]\nBUNDLES = []\nLISTED = [("tagged", "docs", ("tagged",), "the tagged job loads it")]\n' \
+  printf 'PROGRAMS = [("tagged", "tsconfig.json", "the tagged job typechecks it")]\nBUNDLES = []\nLISTED = [("tagged", ("docs",), ("tagged",), "the tagged job loads it")]\n' \
     > "$root/.github/scripts/ci_ts_programs.py"
   mkdir -p "$root/bin"
   printf '#!/bin/sh\necho docs/readme.md\n' > "$root/bin/bunx"
@@ -6654,10 +6694,21 @@ READS = (
     ("pi_legion", "packages/dispatch/e2e/harness-broker.ts", "packages/pi-legion's tsc program"),
     ("pi_legion", "packages/dispatch/e2e/harness-real-broker.ts", "packages/pi-legion's tsc program"),
     ("pi_legion", "packages/dispatch/e2e/harness-signin.ts", "packages/pi-legion's tsc program"),
-    ("test", "packages/dispatch/web/src/fonts/inter/package.json",
+    ("test", "packages/design/fonts/inter/package.json",
      "`scripts/third-party-notices.test.ts#lists the typeface the Dispatch web app ships, with the SIL Open Font License's text` "
      "(thirdPartyNotices over the font file's path)"),
-    ("test", "packages/dispatch/web/src/fonts/inter/LICENSE.txt", "the same thirdPartyNotices call"),
+    ("test", "packages/design/fonts/inter/LICENSE.txt", "the same thirdPartyNotices call"),
+    ("dispatch_ui", "packages/design/css/tokens.css", "the dashboard imports the package tokens"),
+    ("dispatch_ui", "packages/design/tests/components/Pager.test.tsx", "the Test design step runs the moved pager rows"),
+    ("dispatch_ui", "packages/design/consumer/src/families.tsx", "the consumer build and family rows import each shared control"),
+    ("dispatch_browser", "packages/design/css/base.css", "the browser draws the shared base rules"),
+    ("dispatch_browser", "packages/design/fonts/inter/InterVariable-subset.woff2", "the browser fetches the shared font"),
+    ("dispatch_browser_pr", "packages/design/css/base.css", "the pull-request browser lane draws the shared base rules"),
+    ("dispatch_browser_pr", "packages/design/fonts/inter/InterVariable-subset.woff2", "the pull-request browser lane fetches the shared font"),
+    ("dispatch_two_builds", "packages/design/css/base.css", "both dashboard builds import the shared base rules"),
+    ("dispatch_two_builds", "packages/design/fonts/inter/InterVariable-subset.woff2", "both dashboard builds ship the shared font"),
+    ("docs", "packages/design/css/controls.css", "the documentation build reads the shared controls stylesheet"),
+    ("envoy_smoke", "packages/design/package.json", "the image install copies the design workspace manifest"),
     ("dispatch_browser", "packages/contracts/fixtures/priority-ids.json",
      "`packages/dispatch/e2e/priorities.e2e.ts#idFixture`"),
     ("daemon_go_tests", "packages/contracts/fixtures/dispatch-results/code-pass.json",

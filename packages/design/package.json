@@ -514,8 +514,7 @@
   },
   "scripts": {
     "test": "bun test --parallel=8 --timeout 60000 --preload ./tests/preload/register-dom.ts --preload ./tests/preload/setup.ts --preload @legion/test-fixtures/row-deadline",
-    "typecheck": "tsc --noEmit -p .",
-    "lint": "bunx biome check --max-diagnostics=none ."
+    "typecheck": "tsc --noEmit -p ."
   },
   "peerDependencies": {
     "@tanstack/react-table": "8.21.3",

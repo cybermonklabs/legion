@@ -35,6 +35,13 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
     # loads that union and no other. Its `Build contracts for dispatch e2e` step runs
     # `build:dispatch`, whose entries compile nothing outside it, and reads the package's
     # manifest, which bun_job declares.
+    # packages/design/src is listed in the same block, beside contracts'. The package's files no
+    # program compiles are read here: both builds bundle its stylesheets and ship its font.
+    ("packages/design/css/**", at(TWO_BUILDS_JOB, "Build the dashboard") + " bundles the package stylesheets "
+     "`packages/dispatch/web/src/styles.css` imports, which the rows' pages draw"),
+    ("packages/design/fonts/**", at(TWO_BUILDS_JOB, "Build the dashboard") + " ships the Inter subset "
+     "`packages/design/css/base.css` names, which the rows' pages load"),
+    ("packages/design/package.json", "its `exports` resolve every `@legion/design` import of build:web and of the Playwright config and e2e helpers"),
     (f"{ENVOY}/internal/dispatch/pmdoc/schema/blocks.json", "`packages/dispatch/e2e/engine-reading.ts#blockSchema`"),
     ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/run-server.sh#held_port` holds the server's port through it"),
     ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt)"),

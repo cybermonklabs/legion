@@ -13,11 +13,37 @@ DISPATCH_UI_PROGRAMS = at("dispatch-ui-harness", "Check every TypeScript file is
 CENSUS = at("dispatch-ui", "Check the web package's guides and scripts")
 SCRIPTS_GROUP = "`packages/dispatch/web/scripts/census/groups/scripts.ts#WORKFLOW` reads its steps"
 CITING = "`packages/dispatch/web/scripts/census/groups/guidance.ts#citingFiles` lists it, since it"
+TEST_DESIGN = at("dispatch-ui", "Test design")
+BUILD_CONSUMER = at("dispatch-ui", "Build the design consumer")
+CHECK_CONSUMER = at("dispatch-ui", "Check the design consumer")
+DASHBOARD_FONT = at("dispatch-ui", "Check the dashboard's font")
+COPY_SEARCH = at("dispatch-ui", "Search the dashboard and the design consumer for copies of the design package")
+TYPECHECK_DESIGN = at("dispatch-ui-harness", "Typecheck design", DISPATCH_UI_FILE)
+TYPECHECK_CONSUMER = at("dispatch-ui-harness", "Typecheck the design consumer", DISPATCH_UI_FILE)
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
     (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes, check:asset-sizes and check:clones in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')}, {at('dispatch-ui', 'Check proof editor copies')} and test; build:web bundles the sources `packages/proof-editor/package.json#exports` names; {at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')} scans its src for copies of code"),
+    # packages/design/src is no read of this gate's either: which of its modules this job compiles
+    # is what its programs list - the dashboard's four, the design package's own and its
+    # consumer's - so the changes job lists them into the filter's listed block beside contracts'
+    # (ci_ts_programs.py, LISTED). What no program compiles is read here.
+    ("packages/design/css/**", f"build:web ({at('dispatch-ui', 'Build dispatch dashboard')}) and check:classes compile the package stylesheets "
+                               f"`packages/dispatch/web/src/styles.css` imports; {BUILD_CONSUMER} compiles the ones "
+                               f"`packages/design/consumer/src/styles.css` imports; {TEST_DESIGN} reads them for the token and "
+                               f"stylesheet rows, and {COPY_SEARCH} indexes their tokens"),
+    ("packages/design/fonts/**", f"build:web ships the Inter subset the package's base stylesheet names, which {DASHBOARD_FONT} hashes; "
+                                 f"{CHECK_CONSUMER} hashes the consumer build's copy; {TEST_DESIGN} runs the subset and font-hash rows "
+                                 f"over it; {COPY_SEARCH} indexes the subset's hash and subset.sh's source hash"),
+    ("packages/design/tests/**", f"{TEST_DESIGN} runs them and {TYPECHECK_DESIGN} compiles them; "
+                                 f"`packages/design/consumer/package.json#test` preloads tests/preload, which {CHECK_CONSUMER} runs"),
+    ("packages/design/consumer/**", f"{BUILD_CONSUMER}, {CHECK_CONSUMER} and {COPY_SEARCH} build, test and search it, "
+                                    f"and {TYPECHECK_CONSUMER} compiles it"),
+    ("packages/design/package.json", f"its `exports` resolve every `@legion/design` import of the dashboard's and the consumer's "
+                                     f"programs and builds, and {TEST_DESIGN} runs its `test` script"),
+    ("packages/design/bunfig.toml", f"{TEST_DESIGN}: bun test reads the package's `[test]` settings from it"),
+    ("packages/design/tsconfig.json", f"{TYPECHECK_DESIGN} and {DISPATCH_UI_PROGRAMS} read the package's program from it"),
     (EDITED_MIGRATIONS_BASE, f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
                              "on a merge group the clone gate runs it for the base its ratchet reads; "
                              "packages/dispatch/web/src/__tests__/clone-gate.test.ts copies it into its merge-group row, "

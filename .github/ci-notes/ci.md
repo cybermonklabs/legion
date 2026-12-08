@@ -142,8 +142,10 @@ Three kinds of file join a filter beside its job's reads. A PUSH_WORKFLOWS workf
 filter rule 8 pairs it with, since a workflow that does not name itself never runs on a change to
 itself (docs-pages.yaml in docs). Every file a TAG_RUNS tag step reads joins the filter of the job
 that runs that package's untagged tests (rule 15). And a filter that ci_ts_programs.py's LISTED
-names holds, in a block between a `# BEGIN listed` and a `# END listed` line, the files of its
-tree that its sources' tsc programs compile or bundles load, which the changes job lists with Bun
+names holds, in one block between a `# BEGIN listed` and a `# END listed` line, the files under
+any of its entry's trees (a tuple of one or more directories, such as dispatch_ui's
+packages/contracts/src and packages/design/src) that its sources' tsc programs compile or bundles
+load, their union sorted once, which the changes job lists with Bun
 (.github/scripts/ci_ts_listing.py).
 
 worker_image and browser_image are the two filters kept by hand, each in its own file of

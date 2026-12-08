@@ -8,11 +8,12 @@ import type { Alias, AliasOptions } from "vite";
 import viteConfig from "../../web/vite.config";
 
 /**
- * Bun, Vite and tsc resolve `@legion/contracts`, `@legion/proof-editor` and the editor's fork
- * (`proof-sdk-upstream`) through the `exports` of each package's own manifest, so no consumer
- * restates where those packages' modules are. A Vite alias or a tsconfig `paths` map naming one of
- * them would resolve it for that one tool apart from what the package publishes, and a package's
- * new entry, or a fork module the tarball does not export, would resolve there and nowhere else.
+ * Bun, Vite and tsc resolve `@legion/contracts`, `@legion/proof-editor`, `@legion/design` and the
+ * editor's fork (`proof-sdk-upstream`) through the `exports` of each package's own manifest, so no
+ * consumer restates where those packages' modules are. A Vite alias or a tsconfig `paths` map
+ * naming one of them would resolve it for that one tool apart from what the package publishes, and
+ * a package's new entry, or a fork module the tarball does not export, would resolve there and
+ * nowhere else.
  *
  * The dashboard's Vite config is read as Vite gets it, the object the module exports, and each
  * consumer's tsconfig as tsc reads it, with `extends` followed, so a comment that names a package
@@ -25,16 +26,19 @@ import viteConfig from "../../web/vite.config";
  */
 
 /** A key that names one of the packages each consumer resolves through its manifest. */
-const PACKAGE_KEY = /@legion\/(?:contracts|proof-editor)|proof-sdk-upstream/;
+const PACKAGE_KEY = /@legion\/(?:contracts|proof-editor|design)|proof-sdk-upstream/;
 
 const viteConfigFile = fileURLToPath(new URL("../../web/vite.config.ts", import.meta.url));
 /** The dashboard's solution: Bun's tsconfig for the files under `web/`, and whose `references`
  *  name the programs `tsc -b` builds. */
 const dispatchSolution = fileURLToPath(new URL("../../tsconfig.json", import.meta.url));
-/** The consumers outside the dashboard: the proof editor and pmdoc gen. */
+/** The consumers outside the dashboard: the proof editor, pmdoc gen, the design package and its
+ *  independent consumer. */
 const otherTsconfigs = [
   "../../../proof-editor/tsconfig.json",
   "../../../envoy/internal/dispatch/pmdoc/gen/tsconfig.json",
+  "../../../design/tsconfig.json",
+  "../../../design/consumer/tsconfig.json",
 ].map((path) => fileURLToPath(new URL(path, import.meta.url)));
 
 /** Vite's list form of `resolve.alias`, as against its object form. */
@@ -93,10 +97,10 @@ test("vite.config.ts resolve.alias and consumer tsconfigs hold no package aliase
     const paths = Object.keys(readProject(file).options.paths ?? {});
     named.push(...paths.filter((key) => PACKAGE_KEY.test(key)).map((key) => `${file}: ${key}`));
   }
-  // Each consumer's tsconfig, the dashboard's solution and four programs and the two other
+  // Each consumer's tsconfig, the dashboard's solution and four programs and the four other
   // packages', so a list that lost a consumer fails here rather than passing over it; a tsconfig
   // tsc reads no project from throws in `readProject`.
-  expect(tsconfigs).toHaveLength(7);
+  expect(tsconfigs).toHaveLength(9);
   expect(named).toEqual([]);
 });
 

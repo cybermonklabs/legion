@@ -1,21 +1,24 @@
 /** `bun scripts/check-programs.ts [--repo <dir>]`: the census that holds every tracked TypeScript
- *  file of `packages/dispatch` and `packages/proof-editor` in exactly one program that CI checks.
- *  `bun run check:programs` runs it from the package. The repository is `--repo`, else the one
- *  `git rev-parse --show-toplevel` names from the working directory.
+ *  file of `packages/dispatch`, `packages/proof-editor` and `packages/design` in exactly one program
+ *  that CI checks. `bun run check:programs` runs it from the package. The repository is `--repo`,
+ *  else the one `git rev-parse --show-toplevel` names from the working directory.
  *
  *  The programs are the references of `packages/dispatch/tsconfig.json`, each resolved as tsc
- *  resolves a reference, or that file itself where it has none, and the project file the proof
- *  editor's `typecheck` script hands tsc with `-p` or `--project`, or its `tsconfig.json` where the
- *  script names none. Each program's root files are TypeScript's own parse of its project file,
- *  `getParsedCommandLineOfConfigFile(...).fileNames`: the files tsc compiles as roots, with
- *  `include` and `exclude` expanded and nothing compiled. Not `tsc --showConfig`, whose `files`
- *  leaves out a file one include pattern matches when another pattern of the same project starts
- *  with `../` (tsc 5.9.3), and not `tsc --listFilesOnly`, which also lists each file a program
- *  reaches through a package import, so the editor's sources would read as in two programs. The
- *  parse keeps the `.ts` of two files that differ only in their extension and drops the other,
- *  which is why such a pair is a finding of its own. Only `.ts`, `.tsx` and `.d.ts` roots inside
- *  the two packages count: a JSON root, or the repository's `scripts/third-party-notices.ts` that
- *  the scripts program lists, is no file this census holds.
+ *  resolves a reference, or that file itself where it has none, and the project file that the
+ *  `typecheck` script of the proof editor, of the design package and of its independent consumer
+ *  (`packages/design/consumer`) each hands tsc with `-p` or `--project`, or the package's
+ *  `tsconfig.json` where its script names none. Each program's root files are TypeScript's own
+ *  parse of its project file, `getParsedCommandLineOfConfigFile(...).fileNames`: the files tsc
+ *  compiles as roots, with `include` and `exclude` expanded and nothing compiled. Not
+ *  `tsc --showConfig`, whose `files` leaves out a file one include pattern matches when another
+ *  pattern of the same project starts with `../` (tsc 5.9.3), and not `tsc --listFilesOnly`, which
+ *  also lists each file a program reaches through a package import, so the editor's and the design
+ *  package's sources would read as in two programs. The parse keeps the `.ts` of two files that
+ *  differ only in their extension and drops the other, which is why such a pair is a finding of its
+ *  own. Only `.ts`, `.tsx` and `.d.ts` roots inside the checked packages count: a JSON root, or the
+ *  repository's `scripts/third-party-notices.ts` that the scripts program lists, is no file this
+ *  census holds. The design package's program leaves `consumer/**` to the consumer's, so each of
+ *  their files has one owner.
  *
  *  It prints each program with its count of root files, the count of tracked files and how many
  *  of them are in a program, then a line for each tracked file in no program, each tracked file
@@ -26,8 +29,8 @@
  *  refuses (a missing one among them), no tracked file, an empty CI table, a git or python3 that
  *  fails - prints UNKNOWN and exits 1 too, since a census over nothing proves nothing. There is
  *  always a program to read: the solution stands for the package's where it has no references,
- *  and the editor's `tsconfig.json` where its script names no project. It type-checks nothing, so
- *  it takes seconds. */
+ *  and each other package's `tsconfig.json` where its script names no project. It type-checks
+ *  nothing, so it takes seconds. */
 
 import { readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -36,8 +39,12 @@ import * as ts from "typescript";
 
 import { withoutGitVariables } from "../web/scripts/census/git";
 
-/** The two packages whose tracked TypeScript files the census holds, repository-relative. */
-const packages = ["packages/dispatch/", "packages/proof-editor/"];
+/** The packages whose tracked TypeScript files the census holds, repository-relative. */
+const packages = ["packages/dispatch/", "packages/proof-editor/", "packages/design/"];
+
+/** The packages whose one program is the project their `typecheck` script names, in the order
+ *  the census reads them: the proof editor, the design package and its independent consumer. */
+const scriptPrograms = ["packages/proof-editor", "packages/design", "packages/design/consumer"];
 
 /** What TypeScript's parse of one project file gives. */
 export interface ParsedProgram {
@@ -106,13 +113,13 @@ function projectFile(cwd: string, project: string): string {
     : path;
 }
 
-/** The proof editor's program: the project its `typecheck` script hands tsc after `-p` or
- *  `--project`, else its `tsconfig.json`. */
-function editorProgram(root: string): string {
-  const editor = join(root, "packages/proof-editor");
+/** The program of the package at `dir`, repository-relative: the project its `typecheck` script
+ *  hands tsc after `-p` or `--project`, else its `tsconfig.json`. */
+function scriptProgram(root: string, dir: string): string {
+  const at = join(root, dir);
   let text: string | undefined;
   try {
-    text = readFileSync(join(editor, "package.json"), "utf8");
+    text = readFileSync(join(at, "package.json"), "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
@@ -128,7 +135,7 @@ function editorProgram(root: string): string {
   const words = typeof typecheck === "string" ? typecheck.split(/\s+/) : [];
   const flag = words.findIndex((word) => word === "-p" || word === "--project");
   const project = flag === -1 ? undefined : words[flag + 1];
-  return project === undefined ? join(editor, "tsconfig.json") : projectFile(editor, project);
+  return project === undefined ? join(at, "tsconfig.json") : projectFile(at, project);
 }
 
 /** Every `dispatch_ui` project of the CI table, as written there. `python3` reads it from
@@ -176,7 +183,7 @@ function checkPrograms(root: string): number {
   const programs = [
     ...new Set([
       ...(solution.references.length > 0 ? solution.references : [solution.config]),
-      editorProgram(root),
+      ...scriptPrograms.map((dir) => scriptProgram(root, dir)),
     ]),
   ];
 
@@ -204,9 +211,9 @@ function checkPrograms(root: string): number {
     .split("\0")
     .filter((file) => file !== "");
   if (tracked.length === 0)
-    say("UNKNOWN: git ls-files lists no TypeScript file of the two packages");
+    say("UNKNOWN: git ls-files lists no TypeScript file of the checked packages");
   say(
-    `tracked TypeScript files of the two packages: ${tracked.length}, ` +
+    `tracked TypeScript files of the checked packages: ${tracked.length}, ` +
       `in a program: ${tracked.filter((file) => holders.has(file)).length}`,
     false
   );

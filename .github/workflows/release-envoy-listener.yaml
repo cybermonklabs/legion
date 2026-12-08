@@ -11,6 +11,7 @@ on:
       - "!packages/envoy/infra/**"
       - "packages/contracts/**"
       - "packages/dispatch/**"
+      - "packages/design/**"
       - "packages/proof-editor/**"
       - "package.json"
       - "bun.lock"

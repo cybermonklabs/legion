@@ -8,10 +8,10 @@ repository and outside node_modules. Both need the workspace's node_modules, whi
 writes.
 
 Two readers use it: the changes job's filter generation (`check-ci-filters.sh generate`), which
-writes the files of each LISTED tree into that filter's listed block, and check-ts-filters.sh, which
-holds every filter to the files its programs and bundles give. A source that cannot be listed is a
-refusal naming the command and what it printed, never a source of no files, which every filter
-would cover.
+writes the files of each LISTED entry's trees into that filter's one listed block, and
+check-ts-filters.sh, which holds every filter to the files its programs and bundles give. A source
+that cannot be listed is a refusal naming the command and what it printed, never a source of no
+files, which every filter would cover.
 """
 
 from __future__ import annotations
@@ -280,7 +280,7 @@ def start() -> None:
     refusals it raised, for the entries it is asked for, as it does for a listing it starts itself,
     so the filters, their inputs and the refusals are the same."""
     from ci_ts_programs import LISTED
-    sources = {source for _name, _tree, given, _why in LISTED for source in given}
+    sources = {source for _name, _trees, given, _why in LISTED for source in given}
     asked = dict.fromkeys((kind, path) for kind, pair, path, _ in pairs()
                           if pair in sources and (kind, path) not in STARTED and (REPO / path).exists())
     if not asked:
@@ -298,25 +298,51 @@ def listed_alone(kind: str, path: str) -> tuple:
     return files, list(refused)
 
 
+TABLE = ".github/scripts/ci_ts_programs.py"
+
+
+def listed_trees(name: str, trees, problems: list) -> tuple | None:
+    """The prefix each file under one of a LISTED entry's `trees` starts with (`<tree>/`), or None
+    with a refusal recorded where `trees` is no tuple of one or more directories: a bare string
+    would be read as its characters, and an empty tuple lists nothing."""
+    if isinstance(trees, tuple) and trees and all(isinstance(tree, str) and tree.strip("/") for tree in trees):
+        return tuple(f"{tree.rstrip('/')}/" for tree in trees)
+    problems.append(error(TABLE, f"LISTED gives filter {name}'s trees as {trees!r}, and it takes a tuple of one "
+                                 f"or more directories, so the block is computed from nothing"))
+    return None
+
+
+def shown_trees(trees) -> str:
+    """A LISTED entry's trees as a refusal names them: `a`, or `a and b`."""
+    return " and ".join(trees)
+
+
 def listed_files(filters, problems: list) -> dict:
+    """Per LISTED filter of `filters`, the one listed block the generation writes into it: every
+    file under any of its trees that its sources' programs compile or bundles load, the union
+    deduplicated and sorted. A filter whose trees or a source of which are unknown has no block,
+    its refusal recorded in `problems`."""
     from ci_ts_programs import LISTED
-    asked = dict.fromkeys((kind, path) for name, _tree, sources, _why in LISTED if name in filters
+    asked = dict.fromkeys((kind, path) for name, _trees, sources, _why in LISTED if name in filters
                           for source in sources for kind, pair, path, _ in pairs()
                           if pair == source and (REPO / path).exists())
     with ThreadPoolExecutor(max_workers=max(1, len(asked))) as pool:
         answers = {asks: pool.submit(listed_alone, *asks) for asks in asked}
     files_of: dict = {}
     blocks: dict = {}
-    for name, tree, sources, _why in LISTED:
+    for name, trees, sources, _why in LISTED:
         if name not in filters:
+            continue
+        prefixes = listed_trees(name, trees, problems)
+        if prefixes is None:
             continue
         found, known = set(), bool(sources)
         for source in sources:
             sourced = [(kind, path) for kind, pair, path, _ in pairs() if pair == source]
             if not sourced:
-                problems.append(error(".github/scripts/ci_ts_programs.py",
-                                      f"LISTED takes filter {name}'s files under {tree} from filter {source}, which "
-                                      f"PROGRAMS pairs with no tsc program and BUNDLES with no bundle"))
+                problems.append(error(TABLE, f"LISTED takes filter {name}'s files under {shown_trees(trees)} from "
+                                             f"filter {source}, which PROGRAMS pairs with no tsc program and BUNDLES "
+                                             f"with no bundle"))
                 known = False
             for kind, path in sourced:
                 if (kind, path) not in files_of:
@@ -324,15 +350,14 @@ def listed_files(filters, problems: list) -> dict:
                         files_of[kind, path], refused = answers[kind, path].result()
                         problems += refused
                     else:
-                        problems.append(error(".github/scripts/ci_ts_programs.py",
-                                              f"{path} is no path of this repository, so filter {source}'s {kind} "
-                                              f"gives filter {name}'s block nothing"))
+                        problems.append(error(TABLE, f"{path} is no path of this repository, so filter {source}'s "
+                                                     f"{kind} gives filter {name}'s block nothing"))
                         files_of[kind, path] = None
                 files = files_of[kind, path]
                 if files is None:
                     known = False
                     continue
-                found.update(f for f in files if f.startswith(f"{tree}/"))
+                found.update(f for f in files if f.startswith(prefixes))
         if known:
             blocks[name] = sorted(found)
     return blocks

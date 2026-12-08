@@ -19,7 +19,7 @@ GATE = gate("test", "test", runs=[
      f"{at('test', HARNESS_POOL_WAIT_STEP)}: .github/scripts/harness-pool.sh starts it beside each harness it runs, on that harness's log"),
     (".github/actions/harness-times-upload/**", at("test", "Upload the harness case times")),
     ("scripts/third-party-notices.test.ts", at("test", "Test third-party notices")),
-    ("packages/dispatch/web/src/fonts/inter/**",
+    ("packages/design/fonts/inter/**",
      "`scripts/third-party-notices.test.ts#lists the typeface the Dispatch web app ships, with the SIL Open Font License's text` "
      "resolves the font file's path, lists that directory and reads the package.json and LICENSE.txt in it"),
     ("scripts/third-party-notices.ts", "`scripts/third-party-notices.test.ts#thirdPartyNotices` and `scripts/third-party-notices.test.ts#the command lists every package any of its metafiles names, one bundle's alone included` imports it and runs it"),

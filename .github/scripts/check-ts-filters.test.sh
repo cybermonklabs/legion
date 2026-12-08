@@ -11,9 +11,10 @@
 # The same holds for every module a bundle loads, with a bundle refused by its entry when it does
 # not build, leaves no metafile, or leaves one naming no module of the repository, each refusal
 # showing the scratch directory as <scratch>; and a listed block holds exactly the files its
-# sources give, the union where it names two of them, a tsc program and a bundle, as the browser
-# suite's block of the real ci_ts_programs.py does. The listing the changes job writes those
-# blocks from (ci_ts_listing.listed_files) is run here too, over the same stand-ins.
+# sources give under its trees, the union where it names two sources, a tsc program and a bundle,
+# as the browser suite's block of the real ci_ts_programs.py does, or two trees, one block still,
+# with an entry whose trees are no tuple refused. The listing the changes job writes those blocks
+# from (ci_ts_listing.listed_files) is run here too, over the same stand-ins.
 #
 # Each case builds a miniature repository under a temporary directory - a ci.yaml whose changes
 # job hands its paths-filter step the computed filters, a computed filters file defining two
@@ -339,10 +340,10 @@ listed() {
   cat > "$root/.github/scripts/ci_ts_programs.py" <<'PY'
 PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]
 BUNDLES = []
-LISTED = [("consumer", "pkg/lib", ("app",), "consumer loads what app compiles")]
+LISTED = [("consumer", ("pkg/lib",), ("app",), "consumer loads what app compiles")]
 PY
   replace "$root.filters.yaml" $'\nother:' \
-    $'\nconsumer:\n  - \'pkg/app/**\'\n  # BEGIN listed by `.github/scripts/check-ci-filters.sh generate`: the files of its tree\n  - \'pkg/lib/lib.ts\'\n  # END listed\nother:'
+    $'\nconsumer:\n  - \'pkg/app/**\'\n  # BEGIN listed by `.github/scripts/check-ci-filters.sh generate`: the files of its trees\n  - \'pkg/lib/lib.ts\'\n  # END listed\nother:'
 }
 
 echo "case: the listing gives a block the files the source filter's programs compile"
@@ -413,7 +414,7 @@ LIST
   cat > "$root/.github/scripts/ci_ts_programs.py" <<'PY'
 PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]
 BUNDLES = [("cli", "pkg/cli/main.ts", "cli: Run the CLI")]
-LISTED = [("cli", "pkg/lib", ("cli",), "cli runs what its bundle loads")]
+LISTED = [("cli", ("pkg/lib",), ("cli",), "cli runs what its bundle loads")]
 PY
   replace "$root.filters.yaml" $'\nother:' \
     $'\ncli:\n  - \'pkg/cli/**\'\n  # BEGIN listed\n  - \'pkg/lib/runtime.ts\'\n  # END listed\nother:'
@@ -514,8 +515,8 @@ union() {
 PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]
 BUNDLES = [("cli", "pkg/cli/main.ts", "cli: Run the CLI")]
 LISTED = [
-    ("cli", "pkg/lib", ("cli",), "cli runs what its bundle loads"),
-    ("consumer", "pkg/lib", ("app", "cli"), "consumer loads what app compiles and runs the CLI"),
+    ("cli", ("pkg/lib",), ("cli",), "cli runs what its bundle loads"),
+    ("consumer", ("pkg/lib",), ("app", "cli"), "consumer loads what app compiles and runs the CLI"),
 ]
 PY
   replace "$root.filters.yaml" $'\ncli:' \
@@ -581,6 +582,105 @@ check "fails" "$(is "$status" 1)"
 check "names the filter, the file and the source that gives it" \
   "$(contains "$out" '::error file=pkg/lib/runtime.ts::filter consumer does not select pkg/lib/runtime.ts, which the bundles of filter cli load (consumer loads what app compiles and runs the CLI): the filter must select it, or a change to it starts no job')"
 
+# Two source filters and two disjoint trees, but still one computed block per filter.
+two_trees() {
+  local root=$1
+  union "$root"
+  mkdir -p "$root/pkg/design"
+  printf 'export const shared = 1;\n' > "$root/pkg/design/shared.ts"
+  printf 'export const run = 1;\n' > "$root/pkg/design/run.ts"
+  printf 'export const unused = 1;\n' > "$root/pkg/design/unused.ts"
+  printf 'pkg/app/src/main.ts\npkg/design/shared.ts\npkg/lib/lib.ts\npkg/design/shared.ts\n' > "$root/pkg/app/listed"
+  printf 'pkg/cli/main.ts\npkg/lib/runtime.ts\npkg/design/run.ts\n' > "$root/pkg/cli/bundled"
+  cat > "$root/.github/scripts/ci_ts_programs.py" <<'PY'
+PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]
+BUNDLES = [("cli", "pkg/cli/main.ts", "cli: Run the CLI")]
+LISTED = [
+    ("cli", ("pkg/lib",), ("cli",), "cli runs what its bundle loads"),
+    ("consumer", ("pkg/lib", "pkg/design"), ("app", "cli"), "consumer loads what app compiles and runs the CLI"),
+]
+PY
+  replace "$root.filters.yaml" $'\napp:\n' $'\napp:\n  - \'pkg/design/**\'\n'
+  replace "$root.filters.yaml" $'\ncli:\n' $'\ncli:\n  - \'pkg/design/**\'\n'
+  replace "$root.filters.yaml" $'\nconsumer:\n  - \'pkg/app/**\'\n  # BEGIN listed\n' \
+    $'\nconsumer:\n  - \'pkg/app/**\'\n  # BEGIN listed\n  - \'pkg/design/run.ts\'\n  - \'pkg/design/shared.ts\'\n'
+}
+
+echo "case: two listed trees produce one sorted union"
+root=$(fixture two-trees-union)
+two_trees "$root"
+check "the generation reader sorts and deduplicates both trees and both sources" \
+  "$(is "$(listing "$root")" $'cli: pkg/lib/runtime.ts\nconsumer: pkg/design/run.ts pkg/design/shared.ts pkg/lib/lib.ts pkg/lib/runtime.ts')"
+run_check "$root"
+check "the checker accepts that same union" "$(is "$status" 0)"
+check "one consumer block, beside the CLI block" \
+  "$(contains "$out" 'every listed block holds exactly the files its programs compile and its bundles load (2 blocks)')"
+
+echo "case: either tree missing a reached file is refused"
+for tree in lib design; do
+  root=$(fixture "two-trees-missing-$tree")
+  two_trees "$root"
+  file="pkg/$tree/lib.ts"
+  if [ "$tree" = design ]; then file=pkg/design/shared.ts; fi
+  replace "$root.filters.yaml" "  - '$file'" ''
+  check "generation still reaches $file" "$(contains "$(listing "$root")" "$file")"
+  run_check "$root"
+  check "$tree omission fails" "$(is "$status" 1)"
+  check "$tree omission names the program source, not a shape crash" \
+    "$(contains "$out" "::error::filter consumer's listed block lacks '$file', which the tsc programs of filter app compile")"
+done
+
+echo "case: either tree listing an unused file is refused"
+for tree in lib design; do
+  root=$(fixture "two-trees-unused-$tree")
+  two_trees "$root"
+  file="pkg/$tree/unused.ts"
+  check "the generation reader omits unused $tree input" \
+    "$(is "$(contains "$(listing "$root")" "$file")" false)"
+  replace "$root.filters.yaml" "$consumer_tail" \
+    $'  - \'pkg/lib/runtime.ts\'\n'"  - '$file'"$'\n  # END listed\ncli:'
+  run_check "$root"
+  check "$tree extra fails" "$(is "$status" 1)"
+  check "$tree extra names both sources" \
+    "$(contains "$out" "::error::filter consumer's listed block has '$file', which no tsc program of filter app compiles and no bundle of filter cli loads")"
+done
+
+echo "case: a hand glob overlapping either tree is refused"
+for tree in lib design; do
+  root=$(fixture "two-trees-hand-$tree")
+  two_trees "$root"
+  check "generation is still the two-tree union" \
+    "$(is "$(listing "$root")" $'cli: pkg/lib/runtime.ts\nconsumer: pkg/design/run.ts pkg/design/shared.ts pkg/lib/lib.ts pkg/lib/runtime.ts')"
+  replace "$root.filters.yaml" $'\nconsumer:\n' $'\nconsumer:\n'"  - 'pkg/$tree/**'"$'\n'
+  run_check "$root"
+  check "$tree hand glob fails" "$(is "$status" 1)"
+  check "$tree overlap names the pattern and its root" \
+    "$(contains "$out" "::error::filter consumer has 'pkg/$tree/\*\*' outside its listed block, and it matches pkg/$tree/")"
+done
+
+echo "case: singleton trees retain current coverage"
+root=$(fixture tuple-singleton)
+listed "$root"
+check "the fixture's table names its one tree as a singleton tuple" \
+  "$(contains "$(<"$root/.github/scripts/ci_ts_programs.py")" '("consumer", ("pkg/lib",), ("app",),')"
+check "a singleton tuple generates the existing file set" \
+  "$(is "$(listing "$root")" "consumer: pkg/lib/lib.ts")"
+run_check "$root"
+check "a singleton tuple retains the existing checker result" "$(is "$status" 0)"
+
+# A bare string is a sequence of its characters to Python, so a tree written without its tuple
+# would list the files under no tree the entry means: both readers refuse it by name instead.
+echo "case: a LISTED entry whose trees are no tuple is refused"
+root=$(fixture tuple-bare-string)
+listed "$root"
+replace "$root/.github/scripts/ci_ts_programs.py" '("pkg/lib",), ("app",)' '"pkg/lib", ("app",)'
+check "the generation reader writes no block and names the entry" \
+  "$(is "$(listing "$root")" "refused: LISTED gives filter consumer's trees as 'pkg/lib', and it takes a tuple of one or more directories, so the block is computed from nothing")"
+run_check "$root"
+check "the checker fails" "$(is "$status" 1)"
+check "naming the entry and its trees" \
+  "$(contains "$out" "::error file=.github/scripts/ci_ts_programs.py::LISTED gives filter consumer's trees as 'pkg/lib', and it takes a tuple of one or more directories")"
+
 # The browser suite's rows spawn the dispatch command: `packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry`
 # runs `bun packages/envoy-client/bin/dispatch.ts` for the inbox-cli, asked-of-cli, asked-of and
 # doc specs. So the suite loads the contracts modules that dispatch_ui's programs compile and that
@@ -601,7 +701,7 @@ browser() {
   cat > "$root/.github/scripts/ci_ts_programs.py" <<PY
 PROGRAMS = [("dispatch_ui", "pkg/app", "dispatch-ui: Typecheck the dashboard")]
 BUNDLES = [("dispatch_two_builds_go", "pkg/cli/main.ts", "dispatch-two-builds: Run the dispatch command")]
-LISTED = [("dispatch_browser", "pkg/lib", $sources, "the browser suite runs the dashboard and spawns the dispatch command")]
+LISTED = [("dispatch_browser", ("pkg/lib",), $sources, "the browser suite runs the dashboard and spawns the dispatch command")]
 PY
   replace "$root.filters.yaml" $'\napp:' $'\ndispatch_ui:'
   replace "$root.filters.yaml" $'\nother:' \

@@ -393,6 +393,8 @@ COPY packages/proof-editor/package.json packages/proof-editor/package.json
 # proof-sdk-upstream is file:./proof-sdk-<commit>.tgz, a dependency of that manifest rather than a
 # registry fetch: the upstream editor sources, which the install below reads from the context.
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
+COPY packages/design/package.json packages/design/package.json
+COPY packages/design/consumer/package.json packages/design/consumer/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json

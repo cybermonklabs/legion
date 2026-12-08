@@ -262,3 +262,34 @@ test("PM6: a production-named file under a fixtures directory, or under a direct
   };
   expect(plantedHolders(planted)).toEqual(planted);
 });
+
+test(
+  "PM7: design and consumer roots are disjoint and complete",
+  async () => {
+    const projects = ["packages/design/tsconfig.json", "packages/design/consumer/tsconfig.json"];
+    const parsed = projects.map((project) => parseProgram(join(repository, project)));
+    expect(parsed.flatMap(({ refusals }) => refusals)).toEqual([]);
+    const roots = parsed.map((program) => new Set(program.roots));
+    expect([...roots[0]].filter((file) => roots[1].has(file))).toEqual([]);
+    const tracked = await git("ls-files", "--", "packages/design");
+    expect({ code: tracked.code, stderr: tracked.stderr }).toEqual({ code: 0, stderr: "" });
+    const files = tracked.stdout.split("\n").filter((file) => /\.tsx?$/.test(file));
+    const ownership = files.map((file) => ({
+      file,
+      owners: roots.flatMap((set, index) =>
+        set.has(join(repository, file)) ? [projects[index]] : []
+      ),
+    }));
+    expect(ownership).toEqual(
+      files.map((file) => ({
+        file,
+        owners: [file.startsWith("packages/design/consumer/") ? projects[1] : projects[0]],
+      }))
+    );
+    // These entry points keep completeness meaningful before the census has any moved source.
+    expect(roots[0].has(join(repository, "packages/design/tests/config.test.ts"))).toBe(true);
+    expect(roots[1].has(join(repository, "packages/design/consumer/families.test.tsx"))).toBe(true);
+    expect(roots[1].has(join(repository, "packages/design/consumer/driver.ts"))).toBe(true);
+  },
+  rowLimit("short")
+);

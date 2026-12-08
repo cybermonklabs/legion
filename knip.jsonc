@@ -209,6 +209,34 @@
         "tests/upstream-boundary.ts"
       ]
     },
+    "packages/design": {
+      "entry": [
+        // package.json's test runs each under bun test, with the two preloads below.
+        "tests/**/*.test.{ts,tsx}",
+        // package.json's test preloads both, and so does consumer/package.json's test.
+        "tests/preload/register-dom.ts",
+        "tests/preload/setup.ts",
+        // The command-line checks: packages/dispatch/package.json's check:font-hash and
+        // copy-search run the first two, its web/scripts/check-classes.ts the third's function.
+        "src/checks/font-hash.ts",
+        "src/checks/copy-search.ts",
+        "src/checks/classes-in-build-css.ts"
+      ]
+    },
+    "packages/design/consumer": {
+      "entry": [
+        // index.html loads it; vite.config.ts builds from that page.
+        "src/main.tsx",
+        // package.json's check scripts and run-driver.sh run it; it imports faults.ts, which
+        // dispatch-faults.sh runs too.
+        "driver.ts",
+        "faults.ts",
+        // package.json's test runs both under bun test, and bunfig.toml preloads preload.ts.
+        "families.test.tsx",
+        "design-checks.test.ts",
+        "preload.ts"
+      ]
+    },
     "packages/envoy/internal/dispatch/pmdoc/gen": {
       "entry": [
         // differential.sh runs differential.ts.

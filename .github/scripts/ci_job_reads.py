@@ -3133,6 +3133,17 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_DASHBOARD_STEP, BROWSER_DASHBOARD)} builds the SPA the rows read, and "
          f"{at_browser(BROWSER_MERGE_STEP, BROWSER_MERGE)} merges their reports, in packages/dispatch"),
         ("packages/proof-editor/**", "build:web bundles the sources `packages/proof-editor/package.json#exports` names, and the upstream modules the tarball beside it installs"),
+        # packages/design/src is no read of this table's: the filter's listed block holds
+        # the design modules dispatch_ui's tsc programs compile, beside contracts' (ci_ts_programs.py,
+        # LISTED). The package's files no program compiles are read here.
+        ("packages/design/css/**", f"{at_browser(BROWSER_DASHBOARD_STEP, BROWSER_DASHBOARD)} builds the SPA with the package "
+                                   "stylesheets `packages/dispatch/web/src/styles.css` imports, which every row's page draws"),
+        ("packages/design/fonts/**", f"{at_browser(BROWSER_DASHBOARD_STEP, BROWSER_DASHBOARD)} ships the Inter subset "
+                                     "`packages/design/css/base.css` names, which the rows' pages load"),
+        ("packages/design/layout-fonts/**", "`packages/design/src/layout/check.ts#installLayoutSheet` answers the layout rows' pinned faces from it, "
+                                            "for layout-measure.stub.e2e.ts, layout-rule.stub.e2e.ts, issue-header-layout.stub.e2e.ts and "
+                                            f"inbox-approval-layout.stub.e2e.ts, which {at_browser(BROWSER_SHARD_SPECS)} runs"),
+        ("packages/design/package.json", "its `exports` resolve every `@legion/design` import of the SPA build and of the Playwright config and e2e helpers"),
         # packages/contracts/src is no read of this table's either: the filter's listed block holds
         # the modules dispatch_ui's tsc programs compile and the dispatch command's bundle loads,
         # which check-ts-filters.sh writes, and ci_ts_programs.py's LISTED says why this suite

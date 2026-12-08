@@ -3789,12 +3789,13 @@ class Marks:
     write: str
 
 
-# The block of a filter that holds one pattern per file of a tree that the tsc programs paired
+# The block of a filter that holds one pattern per file of its trees that the tsc programs paired
 # with some filters compile or the bundles paired with them load (.github/scripts/ci_ts_programs.py,
-# LISTED), listed with Bun (ci_ts_listing.py) when the changes job computes its filters. Its two
-# lines mark it so .github/scripts/check-ts-filters.sh, which holds every filter to its programs,
-# can tell those patterns from the rest of the filter: a pattern outside the block that matches a
-# file of the tree defeats the narrowing the block is for.
+# LISTED, which gives each filter a tuple of trees and one block for their union), listed with Bun
+# (ci_ts_listing.py) when the changes job computes its filters. Its two lines mark it so
+# .github/scripts/check-ts-filters.sh, which holds every filter to its programs, can tell those
+# patterns from the rest of the filter: a pattern outside the block that matches a file of one of
+# the trees defeats the narrowing the block is for.
 TS_LISTED = Marks("# BEGIN listed", "# END listed", GENERATE)
 KINDS = (TS_LISTED,)
 
@@ -4069,8 +4070,8 @@ def render_filters(computed: dict) -> str:
         lines.append(f"{name}:")
         lines += [f"  - {quote(p)}" for p in c.positives]
         if c.listed:
-            lines.append(f"  {TS_LISTED.begin} by `{TS_LISTED.write}`: the files of its tree the tsc programs and the "
-                         f"bundles paired with it compile and load")
+            lines.append(f"  {TS_LISTED.begin} by `{TS_LISTED.write}`: the files of its trees the tsc programs and "
+                         f"the bundles paired with it compile and load")
             lines += [f"  - {quote(p)}" for p in c.listed]
             lines.append(f"  {TS_LISTED.end}")
         lines += [f"  - {quote(p)}" for p in c.negations]
