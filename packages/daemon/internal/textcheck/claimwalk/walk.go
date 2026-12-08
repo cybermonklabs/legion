@@ -575,9 +575,7 @@
 //     struct type from one whose fields the input declares refuses, as above.
 //   - Const: read as its constant; a nil constant as its type's zero value.
 //     A string constant that holds a mark, or bytes that are not UTF-8, is
-//     unread, as above; so is an integer constant that its type cannot hold,
-//     which go/ssa makes of the conversion of a constant, 300 for uint8(300),
-//     where Go wraps the value.
+//     unread, as above.
 //   - Convert: read and executed between string types; execution also
 //     converts a read integer to an integer type, keeping it only where the
 //     target type holds it, so uint8(300) and uint32(-1) are unread. Any

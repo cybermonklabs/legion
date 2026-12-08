@@ -245,7 +245,7 @@ func (r *ssaValueReader) runtimeOperand(value ssa.Value, state *ssaExecution) (s
 	}
 	switch value := value.(type) {
 	case *ssa.Const:
-		return state.fromData(sourceConstantSSA(value, r.program.sizes)), nil
+		return state.fromData(sourceConstantSSA(value)), nil
 	case *ssa.Function:
 		return ssaRuntimeValue{function: value, data: ssaData{typ: value.Type()}}, nil
 	case *ssa.Global:

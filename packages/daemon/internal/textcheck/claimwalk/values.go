@@ -149,18 +149,12 @@ func stringSSAData(text string) ssaData {
 // sourceConstantSSA is the data of value, a constant of the input. A string
 // that holds a mark (reservedMarks), or that is not UTF-8, so that it can
 // join another string into one, is unread: only the walk writes a mark, so
-// the source cannot write a span that a reading would replace. So is an
-// integer that its type cannot hold: go/ssa makes the conversion of a
-// constant a constant of the new type with the same value, 300 for
-// uint8(300), where Go wraps the value, which the walk does not model.
-func sourceConstantSSA(value *ssa.Const, sizes types.Sizes) ssaData {
+// the source cannot write a span that a reading would replace.
+func sourceConstantSSA(value *ssa.Const) ssaData {
 	if value.Value != nil && value.Value.Kind() == constant.String {
 		if text := constant.StringVal(value.Value); !utf8.ValidString(text) || strings.ContainsAny(text, reservedMarks) {
 			return unknownSSAData(value, "a string constant that holds U+E000, U+E001 or U+E002, which the walk reserves for its marks, or bytes that are not UTF-8")
 		}
-	}
-	if kind, integer := integerKindOf(value.Type(), sizes); integer && value.Value != nil && !kind.holds(value.Value) {
-		return unknownSSAData(value, unfitReason)
 	}
 	return ssaData{constant: value.Value, typ: value.Type(), origins: []ssa.Value{value}}
 }
@@ -301,7 +295,7 @@ func (r *ssaValueReader) read(value ssa.Value, frame *ssaReadFrame) (out []ssaAl
 		if value.Value == nil {
 			return oneSSAData(ssaData{typ: value.Type()}), nil
 		}
-		return oneSSAData(sourceConstantSSA(value, r.program.sizes)), nil
+		return oneSSAData(sourceConstantSSA(value)), nil
 	case *ssa.ChangeType:
 		return r.read(value.X, frame)
 	case *ssa.Convert:

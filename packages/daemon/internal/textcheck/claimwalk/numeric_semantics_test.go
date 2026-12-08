@@ -189,10 +189,8 @@ func Send(ctx context.Context, tx querier) { pick(ctx, tx, 7) }`), claims},
 		{"a negative count of <<", "", "", sendLines("var a int = 1", "var s int = -1"), "a<<s == 0", both},
 		{"a negative count of >>", "", "", sendLines("var a int = 8", "var s int = -1"), "a>>s == 0", both},
 
-		// A conversion is kept where the target type holds the value. go/ssa
-		// converts a constant to a constant of the new type with the same
-		// value, so a converted constant and a converted computed value
-		// are two rules.
+		// A conversion is kept where the target type holds the value. The
+		// executor reads the source constant and checks the converted result.
 		{"uint8 of the int 255", "", "", sendLines("var a int = 255"), "uint8(a) == 255", then},
 		{"uint8 of the int 300", "", "", sendLines("var a int = 300"), "uint8(a) == 44", both},
 		{"uint8 of a computed 255", "", "", sendLines("var a int = 254", "a++"), "uint8(a) == 255", then},
