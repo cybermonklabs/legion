@@ -516,6 +516,10 @@ async function badgeOn(page: Page, surface: Surface, testInfo: TestInfo): Promis
   await hand.grab();
   await expect(badge, at("before Rewrite")).toHaveCount(0);
   const before = await settledReading(hand, question, null, at("before Rewrite"));
+  expect(
+    before.absent,
+    `${at("before Rewrite")}: the surface's expected absent header parts`
+  ).toEqual(surface === "decision block" ? ["kind"] : []);
   expectAskerUnderFirstLine(at("before Rewrite"), before);
   // Every later reading: who asked on its line as before Rewrite, and each optional part drawn
   // or absent as it was then.

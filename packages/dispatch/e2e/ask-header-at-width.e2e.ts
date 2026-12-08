@@ -19,7 +19,6 @@ import {
 import { drawnField, firstLine, lastLine, readAtHostWidth } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
-  ASK_BODY_STACKED,
   ASK_BODY_WIDE,
   asker,
   CARD_HEADER,
@@ -299,13 +298,11 @@ async function expectTurnLine(
   await expect(line, `${name}: the card draws a turn line on the reader's own turn`).toHaveCount(0);
 }
 
-/** An ask card's first line at the width its host draws it, read as every sweep reads it: the
- *  width of its ask body, the one condition that picks its layout (`CardAskHeader`: the line
- *  above the question's words at every width, its time in its long form from `ASK_BODY_WIDE`
- *  and its short form below it), the viewport's width, which does not pick it and which a row
- *  reads only to say which reader it stands for, whether the copy control shares the label's
- *  line, and whether the asker's name is drawn whole. The line's end and who asked are read by
- *  their own marks, so a row that lost either says which. */
+/** An ask card's header at the width its host draws it, read as every sweep reads it: the body
+ *  width that picks its layout, the viewport's width, whether the copy control shares the
+ *  label's line, and whether the asker's name is drawn whole. Below `ASK_BODY_WIDE`, the label
+ *  and copy control stand on the first line and provenance on the second, with a one-line name.
+ *  The time uses its long form from that width and its short form below it. */
 async function cardLine(card: Locator, name: string) {
   await expect(card.locator("[data-ask-header] [data-copy-ref] button")).toBeVisible();
   const viewport = card.page().viewportSize();
@@ -319,6 +316,19 @@ async function cardLine(card: Locator, name: string) {
   const asker = drawnField(reading, "name");
   if (reading.row === null) {
     throw new Error(`the card draws no first line's end: ${reading.failures.join("; ")}`);
+  }
+  if (reading.width < ASK_BODY_WIDE) {
+    expect.soft(reading.lines, `${name}: the narrow header draws two lines`).toBe(2);
+    for (const field of ["label", "copy"]) {
+      expect
+        .soft(drawnField(reading, field).lines, `${name}: ${field} is on the first line`)
+        .toEqual([0]);
+    }
+    for (const field of ["asked", "asker", "time"]) {
+      expect
+        .soft(drawnField(reading, field).lines, `${name}: ${field} is on the second line`)
+        .toEqual([1]);
+    }
   }
   return {
     askerWhole: asker.drawn >= asker.whole - 0.5,
@@ -343,9 +353,8 @@ test("the Inbox card's copy control is on the label's line at the end of its fir
       await expectTurnLine(card, entry);
       const line = await cardLine(card, `${author.title} · ${author.session_id}`);
       expect(line.failures, `${name}: the Inbox card's header at its own width`).toEqual([]);
-      // The reading pane at 1280 px draws an ask body under `ASK_BODY_WIDE`, the first line above
-      // the question's words; the copy control keeps the label's line there as at every width the
-      // sweeps read (`ask-header-sweep.e2e.ts`).
+      // The reading pane at 1280 px draws a narrow, two-line header above the question; the
+      // copy control keeps the label's first line at every width the sweeps read.
       expect(line.copyOnLabelLine, `${name}: the copy control is on the label's line`).toBe(true);
     }
   } finally {
@@ -368,7 +377,7 @@ test("the margin card's copy control is on the label's line, above the question'
       await expectTurnLine(card, entry);
       const line = await cardLine(card, `${author.title} · ${author.session_id}`);
       expect(line.failures, `${name}: the margin card's header at its own width`).toEqual([]);
-      // The margin: an ask body under `ASK_BODY_WIDE`, the first line above the question's words.
+      // The margin: an ask body under `ASK_BODY_WIDE`, with provenance on the second line.
       // The viewport check does not pick that layout; it says this row reads the margin as a
       // desktop reader does, at `md` or wider.
       expect(line.viewport, `${name}: the viewport is md or wider`).toBeGreaterThanOrEqual(768);
@@ -411,13 +420,12 @@ test("on a phone the Inbox card's copy control is on the label's line above the 
       const title = `${author.title} · ${author.session_id}`;
       const line = await cardLine(card, title);
       expect(line.failures, `${name}: the phone card's header at its own width`).toEqual([]);
-      // A phone: an ask body under `ASK_BODY_STACKED`, the first line above the question's
-      // words, where each of the line's parts takes a line of its own before it gives up width.
-      // The viewport check does not pick that layout; it says this row reads the card as a phone
-      // does, under `md`, where the copy control and the live link are 44 px touch boxes.
+      // A phone: an ask body under `ASK_BODY_WIDE`, with kind/state/copy on the first line and
+      // provenance on the second. The viewport check identifies a phone, under `md`, where the
+      // copy control and the live link are 44 px touch boxes.
       expect(line.viewport, `${name}: the viewport is under md`).toBeLessThan(768);
-      expect(line.body, `${name}: the phone card's body is under 20rem`).toBeLessThan(
-        ASK_BODY_STACKED
+      expect(line.body, `${name}: the phone card's body is under 32rem`).toBeLessThan(
+        ASK_BODY_WIDE
       );
       expect(line.copyOnLabelLine, `${name}: the copy control is on the label's line`).toBe(true);
       await expect(card.locator(`[data-ask-header] [title="${title}"]`)).toHaveText(author.title);

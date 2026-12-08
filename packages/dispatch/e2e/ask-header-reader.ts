@@ -405,9 +405,17 @@ function readHeader(
           (drawn.alone === undefined || part.element.closest(drawn.alone) === null) &&
           part.rects.length > 0
       );
-      // The copy control holds the row's first line, the line of its first part: the kind and who
-      // asked. A label on a line under them takes the control there, and that fails.
-      const first = inRow[0];
+      // The copy control holds the row's geometric first line. Grid placement can put the
+      // label above provenance even though provenance comes first in DOM order.
+      let first: Part | undefined;
+      let firstTop = Number.POSITIVE_INFINITY;
+      for (const part of inRow) {
+        const top = spanOf(part.rects).top;
+        if (top < firstTop) {
+          first = part;
+          firstTop = top;
+        }
+      }
       const copyPart = all.find((part) => part.element === copy);
       if (copy !== null && first !== undefined && copyPart !== undefined) {
         if (!sameLine(spanOf(copyPart.rects), spanOf(first.rects))) {

@@ -63,15 +63,14 @@ const ASK_BLOCK_LINE = containerWidth("ask-block-line");
  *  a decision block's card omits the kind but keeps those two lines. From this width, the wide
  *  layout remains: provenance beside kind and state/copy, wrapping where it does not fit. */
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
-/** A width the existing sweeps sample on both sides. Narrow provenance now takes its own line
- *  below `ASK_BODY_WIDE`; 20rem no longer changes the production header's line groups. */
-export const ASK_BODY_STACKED = 20 * DEFAULT_FONT;
 
-/** The card sweep's existing allowance of one or two lines. Production now always uses two
- *  fixed-height lines below `ASK_BODY_WIDE`: kind/state/copy, then provenance with its name
- *  clamped to one text line and its badge after the time. Above that width, the existing wide
- *  layout may wrap. The narrower allowances in the callers remain unchanged here. */
-const CARD_LINES: Lines = [[0, 1, 2]];
+/** Below `ASK_BODY_WIDE`, two fixed-height lines: kind/state/copy, then provenance with its name
+ *  clamped to one text line and its badge after the time. From that width, the wide layout may
+ *  wrap onto a second line. */
+const CARD_LINES: Lines = [
+  [ASK_BODY_WIDE, 1, 2],
+  [0, 2, 2],
+];
 
 /** A read-only decision block's header (`BlockAskHeader`): from `ASK_BLOCK_LINE` one line, with
  *  "Answered by" on it or on the next; below, the urgency, `Decision` and the label - in two
@@ -82,8 +81,8 @@ const ANSWERED_BLOCK_LINES: Lines = [
   [0, 3, 4],
 ];
 
-/** The header's own parts on an open ask's first line, at each place a card is drawn: the
- *  header is the row holding the line and the question's words under it (`[data-ask-card-row]`),
+/** The header's own parts on an open ask's top row, at each place a card is drawn: the
+ *  header holds its line groups and the question's words under them (`[data-ask-card-row]`),
  *  its row (`Drawn.row`) the line's end, and its layout follows the ask body's width, which the
  *  sweeps size. The urgency notch, the anchor and whose turn it is stand outside it, on the card
  *  and under the words. */
