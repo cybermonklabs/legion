@@ -9,3 +9,8 @@ The `lint` job refuses a pull request whose changed Go packages lack that output
 It prints the difference and the command that fixes it.
 It reads no other package's `BUILD.bazel`, so a package the pull request leaves alone fails nothing, however stale it is.
 `.github/ci-notes/ci-job-lint.md` says how the check reads the change, under "The Gazelle check of a pull request's Go packages".
+
+Tests that read files from another package need explicit `data` dependencies.
+For one file, use that package's `exports_files` with visibility limited to the test's package.
+Use a kept `filegroup` for a set of files.
+Mark manually declared labels and declarations with `# keep` so Gazelle preserves them.
