@@ -361,7 +361,7 @@ jobs:
           else
             echo "MISE_AFFECTED_BASE is unset for this run"
           fi
-          .github/scripts/harness-pool.sh start ci-lint mise run --continue-on-error ci:lint
+          .github/scripts/harness-pool.sh start ci-lint nice -n 19 mise run --continue-on-error ci:lint
 
       # The notices step, the release-path check and ci:lint-go's boundary task share this cache,
       # which ci-caches.yaml fills on each push to main. Keyed on Go, a changed module downloads
@@ -500,7 +500,7 @@ jobs:
             echo "MISE_AFFECTED_BASE is unset for this run"
           fi
           echo "DISPATCH_MODULES_MODE=$DISPATCH_MODULES_MODE"
-          .github/scripts/harness-pool.sh start ci-lint-go mise run --continue-on-error ci:lint-go
+          .github/scripts/harness-pool.sh start ci-lint-go nice -n 19 mise run --continue-on-error ci:lint-go
 
       # The verdict on the commands the steps above queued in the job's pool: it waits for the last
       # of them, prints each one's log in a group of its own with its wall and CPU seconds, and
