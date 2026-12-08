@@ -369,7 +369,7 @@ The earlier single Test pi-legion command took 442 s (run 46871977679, job 14342
 Before the control's three runs became one, the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
 Three runs are no worst case. Run one after another, the files took a median 774 s on 2026-11-22.
 The step's second command, `test:score`, runs score.test.ts alone (main's #6254), which gives the other 20: in main's merge-group runs 45723571545, 45721434343 and 45721301880 the file took at most 20 s inside the single `--parallel` run of the test step, which had no second command.
-The row's own limit is 1,200 s, so a row that reaches it still leaves the job under `main`'s 40-minute limit.
+The row takes the file's 1,025 s limit (`rig.test.ts`, `rowWaits`), so a row that reaches it still leaves the job under `main`'s 40-minute limit.
 A job its own limit cuts off reports `cancelled`, which ci-ok fails; 40 minutes gives `test:score`'s guard its room while keeping `main`'s ceiling.
 Each retried step of the pi-legion job in `.github/workflows/ci-job-pi-legion.yaml` carries its own arithmetic where it fits inside 40 minutes less the job's other measured work (18 minutes for `go mod download` and for `bun install`, 8 for `install-omp`), or is cut to the most that fits (28 minutes for `setup-bun`, `install-jj` and the ci-ok report).
 The 2 s above is a cold-Bun figure; setup-bun restores `~/.bun/bin` from a key of its own on every ref, moving that term down rather than up.
