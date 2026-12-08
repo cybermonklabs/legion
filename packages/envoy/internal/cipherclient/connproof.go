@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/dpopproof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dpopproof"
 )
 
 // ErrNoNonce is ConnectionProof's answer for a server that sent no nonce. A server sends a nonce

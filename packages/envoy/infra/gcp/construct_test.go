@@ -10,8 +10,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // The plugin's Construct copies a consumer's inputs into NatsHubArgs, and refuses a plain-typed

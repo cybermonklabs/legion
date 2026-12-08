@@ -12,20 +12,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghbranch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/githubrest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/reviewround"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // Fact is a closed vocabulary of observations that can change Legion's workflow record. Each fact
@@ -3310,9 +3310,11 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		writes = local.InFlight()
 	}
 	joins := store.CommitScoped(ctx)
+	timing := applyTiming(ctx, joins)
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
+	timing.mark(preparedStage)
 	turn := func() {}
 	if turns, ok := pool.(factTurns); ok && !joins {
 		release, err := turns.FactTurn(ctx)
@@ -3321,15 +3323,18 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		turn = release
 	}
+	timing.mark(turnedStage)
 	defer turn()
 	var result Result
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it.
-		store.OnCommit(ctx, turn)
+		store.OnCommit(ctx, timing.release(turn))
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
+		timing.mark(lockedStage)
+		defer timing.mark(handledStage)
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err

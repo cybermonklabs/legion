@@ -57,6 +57,7 @@ go_library(
         "contract_20261205210926_merged-new-work-requests.go",
         "contract_20261206024004_workspace-merged-heads.go",
         "contract_20261206051627_launch-due-and-failure-hour.go",
+        "contract_20261207092854_plan-stored-file.go",
         "contract_20261207143754_reviewer-no-auto-maintenance.go",
         "contracts.go",
         "controller.go",
@@ -92,7 +93,7 @@ go_library(
         "updatestate.go",
         "version.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/api",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/api",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",
@@ -403,7 +404,7 @@ go_test_part(
             "TestTheRecordSetIsOneRecordPerAnswerPerContract",
         ]),
     ],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
+    x_defs = {"github.com/cybermonklabs/legion/packages/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
 # The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its

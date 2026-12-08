@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/bazelci/s3record"
+	"github.com/cybermonklabs/legion/tools/bazelci/s3record"
 )
 
 // The test's endpoint and bucket: no deployment's.

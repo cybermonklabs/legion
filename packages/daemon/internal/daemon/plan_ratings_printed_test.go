@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // ownerStepsDefault is the default steps of a project that names none, typed here rather than read

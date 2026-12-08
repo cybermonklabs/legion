@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/tables"
 )
 
 // runPatterns is patterns: it prints, in the list's order, each pattern of the committed

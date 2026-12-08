@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg"
 )
 
 // sha256Hex is the checksum a runner records of text, computed apart from Checksum so the test

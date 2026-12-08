@@ -3,7 +3,7 @@ package events
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // TestStreamDropsASubscriberThatCannotKeepUp is the overflow contract every reader of a Stream
