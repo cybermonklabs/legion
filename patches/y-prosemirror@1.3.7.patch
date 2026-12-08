@@ -12,7 +12,7 @@ index 1486f899000519d361cf728baeddcffbbf38b3c1..6163c4a66488bc691c9710ba4b806e48
  export function yXmlFragmentToProseMirrorFragment(yXmlFragment: Y.XmlFragment, schema: Schema): Fragment;
  export function yXmlFragmentToProseMirrorRootNode(yXmlFragment: Y.XmlFragment, schema: Schema): Node;
 diff --git a/dist/src/plugins/sync-plugin.d.ts b/dist/src/plugins/sync-plugin.d.ts
-index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..893ac042b7cf74082b67343d2bbc2f55f7003da7 100644
+index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..c9635eb276f4c8e0b1fa3b4f57b6b100fdb9ed98 100644
 --- a/dist/src/plugins/sync-plugin.d.ts
 +++ b/dist/src/plugins/sync-plugin.d.ts
 @@ -1,7 +1,7 @@
@@ -24,7 +24,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..893ac042b7cf74082b67343d2bbc2f55
      type: any;
      anchor: any;
      head: any;
-@@ -47,6 +47,32 @@ export class ProsemirrorBinding {
+@@ -47,6 +47,42 @@ export class ProsemirrorBinding {
      beforeAllTransactions: () => void;
      afterAllTransactions: () => void;
      _domSelectionInView: boolean;
@@ -43,13 +43,23 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..893ac042b7cf74082b67343d2bbc2f55
 +     */
 +    _mappedDoc: PModel.Node | null;
 +    /**
-+     * Clears `_mappedDoc` as a Yjs transaction begins.
++     * The Yjs transaction that began last since `_mappedDoc` was set, or null where none has.
++     *
++     * @type {Y.Transaction | null}
 +     */
-+    _beforeTransaction: () => void;
++    _mappedDocSince: Y.Transaction | null;
 +    /**
-+     * `_mappedDoc` where a walk may be given it now, else null: null while an open Yjs
-+     * transaction holds a change, which a listener registered before the binding's own may have
-+     * written before `_beforeTransaction` ran.
++     * Notes each Yjs transaction as it begins in `_mappedDocSince`, and clears `_mappedDoc` where
++     * the transaction noted before it changed something.
++     *
++     * @param {Y.Transaction} transaction
++     */
++    _beforeTransaction: (transaction: Y.Transaction) => void;
++    /**
++     * `_mappedDoc` where a walk may be given it now, else null: null while a Yjs transaction that
++     * began since `_mappedDoc` was set holds a change, and while the open transaction holds one,
++     * which a listener registered before the binding's own may have written before
++     * `_beforeTransaction` noted it.
 +     *
 +     * @return {PModel.Node | null}
 +     */
@@ -57,7 +67,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..893ac042b7cf74082b67343d2bbc2f55
      /**
       * Create a transaction for changing the prosemirror state.
       *
-@@ -75,8 +101,11 @@ export class ProsemirrorBinding {
+@@ -75,8 +111,11 @@ export class ProsemirrorBinding {
      _typeChanged(events: Array<Y.YEvent<any>>, transaction: Y.Transaction): void;
      /**
       * @param {import('prosemirror-model').Node} doc
@@ -71,7 +81,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..893ac042b7cf74082b67343d2bbc2f55
       * View is ready to listen to changes. Register observers.
       * @param {any} prosemirrorView
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaaab3adb4a 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..aa85e799a789315f0c5d617e84905e9fb35d20ab 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
 @@ -297,10 +297,14 @@ const ySyncPlugin = (yXmlFragment, {
@@ -161,15 +171,14 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
  /**
   * Binding for prosemirror.
   *
-@@ -408,9 +456,15 @@ class ProsemirrorBinding {
+@@ -408,9 +456,14 @@ class ProsemirrorBinding {
      this.beforeTransactionSelection = null;
      this.beforeAllTransactions = () => {
        if (this.beforeTransactionSelection === null && this.prosemirrorView != null) {
-+        // Patched by legion (patches/y-prosemirror@1.3.7.patch) to pass `_mappedDocNow()`. Yjs
-+        // emits `beforeAllTransactions` before the `beforeTransaction` that clears `_mappedDoc`,
-+        // so it still names what the mapping holds, which the view's own document may not: a
-+        // transaction appended to `_typeChanged`'s dispatch is not written to Yjs by the plugin
-+        // view, whose write the mutex skips there.
++        // Patched by legion (patches/y-prosemirror@1.3.7.patch) to pass `_mappedDocNow()`, the
++        // document the mapping holds as the transaction begins, which the view's own document may
++        // not be: a transaction appended to `_typeChanged`'s dispatch is not written to Yjs by the
++        // plugin view, whose write the mutex skips there.
          this.beforeTransactionSelection = getRelativeSelection(
            this,
 -          this.prosemirrorView.state
@@ -178,7 +187,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
          );
        }
      };
-@@ -418,6 +472,54 @@ class ProsemirrorBinding {
+@@ -418,6 +471,75 @@ class ProsemirrorBinding {
        this.beforeTransactionSelection = null;
      };
      this._domSelectionInView = null;
@@ -199,41 +208,62 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
 +     * position and answers as upstream's walk over the mapping does, whatever document the
 +     * position was taken in. `_typeChanged` sets it to the document it dispatches, built from
 +     * those nodes, and `_prosemirrorChanged` to the document it has just written into a
-+     * transaction of its own. It is cleared as any Yjs transaction begins, since the body of one
-+     * started inside a dispatch changes the fragment at once while its observers run later, and
-+     * wherever the binding clears or rewrites the mapping. Walks read it through `_mappedDocNow`.
++     * transaction of its own. It is cleared wherever the binding clears or rewrites the mapping,
++     * and as a Yjs transaction begins after one that began since it was set and changed something
++     * (`_beforeTransaction`), since the body of a transaction started inside a dispatch changes
++     * the fragment at once while its observers run later. Walks read it through `_mappedDocNow`.
 +     *
 +     * @type {PModel.Node | null}
 +     */
 +    this._mappedDoc = null;
 +    /**
-+     * Clears `_mappedDoc` as a Yjs transaction begins: `initView` registers it on the document,
-+     * and `destroy` removes it. Added by legion (patches/y-prosemirror@1.3.7.patch).
++     * The Yjs transaction that began last since `_mappedDoc` was set, or null where none has.
++     * Added by legion (patches/y-prosemirror@1.3.7.patch): `_mappedDoc` holds through a
++     * transaction that changes nothing, since the fragment and the mapping are then as they were.
++     * Yjs opens such a transaction after each change another reader makes to a text that holds a
++     * mark, to clean up the text's formatting (`cleanupYTextAfterTransaction`), most often to find
++     * nothing to clean up.
++     *
++     * @type {Y.Transaction | null}
 +     */
-+    this._beforeTransaction = () => {
-+      this._mappedDoc = null;
++    this._mappedDocSince = null;
++    /**
++     * Notes each Yjs transaction as it begins in `_mappedDocSince`, and clears `_mappedDoc` where
++     * the transaction noted before it changed something: `initView` registers it on the document,
++     * and `destroy` removes it. Added by legion (patches/y-prosemirror@1.3.7.patch).
++     *
++     * @param {Y.Transaction} transaction
++     */
++    this._beforeTransaction = (transaction) => {
++      const since = this._mappedDocSince;
++      if (since !== null && since.changed.size > 0) this._mappedDoc = null;
++      this._mappedDocSince = transaction;
 +    };
 +  }
 +
 +  /**
 +   * `_mappedDoc` where a walk may be given it now, else null. Added by legion
-+   * (patches/y-prosemirror@1.3.7.patch): a listener registered before the binding's own, on
-+   * `beforeAllTransactions` or `beforeTransaction`, runs once a transaction is open but before
-+   * `_beforeTransaction` clears `_mappedDoc`, and its writes join that transaction rather than
-+   * begin another. Yjs records each such write in the open transaction's `changed`: the type it
-+   * changes, or, for a type that transaction made, the one it was put in. So while an open
-+   * transaction holds a change, the document is not known to be the mapping's; a transaction that
-+   * has changed nothing, or none open, leaves the fragment as it was when `_mappedDoc` was set.
++   * (patches/y-prosemirror@1.3.7.patch): null while a Yjs transaction that began since
++   * `_mappedDoc` was set (`_mappedDocSince`) holds a change, which its observers may not have
++   * drawn yet, and while the open transaction holds one: a listener registered before the
++   * binding's own, on `beforeAllTransactions` or `beforeTransaction`, runs once a transaction is
++   * open but before `_beforeTransaction` notes it, and its writes join that transaction rather
++   * than begin another. Yjs records each write in its transaction's `changed`: the type it
++   * changes, or, for a type that transaction made, the one it was put in. A transaction that has
++   * changed nothing leaves the fragment as it was when `_mappedDoc` was set.
 +   *
 +   * @return {PModel.Node | null}
 +   */
 +  _mappedDocNow () {
-+    const transaction = this.doc._transaction;
-+    return transaction !== null && transaction.changed.size > 0 ? null : this._mappedDoc
++    const open = this.doc._transaction;
++    const since = this._mappedDocSince;
++    return (open !== null && open.changed.size > 0) || (since !== null && since.changed.size > 0)
++      ? null
++      : this._mappedDoc
    }
  
    /**
-@@ -441,33 +543,71 @@ class ProsemirrorBinding {
+@@ -441,33 +563,71 @@ class ProsemirrorBinding {
      return this._domSelectionInView
    }
  
@@ -321,7 +351,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
    }
  
    /**
-@@ -484,6 +624,7 @@ class ProsemirrorBinding {
+@@ -484,6 +644,7 @@ class ProsemirrorBinding {
    }
  
    unrenderSnapshot () {
@@ -329,7 +359,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
      this.mapping.clear();
      this.mux(() => {
        const fragmentContent = this.type.toArray().map((t) =>
-@@ -505,6 +646,7 @@ class ProsemirrorBinding {
+@@ -505,6 +666,7 @@ class ProsemirrorBinding {
    }
  
    _forceRerender () {
@@ -337,7 +367,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
      this.mapping.clear();
      this.mux(() => {
        // If this is a forced rerender, this might neither happen as a pm change nor within a Yjs
-@@ -591,6 +733,7 @@ class ProsemirrorBinding {
+@@ -591,6 +753,7 @@ class ProsemirrorBinding {
        }
      }
      // clear mapping because we are going to rerender
@@ -345,7 +375,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
      this.mapping.clear();
      this.mux(() => {
        historyDoc.transact((transaction) => {
-@@ -675,6 +818,8 @@ class ProsemirrorBinding {
+@@ -675,6 +838,8 @@ class ProsemirrorBinding {
        return
      }
      this.mux(() => {
@@ -354,15 +384,17 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
        /**
         * @param {any} _
         * @param {Y.AbstractType<any>} type
-@@ -712,19 +857,34 @@ class ProsemirrorBinding {
+@@ -712,19 +877,38 @@ class ProsemirrorBinding {
        ) {
          tr.scrollIntoView();
        }
 +      // Patched by legion (patches/y-prosemirror@1.3.7.patch): `tr.doc` is the document the
 +      // mapping holds where its top-level blocks are the nodes just read, as they are when the
-+      // replace put each in as it is rather than fitting them to the schema.
++      // replace put each in as it is rather than fitting them to the schema. It is so now,
++      // whatever the transactions that began before did, so none of them is noted against it.
 +      if (mappedIdentity(tr.doc.content.content, fragmentContent)) {
 +        this._mappedDoc = tr.doc;
++        this._mappedDocSince = null;
 +      }
        this.prosemirrorView.dispatch(tr);
      });
@@ -380,9 +412,11 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
        updateYFragment(this.doc, this.type, doc, this);
 +      // Patched by legion (patches/y-prosemirror@1.3.7.patch): `updateYFragment` has made the
 +      // mapping hold `doc`'s blocks. A transaction that ends with this write keeps `doc` as
-+      // `_mappedDoc` until the next one begins; one that goes on after it may change the fragment
-+      // with no new transaction to clear it, so then `doc` is given to this call's walk alone.
++      // `_mappedDoc` until one that begins after it changes something; one that goes on after it
++      // may change the fragment with no new transaction to note, so then `doc` is given to this
++      // call's walk alone. The transaction noted so far is this one, whose change `doc` holds.
 +      this._mappedDoc = own ? doc : null;
++      this._mappedDocSince = null;
        this.beforeTransactionSelection = getRelativeSelection(
          this,
 -        this.prosemirrorView.state
@@ -391,15 +425,15 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
        );
      }, ySyncPluginKey);
    }
-@@ -737,6 +897,7 @@ class ProsemirrorBinding {
+@@ -737,6 +921,7 @@ class ProsemirrorBinding {
      if (this.prosemirrorView != null) this.destroy();
      this.prosemirrorView = prosemirrorView;
      this.doc.on('beforeAllTransactions', this.beforeAllTransactions);
-+    this.doc.on('beforeTransaction', this._beforeTransaction); // legion: clears `_mappedDoc`
++    this.doc.on('beforeTransaction', this._beforeTransaction); // legion: notes it for `_mappedDoc`
      this.doc.on('afterAllTransactions', this.afterAllTransactions);
      this.type.observeDeep(this._observeFunction);
    }
-@@ -744,8 +905,10 @@ class ProsemirrorBinding {
+@@ -744,8 +929,10 @@ class ProsemirrorBinding {
    destroy () {
      if (this.prosemirrorView == null) return
      this.prosemirrorView = null;
@@ -410,7 +444,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
      this.doc.off('afterAllTransactions', this.afterAllTransactions);
    }
  }
-@@ -1418,12 +1581,24 @@ const setMeta = (view, key, value) => {
+@@ -1418,12 +1605,24 @@ const setMeta = (view, key, value) => {
  /**
   * Transforms a Prosemirror based absolute position to a Yjs Cursor (relative position in the Yjs model).
   *
@@ -436,7 +470,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
    if (pos === 0) {
      // if the type is later populated, we want to retain the 0 position (hence assoc=-1)
      return Y__namespace.createRelativePositionFromTypeIndex(type, 0, type.length === 0 ? -1 : 0)
-@@ -1432,6 +1607,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
+@@ -1432,6 +1631,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
     * @type {any}
     */
    let n = type._first === null ? null : /** @type {Y.ContentType} */ (type._first.content).type;
@@ -463,7 +497,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
    while (n !== null && type !== n) {
      if (n instanceof Y__namespace.XmlText) {
        if (n._length >= pos) {
-@@ -2006,13 +2201,20 @@ const yCursorPlugin = (
+@@ -2006,13 +2225,20 @@ const yCursorPlugin = (
          const current = awareness.getLocalState() || {};
          if (view.hasFocus()) {
            const selection = getSelection(view.state);
@@ -485,7 +519,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
            );
            /**
             * @type {Y.RelativePosition}
-@@ -2020,7 +2222,8 @@ const yCursorPlugin = (
+@@ -2020,7 +2246,8 @@ const yCursorPlugin = (
            const head = absolutePositionToRelativePosition(
              selection.head,
              ystate.type,
@@ -495,7 +529,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..fa75a89b945a565627261e4e8a8bcfaa
            );
            if (
              current.cursor == null ||
-@@ -2147,7 +2350,13 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -2147,7 +2374,13 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
        if (binding) {
          return {
            undoManager,
@@ -604,7 +638,7 @@ index fde71ca21d91fa5abb6c345db1991df1fc32865f..998408829ea8221c987c00ad71e6eb6f
            if (
              current.cursor == null ||
 diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
-index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3833264dc 100644
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d5e53a390 100644
 --- a/src/plugins/sync-plugin.js
 +++ b/src/plugins/sync-plugin.js
 @@ -223,10 +223,14 @@ export const ySyncPlugin = (yXmlFragment, {
@@ -694,15 +728,14 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3
  /**
   * Binding for prosemirror.
   *
-@@ -334,9 +382,15 @@ export class ProsemirrorBinding {
+@@ -334,9 +382,14 @@ export class ProsemirrorBinding {
      this.beforeTransactionSelection = null
      this.beforeAllTransactions = () => {
        if (this.beforeTransactionSelection === null && this.prosemirrorView != null) {
-+        // Patched by legion (patches/y-prosemirror@1.3.7.patch) to pass `_mappedDocNow()`. Yjs
-+        // emits `beforeAllTransactions` before the `beforeTransaction` that clears `_mappedDoc`,
-+        // so it still names what the mapping holds, which the view's own document may not: a
-+        // transaction appended to `_typeChanged`'s dispatch is not written to Yjs by the plugin
-+        // view, whose write the mutex skips there.
++        // Patched by legion (patches/y-prosemirror@1.3.7.patch) to pass `_mappedDocNow()`, the
++        // document the mapping holds as the transaction begins, which the view's own document may
++        // not be: a transaction appended to `_typeChanged`'s dispatch is not written to Yjs by the
++        // plugin view, whose write the mutex skips there.
          this.beforeTransactionSelection = getRelativeSelection(
            this,
 -          this.prosemirrorView.state
@@ -711,7 +744,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3
          )
        }
      }
-@@ -344,6 +398,54 @@ export class ProsemirrorBinding {
+@@ -344,6 +397,75 @@ export class ProsemirrorBinding {
        this.beforeTransactionSelection = null
      }
      this._domSelectionInView = null
@@ -732,41 +765,62 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3
 +     * position and answers as upstream's walk over the mapping does, whatever document the
 +     * position was taken in. `_typeChanged` sets it to the document it dispatches, built from
 +     * those nodes, and `_prosemirrorChanged` to the document it has just written into a
-+     * transaction of its own. It is cleared as any Yjs transaction begins, since the body of one
-+     * started inside a dispatch changes the fragment at once while its observers run later, and
-+     * wherever the binding clears or rewrites the mapping. Walks read it through `_mappedDocNow`.
++     * transaction of its own. It is cleared wherever the binding clears or rewrites the mapping,
++     * and as a Yjs transaction begins after one that began since it was set and changed something
++     * (`_beforeTransaction`), since the body of a transaction started inside a dispatch changes
++     * the fragment at once while its observers run later. Walks read it through `_mappedDocNow`.
 +     *
 +     * @type {PModel.Node | null}
 +     */
 +    this._mappedDoc = null
 +    /**
-+     * Clears `_mappedDoc` as a Yjs transaction begins: `initView` registers it on the document,
-+     * and `destroy` removes it. Added by legion (patches/y-prosemirror@1.3.7.patch).
++     * The Yjs transaction that began last since `_mappedDoc` was set, or null where none has.
++     * Added by legion (patches/y-prosemirror@1.3.7.patch): `_mappedDoc` holds through a
++     * transaction that changes nothing, since the fragment and the mapping are then as they were.
++     * Yjs opens such a transaction after each change another reader makes to a text that holds a
++     * mark, to clean up the text's formatting (`cleanupYTextAfterTransaction`), most often to find
++     * nothing to clean up.
++     *
++     * @type {Y.Transaction | null}
 +     */
-+    this._beforeTransaction = () => {
-+      this._mappedDoc = null
++    this._mappedDocSince = null
++    /**
++     * Notes each Yjs transaction as it begins in `_mappedDocSince`, and clears `_mappedDoc` where
++     * the transaction noted before it changed something: `initView` registers it on the document,
++     * and `destroy` removes it. Added by legion (patches/y-prosemirror@1.3.7.patch).
++     *
++     * @param {Y.Transaction} transaction
++     */
++    this._beforeTransaction = (transaction) => {
++      const since = this._mappedDocSince
++      if (since !== null && since.changed.size > 0) this._mappedDoc = null
++      this._mappedDocSince = transaction
 +    }
 +  }
 +
 +  /**
 +   * `_mappedDoc` where a walk may be given it now, else null. Added by legion
-+   * (patches/y-prosemirror@1.3.7.patch): a listener registered before the binding's own, on
-+   * `beforeAllTransactions` or `beforeTransaction`, runs once a transaction is open but before
-+   * `_beforeTransaction` clears `_mappedDoc`, and its writes join that transaction rather than
-+   * begin another. Yjs records each such write in the open transaction's `changed`: the type it
-+   * changes, or, for a type that transaction made, the one it was put in. So while an open
-+   * transaction holds a change, the document is not known to be the mapping's; a transaction that
-+   * has changed nothing, or none open, leaves the fragment as it was when `_mappedDoc` was set.
++   * (patches/y-prosemirror@1.3.7.patch): null while a Yjs transaction that began since
++   * `_mappedDoc` was set (`_mappedDocSince`) holds a change, which its observers may not have
++   * drawn yet, and while the open transaction holds one: a listener registered before the
++   * binding's own, on `beforeAllTransactions` or `beforeTransaction`, runs once a transaction is
++   * open but before `_beforeTransaction` notes it, and its writes join that transaction rather
++   * than begin another. Yjs records each write in its transaction's `changed`: the type it
++   * changes, or, for a type that transaction made, the one it was put in. A transaction that has
++   * changed nothing leaves the fragment as it was when `_mappedDoc` was set.
 +   *
 +   * @return {PModel.Node | null}
 +   */
 +  _mappedDocNow () {
-+    const transaction = this.doc._transaction
-+    return transaction !== null && transaction.changed.size > 0 ? null : this._mappedDoc
++    const open = this.doc._transaction
++    const since = this._mappedDocSince
++    return (open !== null && open.changed.size > 0) || (since !== null && since.changed.size > 0)
++      ? null
++      : this._mappedDoc
    }
  
    /**
-@@ -367,33 +469,71 @@ export class ProsemirrorBinding {
+@@ -367,33 +489,71 @@ export class ProsemirrorBinding {
      return this._domSelectionInView
    }
  
@@ -854,7 +908,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3
    }
  
    /**
-@@ -410,6 +550,7 @@ export class ProsemirrorBinding {
+@@ -410,6 +570,7 @@ export class ProsemirrorBinding {
    }
  
    unrenderSnapshot () {
@@ -862,7 +916,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3
      this.mapping.clear()
      this.mux(() => {
        const fragmentContent = this.type.toArray().map((t) =>
-@@ -431,6 +572,7 @@ export class ProsemirrorBinding {
+@@ -431,6 +592,7 @@ export class ProsemirrorBinding {
    }
  
    _forceRerender () {
@@ -870,7 +924,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3
      this.mapping.clear()
      this.mux(() => {
        // If this is a forced rerender, this might neither happen as a pm change nor within a Yjs
-@@ -517,6 +659,7 @@ export class ProsemirrorBinding {
+@@ -517,6 +679,7 @@ export class ProsemirrorBinding {
        }
      }
      // clear mapping because we are going to rerender
@@ -878,7 +932,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3
      this.mapping.clear()
      this.mux(() => {
        historyDoc.transact((transaction) => {
-@@ -601,6 +744,8 @@ export class ProsemirrorBinding {
+@@ -601,6 +764,8 @@ export class ProsemirrorBinding {
        return
      }
      this.mux(() => {
@@ -887,15 +941,17 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3
        /**
         * @param {any} _
         * @param {Y.AbstractType<any>} type
-@@ -638,19 +783,34 @@ export class ProsemirrorBinding {
+@@ -638,19 +803,38 @@ export class ProsemirrorBinding {
        ) {
          tr.scrollIntoView()
        }
 +      // Patched by legion (patches/y-prosemirror@1.3.7.patch): `tr.doc` is the document the
 +      // mapping holds where its top-level blocks are the nodes just read, as they are when the
-+      // replace put each in as it is rather than fitting them to the schema.
++      // replace put each in as it is rather than fitting them to the schema. It is so now,
++      // whatever the transactions that began before did, so none of them is noted against it.
 +      if (mappedIdentity(tr.doc.content.content, fragmentContent)) {
 +        this._mappedDoc = tr.doc
++        this._mappedDocSince = null
 +      }
        this.prosemirrorView.dispatch(tr)
      })
@@ -913,9 +969,11 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3
        updateYFragment(this.doc, this.type, doc, this)
 +      // Patched by legion (patches/y-prosemirror@1.3.7.patch): `updateYFragment` has made the
 +      // mapping hold `doc`'s blocks. A transaction that ends with this write keeps `doc` as
-+      // `_mappedDoc` until the next one begins; one that goes on after it may change the fragment
-+      // with no new transaction to clear it, so then `doc` is given to this call's walk alone.
++      // `_mappedDoc` until one that begins after it changes something; one that goes on after it
++      // may change the fragment with no new transaction to note, so then `doc` is given to this
++      // call's walk alone. The transaction noted so far is this one, whose change `doc` holds.
 +      this._mappedDoc = own ? doc : null
++      this._mappedDocSince = null
        this.beforeTransactionSelection = getRelativeSelection(
          this,
 -        this.prosemirrorView.state
@@ -924,15 +982,15 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..67bd2407854bc9ad1ea7bc6146bbc1e3
        )
      }, ySyncPluginKey)
    }
-@@ -663,6 +823,7 @@ export class ProsemirrorBinding {
+@@ -663,6 +847,7 @@ export class ProsemirrorBinding {
      if (this.prosemirrorView != null) this.destroy()
      this.prosemirrorView = prosemirrorView
      this.doc.on('beforeAllTransactions', this.beforeAllTransactions)
-+    this.doc.on('beforeTransaction', this._beforeTransaction) // legion: clears `_mappedDoc`
++    this.doc.on('beforeTransaction', this._beforeTransaction) // legion: notes it for `_mappedDoc`
      this.doc.on('afterAllTransactions', this.afterAllTransactions)
      this.type.observeDeep(this._observeFunction)
    }
-@@ -670,8 +831,10 @@ export class ProsemirrorBinding {
+@@ -670,8 +855,10 @@ export class ProsemirrorBinding {
    destroy () {
      if (this.prosemirrorView == null) return
      this.prosemirrorView = null

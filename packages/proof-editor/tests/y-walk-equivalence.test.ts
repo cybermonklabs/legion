@@ -22,7 +22,9 @@
  * the binding's own checks hold: a replace that has to fit another reader's block into the schema
  * dispatches other nodes than the mapping holds, and the binding's write into a Yjs transaction a
  * host has open may be followed by more of the host's changes, which an observer that runs before
- * the binding's reads once that transaction has ended.
+ * the binding's reads once that transaction has ended. Yjs also starts a formatting-cleanup
+ * transaction after a remote change to marked text. When that cleanup changes nothing, the
+ * document is kept, so the next change's walk still starts at the block that holds the caret.
  *
  * Each row runs Dispatch's own editor (`createProofEditor`, with shared Undo and a cursor plugin)
  * in happy-dom, beside the room's other copy of the document, whose changes reach the reader at
@@ -320,6 +322,12 @@ const UPSTREAM = {
     '"Closing paragraph where the caret stays put.":2@182',
     '"Closing paragraph where the caret stays put.":2@186',
   ],
+  // Recorded the same way on 2026-12-08.
+  formatted: [
+    '"Closing paragraph where the caret stays put.":4@134',
+    '"Closing paragraph where the caret stays put.":4@146',
+    '"Closing paragraph where the caret stays put.":4@150',
+  ],
   host: [
     '"Closing paragraph where the caret stays put.":4@134',
     '"Closing paragraph where the caret stays put.":4@139',
@@ -336,6 +344,11 @@ const UPSTREAM = {
     '"Closing !paragraph where the caret stays put.":9@139',
   ],
   nested: [
+    '"Closing paragraph where the caret stays put.":4@134',
+    '"Closing paragraph where the caret stays put.":4@134',
+  ],
+  // Recorded the same way on 2026-12-08.
+  "nested-quiet": [
     '"Closing paragraph where the caret stays put.":4@134',
     '"Closing paragraph where the caret stays put.":4@134',
   ],
@@ -505,6 +518,41 @@ test("a plugin view that changes the fragment's first block inside the binding's
   });
 });
 
+test("a plugin view that changes the fragment's first block inside the binding's dispatch, then opens a Yjs transaction that changes nothing and dispatches before the change's observers run: each walk is upstream's", async () => {
+  await withReader((reader) => {
+    const { doc, peer, view } = reader;
+    const fragment = doc.getXmlFragment("prosemirror");
+    let armed = false;
+    // As in the row above, and between the change and the dispatch a transaction of the plugin
+    // view's own begins and ends having written nothing, as Yjs's own cleanup of a text's
+    // formatting most often does: the change has still not been drawn when the dispatch's walks
+    // run.
+    const rewriter = new Plugin({
+      key: new PluginKey("walkEquivalenceQuietRewriter"),
+      view: () => ({
+        update: (updated) => {
+          if (!armed) return;
+          armed = false;
+          doc.transact(() => {
+            fragment.delete(0, 1);
+            fragment.insert(0, [paragraph(REPLACEMENT)]);
+          }, "a plugin view");
+          doc.transact(() => {}, "a plugin view that writes nothing");
+          updated.dispatch(updated.state.tr.setMeta("walkEquivalenceQuiet", true));
+        },
+      }),
+    });
+    const seen = watch(reader, [rewriter]);
+    placeCaret(view, at(view.state.doc, CLOSING, 4));
+    const selections = [where(view)];
+    armed = true;
+    textOf(peer, SECOND).insert(SECOND.length, " One");
+    selections.push(where(view));
+    expectRow("nested-quiet", seen, selections);
+    expect(view.state.doc.child(0).textContent).toBe(REPLACEMENT);
+  });
+});
+
 test("a beforeAllTransactions listener ahead of the binding's that replaces the first block as another reader's change begins: each walk and the change's restore are upstream's", async () => {
   await withReader((reader) => {
     const { doc, peer, view } = reader;
@@ -632,6 +680,55 @@ test("a deep observer ahead of the binding's that dispatches as a host's transac
     }, "a host");
     selections.push(where(view));
     expectRow("host-observer", seen, selections);
+  });
+});
+
+test("another reader's change to a text that holds a mark, whose formatting Yjs then cleans up in a transaction that changes nothing: the next change's walk starts at the caret's block, and each walk is upstream's", async () => {
+  await withReader((reader) => {
+    const { doc, peer, view } = reader;
+    const binding = ySyncPluginKey.getState(view.state)?.binding as ProsemirrorBinding;
+    const fragment = doc.getXmlFragment("prosemirror");
+    // The top-level blocks the binding's walk looks up in the mapping as each of another reader's
+    // changes begins: from this listener, which runs before the binding's own, until the binding
+    // keeps the selection its walk took. A walk that starts at the block holding the caret looks
+    // up that block alone; upstream's, from the first block, each block up to it.
+    let looking = false;
+    const looked = new Set<unknown>();
+    const lookups: number[] = [];
+    const get = binding.mapping.get.bind(binding.mapping);
+    binding.mapping.get = (type) => {
+      if (looking && binding.beforeTransactionSelection === null) looked.add(type);
+      return get(type);
+    };
+    doc.on("beforeAllTransactions", () => {
+      looking = doc._transaction?.origin === RELAY;
+      looked.clear();
+    });
+    const seen = watch(reader);
+    doc.on("beforeAllTransactions", () => {
+      if (!looking) return;
+      looking = false;
+      lookups.push(fragment.toArray().filter((block) => looked.has(block)).length);
+    });
+    placeCaret(view, at(view.state.doc, CLOSING, 4));
+    const selections = [where(view)];
+    // Words another reader typed, which their editor marks with their author (`proofAuthored`):
+    // the reader's copy of the first block's text then holds formatting, so once the change's
+    // observers have run, Yjs cleans up that text's formatting in a transaction of its own
+    // (`cleanupYTextAfterTransaction`), which here finds nothing to clean up.
+    textOf(peer, OPENING).insert(0, "Typed words ", {
+      proofAuthored: { by: "human:peer", id: null },
+    });
+    selections.push(where(view));
+    // Another reader's next change, with nothing dispatched since: the binding takes the caret as
+    // it begins, and puts it back after the change.
+    textOf(peer, SECOND).insert(SECOND.length, " One");
+    selections.push(where(view));
+    expectRow("formatted", seen, selections);
+    expect(
+      lookups,
+      "the top-level blocks the binding's walk looked up as each change began"
+    ).toEqual([1, 1]);
   });
 });
 
