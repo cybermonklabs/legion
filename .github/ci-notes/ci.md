@@ -4110,8 +4110,10 @@ workspace. Two jobs call that file
 envoy-infra-build checks the module's format, vets it, the files behind the live-test tags
 (pulumilive, natslive) included, as linux and as darwin compile them, and runs its unit tests
 under the race detector: builds, vets and fast tests, which a pull request runs (3.0 minutes).
-The unit tests start no container. envoy-infra-go runs the natslive files against real
-nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image, pulled first
+The unit tests start no container.
+envoy-infra-go runs the natslive files against real nats-server and Postgres.
+Some core rows use in-process NATS fixtures on the linked release.
+The container-backed rows use testnats.Image, testnats.HubImage and testpg.Image, pulled first
 for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
 percentile as the one job it was), held back behind its `envoy_infra_go` output
 (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request). That step runs only
@@ -4128,14 +4130,36 @@ idle (run 45950904157, job 140346269806), and together the step took 291 (run 45
 140489290342, whose packages were 256, 2.5 and 268 seconds). Every
 pattern is read before any run starts, so a refused list fails the step with no run to orphan;
 each run's output is printed whole under its own heading as that run ends, and the script fails
-naming each package that failed. Each go test's -timeout is 25m, which fires before the runner
-cancels this job at its 32 minutes, so a hung test prints the dump that names it. A script and
+naming each package that failed. Each go test of this natslive step has a 25m -timeout, which fires
+before the runner cancels this job at its 32 minutes, so a hung test prints the dump that names it. A script and
 not a run: block, because what a script runs cannot be read line by line: one reading of it is
 pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, as envoy-infra-build's race-unit.sh is,
 and both go-test-step-expansion.py and check-ci-filters.sh's TAG_RUNS rule read the step through
 that one reading. The gcp natslive tests pull no image: they install helm,
 nats-server, the config reloader and the exporter with go install, at the versions the clustered
 hub runs, and render the bundled chart from the path in the hub's registration.
+
+After that step, "Live tests of envoy-infra's in-process core rows on nats-server 2.15.3" keeps those rows covered on the clustered hub's release.
+It runs in packages/envoy/infra:
+
+```bash
+../scripts/forced-order.sh -C . -server 2.15.3 -tags natslive -run '^(TestAuthCalloutOnTheHubServer|TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient|TestDispatchPermissionsOnRealServers|TestRenderedAuthorizationOnRealServers|TestSubscribeDenyOnRealServers)$' ./core/
+```
+
+`-tags natslive` adds that tag to `odatrace`, with `-race` enabled.
+`-run` replaces the script's default `^TestForcedOrder` selection with exactly those five top-level names.
+The script lists and runs the same selection, refusing a package with no matching test before the run.
+It also refuses a package whose selected tests all skip.
+The gate's exact entry pins the command and directory, with a source-backed Run over ./core/ under `odatrace,natslive` and `-race`.
+`forced_order_reads` declares the script and its hooks.
+The version-specific step has no TAG_RUNS entry.
+The eleven-case forced-order.test.sh harness selects one passing test in its temporary mixed fixture and requires no TestForcedOrder test to run.
+The fixture's failing TestForcedOrder test makes a run of all tests fail.
+The harness also refuses a selection that names no test.
+packages/envoy/scripts/README.md describes all eleven cases.
+The job runs on ubuntu-24.04-arm with a 32-minute limit, and this step uses forced-order.sh's default 10-minute Go timeout.
+It sets no `GO*` environment variable.
+
 The per-target compile runs in the lint job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch

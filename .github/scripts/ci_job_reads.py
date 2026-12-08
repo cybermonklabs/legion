@@ -952,7 +952,7 @@ def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
 
 
 # The forced-order steps run packages/envoy/scripts/forced-order.sh, whose go test builds each
-# package's TestForcedOrder tests under -tags odatrace and -race against a copy of nats-server
+# package's selected tests under -race, with odatrace plus any -tags, against a copy of nats-server
 # that the script hooks with internal/testnats/testdata/hooked/v<version>, and replaces through a
 # copy of the workspace file or of the module's go.mod: a replacement outside the repository, of a
 # third-party module, so the first-party closure is the plain one under those tags. The check reads the step's run: line,
@@ -962,7 +962,7 @@ FORCED_ORDER = f"{ENVOY}/scripts/forced-order.sh"
 FORCED_ORDER_HOOKS = f"{ENVOY}/internal/testnats/testdata/hooked/**"
 FORCED_ORDER_GO_TEST = (
     '"${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" '
-    "-run '^TestForcedOrder' \"$@\"")
+    '-run "$selection" "$@"')
 # The envoy steps, one per key, each with the packages it runs: one on the nats-server the
 # workspace links ("", no -server, so a go.mod that moves to a version with no hooks fails the
 # step), one on 2.15.3, which the clustered hub runs, and one on 2.10.29. cmd/listener's
@@ -978,10 +978,11 @@ ENVOY_FORCED_ORDER_PKGS = {
 # The daemon steps: one on the linked version and one on 2.15.3, which the clustered hub runs; the
 # daemon refuses 2.10.29 (natsversion.Refusal).
 DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal/testnats/"]}
-# The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
-# case, and three interleaved streams. The summary case runs go test -race in a temporary module
-# against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
-# The three stream cases use a stand-in go for test -list and test -json, so none compiles tests.
+# The harness runs eleven cases before envoy-go-race's forced-order steps: six refusals, a summary
+# case, three interleaved streams and one explicit -run selection in the temporary mixed package.
+# The summary and selected-test cases run go test -race over fixture tests that import only fmt
+# and testing. The summary checks that the log has no gotestsum summary. The three stream cases
+# use a stand-in go for test -list and test -json, so none compiles tests.
 FORCED_ORDER_TEST = f"{ENVOY}/scripts/forced-order.test.sh"
 ENVOY_FORCED_ORDER_TEST_STEP = "Test forced-order.sh's refusals"
 ENVOY_FORCED_ORDER_TEST_PKGS = ["./internal/testnats/hooktest/skiponly/"]
@@ -993,12 +994,12 @@ def forced_order_step(server, of=""):
     return f"Forced-order tests {of}on the hooked nats-server " + (f"v{server}" if server else "the module links")
 
 
-def forced_order_run(job, step, workdir, pkgs, workflow=""):
+def forced_order_run(job, step, workdir, pkgs, workflow="", *, tags="odatrace"):
     """The go test forced-order.sh starts in `job`'s `step`, over `pkgs` of the module at `workdir`,
     in `workflow` when the job's steps are not in its own called file (daemon-go-legs', in
-    ci-job-daemon-go.yaml)."""
+    ci-job-daemon-go.yaml). `tags` includes odatrace and any additional build tags."""
     return script_run(FORCED_ORDER, FORCED_ORDER_GO_TEST, f"run by {at(job, step, workflow)}", workdir, pkgs,
-                      tags="odatrace", race=True)
+                      tags=tags, race=True)
 
 
 def forced_order_reads(job, step, workflow=""):

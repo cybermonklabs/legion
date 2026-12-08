@@ -1,5 +1,6 @@
 # The envoy-infra module's live tests against nats-server and Postgres, the merge-queue half
 # of the old envoy-infra-go job; envoy_infra_build (envoy-infra-build.py) is the half a pull request runs.
+INFRA_CORE_2153_STEP = "Live tests of envoy-infra's in-process core rows on nats-server 2.15.3"
 GATE = gate("envoy_infra_go", "envoy-infra-go", exact=[
     # One go test per package, each running only what the natslive tag adds to it: the
     # untagged tests of the three are envoy-infra-build's unit step's (TAG_RUNS).
@@ -7,12 +8,18 @@ GATE = gate("envoy_infra_go", "envoy-infra-go", exact=[
         (INFRA, [pkg], f"go test -tags natslive {pkg}", {"tags": "natslive"})
         for pkg in INFRA_NATSLIVE_PACKAGES
     ]),
+    exact(INFRA_CORE_2153_STEP, INFRA,
+          "../scripts/forced-order.sh -C . -server 2.15.3 -tags natslive -run "
+          "'^(TestAuthCalloutOnTheHubServer|TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient|TestDispatchPermissionsOnRealServers|TestRenderedAuthorizationOnRealServers|TestSubscribeDenyOnRealServers)$' ./core/",
+          [forced_order_run("envoy-infra-go", INFRA_CORE_2153_STEP, INFRA, ["./core/"],
+                            tags="odatrace,natslive")]),
 ], reads=reads(
     (".github/actions/pull-test-images/**", at("envoy-infra-go", "Pull the NATS and Postgres test container images")),
     (f"{ENVOY}/internal/testnats/nats.go", f"{at('envoy-infra-go', 'Pull the NATS and Postgres test container images')}: consts Image, HubImage"),
     (f"{ENVOY}/internal/testpg/testpg.go", f"{at('envoy-infra-go', 'Pull the NATS and Postgres test container images')}: const Image"),
     (TAGGED_TESTS, f"{at('envoy-infra-go', INFRA_NATSLIVE_STEP)} takes each call's -run from it"),
-) + setup_go("envoy-infra-go", f"{INFRA}/go.mod") + install_gotestsum("envoy-infra-go") + go_test_events("envoy-infra-go"))
+) + forced_order_reads("envoy-infra-go", INFRA_CORE_2153_STEP)
+  + setup_go("envoy-infra-go", f"{INFRA}/go.mod") + install_gotestsum("envoy-infra-go") + go_test_events("envoy-infra-go"))
 GATE = with_reads(GATE, [
     Read('packages/envoy/internal/dispatch/delivery/**', "filter envoy_infra_go held packages/envoy/internal/dispatch/delivery/** by hand before the filters were computed: it selected 2 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/dispatch/pmdoc/**', "filter envoy_infra_go held packages/envoy/internal/dispatch/pmdoc/** by hand before the filters were computed: it selected 278 file(s) no other read of this gate declares", but=('**/*_test.go',)),

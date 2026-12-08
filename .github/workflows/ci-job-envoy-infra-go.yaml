@@ -99,6 +99,9 @@ jobs:
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
         run: scripts/natslive.sh ./core ./seed ./gcp
         working-directory: packages/envoy/infra
+      - name: Live tests of envoy-infra's in-process core rows on nats-server 2.15.3
+        run: ../scripts/forced-order.sh -C . -server 2.15.3 -tags natslive -run '^(TestAuthCalloutOnTheHubServer|TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient|TestDispatchPermissionsOnRealServers|TestRenderedAuthorizationOnRealServers|TestSubscribeDenyOnRealServers)$' ./core/
+        working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
