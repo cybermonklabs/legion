@@ -6,10 +6,9 @@ import (
 	"testing"
 )
 
-// TestExemptAndBoundedWritesHoldAtMostAThousandLines holds exempt.go and bounded_writes.go, the
-// census's two largest guards, to 1,000 lines each, failing with each file's name and count above
-// it. It names no other file of the package: scanl.go is the exception, since it transcribes
-// PostgreSQL's scan.l in its own order and stays whole.
+// TestExemptAndBoundedWritesHoldAtMostAThousandLines holds the census's exempt.go and
+// bounded_writes.go guards to 1,000 lines each, failing with each file's name and count above it.
+// It caps no other file of the package.
 func TestExemptAndBoundedWritesHoldAtMostAThousandLines(t *testing.T) {
 	t.Parallel()
 

@@ -25,9 +25,9 @@ type writeReading struct {
 	// (questionWrite), for the definitions of graph_tuples' triggers and the collations of its
 	// kind and to_kind (Catalog read 10), and, for the proof beside those triggers, for the routines
 	// of a name (Catalog read 12), the foreign keys with an action that reference a table (Catalog
-	// read 13), the code a write of a table runs (Catalog read 14), the enabled event triggers
-	// (Catalog read 16), a table's column types (Catalog read 18) and the code the catalog holds
-	// for a type (Catalog read 22);
+	// read 13), the code a write of a table runs and its objects' dependencies (Catalog read 14),
+	// the enabled event triggers (Catalog read 16) and the code the catalog holds for a type
+	// (Catalog read 22);
 	// and in the migration's catalog (c.catalog), nil where Census gives the migration none, for
 	// the type a value casts to and the function it calls (defaultPartsOf), for what the name of a
 	// relation a write writes or reads beside graph_tuples' question triggers resolves to (Catalog
@@ -57,8 +57,8 @@ type writeReading struct {
 	earlier   []MigrationCensus
 	// writeSet is what the migration's writes reach (writeSetOf), nil until the proof beside
 	// graph_tuples' question triggers first reads it. relations, tableCodes, referencingKeys,
-	// routineNames, shapeFacts, eventTriggers, columnTypes, builtinTypes and typeCodes keep Catalog
-	// reads 11, 14, 13, 12, 15, 16, 18, 19 and 22, so the proof reads each once for the migration.
+	// routineNames, shapeFacts, eventTriggers, builtinTypes and typeCodes keep Catalog reads 11,
+	// 14, 13, 12, 15, 16, 19 and 22, so the proof reads each once for the migration.
 	writeSet        *reach
 	relations       map[string]resolvedRelation
 	tableCodes      map[uint32]*tableCode
@@ -66,7 +66,6 @@ type writeReading struct {
 	routineNames    map[string]routineNames
 	shapeFacts      *string
 	eventTriggers   *string
-	columnTypes     map[uint32]*columnTypes
 	builtinTypes    map[string]resolvedType
 	typeCodes       map[uint32]string
 }

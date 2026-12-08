@@ -44,12 +44,11 @@ import (
 // makes or replaces a routine of a name the catalog holds, and, after one creates a routine of a
 // new name, every later pending statement is one of the four a person reviewed to follow such a
 // create, statements 5, 6 and 7 of 20261130181700 and the update of 20261130181734, and neither the
-// writes of the migration nor that update's run code the census does not read that can call the
-// routine by its name: catalog code of an unbounded reach, a write of a partitioned table or a
-// parent of inheritance among it, whose partitions' and children's code the census does not read,
-// or a column of a type that is not a built-in (questionTriggersUnfired). An earlier pending
-// migration that can create or alter an event trigger unseen voids it too, since such a statement
-// can also change the table the census read.
+// writes of the migration nor that update's reach an unreviewed trigger, an expression calling
+// catalogCallers, or an object whose dependency is outside the built-ins, as the census reads the
+// dependency records of the reached tables' columns, defaults, generated columns, constraints,
+// policies and indexes (questionTriggersUnfired). An earlier pending migration that can create or
+// alter an event trigger unseen voids it too, since it can also change the table the census read.
 // Sizes and lock holders are still reported, holders still refuse, and no table above the limit is
 // counted: an exact count that large during a deploy is load for nothing.
 const CensusTableLimit int64 = 1 << 30

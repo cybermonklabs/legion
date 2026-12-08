@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
@@ -61,9 +62,8 @@ const questionTuplesQuery = `with defined as (
 // relationKindQuery, Catalog read 11, reads the relkind of the relation the name $1 resolves to,
 // and its oid, by which Catalog read 8 reads the keys of a table an update writes (questionWrite),
 // Catalog reads 14 and 13 read the code and the referencing keys of a table the writes reach
-// (reachOf), and Catalog read 18 reads the columns of a table a write of the migration writes
-// (writtenTypeWhy): an empty text and 0 where the name resolves to none or Postgres refuses it. It
-// resolves the name, so it reads only in the migration's catalog (relationOf).
+// (reachOf): an empty text and 0 where the name resolves to none or Postgres refuses it. It resolves
+// the name, so it reads only in the migration's catalog (relationOf).
 const relationKindQuery = `select coalesce((select c.relkind::text from pg_class c where c.oid = to_regclass($1)), ''),
 	coalesce(to_regclass($1)::oid, 0::oid)`
 
@@ -102,21 +102,41 @@ const referencingKeysQuery = `with referencing as (
 // (tgisinternal), by name, each with its tgtype, which holds its timing and its events; the
 // columns of each UPDATE OF that names no generated column, as (trigger, column) pairs, so a
 // trigger whose UPDATE OF names a generated column reads as one of every update; whether the table
-// has a rule and row-level security, whether it is a partition or inherits from another table
-// (pg_inherits), and whether it is partitioned or another table inherits from it; and, for its
-// defaults, its checks, its generated columns and its policies, the first routine one of them
-// calls that is outside pg_catalog or is one of $2, the routines of pg_catalog that run SQL or a
-// type's input and domain checks (catalogCallers), each of which the read names after pg_catalog
-// and a dot, "" where none does.
-// The census reads no code of a partition or a child: a write of its parent can run it, so a
-// parent's writes are unbounded (tableCode.unbounded). The defaults and the checks of the table
-// include those of each domain the type of a column is or holds: the domain under a domain, an
-// array's element, a range's subtype, a multirange's range and a composite type's attributes, to
-// the end of the chain. A stored expression names each function it calls by oid, as ":funcid
-// <oid>", and each operator's function as ":opfuncid <oid>"; a text of the expression that holds
-// those words reads as a call too, which only refuses more. No row answers a table the catalog
+// has a rule, whether it is a partition or inherits from another table (pg_inherits), and whether
+// it is partitioned or another table inherits from it. For the code the census does not read, it
+// reads the dependency records (pg_depend) of the table and its columns, its defaults and
+// generated columns, its constraints, its policies and its indexes, each of whose expressions,
+// predicates, operator classes and collations the index records, and names the first object one
+// of them depends on that is none of:
+//
+//   - a built-in of pg_catalog, of an oid below 16384, the first a database gives an object it
+//     makes, and in pg_catalog. A pinned built-in has no dependency record at all;
+//   - the table, its columns, one of those objects of the table, or one of its triggers, which
+//     the trigger rule judges (reachOf). A key and its index depend on each other; a constraint
+//     trigger's pg_constraint row depends on its pg_trigger (deptype i), as
+//     artifact_reviews_event_seq's does. Triggers are reference targets only, not holders;
+//   - a schema, whose objects' membership runs no code;
+//   - a sequence the table owns, which a serial default's nextval names;
+//   - and, for a foreign key, the table it references and the unique index the key uses, since the
+//     key's checks and actions run built-in code and the write set follows each action.
+//
+// Postgres records each object a stored expression names by oid: a function it calls, an
+// operator, a type it casts to, a domain whose check that cast runs, a relation a subquery reads
+// and a reg* constant, so a domain, a type, a function, an operator, an operator class or a
+// collation outside the built-ins refuses, whether an expression calls it directly, through a cast
+// or through a domain's check. It names the object and the one that depends on it as
+// pg_describe_object words them, as "X depends on Y", the least in text order, "" where there is
+// none.
+// A routine that runs code it is given as text or by a number has no record of that code, so the
+// read also names, for the expressions of those objects (pg_attrdef.adbin, pg_constraint.conbin,
+// pg_policy.polqual and polwithcheck, pg_index.indexprs and indpred), the least pair of an
+// expression's holder, as pg_describe_object words it, and a routine of pg_catalog of $2, the
+// routines that run SQL or a type's input function and domain checks (catalogCallers), which it
+// calls: a stored expression names each function it calls by oid, as ":funcid <oid>", and each
+// operator's function as ":opfuncid <oid>"; a text of the expression that holds those words reads
+// as a call too, which only refuses more. {} where none does. No row answers a table the catalog
 // does not hold. It resolves no name.
-const tableCodeQuery = `with recursive triggers as (
+const tableCodeQuery = `with triggers as (
 		select t.tgname::text as name, t.tgtype::integer as type, t.tgattr
 		from pg_trigger t
 		where t.tgrelid = $1::oid and not t.tgisinternal and t.tgenabled <> 'D'
@@ -124,50 +144,46 @@ const tableCodeQuery = `with recursive triggers as (
 		select t.name, a.attname::text as column_name, a.attnum
 		from triggers t join pg_attribute a on a.attrelid = $1::oid and a.attnum = any (t.tgattr)
 		where not exists (select from pg_attribute g where g.attrelid = $1::oid and g.attnum = any (t.tgattr) and g.attgenerated <> '')
-	), types(type) as (
-		select a.atttypid from pg_attribute a where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped
-		union
-		select under.type
-		from types d join pg_type t on t.oid = d.type
-		cross join lateral (
-			select t.typbasetype where t.typtype = 'd'
-			union all select t.typelem where t.typelem <> 0
-			union all select r.rngsubtype from pg_range r where r.rngtypid = t.oid
-			union all select r.rngtypid from pg_range r where r.rngmultitypid = t.oid
-			union all select a.atttypid from pg_attribute a where t.typtype = 'c' and a.attrelid = t.typrelid and a.attnum > 0 and not a.attisdropped
-		) under(type)
-	), expressions as (
-		select case when a.attgenerated = '' then 'default' else 'generated' end as kind, d.adbin::text as tree
-		from pg_attrdef d join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
-		where d.adrelid = $1::oid and not a.attisdropped
+	), objects(classid, objid, tree) as (
+		select 'pg_class'::regclass::oid, $1::oid, null::text
 		union all
-		select 'check', c.conbin::text from pg_constraint c where c.conrelid = $1::oid and c.contype = 'c'
+		select 'pg_attrdef'::regclass::oid, d.oid, d.adbin::text from pg_attrdef d where d.adrelid = $1::oid
 		union all
-		select 'policy', coalesce(p.polqual::text, '') || ' ' || coalesce(p.polwithcheck::text, '') from pg_policy p where p.polrelid = $1::oid
+		select 'pg_constraint'::regclass::oid, c.oid, c.conbin::text from pg_constraint c where c.conrelid = $1::oid
 		union all
-		select 'default', t.typdefaultbin::text from pg_type t where t.oid in (select type from types) and t.typdefaultbin is not null
+		select 'pg_policy'::regclass::oid, p.oid, coalesce(p.polqual::text, '') || ' ' || coalesce(p.polwithcheck::text, '') from pg_policy p where p.polrelid = $1::oid
 		union all
-		select 'check', c.conbin::text from pg_constraint c where c.contypid in (select type from types) and c.contype = 'c'
-	), outside as (
-		select e.kind, min(case when p.pronamespace = 'pg_catalog'::regnamespace then 'pg_catalog.' else '' end || p.proname::text) as routine
-		from expressions e
-		cross join lateral regexp_matches(e.tree, ':(?:op)?funcid ([0-9]+)', 'g') m
+		select 'pg_class'::regclass::oid, i.indexrelid, coalesce(i.indexprs::text, '') || ' ' || coalesce(i.indpred::text, '') from pg_index i where i.indrelid = $1::oid
+	), dependencies as (
+		select format('%s depends on %s', pg_describe_object(d.classid, d.objid, d.objsubid), pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid)) as words
+		from objects o join pg_depend d on d.classid = o.classid and d.objid = o.objid
+		where not (
+			coalesce(d.refobjid < 16384 and (pg_identify_object(d.refclassid, d.refobjid, 0)).schema = 'pg_catalog', false)
+			or (d.refclassid, d.refobjid) in (select classid, objid from objects)
+			or d.refclassid = 'pg_trigger'::regclass and d.refobjid in (select t.oid from pg_trigger t where t.tgrelid = $1::oid)
+			or d.refclassid = 'pg_namespace'::regclass
+			or d.refclassid = 'pg_class'::regclass and exists (
+				select from pg_depend s join pg_class q on q.oid = s.objid and q.relkind = 'S'
+				where s.classid = 'pg_class'::regclass and s.objid = d.refobjid and s.refclassid = 'pg_class'::regclass and s.refobjid = $1::oid and s.refobjsubid > 0 and s.deptype = 'a')
+			or d.classid = 'pg_constraint'::regclass and d.refclassid = 'pg_class'::regclass and exists (
+				select from pg_constraint k where k.oid = d.objid and k.contype = 'f' and d.refobjid in (k.confrelid, k.conindid))
+		)
+	), callers as (
+		select pg_describe_object(o.classid, o.objid, 0) as holder, p.proname::text as routine
+		from objects o
+		cross join lateral regexp_matches(o.tree, ':(?:op)?funcid ([0-9]+)', 'g') m
 		join pg_proc p on p.oid = m[1]::oid
-		where p.pronamespace <> 'pg_catalog'::regnamespace or p.proname = any ($2::text[])
-		group by e.kind
+		where p.pronamespace = 'pg_catalog'::regnamespace and p.proname = any ($2::text[])
 	)
 	select coalesce((select array_agg(name order by name) from triggers), '{}'),
 		coalesce((select array_agg(type order by name) from triggers), '{}'),
 		coalesce((select array_agg(name order by name, attnum) from columns), '{}'),
 		coalesce((select array_agg(column_name order by name, attnum) from columns), '{}'),
 		exists (select from pg_rewrite w where w.ev_class = r.oid),
-		r.relrowsecurity,
 		r.relispartition or exists (select from pg_inherits i where i.inhrelid = r.oid),
 		r.relkind = 'p' or exists (select from pg_inherits i where i.inhparent = r.oid),
-		coalesce((select routine from outside where kind = 'default'), ''),
-		coalesce((select routine from outside where kind = 'check'), ''),
-		coalesce((select routine from outside where kind = 'generated'), ''),
-		coalesce((select routine from outside where kind = 'policy'), '')
+		coalesce((select min(words) from dependencies), ''),
+		coalesce((select array[holder, routine] from callers order by holder, routine limit 1), '{}')
 	from pg_class r where r.oid = $1::oid`
 
 // shapeFactsQuery, Catalog read 15, says what of the catalog the routines of reviewedShapes rest on
@@ -273,22 +289,11 @@ const shapeFactsQuery = `with reviewed(type) as (
 // that can call a routine by its name. It resolves no name.
 const eventTriggersQuery = `select coalesce(string_agg(evtname, ', ' order by evtname), '') from pg_event_trigger where evtenabled <> 'D'`
 
-// columnTypesQuery, Catalog read 18, reads by a table's oid its columns, in their order, each with
-// its type's oid, its type as format_type prints it and whether that type is a built-in of
-// pg_catalog: of an oid below 16384, the first a database gives an object it makes, in pg_catalog,
-// and no domain (columnTypesOf), for the columns a write of the migration writes
-// (writtenTypeWhy). It resolves no name.
-const columnTypesQuery = `select coalesce(array_agg(a.attname::text order by a.attnum), '{}'),
-	coalesce(array_agg(a.atttypid order by a.attnum), '{}'),
-	coalesce(array_agg(format_type(a.atttypid, null) order by a.attnum), '{}'),
-	coalesce(array_agg(t.oid < 16384 and t.typnamespace = 'pg_catalog'::regnamespace and t.typtype <> 'd' order by a.attnum), '{}')
-	from pg_attribute a join pg_type t on t.oid = a.atttypid
-	where a.attrelid = $1::oid and a.attnum > 0 and not a.attisdropped`
-
 // builtinTypeQuery, Catalog read 19, says whether the type name $1 resolves to a built-in of
-// pg_catalog, as Catalog read 18 judges a column's type, and to the type of which oid; false and 0
-// where it resolves to none or Postgres refuses it (builtinType). It resolves the name, so it
-// reads only in the migration's catalog.
+// pg_catalog, of an oid below 16384, the first a database gives an object it makes, in pg_catalog,
+// and no domain, and to the type of which oid; false and 0 where it resolves to none or Postgres
+// refuses it (builtinType), for the type a pending statement gives a column (pendingTypeWhy). It
+// resolves the name, so it reads only in the migration's catalog.
 const builtinTypeQuery = `select coalesce((select t.oid < 16384 and t.typnamespace = 'pg_catalog'::regnamespace and t.typtype <> 'd'
 	from pg_type t where t.oid = to_regtype($1)), false), coalesce(to_regtype($1)::oid, 0::oid)`
 
@@ -298,8 +303,8 @@ const builtinTypeQuery = `select coalesce((select t.oid < 16384 and t.typnamespa
 // under it, to the end of the chain, as "the cast from S to T"; each check of the type and of each
 // domain under it, by its name, as "the check C"; and each default of them that calls a routine
 // outside pg_catalog, as "the default of D". A check or a default names the routines outside
-// pg_catalog it calls, which its stored expression names by oid, as Catalog read 14 reads them
-// (", which calls R"). It resolves no name.
+// pg_catalog it calls, which its stored expression names by oid as ":funcid <oid>" or
+// ":opfuncid <oid>" (", which calls R"). It resolves no name.
 const typeCodeQuery = `with recursive chain(type) as (
 		select $1::oid
 		union
@@ -352,10 +357,10 @@ const questionStatementsRule = "neither an insert of literal rows, an update by 
 //     a pending migration makes that the census cannot read whole; and after a pending create of a
 //     routine of a new name, every later pending statement is one of the four a person reviewed to
 //     follow it, statements 5, 6 and 7 of 20261130181700 and the update of 20261130181734, and the
-//     writes of the migration and of that update run no code the census does not read that can
-//     call the routine by its name: an unreviewed trigger, a default, a check, a generated column
-//     or a policy that calls a routine outside pg_catalog, or a column of a type that is not a
-//     built-in of pg_catalog (questionEarlier);
+//     writes of the migration and of that update reach no unreviewed trigger, no expression that
+//     calls one of catalogCallers, and no table whose objects depend on an object outside the
+//     built-ins, as Catalog read 14 reads the dependency records of its table and columns,
+//     defaults, generated columns, constraints, policies and indexes (questionEarlier);
 //   - and every statement of the migration is one the proof reads whole (questionStatement).
 //
 // The proof runs only after boundedWrites has refused every migration that does not parse, and
@@ -377,12 +382,11 @@ const questionStatementsRule = "neither an insert of literal rows, an update by 
 // spelling the reader of touched tables misses, a function, a procedure, a trigger or a view that
 // the migration makes, a write of another relation that is no bounded write of an ordinary table
 // (questionWrite), and of an earlier pending migration, each statement questionEarlier refuses.
-// Code the catalog holds before the pending migrations apply, a trigger, a rule, a default or a
-// policy of an ordinary table a statement writes, and an operator that an unqualified = resolves
-// to, a cast function and a type input function outside pg_catalog, which a bounded write's values
-// and key can run, is code production runs already, and the census does not read it, as it reads
-// it for no bounded-write admission; it reads only which tables and routines such code can reach
-// (reachOf).
+// The census reads no body of code the catalog holds before the pending migrations apply: a
+// trigger, a rule, a default, a check, a generated column or a policy, and an index's expression
+// or predicate. It reads only their dependency records and the calls of catalogCallers their
+// stored expressions hold (Catalog read 14), and which tables and routines reviewed triggers can
+// reach (reachOf).
 func (w *writeReading) questionTriggersUnfired(table string, oid uint32, unreviewed []string, touching []int) (why, read string, err error) {
 	var names, definitions []string
 	var deterministic bool
@@ -789,10 +793,10 @@ func anyRelation(s statement) (relation, spelling string, ok bool) {
 //   - such a create of a new name where code that calls a routine by a name it resolves when it
 //     runs can run after it: an enabled event trigger of any event, table_rewrite among them, which
 //     runs for the create and for each later statement of its kind (Catalog read 16); code the
-//     writes of the migration run whose reach the census cannot bound (reach.unbounded); a
-//     reviewed trigger those writes run that calls that name (reviewedTrigger.calls); and a column
-//     the writes of the migration write whose type is not a built-in of pg_catalog with no domain
-//     (writtenTypeWhy), whose cast or domain check the assignment runs.
+//     writes of the migration run whose reach the census cannot bound (reach.unbounded), an object
+//     of a table they write that depends on an object outside the built-ins, a column of a type
+//     that is not a built-in, whose cast or domain check the assignment runs, among them; and a
+//     reviewed trigger those writes run that calls that name (reviewedTrigger.calls).
 //
 // No trigger, default, check or policy the catalog holds names a routine of a new name, and a
 // statement the proof admits calls only a function of pg_catalog with no argument (admittedCall),
@@ -840,11 +844,7 @@ func (w *writeReading) codeChange(s statement, table string, oid uint32) (string
 	if via, ok := set.calls[name]; ok {
 		return fmt.Sprintf("creates or replaces the %s, which %s, on the census's reviewed list, calls by that name, so a write of the migration can run it while the census does not read it", routine, via), nil
 	}
-	writes, err := w.writtenTypeWhy()
-	if err != nil || writes == "" {
-		return "", err
-	}
-	return fmt.Sprintf("creates or replaces the %s, and a write of the migration writes %s, so its assignment can run a cast or a domain check that can call it by its name when it runs", routine, writes), nil
+	return "", nil
 }
 
 // reviewedFollowersRule is what the census's refusal of a statement after a pending create of a
@@ -854,22 +854,25 @@ const reviewedFollowersRule = "none of the four statements the census has review
 // reviewedFollower says whether s is one of the four statements the census admits after a pending
 // create of a routine of a new name, each read whole as a person reviewed it: statements 5, 6 and 7
 // of 20261130181700_artifact_reviews_carries_version (reviewedFollowers), each the same statement to
-// Postgres's deparser (sameShape), and the update of
+// Postgres's deparser (heldPrints), and the update of
 // 20261130181734_artifact_reviews_carries_version_backfill, whose deparse hashes to
-// reviewedUpdateDigest; update says it is that update. A statement the deparser cannot print is
-// none of them.
+// reviewedUpdateDigest; update says it is that update. It deparses s once (printOf), and a
+// statement the deparser cannot print is none of them.
 func reviewedFollower(s statement) (ok, update bool, err error) {
-	for _, held := range reviewedFollowers {
-		shape, err := shapeOf(held)
-		if err != nil {
-			return false, false, err
-		}
-		if sameShape(shape, s.tree, s.text) {
+	held, err := heldPrints()
+	if err != nil {
+		return false, false, err
+	}
+	pending, err := printOf(s.tree, s.text)
+	if err != nil {
+		return false, false, nil
+	}
+	for _, follower := range reviewedFollowers {
+		if pending == held[follower] {
 			return true, false, nil
 		}
 	}
-	pending, err := deparseTree(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: s.tree}}}, s.text)
-	update = err == nil && Checksum([]byte(pending)) == reviewedUpdateDigest
+	update = Checksum([]byte(pending)) == reviewedUpdateDigest
 	return update, update, nil
 }
 
@@ -934,98 +937,23 @@ func (w *writeReading) reviewedUpdateRuns(s statement, place string, graphTuples
 }
 
 // carriesVersionWhy says how the reviewed update's carries_version differs from the column a
-// pending statement adds to artifact_reviews as pg_catalog.int4, no domain
-// (earlierCode.addedShapeColumns), which the census reviewed the update over, in words that follow
-// the column's name and a comma; "" where it is that column. It names the type a pending statement
-// gives the column, with the code the catalog holds for it (pendingTypeWhy).
+// pending statement adds to artifact_reviews as pg_catalog.int4, no domain (earlierCode.columns),
+// which the census reviewed the update over, in words that follow the column's name and a comma;
+// "" where it is that column. It names the type a pending statement gives the column, with the
+// code the catalog holds for it (pendingTypeWhy).
 func (w *writeReading) carriesVersionWhy(code *earlierCode) (string, error) {
-	if code.addedShapeColumns["carries_version"] == "int4" {
+	column, ok := code.columns[shapesTable]["carries_version"]
+	switch {
+	case !ok:
+		return "which no pending statement adds", nil
+	case column.reviewed == "int4":
 		return "", nil
 	}
-	typ, ok := code.columns[shapesTable]["carries_version"]
-	if !ok {
-		return "which no pending statement adds", nil
-	}
-	why, err := w.pendingTypeWhy(typ)
+	why, err := w.pendingTypeWhy(column.typ)
 	if err != nil || why != "" {
 		return why, err
 	}
-	return "of the type " + typ, nil
-}
-
-// writtenTypeWhy says why a write of the migration's own statements writes a column whose type is
-// not a built-in of pg_catalog with no domain, as Catalog read 18 reads its table's columns, so that
-// the assignment can run a cast's or a domain's code the census does not read, in words that follow
-// "writes "; "" where each column they write is such a built-in. A column the census knows by no
-// type is refused too.
-func (w *writeReading) writtenTypeWhy() (string, error) {
-	for _, s := range w.statements {
-		for _, a := range assignmentsOf(s.tree) {
-			_, oid, err := w.relationOf(rangeVarOf(a.relation).sanitized())
-			if err != nil {
-				return "", err
-			}
-			held, err := w.columnTypesOf(oid)
-			if err != nil {
-				return "", err
-			}
-			table := writtenName(a.relation)
-			if held == nil {
-				return table + ", whose columns the census cannot read", nil
-			}
-			columns := a.columns
-			if a.all {
-				columns = held.names
-			}
-			for _, column := range columns {
-				switch i := slices.Index(held.names, column); {
-				case i < 0:
-					return fmt.Sprintf("the column %s of %s, whose type the census cannot read", column, table), nil
-				case !held.builtin[i]:
-					words, err := w.notBuiltin(held.types[i], held.typeOids[i])
-					return fmt.Sprintf("the column %s of %s, of %s", column, table, words), err
-				}
-			}
-		}
-	}
-	return "", nil
-}
-
-// assignment is what one write of a statement assigns (assignmentsOf): the relation it writes and
-// the columns it assigns, every column of the relation where all is set.
-type assignment struct {
-	relation *pg_query.RangeVar
-	columns  []string
-	all      bool
-}
-
-// assignmentsOf reads the assignment of each write node holds at any depth, a WITH's among them:
-// an insert assigns the columns its column list names, every column where it names none, and
-// those its ON CONFLICT … DO UPDATE sets; an update assigns those it sets.
-func assignmentsOf(node *pg_query.Node) []assignment {
-	_, m, ok := nodeOf(node)
-	if !ok {
-		return nil
-	}
-	var found []assignment
-	walk(m, func(msg protoreflect.Message) {
-		var a assignment
-		var targets []*pg_query.Node
-		switch n := msg.Interface().(type) {
-		case *pg_query.InsertStmt:
-			a.relation, a.all = n.GetRelation(), len(n.GetCols()) == 0
-			targets = append(slices.Clone(n.GetCols()), n.GetOnConflictClause().GetTargetList()...)
-		case *pg_query.UpdateStmt:
-			a.relation, targets = n.GetRelation(), n.GetTargetList()
-		default:
-			return
-		}
-		for _, target := range targets {
-			a.columns = append(a.columns, target.GetResTarget().GetName())
-		}
-		found = append(found, a)
-	})
-	return found
+	return "of the type " + column.typ, nil
 }
 
 // pendingTypeWhy says why typ, a type a pending statement gives a column as typeNameOf spells it,
@@ -1049,12 +977,12 @@ func (w *writeReading) pendingTypeWhy(typ string) (string, error) {
 // the table's name; "" where each is a built-in of pg_catalog (pendingTypeWhy). A column of any
 // other type can run a cast or a domain check where a write fills it, and the columns a CREATE
 // TABLE gives that the census does not read can be of any type.
-func (w *writeReading) pendingColumnsWhy(pending map[string]string) (string, error) {
+func (w *writeReading) pendingColumnsWhy(pending map[string]pendingColumn) (string, error) {
 	if _, unread := pending[""]; unread {
 		return ", whose columns a pending statement gives in a way the census does not read, so a write of it can run a cast or a domain check", nil
 	}
 	for _, column := range slices.Sorted(maps.Keys(pending)) {
-		why, err := w.pendingTypeWhy(pending[column])
+		why, err := w.pendingTypeWhy(pending[column].typ)
 		if err != nil {
 			return "", err
 		}
@@ -1079,25 +1007,30 @@ var sqlTextRoutines = []string{
 	"ts_rewrite", "ts_stat",
 }
 
-// inputRoutines are the routines of pg_catalog that resolve a type they are given by name as text
-// and run its input function and, for a domain, its checks: pg_input_is_valid and
-// pg_input_error_info. A domain's check can call any routine by its name.
-var inputRoutines = []string{"pg_input_error_info", "pg_input_is_valid"}
+// inputRoutines are the routines of pg_catalog that run the input function of a type they are
+// given as text, by an oid or as the type of a row value, and, for a domain or a row type with a
+// domain's field, its checks: pg_input_is_valid and pg_input_error_info, which take the type's
+// name as text; domain_in and record_in, which take its oid; and json_populate_record,
+// json_populate_recordset, jsonb_populate_record and jsonb_populate_recordset, which fill a row of
+// a value's type from a document. A domain's check can call any routine by its name.
+var inputRoutines = []string{"domain_in", "json_populate_record", "json_populate_recordset", "jsonb_populate_record", "jsonb_populate_recordset",
+	"pg_input_error_info", "pg_input_is_valid", "record_in"}
 
 // catalogCallers are the routines of pg_catalog that can call a routine by a name they resolve when
-// they run, sqlTextRoutines and inputRoutines, which Catalog read 14 counts in table code as it
-// counts a routine outside pg_catalog.
+// they run, sqlTextRoutines and inputRoutines. Each is a pinned built-in, so no dependency record
+// names it or the code it runs: Catalog read 14 reads the expressions of a table's defaults,
+// generated columns, checks, policies, index expressions and index predicates for a call of one.
 var catalogCallers = slices.Concat(sqlTextRoutines, inputRoutines)
 
 // readWhole says why the census cannot read whole the routines of name that pending statements
 // create (code.routines), in words that follow "cannot read it whole: "; "" where it reads them,
 // and then it records name for the report (earlierCode.report). It reads no routine's body: it
 // reads whole only a routine of reviewedShapes, every pending create of whose name is the shape's
-// statement exactly (sameShape, over the shape as shapeOf prints it once for the call), each
-// routine whose body the shape calls read whole too, over a table no pending statement before has
-// named in an unread way (earlierCode.shapeTableUnread) and a catalog that holds what the shapes
-// rest on (shapeFactsOf). seen holds the names being read, so a call back into one of them reads
-// nothing again.
+// statement exactly (printOf, compared with the shape's print, heldPrints), each routine whose body
+// the shape calls read whole too, over a table no pending statement before has named in an unread
+// way (earlierCode.shapeTableUnread) and a catalog that holds what the shapes rest on
+// (shapeFactsOf). seen holds the names being read, so a call back into one of them reads nothing
+// again.
 func (w *writeReading) readWhole(name string, code *earlierCode, seen map[string]bool) (string, error) {
 	if seen[name] {
 		return "", nil
@@ -1111,12 +1044,12 @@ func (w *writeReading) readWhole(name string, code *earlierCode, seen map[string
 	if len(creates) == 0 {
 		return "no earlier pending statement creates it", nil
 	}
-	shape, err := shapeOf(reviewedShapes[i].create)
+	held, err := heldPrints()
 	if err != nil {
 		return "", err
 	}
 	for _, routine := range creates {
-		if !sameShape(shape, routine.tree, routine.text) {
+		if !sameShape(held[reviewedShapes[i].create], routine.tree, routine.text) {
 			return routine.at + " creates it otherwise than the census's reviewed shape of it (reviewedShapes)", nil
 		}
 	}
@@ -1251,27 +1184,48 @@ var reviewedFollowers = []string{carriedVersionCreate, carriesVersionFunction, c
 // may hold an update of artifact_reviews (TestOnlyQueueReviewWritesReviews).
 const reviewedUpdateDigest = "e2202153a0de2a3a99e4dcd2b87a1cd76ef3b222eebad96c6e19b8a44c78cdf5"
 
-// shapeOf prints sql, a reviewed statement (reviewedShapes, reviewedFollowers), as Postgres's own
-// deparser prints its parse tree (deparseTree), which sameShape compares a pending statement with.
-func shapeOf(sql string) (string, error) {
-	held, err := parseTree(sql)
-	if err != nil {
-		return "", fmt.Errorf("parse a reviewed statement: %w", err)
+// heldPrints prints, once for the process, each statement the census holds as reviewed, the
+// create of each of reviewedShapes and each of reviewedFollowers, as Postgres's own deparser
+// prints its parse tree (printOf), by the statement's text, which a pending statement's print is
+// compared with.
+var heldPrints = sync.OnceValues(func() (map[string]string, error) {
+	held := slices.Clone(reviewedFollowers)
+	for _, shape := range reviewedShapes {
+		held = append(held, shape.create)
 	}
-	shape, err := deparseTree(held, sql)
-	if err != nil {
-		return "", fmt.Errorf("deparse a reviewed statement: %w", err)
+	prints := map[string]string{}
+	for _, sql := range held {
+		if _, ok := prints[sql]; ok {
+			continue
+		}
+		tree, err := parseTree(sql)
+		if err != nil {
+			return nil, fmt.Errorf("parse a reviewed statement: %w", err)
+		}
+		if len(tree.GetStmts()) != 1 {
+			return nil, fmt.Errorf("a reviewed statement parses to %d statements, not one", len(tree.GetStmts()))
+		}
+		if prints[sql], err = printOf(tree.GetStmts()[0].GetStmt(), sql); err != nil {
+			return nil, fmt.Errorf("deparse a reviewed statement: %w", err)
+		}
 	}
-	return shape, nil
+	return prints, nil
+})
+
+// printOf prints tree, the parse tree of one statement of text sql, as Postgres's own deparser
+// prints it (deparseTree). Two statements print the same where they are the same statement, every
+// constant, a body's text among them, and every name, type and option, a function's language,
+// volatility, strictness, security, parallel and leakproof marks and settings among them, with
+// whitespace and comments set aside. A tree the deparser cannot print answers its error, and is no
+// reviewed statement.
+func printOf(tree *pg_query.Node, sql string) (string, error) {
+	return deparseTree(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: tree}}}, sql)
 }
 
-// sameShape says whether tree, a statement a pending migration holds as text, is a reviewed
-// statement exactly, shape as shapeOf prints it: Postgres's own deparser prints the two parse
-// trees the same (deparseTree), every constant, a body's text among them, and every name, type
-// and option, a function's language, volatility, strictness, security, parallel and leakproof
-// marks and settings among them. A tree the deparser cannot print is no reviewed statement.
-func sameShape(shape string, tree *pg_query.Node, text string) bool {
-	pending, err := deparseTree(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: tree}}}, text)
+// sameShape compares a pending statement's print with a held statement's (heldPrints), and refuses
+// a statement the deparser cannot print.
+func sameShape(shape string, tree *pg_query.Node, sql string) bool {
+	pending, err := printOf(tree, sql)
 	return err == nil && pending == shape
 }
 
@@ -1360,37 +1314,6 @@ func (w *writeReading) eventTriggersOf() (string, error) {
 	}
 	w.eventTriggers = &triggers
 	return triggers, nil
-}
-
-// columnTypes is what Catalog read 18 finds of a table's columns: their names, in order, each
-// column's type's oid, its type as format_type prints it, and whether that type is a built-in of
-// pg_catalog.
-type columnTypes struct {
-	names    []string
-	typeOids []uint32
-	types    []string
-	builtin  []bool
-}
-
-// columnTypesOf reads the columnTypes of the table of oid (Catalog read 18), once for the
-// migration; nil where Postgres refuses the read.
-func (w *writeReading) columnTypesOf(oid uint32) (*columnTypes, error) {
-	if held, ok := w.columnTypes[oid]; ok {
-		return held, nil
-	}
-	held := &columnTypes{}
-	found, err := w.c.read(w.c.census, columnTypesQuery, oid, &held.names, &held.typeOids, &held.types, &held.builtin)
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		held = nil
-	}
-	if w.columnTypes == nil {
-		w.columnTypes = map[uint32]*columnTypes{}
-	}
-	w.columnTypes[oid] = held
-	return held, nil
 }
 
 // resolvedType is what Catalog read 19 finds of a type name: whether it resolves to a built-in of
@@ -1589,8 +1512,10 @@ type reach struct {
 //     graph_tuples' question triggers (graphTuples is its oid) write none, since the proof refuses
 //     the table unless none of them runs; any other one makes the reach unbounded;
 //   - a partitioned table or a parent of inheritance, whose partitions' and children's code a write
-//     of it can run unread, a rule, and a default, a check, a generated column or a policy that
-//     calls a routine outside pg_catalog or one of pg_catalog that runs SQL, which can write any
+//     of it can run unread, a rule, an expression of a default, a generated column, a check, a
+//     policy, an index or an index's predicate that calls one of catalogCallers, and an object of
+//     the table that depends on an object outside the built-ins, a function, a type, a domain, an
+//     operator, an operator class, a collation or a relation among them, whose code can write any
 //     table and call any routine by name: unbounded (tableCode.unbounded);
 //   - where keys is set, each foreign key that references the table with an action the write starts
 //     (referencingKey.started, Catalog read 13), which writes the key's table, whose own keys the
@@ -1668,7 +1593,7 @@ func (w *writeReading) reachOf(writes []reachedWrite, graphTuples uint32, code *
 		if err != nil {
 			return nil, err
 		}
-		if why := held.unbounded(t.kinds); why != "" {
+		if why := held.unbounded(); why != "" {
 			r.unbounded = t.name + why
 			break
 		}
@@ -1747,15 +1672,16 @@ func (w *writeReading) writeSetOf(table string, oid uint32) (*reach, error) {
 }
 
 // tableCode is what Catalog read 14 finds of the code a write of a table runs (reachOf): its
-// enabled triggers, without those a foreign key makes, sorted by name; whether it has a rule and
-// row-level security, whether it is a partition or inherits from another table, and whether it is
-// partitioned or another table inherits from it; and the first routine outside pg_catalog, or of
-// pg_catalog that runs SQL, one of its defaults, checks, generated columns or policies calls, a
-// domain's among them, as the read names it, "" for each kind where none does.
+// enabled triggers, without those a foreign key makes, sorted by name; whether it has a rule,
+// whether it is a partition or inherits from another table, and whether it is partitioned or
+// another table inherits from it; the first dependency of the table's objects on an object the
+// census does not admit, as "X depends on Y", "" where there is none; and the first expression of
+// them that calls one of catalogCallers, as its holder and the routine, nil where none does.
 type tableCode struct {
-	triggers                              []catalogTrigger
-	ruled, rowSecurity, inherits, parent  bool
-	defaults, checks, generated, policies string
+	triggers                []catalogTrigger
+	ruled, inherits, parent bool
+	dependency              string
+	caller                  []string
 }
 
 // catalogTrigger is one enabled trigger of a table as Catalog read 14 reads it: its name and the
@@ -1765,16 +1691,15 @@ type catalogTrigger struct {
 	runs events
 }
 
-// unbounded says why the census cannot bound what a write of kinds of the table c is of reaches,
-// in words that follow the table's name; "" where it can: a table whose code it cannot read; a
-// partitioned table or a parent of inheritance, a write of which routes rows into its partitions
-// or writes its children's, whose triggers, defaults, checks and policies the census does not
-// read, before any code of its own; a rule, which can run any statement beside the write or in its
-// place; and a default an insert or an update can run, a check or a generated column either runs,
-// or a policy any write runs, that calls a routine outside pg_catalog or one of pg_catalog that
-// runs SQL (calledRoutine).
-func (c *tableCode) unbounded(write events) string {
-	writes := write.insert || write.update
+// unbounded says why the census cannot bound what a write of the table c is of reaches, in words
+// that follow the table's name; "" where it can: a table whose code it cannot read; a partitioned
+// table or a parent of inheritance, a write of which routes rows into its partitions or writes its
+// children's, whose triggers, defaults, checks and policies the census does not read, before any
+// code of its own; a rule, which can run any statement beside the write or in its place; an
+// expression of the table that calls one of catalogCallers, which runs code it is given as text or
+// by a number; and a dependency of the table's objects on an object outside the built-ins, whose
+// code the census does not read. It counts each for every write, which only refuses more.
+func (c *tableCode) unbounded() string {
 	switch {
 	case c == nil:
 		return ", whose code the census cannot read"
@@ -1782,31 +1707,16 @@ func (c *tableCode) unbounded(write events) string {
 		return ", which has partitions or tables that inherit from it, whose code the census does not read"
 	case c.ruled:
 		return ", which has a rule"
-	case writes && c.defaults != "":
-		return ", whose default calls " + calledRoutine(c.defaults)
-	case writes && c.checks != "":
-		return ", whose check calls " + calledRoutine(c.checks)
-	case writes && c.generated != "":
-		return ", whose generated column calls " + calledRoutine(c.generated)
-	case c.policies != "":
-		return ", whose policy calls " + calledRoutine(c.policies)
+	case len(c.caller) == 2:
+		holder, routine := c.caller[0], c.caller[1]
+		if slices.Contains(inputRoutines, routine) {
+			return fmt.Sprintf(", whose %s calls %s, a routine of pg_catalog that runs the input function and the domain checks of a type it is given", holder, routine)
+		}
+		return fmt.Sprintf(", whose %s calls %s, a routine of pg_catalog that runs SQL", holder, routine)
+	case c.dependency != "":
+		return ", whose " + c.dependency + ", which is no built-in of pg_catalog"
 	}
 	return ""
-}
-
-// calledRoutine names routine, a routine table code calls as Catalog read 14 names it, in words
-// that follow "calls": one outside pg_catalog, or one of pg_catalog that runs SQL
-// (sqlTextRoutines) or a type's input and domain checks (inputRoutines), which the read names
-// after pg_catalog and a dot.
-func calledRoutine(routine string) string {
-	name, ok := strings.CutPrefix(routine, "pg_catalog.")
-	switch {
-	case !ok:
-		return routine + ", a routine outside pg_catalog"
-	case slices.Contains(inputRoutines, name):
-		return name + ", a routine of pg_catalog that runs the input function and the domain checks of a type it is given by name"
-	}
-	return name + ", a routine of pg_catalog that runs SQL"
 }
 
 // tableCodeOf reads the tableCode of the table of oid (Catalog read 14), once for the migration;
@@ -1819,8 +1729,8 @@ func (w *writeReading) tableCodeOf(oid uint32) (*tableCode, error) {
 	var types []int32
 	held := &tableCode{}
 	found, err := w.c.readInSavepoint(w.c.census, func(tx pgx.Tx) error {
-		return tx.QueryRow(w.c.ctx, tableCodeQuery, oid, catalogCallers).Scan(&names, &types, &columnTriggers, &columns, &held.ruled, &held.rowSecurity,
-			&held.inherits, &held.parent, &held.defaults, &held.checks, &held.generated, &held.policies)
+		return tx.QueryRow(w.c.ctx, tableCodeQuery, oid, catalogCallers).Scan(&names, &types, &columnTriggers, &columns, &held.ruled,
+			&held.inherits, &held.parent, &held.dependency, &held.caller)
 	})
 	if err != nil {
 		return nil, err
@@ -1930,16 +1840,12 @@ type earlierCode struct {
 	unreadKey string
 	// shapeTableUnread says, in words that follow "cannot read it whole: ", the first statement
 	// before the one being read that names shapesTable in a way the census does not read
-	// (noteShapeTable); "" where none does. addedShapeColumns are the columns of a reviewed type
-	// the statements add to the table, each with its type's name as shapeColumnType gives it,
-	// which a check of the table may compare (shapeCheck).
-	shapeTableUnread  string
-	addedShapeColumns map[string]string
+	// (noteShapeTable); "" where none does.
+	shapeTableUnread string
 	// columns are the types the statements give columns, by the table's relname and the column's
-	// name, each the type's name as typeNameOf spells it, "" where the census cannot read it; the
-	// column "" stands for the columns a CREATE TABLE gives that the census does not read (LIKE,
-	// INHERITS, PARTITION OF, OF a type) (recordColumns).
-	columns map[string]map[string]string
+	// name (pendingColumn); the column "" stands for the columns a CREATE TABLE gives that the
+	// census does not read (LIKE, INHERITS, PARTITION OF, OF a type) (recordColumns).
+	columns map[string]map[string]pendingColumn
 	// backfills are the places of the statements the census read as its reviewed update, for the
 	// report.
 	backfills []string
@@ -1952,8 +1858,15 @@ type earlierCode struct {
 // noteShapeTable to fill.
 func newEarlierCode() *earlierCode {
 	return &earlierCode{routines: map[string][]pendingRoutine{}, attached: map[string][]attachedCode{}, keys: map[string][]referencingKey{},
-		addedShapeColumns: map[string]string{}, columns: map[string]map[string]string{}}
+		columns: map[string]map[string]pendingColumn{}}
 }
+
+// pendingColumn is the type a pending statement gives a column (recordColumns): typ is its name as
+// typeNameOf spells it, "" where the census cannot read it, and reviewed its name where it is one
+// of the reviewed types explicitly in pg_catalog (shapeColumnType), "" for any other, by which a
+// check of shapesTable may compare the column (shapeCheck) and the reviewed update writes
+// carries_version (carriesVersionWhy).
+type pendingColumn struct{ typ, reviewed string }
 
 // created names name, a routine a pending statement declares, with the place of its first create,
 // in words that end "creates": "census_later, which statement 1 of … creates".
@@ -2089,7 +2002,7 @@ func (c *earlierCode) record(s statement, place string, attached []attachedCode)
 func (c *earlierCode) recordColumns(s statement) {
 	give := func(table, column string, typ *pg_query.TypeName) {
 		if c.columns[table] == nil {
-			c.columns[table] = map[string]string{}
+			c.columns[table] = map[string]pendingColumn{}
 		}
 		name := ""
 		if typ != nil {
@@ -2097,7 +2010,7 @@ func (c *earlierCode) recordColumns(s statement) {
 				name = spelled
 			}
 		}
-		c.columns[table][column] = name
+		c.columns[table][column] = pendingColumn{typ: name, reviewed: shapeColumnType(typ)}
 	}
 	switch s.node {
 	case "CreateStmt":
@@ -2123,6 +2036,8 @@ func (c *earlierCode) recordColumns(s statement) {
 				give(table, command.GetDef().GetColumnDef().GetColname(), command.GetDef().GetColumnDef().GetTypeName())
 			case pg_query.AlterTableType_AT_AlterColumnType:
 				give(table, command.GetName(), command.GetDef().GetColumnDef().GetTypeName())
+			case pg_query.AlterTableType_AT_DropColumn:
+				delete(c.columns[table], command.GetName())
 			}
 		}
 	case "RenameStmt":
@@ -2228,14 +2143,13 @@ var shapesColumns = []string{"artifact_id", "version", "state", "actor", "reason
 // that names shapesTable, in any schema, which only refuses more, in a way the census does not read
 // (shapeTableChange). The census reads the table's columns, kind and row-level security before
 // the pending migrations apply, so a routine a reviewed shape runs after such a statement reads a
-// table the census did not read (readWhole). It reads each later statement on the table all the
-// same, for the columns it adds (addedShapeColumns), which the reviewed update's carries_version
-// is read by (carriesVersionWhy).
+// table the census did not read (readWhole). recordColumns records the columns each statement
+// gives before this check reads them.
 func (c *earlierCode) noteShapeTable(s statement, place string) {
 	if _, ok := questionNames(s, shapesTable); !ok {
 		return
 	}
-	if what := shapeTableChange(s, c.addedShapeColumns); what != "" && c.shapeTableUnread == "" {
+	if what := shapeTableChange(s, c.columns[shapesTable]); what != "" && c.shapeTableUnread == "" {
 		c.shapeTableUnread = fmt.Sprintf("%s names %s in %s, which the census does not read, so it did not read the table the reviewed shapes run over", place, shapesTable, what)
 	}
 }
@@ -2247,9 +2161,9 @@ func (c *earlierCode) noteShapeTable(s statement, place string) {
 // default to a constant, or adds a check shapeCheck reads, NOT VALID or not; and a CREATE TRIGGER
 // on the table, whose code the reviewed update may not run (reviewedUpdateRuns). The four
 // statements of 20261130181700_artifact_reviews_carries_version on the table are of these. added
-// are the columns of a reviewed type the pending statements have added to the table so far, to
-// which an added column of a reviewed type joins (shapeColumnType).
-func shapeTableChange(s statement, added map[string]string) string {
+// holds the column types pending statements give the table, including s (recordColumns); the check
+// reads them and changes none.
+func shapeTableChange(s statement, added map[string]pendingColumn) string {
 	switch s.node {
 	case "CreateTrigStmt":
 		if s.tree.GetCreateTrigStmt().GetRelation().GetRelname() == shapesTable {
@@ -2286,13 +2200,10 @@ const shapeCheckRule = "no comparison of the reviewed columns and constants by =
 // shapeTableCommand says what command, a subcommand of an ALTER TABLE of shapesTable, does that
 // the census does not read, in words that follow "names artifact_reviews in "; "" where it is one
 // shapeTableChange reads.
-func shapeTableCommand(command *pg_query.AlterTableCmd, added map[string]string) string {
+func shapeTableCommand(command *pg_query.AlterTableCmd, added map[string]pendingColumn) string {
 	switch command.GetSubtype() {
 	case pg_query.AlterTableType_AT_AddColumn:
 		column := command.GetDef().GetColumnDef()
-		if typ := shapeColumnType(column.GetTypeName()); typ != "" {
-			added[column.GetColname()] = typ
-		}
 		for _, item := range column.GetConstraints() {
 			constraint := item.GetConstraint()
 			switch constraint.GetContype() {
@@ -2339,11 +2250,11 @@ func shapeTableCommand(command *pg_query.AlterTableCmd, added map[string]string)
 // shapeCheck says whether expr, the expression of a check of shapesTable, is one the census reads:
 // integer, string, boolean and NULL constants, NULL tests, boolean tests and AND, OR and NOT over
 // comparisons by =, <>, <, <=, > or >=, unqualified or of pg_catalog, of shapesColumns, or of
-// added, the columns of a reviewed type pending statements added, and those constants. The grammar
+// added, the columns pending statements added whose types are reviewed, and those constants. The grammar
 // reads != as <>, so a check written with != is read too. Each column has a type shapeFactsQuery
 // holds no operator outside pg_catalog of, so the operator is its own; a call, a cast and a
 // subquery are refused.
-func shapeCheck(expr *pg_query.Node, added map[string]string) bool {
+func shapeCheck(expr *pg_query.Node, added map[string]pendingColumn) bool {
 	_, m, ok := nodeOf(expr)
 	if !ok {
 		return false
@@ -2356,7 +2267,7 @@ func shapeCheck(expr *pg_query.Node, added map[string]string) bool {
 		case *pg_query.ColumnRef:
 			fields := node.GetFields()
 			holds = holds && len(fields) == 1 && fields[0].GetString_() != nil &&
-				(slices.Contains(shapesColumns, fields[0].GetString_().GetSval()) || added[fields[0].GetString_().GetSval()] != "")
+				(slices.Contains(shapesColumns, fields[0].GetString_().GetSval()) || added[fields[0].GetString_().GetSval()].reviewed != "")
 		case *pg_query.A_Expr:
 			parts := names(node.GetName())
 			holds = holds && node.GetKind() == pg_query.A_Expr_Kind_AEXPR_OP && (len(parts) == 1 || len(parts) == 2 && parts[0] == "pg_catalog") &&
