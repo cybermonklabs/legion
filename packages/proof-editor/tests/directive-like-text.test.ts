@@ -24,7 +24,8 @@ import { withMarksEditor } from "./marks-editor";
  * escaped, wherever the line starts: a block's first line, a line after a hard break, a line after
  * a no-break space, a line whose `{` stands in a code span after it. A text that reads back as
  * written keeps the bytes it always had: `10:30`, `ratio 3:2`, `at 10:30 {x}`, a line `:30 min`,
- * a quote's later line after a no-break space.
+ * a quote's later line after a no-break space, a task item's first line, which both readers read
+ * from its checkbox (`rejectUnsupportedDirectiveSyntax` in ../src/block-schema.ts).
  */
 interface Fixture {
   readonly contexts: Readonly<Record<string, string>>;

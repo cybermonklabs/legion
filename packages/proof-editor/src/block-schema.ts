@@ -131,6 +131,8 @@ type MarkdownNode = {
   name?: string;
   attributes?: Record<string, string>;
   children?: MarkdownNode[];
+  /** A list item's task state: a boolean where it holds a checkbox. */
+  checked?: boolean | null;
   position?: {
     start?: { line?: number; offset?: number };
     end?: { offset?: number };
@@ -560,7 +562,7 @@ function unsupportedDirectiveReason(line: string, directives: number): string | 
 }
 
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
-  const reject = (node: MarkdownNode, directives: number): void => {
+  const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
     if (node.type === "paragraph") {
       const start = node.position?.start;
       const end = node.position?.end;
@@ -569,13 +571,22 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
           .slice(start.offset, end.offset)
           .split("\n")
           .entries()) {
+          // A task item's first line opens with its checkbox, which the task list extension moves
+          // the paragraph's start past. The document service reads the line from the checkbox
+          // (pmdoc `paragraphDirectiveReason`), where it opens no directive.
+          if (index === 0 && opensWithCheckbox) continue;
           const reason = unsupportedDirectiveReason(line.trimStart(), directives);
           if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
         }
       }
     }
     const inner = node.type === "containerDirective" ? directives + 1 : directives;
-    for (const child of node.children ?? []) reject(child, inner);
+    // A task item's first paragraph holds its checkbox (mdast-util-gfm-task-list-item).
+    const checkboxParagraph =
+      typeof node.checked === "boolean"
+        ? node.children?.find((child) => child.type === "paragraph")
+        : undefined;
+    for (const child of node.children ?? []) reject(child, inner, child === checkboxParagraph);
   };
   reject(tree, 0);
 }

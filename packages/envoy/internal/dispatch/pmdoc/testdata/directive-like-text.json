@@ -9,7 +9,11 @@
     "quote, after a hard break": "> a\\\n> PLACE\n",
     "before a bold word": "PLACE **b**\n",
     "before a code span": "PLACE `{x}`\n",
-    "setext heading": "PLACE\\\nb\n===\n"
+    "setext heading": "PLACE\\\nb\n===\n",
+    "task item": "- [ ] PLACE\n",
+    "checked task item": "- [x] PLACE\n",
+    "task item, after a hard break": "- [ ] a\\\n  PLACE\n",
+    "task item, second paragraph": "- [ ] a\n\n  PLACE\n"
   },
   "rows": [
     {
@@ -359,6 +363,66 @@
       "text": ":30 min",
       "browser": ":30 min\\\nb\n=\n",
       "go": ":30 min\\\nb\n===\n"
+    },
+    {
+      "context": "task item",
+      "text": ":0{x}",
+      "browser": "* [ ] :0{x}\n",
+      "go": "- [ ] :0{x}\n"
+    },
+    {
+      "context": "task item",
+      "text": ":a{x}",
+      "browser": "* [ ] \\:a{x}\n",
+      "go": "- [ ] :a{x}\n"
+    },
+    {
+      "context": "task item",
+      "text": "\u00a0:0{x}",
+      "browser": "* [ ] \u00a0:0{x}\n",
+      "go": "- [ ] \u00a0:0{x}\n"
+    },
+    {
+      "context": "task item",
+      "text": "::1 answers on port 80",
+      "browser": "* [ ] \\::1 answers on port 80\n",
+      "go": "- [ ] ::1 answers on port 80\n"
+    },
+    {
+      "context": "checked task item",
+      "text": ":0{x}",
+      "browser": "* [x] :0{x}\n",
+      "go": "- [x] :0{x}\n"
+    },
+    {
+      "context": "checked task item",
+      "text": ":a{x}",
+      "browser": "* [x] \\:a{x}\n",
+      "go": "- [x] :a{x}\n"
+    },
+    {
+      "context": "checked task item",
+      "text": "\u00a0:0{x}",
+      "browser": "* [x] \u00a0:0{x}\n",
+      "go": "- [x] \u00a0:0{x}\n"
+    },
+    {
+      "context": "checked task item",
+      "text": "::1 answers on port 80",
+      "browser": "* [x] \\::1 answers on port 80\n",
+      "go": "- [x] ::1 answers on port 80\n"
+    },
+    {
+      "context": "task item, after a hard break",
+      "text": ":0{x}",
+      "browser": "* [ ] a\\\n  \\:0{x}\n",
+      "go": "- [ ] a\\\n  \\:0{x}\n"
+    },
+    {
+      "context": "task item, second paragraph",
+      "text": ":0{x}",
+      "browser": "* [ ] a\n\n  \\:0{x}\n",
+      "go": "- [ ] a\n\n  \\:0{x}\n"
     }
   ]
 }

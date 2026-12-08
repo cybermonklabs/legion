@@ -542,9 +542,8 @@ func (r *renderer) endLine(continues bool) {
 // editor's parser reads it refuses the line just written, whose text the held colon at
 // candidate.at opens past the whitespace before it (paragraphDirectiveReason, browserLineReason).
 // That reading reads a paragraph's first line from where the paragraph's text starts, a task
-// item's checkbox included, and a later line from its start, a quote's marker included. A task
-// item's text after its checkbox keeps the bytes an earlier writer stored
-// (TestRenderKeepsStoredMarkdownThatReadsBack).
+// item's checkbox included, where the line opens no directive, and a later line from its start, a
+// quote's marker included.
 func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, candidate *lineCandidate) bool {
 	readFrom := lineFrom
 	if !candidate.afterLine && r.checkboxEnd <= lineFrom {

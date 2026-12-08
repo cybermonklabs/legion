@@ -226,6 +226,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
 
+71. A task item's first line read from its checkbox.
+    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` refuses nothing on the first line of a task item's first paragraph, which mdast-util-gfm-task-list-item starts past the checkbox, since the document service reads that line from the checkbox (pmdoc's `paragraphDirectiveReason`); its `MarkdownNode` carries the list item's `checked`, and its comments say why.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

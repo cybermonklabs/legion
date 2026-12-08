@@ -49,13 +49,34 @@ function blockParserRead(line: string): string {
   return line.replace(/^ {0,3}/, "");
 }
 
-/** Which lines of a paragraph, written as `lines`, a reader refuses. The first line, and every
+/** The block a paragraph or a heading stands in, as far as a task item's checkbox is read off it:
+ *  mdast-util-gfm-task-list-item writes the checkbox before an item's first child where it is a
+ *  paragraph and the item's `checked` is a boolean. */
+interface BlockParent {
+  readonly type: string;
+  readonly checked?: boolean | null;
+  readonly children: readonly unknown[];
+}
+
+/** Which lines of `paragraph`, written as `lines`, a reader refuses. The first line, and every
  *  line outside a quote, both readers read past all of the whitespace it opens with
- *  (`trimStart`); a later line inside a quote only Go's block parser reads. */
-function refusedParagraphLines(lines: readonly string[], state: State): boolean[] {
+ *  (`trimStart`); a later line inside a quote only Go's block parser reads. Both read a task
+ *  item's first line from its checkbox, where it opens no directive. */
+function refusedParagraphLines(
+  lines: readonly string[],
+  state: State,
+  paragraph: unknown,
+  parent: BlockParent | undefined
+): boolean[] {
   const quoted = state.stack.includes("blockquote");
-  return lines.map((line, index) =>
-    readsAsDirective(index > 0 && quoted ? blockParserRead(line) : line.trimStart())
+  const opensWithCheckbox =
+    parent?.type === "listItem" &&
+    typeof parent.checked === "boolean" &&
+    parent.children[0] === paragraph;
+  return lines.map(
+    (line, index) =>
+      !(index === 0 && opensWithCheckbox) &&
+      readsAsDirective(index > 0 && quoted ? blockParserRead(line) : line.trimStart())
   );
 }
 
@@ -86,13 +107,18 @@ function escapeLineOpeningColons(written: string, before: string): string {
  *  in the live editor. A block holding no colon has no line to refuse, and is not split. */
 function escapingRefusedLines(
   handle: Handle,
-  refused: (lines: readonly string[], state: State) => boolean[]
+  refused: (
+    lines: readonly string[],
+    state: State,
+    node: unknown,
+    parent: BlockParent | undefined
+  ) => boolean[]
 ): Handle {
   return (node, parent, state, info) => {
     const written = handle(node, parent, state, info);
     if (!written.includes(":")) return written;
     const lines = written.split("\n");
-    const refusals = refused(lines, state);
+    const refusals = refused(lines, state, node, parent);
     if (!refusals.includes(true)) return written;
     const text = state.handlers.text;
     state.handlers.text = (child, childParent, childState, childInfo) =>
