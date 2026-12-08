@@ -569,10 +569,9 @@ func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 
 // TestSeedRefusesAFilledDatabaseWithoutMigratingIt holds the seed to refusing a database that
 // already holds rows before it has written anything to it, its migrations included. A
-// --database-url that names a database in use by mistake is the case the order decides: the
-// ten migrations this release adds (20261101182419 to 20261101182522) have been run by no
-// release, and applying them to somebody else's database is not something the refusal that
-// follows takes back.
+// --database-url that names a database in use by mistake is the case the order decides: applying
+// this release's migrations to somebody else's database is not something the refusal that follows
+// takes back.
 //
 // Each case reads schema_migrations before and after, whole and in order. A database with no
 // Dispatch schema carries no such table, so "it did not change" is "it is still not there": a

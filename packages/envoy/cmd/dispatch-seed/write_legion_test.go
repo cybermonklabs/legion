@@ -100,8 +100,9 @@ func TestTheLargestProjectsAdmissionPageAtScaleOneIsAtLeastProductions(t *testin
 
 // TestTheLegionHistoryStaysInsideTheBigProjectAtEveryScale holds each profile's sizes to the
 // history newLegionPlan can lay out: Legion works no hub, and every filing names an issue of the
-// big project. The expert-press profile sets the big project after newSizes sizes the history,
-// and at --scale 0.0002 that big project holds one issue, its hub.
+// big project. Each profile's big project holds one issue, its hub, at a small enough scale:
+// --scale 0.0001 for the default profile, and --scale 0.0002 for expert-press, which sets the big
+// project after newSizes sizes the history.
 func TestTheLegionHistoryStaysInsideTheBigProjectAtEveryScale(t *testing.T) {
 	t.Parallel()
 	for _, profile := range []struct {
@@ -111,7 +112,7 @@ func TestTheLegionHistoryStaysInsideTheBigProjectAtEveryScale(t *testing.T) {
 		{"default", newSizes},
 		{expertPressProfile, newExpertPressSizes},
 	} {
-		for _, scale := range []float64{0.0002, 0.001, 0.01, 1} {
+		for _, scale := range []float64{0.0001, 0.0002, 0.001, 0.01, 1} {
 			s := profile.sizes(scale)
 			l := newLegionPlan(s)
 			if s.LegionIssues > 0 && l.first < 1 {
