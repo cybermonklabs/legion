@@ -4144,7 +4144,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if errors.Is(brought, supervise.ErrStartLeft) {
-			// The claim was left as it was, so no decision ended this row's sign-off mark.
 			if payload.AfterSignOff {
 				if err := machine.EndSignOffMark(ctx, row.ID); err != nil {
 					return fmt.Errorf("end the sign-off mark of claim %s for the start its issue left: %w", token, err)
