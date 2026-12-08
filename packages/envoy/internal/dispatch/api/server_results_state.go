@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -48,4 +50,38 @@ type serverResultsState struct {
 	// caller's results read takes no claim here and only reads the writers' (Refuses), so it asks
 	// GitHub where a writer's read at that moment would and leaves the claims as it found them.
 	commitPulls delivery.CommitPullReads
+	// resultsReads holds the GitHub-capable results computations of this process to
+	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency
+	// (8, shared with ciHeadReadConcurrency) reads at once, so results account for at most 64
+	// concurrent GitHub calls. The job intake's eight and reconcile's eight bring these components
+	// to 80, below GitHub's documented limit of 100.
+	// The first read creates the channel, including on servers constructed directly in tests.
+	resultsReads     chan struct{}
+	resultsReadsOnce sync.Once
+}
+
+// resultsReadConcurrency bounds the concurrent GitHub reads one results computation starts at once,
+// matching CI's head-read bound (ciHeadReadConcurrency).
+const resultsReadConcurrency = ciHeadReadConcurrency
+
+// resultsComputationConcurrency bounds how many GitHub-capable results computations run at once in
+// one Dispatch process.
+const resultsComputationConcurrency = 8
+
+// takeResultsRead waits without holding a pooled connection. A cancelled waiter takes no slot;
+// cancellation racing a successful send returns that slot before answering.
+func (s *server) takeResultsRead(ctx context.Context) error {
+	s.resultsReadsOnce.Do(func() {
+		s.resultsReads = make(chan struct{}, resultsComputationConcurrency)
+	})
+	select {
+	case s.resultsReads <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-s.resultsReads
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

@@ -832,6 +832,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
 	if !atCut {
+		if s.deps.GitHub != nil {
+			if err := s.takeResultsRead(ctx); err != nil {
+				return issueCheckResults{}, nil, err
+			}
+			defer func() { <-s.resultsReads }()
+		}
 		reader = newComparisonReader(ctx, s, at)
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)

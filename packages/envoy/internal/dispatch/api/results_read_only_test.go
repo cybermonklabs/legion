@@ -105,12 +105,12 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		t.Parallel()
 		pair, issue := pushedPast(t)
 		read := pair.read(t, issue, "the first read")
-		// The writer asks GitHub for behindHeadCommit and stores pull request 61, whose head is
-		// headCommit. headCommit is then headed by a row, so it asks GitHub nothing for it. The
-		// bases are read again after the read-through (plan D32), so both results are answered on
-		// the heads as they stand after it.
+		// Both commits are fetched speculatively. Applying behindHeadCommit stores pull request
+		// 61 at headCommit; the later application therefore discards headCommit's fetch without
+		// claiming or storing it. The bases are read again after learning, so both results are
+		// answered on the heads as they stand after the ordered applications.
 		fromPull61(t, pair, read)
-		read.calls(t, parityPulls, 1)
+		read.calls(t, parityPulls, 2)
 	})
 
 	t.Run("3 as row 2, read again", func(t *testing.T) {
@@ -120,10 +120,10 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair.clock.advance(time.Minute)
 		second := pair.read(t, issue, "the second read")
 		// The read-only read stored nothing and took no claim, so the writer's read at this
-		// moment, on the same rows, asks GitHub for behindHeadCommit again and learns pull
-		// request 61 at this read.
+		// moment, on the same rows, fetches both commits again. It learns pull request 61 from
+		// behindHeadCommit and discards headCommit's speculative fetch just as the first read did.
 		fromPull61(t, pair, second)
-		second.calls(t, parityPulls, 1)
+		second.calls(t, parityPulls, 2)
 		if bases := checkOf(t, second.writer, "k3").ComparedWith; len(bases) != 1 || bases[0].LearnedAt == nil ||
 			bases[0].LearnedAt.Kind != model.BasisLearnedReadAt || !bases[0].LearnedAt.At.Equal(pair.clock.now()) {
 			t.Errorf("the writer's k3 compared with %+v, want pull request 61 alone, read at the second read, %s", bases, pair.clock.now())
@@ -170,8 +170,10 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		// through, stores pull request 61, whose head is another commit, and settles
 		// behindHeadCommit for delivery.CommitPullSettledFor (server.commitPulls.Settle, in
 		// comparisonReader.readThroughHead).
+		// A second pure fetch speculates about headCommit before behindHeadCommit's application
+		// stores 61 there. Application discards it with no claim, settle, row, event or answer.
 		settled := pair.writersRead(t, issue, "the writer's read that settles behindHeadCommit")
-		settled.calls(t, parityPulls, 1)
+		settled.calls(t, parityPulls, 2)
 		// The read is past the claim's span and inside the settle's.
 		pair.clock.advance(delivery.CommitPullReadStaleAfter)
 
@@ -650,6 +652,52 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		standsAt(t, read.writer, "d1", pair.writer.ids[0], "the writer's result off the trunk GitHub built no diff for",
 			model.CommitOtherCommit, false)
 		read.calls(t, parityCompare, 1)
+	})
+
+	t.Run("23 a discarded speculative attribution needed a commit-message read", func(t *testing.T) {
+		t.Parallel()
+		pair, issue := pushed(t)
+		pair.github.answersPulls(func(sha string) string {
+			if sha == behindHeadCommit {
+				return parityOpenPull(61, headCommit, issue)
+			}
+			// This answer would move 61 away and add 62 if applied. Attributing 62 also
+			// reads its empty commit-message page, although the entire fetch is discarded.
+			return "[" + parityOpenPullTitled(61, newHeadCommit, issue+" moved") + "," +
+				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
+		})
+		read := pair.read(t, issue, "the read that discards an attributed fetch")
+		fromPull61(t, pair, read)
+		read.calls(t, parityPulls, 2)
+		read.calls(t, parityPullCommits, 1)
+		want := map[string]bool{fmt.Sprintf("pull request head %s#61 at %s, base main, open, issue %s", parityRepo, headCommit, issue): true}
+		if got := parityRows(t, pair.writer.rig.database); !maps.Equal(got, want) {
+			t.Errorf("the writer left %v, want %v", got, want)
+		}
+		if pair.writer.rig.served.commitPulls.Refuses(parityRepo, headCommit, pair.clock.now()) {
+			t.Error("the discarded fetch left a claim for headCommit")
+		}
+		if !pair.writer.rig.served.commitPulls.Refuses(parityRepo, behindHeadCommit,
+			pair.clock.now().Add(delivery.CommitPullSettledFor-time.Nanosecond)) {
+			t.Error("the applied fetch did not settle behindHeadCommit")
+		}
+		// A serial execution fetches only behindHeadCommit: record the other result after
+		// the read. The final head/branch rows, events, claims, settles and default-branch
+		// cache must still be identical.
+		serial := newParityPair(t, appKey)
+		serial.clock.set(pair.clock.now())
+		serialIssue := serial.issue(t, "ROB", siblingChecks)
+		serial.record(t, serialIssue, "k1", behindHeadCommit)
+		serial.github.answersPulls(func(string) string { return parityOpenPull(61, headCommit, serialIssue) })
+		serial.writersRead(t, serialIssue, "the one-fetch serial state")
+		serial.record(t, serialIssue, "k3", headCommit)
+		settleAndQuiesce(t, serial.writer.rig, serial.writer.documentClock)
+		if got, want := parityStored(t, pair.writer.rig.database), parityStored(t, serial.writer.rig.database); got != want {
+			t.Errorf("speculative stored state\n%s\nserial state\n%s", got, want)
+		}
+		if got, want := parityInProcess(pair.writer), parityInProcess(serial.writer); got != want {
+			t.Errorf("speculative process state\n%s\nserial state\n%s", got, want)
+		}
 	})
 }
 

@@ -296,13 +296,7 @@ func (c *Branches) CommitOnBranch(
 	repoFull, branch, sha string,
 	now time.Time,
 ) BranchAnswer {
-	read := c.readCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, repoFull, branch, sha, now)
-	if read.asked {
-		if err := writeBranchCommit(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
-			slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
-		}
-	}
-	return read.answer
+	return c.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, repoFull, branch, sha, now, nil)
 }
 
 // ReadCommitOnBranch is CommitOnBranch for a read-only caller's results read, which stores nothing
@@ -337,7 +331,57 @@ func (c *Branches) ReadCommitOnBranch(
 	repoFull, branch, sha string,
 	now time.Time,
 ) BranchAnswer {
-	return c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now).answer
+	return c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, nil).answer
+}
+
+// BranchComparison is an immutable GitHub comparison, not a branch answer or cached fact.
+// It changes nothing until ApplyCommitOnBranch reaches the serial read's GitHub step.
+type BranchComparison struct {
+	onBranch bool
+	err      error
+}
+
+// stands says whether a stored branch answer is still believed: a yes forever, a no until
+// BranchCommitStaleAfter has passed.
+func (b BranchCommit) stands(now time.Time) bool {
+	return b.OnBranch || now.Sub(b.CheckedAt) < BranchCommitStaleAfter
+}
+
+// PrefetchDefaultBranchCommit asks only where the serial read would ask about an already
+// resolved default branch: a fresh readable repository and no fresh stored or learned answer.
+// It reads state without deleting holds, filling a cache, or recording a branch answer.
+// Non-default branches are never prefetched: one refused comparison can hold the whole pair.
+func (c *Branches) PrefetchDefaultBranchCommit(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
+	carry *BranchCarry, repoFull, branch, sha string, now time.Time,
+) *BranchComparison {
+	held, fresh := c.get(carry, repoFull, now)
+	if !fresh || !held.readable || held.branch != branch {
+		return nil
+	}
+	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
+	if err != nil || mergeLearnedOnBranch(answers, repoFull, branch, sha) ||
+		found && stored.stands(now) || ctx.Err() != nil {
+		return nil
+	}
+	onBranch, err := askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
+	return &BranchComparison{onBranch: onBranch, err: err}
+}
+
+// ApplyCommitOnBranch runs the ordinary ordered read, using fetched only if that read reaches
+// its GitHub step. Earlier exits discard it without a write or cache change. A nil carry is a
+// writer's read; a non-nil carry is a read-only request's own state.
+func (c *Branches) ApplyCommitOnBranch(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
+	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
+) BranchAnswer {
+	read := c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
+	if carry == nil && read.asked {
+		if err := writeBranchCommit(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
+			slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
+		}
+	}
+	return read.answer
 }
 
 type branchRead struct {
@@ -359,7 +403,7 @@ func (c *Branches) readCommitOnBranch(
 	answers HeadAnswers,
 	carry *BranchCarry,
 	repoFull, branch, sha string,
-	now time.Time,
+	now time.Time, fetched *BranchComparison,
 ) branchRead {
 	// readable is what the newest read of the repository could say, which the two callers of
 	// the repository's own default branch ask for: the one naming no branch, which branchOf
@@ -386,7 +430,7 @@ func (c *Branches) readCommitOnBranch(
 		// stored for it by now holds a yes, written over whatever the row held before.
 		stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
 	}
-	if found && (stored.OnBranch || now.Sub(stored.CheckedAt) < BranchCommitStaleAfter) {
+	if found && stored.stands(now) {
 		return branchRead{answer: branchAnswerOf(stored.OnBranch)}
 	}
 	if !readable {
@@ -406,7 +450,12 @@ func (c *Branches) readCommitOnBranch(
 	if holdable && c.unseenHeld(carry, pair, now) {
 		return branchRead{answer: BranchUnseen}
 	}
-	answer, err := askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
+	var answer bool
+	if fetched != nil && ctx.Err() == nil {
+		answer, err = fetched.onBranch, fetched.err
+	} else {
+		answer, err = askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
+	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit is on a branch", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
