@@ -21,6 +21,7 @@ import type {
 import { ownMessages } from "../../packages/pi-shared/test/omp-harness";
 import { completeLines } from "../../packages/test-fixtures/src/transcript-lines";
 import { until as waitFor } from "../../packages/test-fixtures/src/wait";
+import { jetStreamErrorCode, sessionConsumerDrained } from "./lib/session-recovery-bus";
 import { claudeRecovery } from "./lib/session-recovery-cc";
 import {
   CODEX_RECOVERY_CASES,
@@ -597,10 +598,7 @@ try {
   const nats = await connect({ servers: configs.pi.envoy.natsUrls });
   closeBus = nats.close.bind(nats);
   const manager = await nats.jetstreamManager();
-  const drained = async (session: string) => {
-    const info = await manager.consumers.info("ENVOY_NOTIFICATIONS", `s-${session}`);
-    return info.num_ack_pending === 0 && info.num_pending === 0;
-  };
+  const drained = (session: string) => sessionConsumerDrained(manager.consumers, session);
   const profile = join(evidence, "chromium");
   context = await chromium.launchPersistentContext(profile, {
     executablePath: process.env.SESSION_RECOVERY_CHROMIUM ?? "/usr/local/bin/chromium",
@@ -839,17 +837,7 @@ try {
             return raw.includes(id) ? { subject: stored.subject, raw } : undefined;
           } catch (error) {
             // JetStream's "no message found" (10037): the listener has stored nothing there yet.
-            const answer =
-              typeof error === "object" && error !== null && "api_error" in error
-                ? error.api_error
-                : undefined;
-            if (
-              typeof answer === "object" &&
-              answer !== null &&
-              "err_code" in answer &&
-              answer.err_code === 10037
-            )
-              return undefined;
+            if (jetStreamErrorCode(error) === 10037) return undefined;
             throw error;
           }
         },
