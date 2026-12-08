@@ -72,6 +72,16 @@ const outOfDefaultListing =
       )
     : undefined;
 
+// The verified OIDC two-process profile's own listing, which only the verified GitHub specs' row
+// reads. It names that profile itself rather than taking the ambient count, so it holds the same
+// rows in either mode.
+const verifiedListing = retained(
+  listing(import.meta.url, "e2e/playwright.config.ts", {
+    DISPATCH_E2E_PROCESSES: "2",
+    DISPATCH_E2E_SIGNIN: "oidc",
+  })
+);
+
 /** The configuration each row runs in. A project the map holds no key for gets a configuration of
  *  its own, so its rows are never read as repeats of another project's; the assertion on
  *  `listedProjects` is what names such a project. */
@@ -367,12 +377,7 @@ test(
       ordinary.filter((row) => verifiedGithubSpecs.test(`/${row.file}`)).map((row) => `${row.project} ${row.file}`),
       "rows of a verified GitHub spec in an ordinary listing"
     ).toEqual([]);
-    const verified = rowsOfListing(
-      await listing(import.meta.url, "e2e/playwright.config.ts", {
-        DISPATCH_E2E_PROCESSES: "2",
-        DISPATCH_E2E_SIGNIN: "oidc",
-      })
-    );
+    const verified = rowsOfListing(await verifiedListing);
     expect(new Set(verified.map((row) => row.file.replace(/^.*\//, "")))).toEqual(
       new Set([
         "signin.multiprocess.e2e.ts",

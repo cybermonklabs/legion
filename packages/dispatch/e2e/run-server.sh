@@ -366,14 +366,16 @@ fi
 # cookies with the run's shared key, exactly as a build from this tree does. Unset, the build
 # below is this checkout's, as it always was. The path is made absolute here, against the
 # caller's directory, since this script changes to packages/envoy before it runs it.
+server_variable=DISPATCH_E2E_SERVER_BIN
 server_bin="${DISPATCH_E2E_SERVER_BIN:-}"
 if [ "$identity" = iap ]; then
+  server_variable=DISPATCH_E2E_IAP_SERVER_BIN
   server_bin="$DISPATCH_E2E_IAP_SERVER_BIN"
 fi
 if [ -n "$server_bin" ]; then
   [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
   if [ ! -x "$server_bin" ]; then
-    echo "run-server.sh: the server binary $server_bin (DISPATCH_E2E_SERVER_BIN, or DISPATCH_E2E_IAP_SERVER_BIN under DISPATCH_E2E_IDENTITY=iap) is not an executable file" >&2
+    echo "run-server.sh: $server_variable=$server_bin is not an executable file" >&2
     exit 2
   fi
 fi

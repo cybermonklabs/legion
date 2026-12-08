@@ -983,8 +983,9 @@ iapTest.describe("signed IAP", () => {
     }
   });
 
-  // SLOW(>=2s): starts the signed-IAP pair and sends forged assertions around its proxy.
-  iapTest("forged or wrong IAP assertions and unsigned headers cannot link", async ({ playwright, iapPair }) => {
+  // SLOW(>=2s): starts the signed-IAP pair, sends forged assertions around its proxy, then connects through it.
+  iapTest("forged or wrong IAP assertions and unsigned headers cannot link", async ({ page, playwright, iapPair }) => {
+    await seedPrivateSource([githubUsers.alice], [githubUsers.alice], iapPair.origin);
     const direct = await playwright.request.newContext();
     try {
       const cases: Record<string, Record<string, string>> = {
@@ -1025,6 +1026,13 @@ iapTest.describe("signed IAP", () => {
         maxRedirects: 0,
       });
       expect(started.headers().location ?? "", "the genuine assertion's link start").toContain("/login/oauth/authorize");
+      // And a person's own Connect, through the pair's proxy, reaches GitHub's consent page.
+      const browser = await iapBrowser(page, iapPair, "alice");
+      try {
+        await startLink(await browser.newPage(), githubUsers.alice.login, { origin: iapPair.origin });
+      } finally {
+        await browser.close();
+      }
     } finally {
       await direct.dispose();
     }
