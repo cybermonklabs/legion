@@ -226,10 +226,11 @@ func (w *writeReader) grant(n *pg.GrantStmt) error {
 // writeTargets checks each table a write names and each table its rows reach: an UPDATE, a DELETE,
 // and a MERGE that updates or deletes reach each inheritance child and partition of a table they
 // name without ONLY, and an INSERT, a COPY FROM and a MERGE that inserts reach each partition of a
-// partitioned table, where PostgreSQL routes their rows. Each table it reaches runs what its catalog
-// holds for a write (judgeStored). A write also fires the triggers of the tables it reaches, and of
-// the tables their foreign keys cascade to, which run as PostgreSQL resolves their names when each
-// one runs: firedTriggers reads them.
+// partitioned table, where PostgreSQL routes their rows. Each table it reaches, and each table a
+// foreign key's referential action carries its updates and deletes to (writtenTables), runs what
+// its catalog holds for a write (judgeStored). A write also fires the triggers of the tables it
+// reaches, cascades among them, which run as PostgreSQL resolves their names when each one runs:
+// firedTriggers reads them.
 func (w *writeReader) writeTargets(node proto.Message) error {
 	targets, readable := sqltree.WriteTargets(node)
 	if !readable {
@@ -251,7 +252,7 @@ func (w *writeReader) writeTargets(node proto.Message) error {
 		return err
 	}
 	for _, table := range tables {
-		if err := w.judgeStored(table, true); err != nil {
+		if err := w.judgeStored(table, reachWrite); err != nil {
 			return err
 		}
 	}

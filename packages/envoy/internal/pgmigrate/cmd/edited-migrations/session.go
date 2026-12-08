@@ -334,10 +334,10 @@ func (s *session) triggerFunctions(owner string) ([]routine, error) {
 }
 
 // storedTexts read what PostgreSQL may run for a statement that reads the relation $1 or, where $2
-// is set, writes it, outside pg_catalog, information_schema and every extension: each row is how
-// the check reads the text (storedKinds), what the text is, and the text, as PostgreSQL deparses it
-// under the session's search_path. A read runs a view's or a materialized view's query and a
-// table's row-level security policies. A write also runs each column default and generated column
+// is set, writes it, outside pg_catalog, information_schema and every extension: each row is what
+// the text is (storedSources, and a label), and the text, as PostgreSQL deparses it under the
+// session's search_path. A read runs a view's or a materialized view's query and a table's
+// row-level security policies. A write also runs each column default and generated column
 // (pg_attrdef), each check constraint, each check constraint and default of the domain of a column
 // and of the domains and element types it is built on, each index expression and predicate, the
 // condition and actions of each rule but a view's own (_RETURN), and the WHEN condition of each
@@ -355,27 +355,27 @@ var storedTexts = `with recursive
 		where t.typtype = 'd' or t.typelem <> 0)
 	select 'query', 'the query', pg_catalog.pg_get_viewdef(r.oid) from r where r.relkind in ('v', 'm')
 	union all
-	select 'expression', 'policy ' || pg_catalog.quote_ident(p.polname), pg_catalog.pg_get_expr(e.expr, p.polrelid)
+	select 'policy', 'policy ' || pg_catalog.quote_ident(p.polname), pg_catalog.pg_get_expr(e.expr, p.polrelid)
 	from pg_catalog.pg_policy p join r on r.oid = p.polrelid
 	cross join lateral (values (p.polqual), (p.polwithcheck)) e(expr) where e.expr is not null
 	union all
-	select 'expression', case when a.attgenerated <> '' then 'generated column ' else 'the default of column ' end || pg_catalog.quote_ident(a.attname),
+	select 'column', case when a.attgenerated <> '' then 'generated column ' else 'the default of column ' end || pg_catalog.quote_ident(a.attname),
 		pg_catalog.pg_get_expr(d.adbin, d.adrelid)
 	from pg_catalog.pg_attrdef d join r on r.oid = d.adrelid
 	join pg_catalog.pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
 	where $2
 	union all
-	select 'expression', 'check constraint ' || pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_expr(k.conbin, k.conrelid)
+	select 'check', 'check constraint ' || pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_expr(k.conbin, k.conrelid)
 	from pg_catalog.pg_constraint k join r on r.oid = k.conrelid where $2 and k.contype = 'c'
 	union all
-	select 'expression', 'check constraint ' || pg_catalog.quote_ident(k.conname) || ' of domain ' || pg_catalog.format_type(k.contypid, null),
+	select 'column', 'check constraint ' || pg_catalog.quote_ident(k.conname) || ' of domain ' || pg_catalog.format_type(k.contypid, null),
 		pg_catalog.pg_get_expr(k.conbin, 0)
 	from pg_catalog.pg_constraint k join types y on y.oid = k.contypid where k.contype = 'c'
 	union all
-	select 'expression', 'the default of domain ' || pg_catalog.format_type(t.oid, null), pg_catalog.pg_get_expr(t.typdefaultbin, 0)
+	select 'column', 'the default of domain ' || pg_catalog.format_type(t.oid, null), pg_catalog.pg_get_expr(t.typdefaultbin, 0)
 	from pg_catalog.pg_type t join types y on y.oid = t.oid where t.typtype = 'd' and t.typdefaultbin is not null
 	union all
-	select 'expression', 'index ' || pg_catalog.quote_ident(x.relname), pg_catalog.pg_get_expr(e.expr, i.indrelid)
+	select 'index', 'index ' || pg_catalog.quote_ident(x.relname), pg_catalog.pg_get_expr(e.expr, i.indrelid)
 	from pg_catalog.pg_index i join r on r.oid = i.indrelid join pg_catalog.pg_class x on x.oid = i.indexrelid
 	cross join lateral (values (i.indexprs), (i.indpred)) e(expr) where $2 and e.expr is not null
 	union all
@@ -388,25 +388,32 @@ var storedTexts = `with recursive
 
 // stored reads what PostgreSQL may run for a statement that reads o or, where written is set,
 // writes it (storedTexts), and for a write the functions of the table's enabled triggers that
-// PostgreSQL did not make for a constraint.
+// PostgreSQL did not make for a constraint, and the tables, partitions among them, whose foreign key
+// to o has a referential action that deletes or updates their rows (CASCADE, SET NULL or SET
+// DEFAULT) on a delete or an update of o's.
 func (s *session) stored(o object, written bool) (storedRelation, error) {
 	rows, err := s.q().Query(s.ctx, storedTexts, o.oid, written)
 	if err != nil {
 		return storedRelation{}, fmt.Errorf("read what %s %q runs: %w", objectKind(o.kind), o.name, err)
 	}
 	var stored storedRelation
-	var kind, label, text string
-	_, err = pgx.ForEachRow(rows, []any{&kind, &label, &text}, func() error {
-		stored.sql = append(stored.sql, storedSQL{kind: storedKinds[kind], label: label, text: text})
+	var source, label, text string
+	_, err = pgx.ForEachRow(rows, []any{&source, &label, &text}, func() error {
+		stored.sql = append(stored.sql, storedSQL{source: storedSources[source], label: label, text: text})
 		return nil
 	})
 	if err != nil {
 		return storedRelation{}, fmt.Errorf("read what %s %q runs: %w", objectKind(o.kind), o.name, err)
 	}
-	if written {
-		stored.triggers, err = s.routines(`p.oid in (select tgfoid from pg_catalog.pg_trigger
-			where tgrelid = $1 and not tgisinternal and tgenabled <> 'D')`, o.oid)
+	if !written {
+		return stored, nil
 	}
+	if stored.triggers, err = s.routines(`p.oid in (select tgfoid from pg_catalog.pg_trigger
+		where tgrelid = $1 and not tgisinternal and tgenabled <> 'D')`, o.oid); err != nil {
+		return storedRelation{}, err
+	}
+	stored.cascades, err = s.relations(`c.oid in (select k.conrelid from pg_catalog.pg_constraint k
+		where k.contype = 'f' and k.confrelid = $1 and (k.confdeltype in ('c', 'n', 'd') or k.confupdtype in ('c', 'n', 'd')))`, o.oid)
 	return stored, err
 }
 

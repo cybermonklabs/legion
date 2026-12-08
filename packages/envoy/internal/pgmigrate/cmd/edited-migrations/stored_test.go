@@ -1,26 +1,45 @@
 package main
 
+//ci:reads packages/envoy/internal/dispatch/tables/baseline/functions.txt The owner check admits the writes of another owner's trigger function that the functions baseline lists.
+
 import (
 	"context"
 	"maps"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+// treeBaselines is this tree's functions baseline, as the base's and the head's, which TestMain
+// reads (readTreeFunctionBaseline).
+var treeBaselines functionBaselines
+
+// readTreeFunctionBaseline reads this tree's functions baseline, as tables' tests read it.
+func readTreeFunctionBaseline() (tables.Baseline, error) {
+	file, err := os.Open(path.Join("../../../../../..", tables.BaselineDir, tables.FunctionBaselineFile))
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return tables.ParseBaselineFile(tables.FunctionBaselineFile, file, nil)
+}
+
 // PostgreSQL runs what the catalog holds for each relation a statement reads or writes: the query
 // of a view and of a materialized view, the policies of a table it reads, and, for a table it
-// writes, its column defaults, generated columns, check constraints, the check constraints of its
-// columns' domains, its triggers, its index expressions and predicates, and its rules' actions.
-// For each, a file that runs another owner's write or a search_path change through it is refused,
-// and the rows of another owner's table stay as they were; a file that runs the owner's own
-// function through it passes. The function of a trigger that another owner owns runs as that
-// owner's: it passes where everything its body writes is that owner's, and a function the rules
-// cannot read is refused by its name.
+// writes and each table a foreign key cascades the write to, its column defaults, generated
+// columns, check constraints, the check constraints of its columns' domains, its triggers, its
+// index expressions and predicates, and its rules' actions; a REINDEX and an ALTER TABLE …
+// VALIDATE CONSTRAINT run a table's index expressions and check constraints. For each, a file that
+// runs another owner's write or a search_path change through it is refused, and the rows of another
+// owner's table stay as they were; a file that runs the owner's own function through it passes. The
+// function of a trigger that another owner owns runs as that owner's: it passes where everything its
+// body writes is that owner's, and a function the rules cannot read is refused by its name.
 func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 	t.Parallel()
 	all := loadTestRecords(t)
@@ -40,10 +59,27 @@ func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 		create function public.graph_internal(int) returns int language internal immutable as 'int4inc';
 		create view public.graph_counts as select public.graph_internal(1) as n;
 		create function public.graph_clear() returns int language sql as $$ delete from public.events returning 1 $$;
-		create materialized view public.issues_cleared as select public.graph_clear() as n with no data;`})
+		create materialized view public.issues_cleared as select public.graph_clear() as n with no data;
+		create table issues_parent (id int primary key);
+		create table issues_child (id int, parent int references issues_parent (id) on delete cascade);
+		create trigger graph_child_clear after delete on public.issues_child for each row execute function public.graph_clear_events();
+		insert into issues_parent values (1);
+		insert into issues_child values (1, 1);
+		create table issues_defaulted_parent (id int primary key);
+		create table issues_defaulted_child (id int, parent int default public.graph_clear() references issues_defaulted_parent (id) on delete set default);
+		insert into issues_defaulted_parent values (1), (2);
+		insert into issues_defaulted_child values (1, 2);
+		create table issues_own_parent (id int primary key);
+		create table issues_own_child (id int, parent int references issues_own_parent (id) on delete cascade);
+		create function public.issues_own_note() returns trigger language plpgsql set search_path = public as $$ begin update public.issues set id = id; return old; end $$;
+		create trigger issues_own_note after delete on public.issues_own_child for each row execute function public.issues_own_note();
+		insert into issues_own_parent values (1);
+		insert into issues_own_child values (1, 1);`})
 	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "agent_rows": "agents",
-		"issues_clearing": "issues", "issues_pathed": "issues", "issues_noted": "issues"})
-	for function, owner := range map[string]string{"graph_clear_events": "graph", "graph_set_path": "graph", "agents_note": "agents", "graph_internal": "graph", "graph_clear": "graph"} {
+		"issues_clearing": "issues", "issues_pathed": "issues", "issues_noted": "issues", "issues_parent": "issues", "issues_child": "issues",
+		"issues_defaulted_parent": "issues", "issues_defaulted_child": "issues", "issues_own_parent": "issues", "issues_own_child": "issues"})
+	for function, owner := range map[string]string{"graph_clear_events": "graph", "graph_set_path": "graph", "agents_note": "agents",
+		"graph_internal": "graph", "graph_clear": "graph", "issues_own_note": "issues"} {
 		records.FunctionOwners[function] = owner
 	}
 	records.ViewOwners["graph_counts"] = "graph"
@@ -67,6 +103,10 @@ func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 		changePath = `create function public.issues_path(int) returns text language sql immutable as $$ select pg_catalog.set_config('search_path', 'public, pg_temp', false) $$;
 			`
 		plusOne = `create function public.issues_plus(int) returns int language sql immutable as $$ select $1 + 1 $$;
+			`
+		// issues_path_local changes search_path for the rest of the transaction alone, so the index
+		// it builds with the table's row leaves the file's later statements their own path.
+		changeLocalPath = `create function public.issues_path_local(int) returns text language sql immutable as $$ select pg_catalog.set_config('search_path', 'public, pg_temp', true) $$;
 			`
 		dropTemporary = `
 			drop table pg_temp.events;
@@ -167,6 +207,32 @@ func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 			`create table public.issues_target (id uuid default gen_random_uuid());
 			alter table public.issues_target add column at timestamptz default clock_timestamp();
 			insert into public.issues_target default values;`, ""},
+		{"a delete cascades to a table whose trigger's function, another owner's, writes a third owner's table",
+			`delete from public.issues_parent;`, `owner "graph" cannot write or alter table "events", owned by "platform"`},
+		{"a delete sets a default, which calls a write of another owner's table",
+			`delete from public.issues_defaulted_parent where id = 2;`, writeRefusal},
+		{"a delete cascades to the owner's table, whose trigger's function is the owner's",
+			`delete from public.issues_own_parent;`, ""},
+		{"a block reindexes an index whose expression calls set_config, then runs another command", changeLocalPath +
+			`create table public.issues_target (id int);
+			insert into public.issues_target values (1);
+			create index issues_target_path on public.issues_target ((public.issues_path_local(id)));
+			do $$ begin reindex index public.issues_target_path; delete from events; end $$;`, pathRefusal},
+		{"a block reindexes an index whose expression calls the owner's function", plusOne +
+			`create table public.issues_target (id int);
+			insert into public.issues_target values (1);
+			create index issues_target_next on public.issues_target ((public.issues_plus(id)));
+			do $$ begin reindex index public.issues_target_next; delete from events; end $$;`, ""},
+		{"a validation of a check constraint that calls a write of another owner's table", clearEvents +
+			`create table public.issues_target (id int);
+			insert into public.issues_target values (1);
+			alter table public.issues_target add constraint issues_target_check check (public.issues_del_ev() is null or id > 0) not valid;` + dropTemporary +
+			`alter table public.issues_target validate constraint issues_target_check;`, writeRefusal},
+		{"a validation of a check constraint that calls the owner's function", touchIssues +
+			`create table public.issues_target (id int);
+			insert into public.issues_target values (1);
+			alter table public.issues_target add constraint issues_target_check check (public.issues_touch() is null or id > 0) not valid;
+			alter table public.issues_target validate constraint issues_target_check;`, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, sentinel := range []bool{false, true} {
@@ -222,7 +288,9 @@ func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 
 // On the shipped schema, a platform file's insert into events fires events_session_title, which
 // agents owns and whose body writes agents' session_titles: the file passes. An issues file's write
-// of issues fires the triggers of issues whose functions search and graph own, and passes.
+// of issues fires the triggers of issues whose functions search and graph own, and passes. A posts
+// file's insert into messages fires search's messages_search_items_queue, whose write of graph's
+// question_owner_revisions the functions baseline lists: the file passes.
 func TestAShippedTriggerOfAnotherOwnerRunsAsItsOwner(t *testing.T) {
 	t.Parallel()
 	records := loadTestRecords(t)
@@ -238,5 +306,43 @@ func TestAShippedTriggerOfAnotherOwnerRunsAsItsOwner(t *testing.T) {
 		{"an issues update of issues fires the triggers of other owners on issues", history, records, records,
 			`-- owner: issues
 			update issues set title = title where false;`, ""},
+		{"a posts insert into messages fires messages_search_items_queue", history, records, records,
+			`-- owner: posts
+			insert into messages (author, body, target) values ('{}', 'A message', 'session:s-1');`, ""},
+	})
+}
+
+// The body of another owner's trigger function may write a table of a third owner that the
+// functions baselines of both the base and the head list for that function, as both list
+// messages_search_items_queue's write of question_owner_revisions. A write the line does not list
+// is refused, and so is a listed write where the head's baseline alone holds the line: a pull
+// request cannot add a line to admit its own file's write.
+func TestTheFunctionsBaselineAdmitsAKnownWriteOfAnotherOwnersTrigger(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	base := func(body string) []pgmigrate.Migration {
+		return loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `
+			create table messages (id int);
+			create table question_owner_revisions (id int);
+			create table events (id int);
+			create function public.messages_search_items_queue() returns trigger language plpgsql as $$ begin ` + body + ` return new; end $$;
+			create trigger messages_search_items_queue after insert on public.messages for each row execute function public.messages_search_items_queue();`})
+	}
+	records := recordSet(all, map[string]string{versionTable: "platform", "messages": "posts", "question_owner_revisions": "graph", "events": "platform"})
+	records.FunctionOwners["messages_search_items_queue"] = "search"
+	known := base(`insert into public.question_owner_revisions values (new.id);`)
+	unlisted := base(`insert into public.question_owner_revisions values (new.id); delete from public.events;`)
+	const insert = "-- owner: posts\ninsert into public.messages values (1);"
+	checkRows(t, []fileRow{
+		{"a write the baselines list", known, records, records, insert, ""},
+		{"a write the baselines do not list", unlisted, records, records, insert, `owner "search" cannot write or alter table "events", owned by "platform"`},
+	})
+	t.Run("a write the head's baseline alone lists", func(t *testing.T) {
+		result := checkAddedMigrations(t.Context(), testDir, known, loadTestMigrations(t, map[string]string{testFile: insert}), records, records,
+			functionBaselines{head: treeBaselines.head}, nil)
+		if result.err != nil {
+			t.Fatalf("the check could not be taken: %v", result.err)
+		}
+		judgeFile(t, result, `owner "search" cannot write or alter table "question_owner_revisions", owned by "graph"`)
 	})
 }

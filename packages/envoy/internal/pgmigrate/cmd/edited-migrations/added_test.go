@@ -85,7 +85,7 @@ func checkEach(t *testing.T, fixtures []fixture) []addedMigrations {
 			for name := range f.admitted {
 				admitted[testDir+"/"+name] = true
 			}
-			results[i] = checkAddedMigrations(t.Context(), testDir, f.base, added[i], f.baseRecords, f.headRecords, admitted)
+			results[i] = checkAddedMigrations(t.Context(), testDir, f.base, added[i], f.baseRecords, f.headRecords, treeBaselines, admitted)
 		}()
 	}
 	wg.Wait()
@@ -1268,7 +1268,7 @@ func TestContractTagsPrintsEachDistinctTagOnce(t *testing.T) {
 		second:                "-- owner: issues\n" + part("legion-envoy-v35.69.0"),
 	})
 	records := loadTestRecords(t)
-	result := checkAddedMigrations(t.Context(), testDir, base, migrationsAddedTo(base, head), records, records, nil)
+	result := checkAddedMigrations(t.Context(), testDir, base, migrationsAddedTo(base, head), records, records, treeBaselines, nil)
 	if result.err != nil || len(result.refusals) != 0 {
 		t.Fatalf("added migrations were refused: %v, %v", result.err, result.refusals)
 	}

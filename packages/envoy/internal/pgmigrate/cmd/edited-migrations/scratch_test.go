@@ -27,11 +27,18 @@ import (
 )
 
 // TestMain points the owner check at the server DISPATCH_TEST_DATABASE_URL names, as storetest's
-// tests are, and closes its connections once the tests end.
+// tests are, reads this tree's functions baseline (treeBaselines), and closes the server's
+// connections once the tests end.
 func TestMain(m *testing.M) {
 	if url := os.Getenv(storetest.DatabaseURLEnv); url != "" {
 		scratch.configure(url)
 	}
+	baseline, err := readTreeFunctionBaseline()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read the functions baseline: %v\n", err)
+		os.Exit(2)
+	}
+	treeBaselines = functionBaselines{base: baseline, head: baseline}
 	os.Exit(storetest.Run(func() int {
 		defer scratch.close()
 		return m.Run()
@@ -73,11 +80,11 @@ func TestTheCheckNeedsAServerOnlyForAJudgedFile(t *testing.T) {
 	saved := scratch
 	scratch = &scratchServer{}
 	defer func() { scratch = saved }()
-	judged := checkAddedMigrations(t.Context(), testDir, nil, loadTestMigrations(t, map[string]string{testFile: "-- owner: issues\nselect 1;"}), records, records, nil)
+	judged := checkAddedMigrations(t.Context(), testDir, nil, loadTestMigrations(t, map[string]string{testFile: "-- owner: issues\nselect 1;"}), records, records, treeBaselines, nil)
 	if judged.err == nil || !strings.Contains(judged.err.Error(), "pass --postgres <url>") {
 		t.Errorf("err = %v, want one naming --postgres", judged.err)
 	}
-	admitted := checkAddedMigrations(t.Context(), testDir, nil, loadTestMigrations(t, map[string]string{testFile: "create table scratch (id int);"}), records, records,
+	admitted := checkAddedMigrations(t.Context(), testDir, nil, loadTestMigrations(t, map[string]string{testFile: "create table scratch (id int);"}), records, records, treeBaselines,
 		map[string]bool{testDir + "/" + testFile: true})
 	if admitted.err != nil || len(admitted.admitted) != 1 || len(admitted.refusals) != 0 {
 		t.Errorf("admitted = %v, refusals = %v, err = %v, want the file admitted with no server", admitted.admitted, admitted.refusals, admitted.err)
@@ -695,7 +702,7 @@ func judgeOnRun(t *testing.T, ctx context.Context, run *scratchRun, records *tab
 		t.Fatal(err)
 	}
 	return run.judge(ctx, addedFile{path: testDir + "/" + name, migration: migration, owner: owner, parsed: parsed}, func(s *session) fileRules {
-		return &writeReader{owner: owner, baseSet: records, headSet: records, catalog: s, report: ruleError}
+		return &writeReader{owner: owner, baseSet: records, headSet: records, catalog: s, functions: treeBaselines, report: ruleError}
 	})
 }
 

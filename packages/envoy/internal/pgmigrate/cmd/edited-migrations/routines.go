@@ -234,8 +234,8 @@ func (w *writeReader) firedTriggers() error {
 // refusal of one trigger function's body names that function. A write in the body of another
 // owner's trigger function fires the file owner's too, which act for the file's owner (asOwner).
 func (w *writeReader) readTriggers() error {
-	if w.acting != "" {
-		return w.asOwner("", w.readTriggers)
+	if w.acting != nil {
+		return w.asOwner(nil, w.readTriggers)
 	}
 	if w.triggers.reading[w.readPath] {
 		return nil
@@ -294,12 +294,12 @@ func (w *writeReader) triggerCalls() ([]bodyCall, error) {
 }
 
 // readKey is a body a call of the statement has read: its function's OID, the search_path its names
-// resolve under, the function's own or else the caller's (readPath), and the owner whose changes the
-// rules admit in it (admitted).
+// resolve under, the function's own or else the caller's (readPath), and the OID of the trigger
+// function whose owner the rules admit the changes of in it, 0 for the file's owner (asOwner).
 type readKey struct {
-	oid   uint32
-	path  string
-	owner string
+	oid    uint32
+	path   string
+	acting uint32
 }
 
 // readRoutines judges the body of each function a call of name reaches, by the rules a statement of
@@ -311,7 +311,7 @@ type readKey struct {
 // file calls where wrap is set, as it is for every call but one a body the check reads makes.
 func (w *writeReader) readRoutines(name sqltree.FunctionName, routines []routine, wrap bool) error {
 	for _, r := range routines {
-		key := readKey{r.oid, r.searchPath, w.admitted()}
+		key := readKey{r.oid, r.searchPath, w.acting.id()}
 		if key.path == "" {
 			key.path = w.readPath
 		}

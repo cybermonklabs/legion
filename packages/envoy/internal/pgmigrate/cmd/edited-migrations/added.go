@@ -66,7 +66,8 @@ type addedFile struct {
 // it marked with its owner (markBase). Each judged file runs on its own connection, in the
 // transaction mode of its first line, one statement at a time: a later file sees what an earlier one
 // made. A file of admitted, a pull request's opened before the lint, runs in its place unjudged.
-func checkAddedMigrations(ctx context.Context, dir string, baseSet, migrations []pgmigrate.Migration, base, head *tables.Set, admitted map[string]bool) addedMigrations {
+// functions are the functions baselines of the base and the head (functionBaselines).
+func checkAddedMigrations(ctx context.Context, dir string, baseSet, migrations []pgmigrate.Migration, base, head *tables.Set, functions functionBaselines, admitted map[string]bool) addedMigrations {
 	var result addedMigrations
 	files := make([]addedFile, len(migrations))
 	definitions := make([]map[string]bool, len(migrations))
@@ -94,7 +95,7 @@ func checkAddedMigrations(ctx context.Context, dir string, baseSet, migrations [
 		judged = judged || f.err == nil
 	}
 	if judged {
-		if result.records, result.err = runAddedFiles(ctx, files, definitions, baseSet, base, head); result.err != nil {
+		if result.records, result.err = runAddedFiles(ctx, files, definitions, baseSet, base, head, functions); result.err != nil {
 			return result
 		}
 	}
@@ -113,6 +114,28 @@ func checkAddedMigrations(ctx context.Context, dir string, baseSet, migrations [
 	slices.Sort(result.tags)
 	result.tags = slices.Compact(result.tags)
 	return result
+}
+
+// functionBaselines are the functions baselines (baseline/functions.txt) of the base and of the
+// head: each lists, for a function, the tables of other owners it writes that a change recorded as
+// known.
+type functionBaselines struct{ base, head tables.Baseline }
+
+// known is the tables of other owners that both baselines list for the function r, which the body
+// of r, as the function of another owner's trigger, may write (readTrigger). A line of the head's
+// alone admits nothing, so a pull request cannot add a line and admit its own file's write.
+func (b functionBaselines) known(r routine) []string {
+	if r.name.schema != "public" {
+		return nil
+	}
+	key := tables.BaselineKey{Rule: "owner", Holder: tables.Holder{Kind: "function", Name: r.name.name}}
+	var writes []string
+	for _, table := range b.head[key].Writes {
+		if slices.Contains(b.base[key].Writes, table) {
+			writes = append(writes, table)
+		}
+	}
+	return writes
 }
 
 // ownerLine reads a file's owner: line 1, or line 2 after the non-transactional marker, is
@@ -137,9 +160,10 @@ func ownerLine(migration pgmigrate.Migration, head *tables.Set) (string, error) 
 // runAddedFiles runs files on a run of the scratch server: it copies the template of baseSet, marks
 // its objects, runs each file that no refusal stopped before it ran, in version order, sets each
 // one's refusal, and checks the head's records against what they left. definitions holds the names
-// of the public functions each file defines. An error is why the check could not be taken; the run's
-// database and roles are dropped in any case.
-func runAddedFiles(ctx context.Context, files []addedFile, definitions []map[string]bool, baseSet []pgmigrate.Migration, base, head *tables.Set) (records []error, err error) {
+// of the public functions each file defines, and functions the functions baselines of the base and
+// the head. An error is why the check could not be taken; the run's database and roles are dropped
+// in any case.
+func runAddedFiles(ctx context.Context, files []addedFile, definitions []map[string]bool, baseSet []pgmigrate.Migration, base, head *tables.Set, functions functionBaselines) (records []error, err error) {
 	template, err := scratch.template(ctx, baseSet)
 	if err != nil {
 		return nil, fmt.Errorf("make the scratch database's template: %w", err)
@@ -169,7 +193,7 @@ func runAddedFiles(ctx context.Context, files []addedFile, definitions []map[str
 				maps.Copy(later, defined)
 			}
 			f.err = run.judge(ctx, *f, func(s *session) fileRules {
-				return &writeReader{owner: f.owner, baseSet: base, headSet: head, catalog: s, later: later, report: ruleError}
+				return &writeReader{owner: f.owner, baseSet: base, headSet: head, catalog: s, functions: functions, later: later, report: ruleError}
 			})
 		}
 	}

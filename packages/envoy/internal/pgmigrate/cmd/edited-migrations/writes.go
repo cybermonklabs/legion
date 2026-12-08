@@ -113,6 +113,9 @@ type writeReader struct {
 	owner            string
 	baseSet, headSet *tables.Set
 	catalog          catalog
+	// functions are the functions baselines of the base and the head, whose writes of other owners'
+	// tables the body of another owner's trigger function may make (readTrigger).
+	functions functionBaselines
 	// later holds the name of each public function that an added file after this one defines: a body
 	// this file stores that calls one may run that later body.
 	later map[string]bool
@@ -126,16 +129,16 @@ type writeReader struct {
 	mode       sqlMode
 	attributed map[string]bool
 	// read holds each body a call of the statement has read, by the search_path its names resolve
-	// under and the owner whose changes the rules admit in it (readKey).
+	// under and the trigger function whose owner the rules admit the changes of in it (readKey).
 	read map[readKey]bool
 	// readPath is the search_path that the innermost read under one (under) set: "" for the
 	// session's own, which stays as it is while the check reads one statement.
 	readPath string
 	// triggers is what the statement being judged has read of the triggers a write fires.
 	triggers triggerReads
-	// acting is the owner of another owner's trigger function whose body the check is reading, whose
-	// changes the rules admit there (asOwner), or "" for the file's owner.
-	acting string
+	// acting is the function of another owner's trigger whose body the check is reading, whose
+	// owner's changes the rules admit there (asOwner), or nil for the file's owner.
+	acting *actingFunction
 	// fetched is what the check has read of the catalog for the statement being judged, which
 	// answers each read alike until the statement runs (statementReads).
 	fetched statementReads
@@ -157,7 +160,9 @@ func (w *writeReader) attribute(key string) {
 	w.attributed[key] = true
 }
 
-// check checks a write to, an alter, a rename or a drop of the table rel.
+// check checks a write to, an alter, a rename or a drop of the table rel. In the body of another
+// owner's trigger function, which writes rows and changes no object, a write of a table that the
+// functions baselines list for that function is admitted (actingFunction.lists).
 func (w *writeReader) check(rel relation) error {
 	if rel.name == "" {
 		return fmt.Errorf("cannot read the statement's table target")
@@ -171,6 +176,9 @@ func (w *writeReader) check(rel relation) error {
 	case err != nil:
 		return err
 	case o.kind == pg.ObjectType_OBJECT_TABLE:
+		if w.acting.lists(o) {
+			return nil
+		}
 		return w.checkOwner("write or alter", "table", rel, o.owner)
 	case o.found():
 		// A write to a view runs rules and INSTEAD OF triggers whose writes the check does not read,

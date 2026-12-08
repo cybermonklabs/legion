@@ -29,6 +29,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -127,7 +128,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "edited-migrations: load Dispatch table owners at %s: %v\n", *base, err)
 				return 2
 			}
-			added = checkAddedMigrations(ctx, store.dir, baseSet, newFiles, baseRecords, records, admitted)
+			functions, err := loadFunctionBaselines(ctx, repository, *base)
+			if err != nil {
+				fmt.Fprintf(stderr, "edited-migrations: load the functions baselines: %v\n", err)
+				return 2
+			}
+			added = checkAddedMigrations(ctx, store.dir, baseSet, newFiles, baseRecords, records, functions, admitted)
 			if added.err != nil {
 				fmt.Fprintf(stderr, "edited-migrations: check the added Dispatch migrations: %v\n", added.err)
 				return 2
@@ -178,6 +184,37 @@ func loadBaseRecords(ctx context.Context, repository, base string) (*tables.Set,
 		return nil, err
 	}
 	return tables.LoadRecords(records, owners)
+}
+
+// loadFunctionBaselines reads the functions baseline of the base, with git, and of this tree
+// (functionBaselines). A revision without the file has none.
+func loadFunctionBaselines(ctx context.Context, repository, base string) (functionBaselines, error) {
+	name := path.Join(tables.BaselineDir, tables.FunctionBaselineFile)
+	var baselines functionBaselines
+	listing, err := git(ctx, "-C", repository, "ls-tree", "--full-tree", "--name-only", base, "--", name)
+	if err != nil {
+		return baselines, err
+	}
+	if len(listing) != 0 {
+		text, err := git(ctx, "-C", repository, "cat-file", "blob", base+":"+name)
+		if err != nil {
+			return baselines, err
+		}
+		if baselines.base, err = tables.ParseBaselineFile(tables.FunctionBaselineFile, bytes.NewReader(text), nil); err != nil {
+			return baselines, fmt.Errorf("%s at %s: %w", name, base, err)
+		}
+	}
+	text, err := fs.ReadFile(os.DirFS(repository), name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return baselines, nil
+	}
+	if err != nil {
+		return baselines, err
+	}
+	if baselines.head, err = tables.ParseBaselineFile(tables.FunctionBaselineFile, bytes.NewReader(text), nil); err != nil {
+		return baselines, fmt.Errorf("%s: %w", name, err)
+	}
+	return baselines, nil
 }
 
 // loadStore uses pgmigrate.Load to read the migration sets from the base commit and this tree.
