@@ -147,11 +147,13 @@ func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.
 // writeArtifactChanges answers the change set from version from to version to of the document
 // artifactID names, once the route has read both numbers and held from below to: the core
 // of GET /api/v1/artifacts/{id}/changes and GET /api/v2/artifacts/{id}/changes, which answer one
-// body for one document and pair. A version the document does not have is 404 NOT_FOUND.
+// body for one document and pair. A version the document does not have is 404 NOT_FOUND, and a
+// version that stores no document text is refused as twoVersions says: 400 NOT_DOCUMENT for one
+// that stores a file, and the refusal GET …/versions/{number} answers for one that stores nothing.
 //
 // It reads the two versions' stored markdown and parses it, never the block index, so it answers
 // for a large document as soon as both versions are stored, without waiting for the index's
-// deferred pass over its blocks (deferBlockIndexBlocks).
+// deferred pass over its blocks (deferBlockIndexBlocks). It never reads the file store.
 func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, from, to int) {
 	before, after, err := s.twoVersions(r.Context(), artifactID, from, to)
 	if err != nil {
@@ -168,9 +170,18 @@ func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 }
 
 // twoVersions is versions from and to of one document as they are stored, in one read
-// (versions.Texts): each one's text, the empty text for a file version, and the schema version it
-// declares. A version the document does not have is the 404 NOT_FOUND GET …/versions/{number}
-// answers for it, naming the version.
+// (versions.Texts): each one's text and the schema version it declares. Both numbers are held to
+// versions the document has first, from before to: a version the document does not have is the
+// 404 NOT_FOUND GET …/versions/{number} answers for it, naming the version. Then each version,
+// from before to, must store document text, which may be "" (a document made with no content):
+// a whole row's Markdown or a delta row's text, which versions.Stored.File tells apart from a row
+// that holds none. A version that stores a file's bytes, which a document holds from before a
+// Markdown upload made the file or the image it was that document (storeArtifact), is 400
+// NOT_DOCUMENT naming it: its row says so (versionHoldsBytes), and the file store is not asked
+// whether it still holds the bytes. A version that stores no document text, no bytes and no hash
+// is the refusal GET …/versions/{number} serves it with as a file (bytelessVersionRefusal), since
+// its row names no type. Neither is read as "", which would answer a change set against a text no
+// version holds.
 func (s *server) twoVersions(ctx context.Context, artifactID string, from, to int) (versions.Stored, versions.Stored, error) {
 	stored, err := versions.Texts(ctx, s.deps.Store.Pool, artifactID, []int{from, to})
 	if err != nil {
@@ -180,6 +191,19 @@ func (s *server) twoVersions(ctx context.Context, artifactID string, from, to in
 		if _, held := stored[number]; !held {
 			return versions.Stored{}, versions.Stored{}, errorf(apicode.NotFound, "the document has no version %d", number)
 		}
+	}
+	for _, number := range []int{from, to} {
+		if !stored[number].File {
+			continue
+		}
+		holdsBytes, err := s.versionHoldsBytes(ctx, artifactID, number)
+		if err != nil {
+			return versions.Stored{}, versions.Stored{}, err
+		}
+		if holdsBytes {
+			return versions.Stored{}, versions.Stored{}, errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
+		}
+		return versions.Stored{}, versions.Stored{}, s.bytelessVersionRefusal(artifactID, number, nil)
 	}
 	return stored[from], stored[to], nil
 }

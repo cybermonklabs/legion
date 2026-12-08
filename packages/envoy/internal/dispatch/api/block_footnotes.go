@@ -309,7 +309,8 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 // parent tuples: the document as it stands for version 0 (TextWithToken), which declares no
 // schema version, and for any other that version as it is stored (versions.Text), its markdown,
 // which the block index cut that version's texts of its blocks from, and the schema version it
-// declares. A version the document does not hold is an error.
+// declares. A version the document does not hold, or that stores no document text
+// (versions.Stored.File), is an error naming the version.
 func (s *server) documentVersionAt(ctx context.Context, artifactID string, version int) (versions.Stored, error) {
 	if version == 0 {
 		markdown, _, err := s.deps.Docs.TextWithToken(ctx, artifactID)
@@ -321,6 +322,9 @@ func (s *server) documentVersionAt(ctx context.Context, artifactID string, versi
 	}
 	if err != nil {
 		return versions.Stored{}, fmt.Errorf("read version %d: %w", version, err)
+	}
+	if stored.File {
+		return versions.Stored{}, fmt.Errorf("version %d of the document stores no Markdown", version)
 	}
 	return stored, nil
 }

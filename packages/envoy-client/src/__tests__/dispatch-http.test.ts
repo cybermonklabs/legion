@@ -543,12 +543,23 @@ describe("DispatchClient", () => {
   // This client reads each ask's state and answer from the live text's `asks` member
   // (`liveTextAsks`), so every live read of a text route says so with `Dispatch-Asks: 1` and is
   // served markdown with none of an ask block's server-owned attributes; a version's read, which
-  // serves the stored bytes whatever a request sends, carries no such header.
-  test("reads the live text under Dispatch-Asks and a version without it", async () => {
+  // serves the stored bytes whatever a request sends, carries no such header. A version read is
+  // Dispatch's JSON of a document version, whose "" is a document's text. A version Dispatch
+  // serves as a stored file's bytes, an attachment (`serveFileVersion`), is refused whatever its
+  // type, never parsed and never asked again: a file saved as JSON can spell a document version
+  // that holds "", as this one does.
+  test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
+    const storedFile = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse({ markdown: "", token: "t", version: 2 }),
       jsonResponse({ markdown: "", token: "t", version: 2, blocks: [] }),
       jsonResponse({ number: 2, markdown: "" }),
+      new Response(storedFile, {
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Disposition": `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`,
+        },
+      }),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test/",
@@ -558,8 +569,17 @@ describe("DispatchClient", () => {
 
     await client.docRead("artifact-1");
     await client.docReadWithBlocks("artifact-1");
-    await client.docRead("artifact-1", 2);
+    const version = await client.docRead("artifact-1", 2);
+    const file = await client.docRead("artifact-1", 1).then(
+      (answer) => answer,
+      (error: unknown) => error
+    );
 
+    expect(version.markdown).toBe("");
+    expect(file).toBeInstanceOf(Error);
+    expect(file).not.toBeInstanceOf(DispatchServiceError);
+    expect((file as Error).message).toContain("/api/v1/artifacts/artifact-1/versions/1");
+    expect((file as Error).message).toContain("Content-Disposition: attachment");
     expect(
       requests.map((request) => [
         new URL(request.url).pathname + new URL(request.url).search,
@@ -569,6 +589,7 @@ describe("DispatchClient", () => {
       ["/api/v1/artifacts/artifact-1/text", "1"],
       ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
       ["/api/v1/artifacts/artifact-1/versions/2", null],
+      ["/api/v1/artifacts/artifact-1/versions/1", null],
     ]);
   });
   // A live text read sent again through `#send`'s wait-out path keeps `Dispatch-Asks: 1` on every

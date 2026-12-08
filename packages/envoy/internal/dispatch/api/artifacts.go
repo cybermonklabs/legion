@@ -1758,6 +1758,23 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
 }
 
+// versionHoldsBytes reports whether version number of the document artifactID, a row that holds
+// no document text (versions.Stored.File), stores a file's bytes, in its row or by its hash in the
+// file store: one a document holds from before a Markdown upload made the file or the image it
+// was that document (storeArtifact). A row that holds neither names no type. It reads whether the
+// row holds bytes or a hash and never the bytes, which are a whole file's. The change set reads it
+// for a version that stores no document text (twoVersions).
+func (s *server) versionHoldsBytes(ctx context.Context, artifactID string, number int) (bool, error) {
+	var holds bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select content is not null or sha256 is not null from artifact_versions
+		where artifact_id = $1::uuid and number = $2
+	`, artifactID, number).Scan(&holds); err != nil {
+		return false, err
+	}
+	return holds, nil
+}
+
 // deref is the string a nullable column holds, or "".
 func deref(value *string) string {
 	if value == nil {
