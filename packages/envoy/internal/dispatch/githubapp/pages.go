@@ -15,13 +15,15 @@ import (
 )
 
 // PageRetry wraps one page request. Delivery uses it to keep its own retry clock and
-// retry policy, without minting a new token on each retry of the same page.
+// retry policy with a fixed token. CancelClient resolves its read token inside each
+// attempt, so the hook's context covers token mints as well as the page request.
 type PageRetry func(context.Context, func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error)
 
 type pageWalk struct {
 	perPage, maxPages int
 	capped            error
 	cursor            bool
+	consecutive       bool // Cancellation refuses a next link that skips or repeats a page.
 }
 
 func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, error) {
@@ -55,11 +57,20 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		if stop && response == nil {
 			return nil
 		}
-		if err := c.checkPageLinks(response.Header); err != nil {
+		hasNext, err := c.checkPageRelation(response.Header, "next")
+		if err != nil {
 			return err
 		}
 		if stop {
 			return nil
+		}
+		if walk.consecutive && hasNext {
+			if response.NextPage < 2 {
+				return fmt.Errorf("the next page link names no page after the first")
+			}
+			if response.NextPage != count+1 {
+				return fmt.Errorf("the Link after page %d names page %d", count, response.NextPage)
+			}
 		}
 		if walk.cursor {
 			if response.Cursor == "" {
@@ -176,6 +187,58 @@ func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage,
 	})
 }
 
+// ReadListPages visits each HTTP 200 page of path with owner/repo's scoped read token.
+// The shared paginator keeps path and its filters, taking only consecutive page numbers
+// from GitHub's links, even when they name /repositories/{id}/ instead of /repos/{owner}/{repo}/.
+// Each attempt resolves its token inside retry's context, so a retry can mint a fresh
+// token and observes those calls too. A nil retry sends each page once.
+// Returning true from visit stops before following or validating another page's link,
+// so a caller can split a creation window after its first page reports too many runs.
+func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path string, perPage int, retry PageRetry, visit func([]byte, int) (bool, error)) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	if err := cancelReadPath(owner, repo, path); err != nil {
+		return err
+	}
+	return c.client.walkPages(path, pageWalk{perPage: perPage, consecutive: true}, func(target string, page int) (*github.Response, bool, error) {
+		var response *github.Response
+		ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
+			response = nil
+			token, err := c.token(ctx, owner, repo, cancelReads)
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			body, status, header, last, err := c.client.readRESTResponse(ctx, http.MethodGet, target, token.token,
+				restOptions{scope: InstallationScope(token.installation), limit: responseLimit, raw: true}, nil)
+			response = last
+			if err == nil {
+				c.refused(owner, repo, cancelReads, token, status, rateLimitAt(status, header, body, c.client.limitNow()) != nil)
+			}
+			return body, status, header, err
+		}
+		var body []byte
+		var status int
+		var err error
+		if retry == nil {
+			body, status, _, err = ask(ctx)
+		} else {
+			body, status, _, err = retry(ctx, ask)
+		}
+		if err == nil && status != http.StatusOK {
+			err = &StatusError{Status: status, Body: string(body)}
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("read page %d: %w", page, err)
+		}
+		stop, err := visit(body, page)
+		if stop || err != nil {
+			return nil, stop, err
+		}
+		return response, false, nil
+	})
+}
+
 // nextLinkMaxBytes bounds each page-link target before the helper uses its page number or cursor.
 const nextLinkMaxBytes = 2048
 
@@ -229,13 +292,13 @@ const workflowRunsPageSize = 10
 // narrow the window without paying to fetch the remaining pages.
 func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow string, since, until time.Time, splitAt int, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
-	path := repoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?created=" + url.QueryEscape(created)
+	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?created=" + url.QueryEscape(created)
 	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", workflowRunsPageSize, splitAt, false, retry, decode)
 }
 
 // ListWorkflowRunJobs lists the latest attempt's jobs. A short listing is valid.
 func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
-	path := repoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)
+	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)
 	what := fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID)
 	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, false, retry, decode)
 	return err
@@ -243,7 +306,7 @@ func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, ru
 
 // ListWorkflowRunAttemptJobs lists one attempt's jobs and requires a whole listing.
 func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo string, runID int64, attempt, perPage int, retry PageRetry, decode ActionsPageDecode) error {
-	path := repoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)
+	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)
 	what := fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt)
 	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, retry, decode)
 	return err
@@ -252,7 +315,7 @@ func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo str
 // ListWorkflowRunArtifacts lists a run's artifacts (optionally filtered by name)
 // and requires a whole listing.
 func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo string, runID int64, name string, perPage int, retry PageRetry, decode ActionsPageDecode) error {
-	path := repoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/artifacts", runID)
+	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/artifacts", runID)
 	what := fmt.Sprintf("artifacts of %s/%s run %d", owner, repo, runID)
 	if name != "" {
 		path += "?name=" + url.QueryEscape(name)
@@ -311,7 +374,7 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 	if c == nil {
 		return nil, 0, ErrNoAppKey
 	}
-	path := repoPath(owner, repo) + fmt.Sprintf("/pulls/%d/commits", number)
+	path := RepoPath(owner, repo) + fmt.Sprintf("/pulls/%d/commits", number)
 	var messages []string
 	var read int
 	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
@@ -359,7 +422,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		return BranchRuleResult{}, ErrNoAppKey
 	}
 	const pageSize = 100
-	path := repoPath(owner, repo) + "/rules/branches/" + url.PathEscape(branch)
+	path := RepoPath(owner, repo) + "/rules/branches/" + url.PathEscape(branch)
 	names := make(map[string]struct{})
 	var result BranchRuleResult
 	capped := fmt.Errorf("branch rules of %s: more than %d pages", branch, maxPages)

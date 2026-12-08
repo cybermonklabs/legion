@@ -57,7 +57,7 @@ func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() 
 		if err != nil {
 			return nil, false, err
 		}
-		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: AppScope}, nil)
+		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: c.appScope}, nil)
 		if err != nil {
 			return nil, false, err
 		}
@@ -99,7 +99,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 		return err
 	}
 	target := c.base + "/app/hook/deliveries/" + strconv.FormatInt(deliveryID, 10) + "/attempts"
-	body, status, _, err := c.readREST(ctx, http.MethodPost, target, jwt, restOptions{scope: AppScope})
+	body, status, _, err := c.readREST(ctx, http.MethodPost, target, jwt, restOptions{scope: c.appScope})
 	if err != nil {
 		return err
 	}

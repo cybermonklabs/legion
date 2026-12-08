@@ -30,7 +30,7 @@ func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, r
 	if c == nil {
 		return IssueEvent{}, false, ErrNoAppKey
 	}
-	path := repoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/events"
+	path := RepoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/events"
 	options := restOptions{scope: c.TokenScope(token)}
 	var newest IssueEvent
 	var found bool

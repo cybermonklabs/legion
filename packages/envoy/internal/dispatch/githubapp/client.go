@@ -325,8 +325,8 @@ func (c *ttlCache[K, V]) forget(key K) {
 
 // Limits is the GitHub rate limits every process obeys together (ratelimit.Store, over
 // github_rate_limits): GitHub budgets the App and each installation, not a process, so a limit
-// one process meets must stop the others from asking too. Scopes are AppScope,
-// InstallationScope's, GraphQLScope and GraphQLInstallationScope's.
+// one process meets must stop the others from asking too. Scopes are AppScope (or a cancel
+// client's AppIDScope), InstallationScope's, GraphQLScope and GraphQLInstallationScope's.
 type Limits interface {
 	// Wait is how long the limit in force on scope has left, zero when none is, and when that limit
 	// was last recorded: the same for one limit however much of it has passed, changed by every
@@ -341,9 +341,16 @@ type Limits interface {
 	Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error)
 }
 
-// AppScope is the scope of every call the App JWT signs: installation lookups, token mints and the
-// App webhook's delivery endpoints, which GitHub budgets as the App's.
+// AppScope is the scope of every call the primary App's JWT signs: installation lookups, token
+// mints and the App webhook's delivery endpoints, which GitHub budgets as the App's. A client
+// NewCancelClient builds signs as another App, whose calls GitHub budgets apart, and records them
+// under AppIDScope instead.
 const AppScope = "app"
+
+// AppIDScope is the scope of every call the JWT of the App whose numeric ID is id signs, for a
+// client of an App other than the primary one (NewCancelClient): `app:<id>`, so a limit either App
+// meets holds that App's calls alone.
+func AppIDScope(id int64) string { return "app:" + strconv.FormatInt(id, 10) }
 
 // InstallationScope is the scope of every call made with installation id's token, which GitHub
 // budgets as that installation's. It is exported so a caller outside this package -- a poller
@@ -465,6 +472,9 @@ type Client struct {
 	// after its fetch, a span cireconcile's recheck row moves its fake past when it moves it by
 	// AbsentAppRecheck.
 	limitClock clock.Clock
+	// appScope is the scope every call this client signs with its App's JWT is held and recorded
+	// under: AppScope, but for a cancel client's AppIDScope (NewCancelClient).
+	appScope string
 	// requestTimeout bounds each API call (callTimeout). Zero uses RequestTimeout
 	// at each call unless WithRequestTimeout sets a different bound.
 	requestTimeout time.Duration
@@ -592,6 +602,7 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		http:           &http.Client{},
 		now:            time.Now,
 		limitClock:     clock.Real(),
+		appScope:       AppScope,
 		tokens:         map[int64]cachedToken{},
 		installationOf: map[string]mintedToken{},
 	}
@@ -680,7 +691,7 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 		return Installation{}, err
 	}
 	target := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/installation"
-	body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: c.appScope})
 	if err != nil {
 		return Installation{}, err
 	}
@@ -700,6 +711,15 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 	}
 	c.grants.remember(installation.ID, installation.Granted)
 	return installation, nil
+}
+
+// installationID is the ID of the installation covering owner/repo, from the repository cache
+// (repositories) or, past it, an installation lookup.
+func (c *Client) installationID(ctx context.Context, owner, repo string) (int64, error) {
+	return c.repositories.get(ctx, owner+"/"+repo, installationLookupCalls, func(ctx context.Context) (int64, error) {
+		installation, err := c.installation(ctx, owner, repo)
+		return installation.ID, err
+	})
 }
 
 // installationPayload is GitHub's one object shape for an installation, shared by
@@ -804,7 +824,7 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 	}
 	var installations []Installation
 	err = c.walkPages("/app/installations", pageWalk{perPage: installationsPerPage}, func(target string, page int) (*github.Response, bool, error) {
-		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: AppScope}, nil)
+		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: c.appScope}, nil)
 		if err == nil {
 			err = checkStatus(status, body)
 		}
@@ -849,7 +869,7 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 		return 0, "", err
 	}
 	target := c.base + "/app"
-	body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: c.appScope})
 	if err != nil {
 		return 0, "", err
 	}
@@ -891,10 +911,7 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 		return "", false, ErrNoAppKey
 	}
 	name := owner + "/" + repo
-	installationID, err := c.repositories.get(ctx, name, installationLookupCalls, func(ctx context.Context) (int64, error) {
-		installation, err := c.installation(ctx, owner, repo)
-		return installation.ID, err
-	})
+	installationID, err := c.installationID(ctx, owner, repo)
 	if err != nil {
 		return "", false, err
 	}
@@ -1123,7 +1140,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, li
 func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (map[string]string, error) {
 	return c.grants.get(ctx, id, installationLookupCalls, func(ctx context.Context) (map[string]string, error) {
 		target := c.base + "/app/installations/" + strconv.FormatInt(id, 10)
-		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
+		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: c.appScope})
 		if err != nil {
 			return nil, err
 		}
@@ -1187,7 +1204,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		return cachedToken{}, fmt.Errorf("encode installation token permissions: %w", err)
 	}
 	call, err := c.newRESTRequest(ctx, http.MethodPost, target, jwt,
-		restOptions{scope: AppScope, wantStatus: http.StatusCreated}, requestBody)
+		restOptions{scope: c.appScope, wantStatus: http.StatusCreated}, requestBody)
 	if err != nil {
 		return cachedToken{}, err
 	}
