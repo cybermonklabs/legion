@@ -59,6 +59,7 @@ const (
 )
 
 func TestDispatchPermissionsOnRealServers(t *testing.T) {
+	t.Parallel()
 	dispatch := buildEnvoyCommand(t, "dispatch")
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {

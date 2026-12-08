@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -110,12 +111,28 @@ func (startup *startupState) configureRuntime() {
 		embedder = client
 	}
 
+	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
+	// that calls a model joins it, so the callers of one deployment share its quota.
+	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
 	// answerer is nil where the deployment configured no model, which newAnswerer logs: the
 	// server boots and says it cannot answer. A shape it could not build from is a refusal to
 	// boot, as the embedder's is, since the deployment asked for a model and got none.
-	answerer, err := newAnswerer(boot.Answerer)
+	answerer, err := newAnswerer(boot.Answerer, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
+		os.Exit(1)
+	}
+	// Rewrite and Define are nil where their model group is unset, which
+	// newRewriteDefine logs, and on whenever it is set.
+	rewriteDefine, err := newRewriteDefine(boot.Writing, pacer)
+	if err != nil {
+		slog.Error("dispatch: build Rewrite and Define", "error", err)
+		os.Exit(1)
+	}
+	// The models a test request may name (DISPATCH_TEST_MODELS, under the test hooks alone).
+	testModels, err := newTestModels(boot.Writing, pacer)
+	if err != nil {
+		slog.Error("dispatch: build the test models", "error", err)
 		os.Exit(1)
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
@@ -154,6 +171,8 @@ func (startup *startupState) configureRuntime() {
 		AgentPublisher: agentPublisher,
 		Files:          fileStore,
 		Lifetime:       ctx,
+		RewriteDefine:  rewriteDefine,
+		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
