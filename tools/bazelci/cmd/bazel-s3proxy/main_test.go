@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/s3record"
+	"github.com/cybermonklabs/legion/tools/bazelci/s3record"
 )
 
 // lockedBuffer is the command's stderr, which its server's goroutines write.

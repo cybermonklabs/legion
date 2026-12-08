@@ -34,7 +34,7 @@ go_library(
         "xidwindow_trace_other.go",
     ],
     embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/store",

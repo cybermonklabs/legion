@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // 20261127202231 claim-left: dispatch://INFRA-3144 -- each issue of `GET /legion/v1/state` and of

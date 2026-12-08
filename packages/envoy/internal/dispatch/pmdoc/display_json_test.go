@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/bytelru"
 )
 
 // The display tree a response carries is ReadForDisplay's own tree as the wire encoding writes

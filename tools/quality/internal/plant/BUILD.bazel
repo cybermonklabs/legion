@@ -15,7 +15,7 @@ go_library(
         "testdata/planted/unparsable.sql",
         "testdata/planted/warning.sh.planted",
     ],
-    importpath = "github.com/sjawhar/legion/tools/quality/internal/plant",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/internal/plant",
     visibility = ["//tools/quality:__subpackages__"],
     deps = ["//tools/quality/internal/gitx"],
 )

@@ -6,7 +6,7 @@ go_library(
         "ask_texts.go",
         "texttrees.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/texttrees",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/model",

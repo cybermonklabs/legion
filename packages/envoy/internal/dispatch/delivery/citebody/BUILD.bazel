@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "citebody",
     srcs = ["citebody.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/citebody",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/citebody",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

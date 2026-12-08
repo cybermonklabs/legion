@@ -6,7 +6,7 @@ go_library(
         "oauthrefusal.go",
         "record.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/oauthrefusal",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/httpoutage",
