@@ -123,11 +123,10 @@ func TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure(t *testing.T) {
 	}
 	name := "TestTheWaitsGiveUpChild/"
 	ending := " 30s before the test binary's deadline"
-	spent := ending + ", a moment that had passed before this wait began: the first give-up line in time order is the cause"
 	want := []string{
 		"testwait: " + name + "until: gave up waiting for a reading that never holds" + ending + fmt.Sprintf(`; last read: reading\n%d`, reads),
-		"testwait: " + name + "eventually: gave up waiting for a condition that never holds" + spent,
-		"testwait: " + name + "cleanup: gave up waiting for a condition a cleanup waits for" + spent,
+		"testwait: " + name + "eventually: gave up waiting for a condition that never holds" + ending,
+		"testwait: " + name + "cleanup: gave up waiting for a condition a cleanup waits for" + ending,
 	}
 	written := strings.Split(stderr.String(), "\n")
 	for _, line := range want {
@@ -138,11 +137,17 @@ func TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure(t *testing.T) {
 			t.Errorf("the child failed no test with %q; its output:\n%s", line, &stdout)
 		}
 	}
+	collateral := "this give-up is collateral: it began 30s after the test binary's deadline less 30s and waited 0s; " +
+		"the longest completed testwait give-up recorded so far waited"
+	if strings.Count(stdout.String(), collateral) != 2 ||
+		!strings.Contains(stdout.String(), name+"until, waiting for a reading that never holds") {
+		t.Errorf("the two waits begun after their end did not name the longer first wait as collateral:\n%s", &stdout)
+	}
 	if !strings.Contains(stdout.String(), "the condition was asked 1 time(s)") {
 		t.Errorf("a wait that began after the margin did not ask exactly once; the child's output:\n%s", &stdout)
 	}
 	if first, later := slices.Index(written, want[0]), slices.Index(written, want[1]); first < 0 || later < first {
-		t.Errorf("the give-up with no note (line %d of stderr) does not come before the one that began past the margin (line %d); its stderr:\n%s", first, later, &stderr)
+		t.Errorf("the first completed wait (line %d of stderr) does not come before a collateral wait (line %d); its stderr:\n%s", first, later, &stderr)
 	}
 }
 
@@ -179,16 +184,17 @@ func (c *steppedClock) After(d time.Duration) <-chan time.Time {
 	return fired
 }
 
-// onClock makes c the clock poll and asked read (waitClock) until t ends.
+// onClock makes c the clock the waits and their give-ups read (waitClock) until t ends.
 func onClock(t *testing.T, c clock) {
 	t.Cleanup(func() { waitClock = realClock{} })
 	waitClock = c
 }
 
 // TestTheWaitsGiveUpChild is the child of TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure.
-// Its until wait runs on a stepped clock and gives up 50 ms of that clock after it begins, having
-// asked its reading six times; each later wait begins past its margin. It runs only when the
-// parent re-executes this binary.
+// Each wait runs on a stepped clock, so the spans its give-up prints are that clock's and hold no
+// real time: the until wait gives up 50 ms of that clock after it begins, having asked its reading
+// six times, and each later wait begins past its margin and gives up as it begins. It runs only
+// when the parent re-executes this binary.
 func TestTheWaitsGiveUpChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
 		t.Skip(childEnv + " is not set: this test is the child of TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure")
@@ -204,13 +210,18 @@ func TestTheWaitsGiveUpChild(t *testing.T) {
 		})
 	})
 	t.Run("eventually", func(t *testing.T) {
+		c := &steppedClock{now: time.Now()}
+		onClock(t, c)
 		asks := 0
 		t.Cleanup(func() { t.Logf("the condition was asked %d time(s)", asks) })
-		Eventually(plantedDeadline{t, time.Now()}, "a condition that never holds", func() bool { asks++; return false })
+		Eventually(plantedDeadline{t, c.Now()}, "a condition that never holds", func() bool { asks++; return false })
 	})
 	t.Run("cleanup", func(t *testing.T) {
+		c := &steppedClock{now: time.Now()}
+		onClock(t, c)
+		// Cleanups run last in first: this one waits before onClock's puts the real clock back.
 		t.Cleanup(func() {
-			Eventually(plantedDeadline{t, time.Now()}, "a condition a cleanup waits for", func() bool { return false })
+			Eventually(plantedDeadline{t, c.Now()}, "a condition a cleanup waits for", func() bool { return false })
 		})
 	})
 }

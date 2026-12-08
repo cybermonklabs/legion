@@ -1,9 +1,10 @@
 package testwait
 
 import (
-	"fmt"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 // This file holds the waits and constants main had before the one wait of testwait.go, with
@@ -43,6 +44,7 @@ const PastTheRun = 24 * time.Hour
 // Callers not yet moved still use this; it goes with its last caller.
 func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read func() (T, bool)) T {
 	t.Helper()
+	started := currentClock().Now()
 	var value T
 	end, bounded := GiveUpAt(t)
 	for {
@@ -51,7 +53,7 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 			return value
 		}
 		if bounded && !currentClock().Now().Before(end) {
-			gaveUp(t, what, func() string { return fmt.Sprintf("%+v", value) })
+			gaveUp(t, what, started, end, func() string { return describe(value) })
 			return value
 		}
 		time.Sleep(poll)
@@ -60,14 +62,18 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 
 // Bounded is bound, or what is left of the test binary's own deadline less spare when that is
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
-// spare is the caller's, not this package's margin.
+// spare is the caller's, not this package's margin. The bound it gives is watched (shared.Watch): a
+// test that fails after its wait gave up at that bound's end prints the goroutine stacks as that
+// end came.
 // Callers not yet moved still use this; it goes with its last caller.
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {
 		if left := time.Until(testDeadline) - spare; left < bound {
-			bound = left
+			shared.Watch(t, shared.Bound{Function: "Bounded", End: testDeadline.Add(-spare), EndDescription: shared.DeadlineLess(spare), Site: callerSite()})
+			return left
 		}
 	}
+	shared.Watch(t, shared.Bound{Function: "Bounded", End: time.Now().Add(bound), Span: true, EndDescription: "the wait's own span of " + bound.String(), Site: callerSite()})
 	return bound
 }
 

@@ -415,6 +415,7 @@ packages/envoy:
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s
       - internal/testwait                       # 1 s
+      - testwait
       - agentloop                               # 1 s
       - natsversion                             # 1 s
       - internal/oidc/oidctest

@@ -16,16 +16,26 @@
 // fails the test with the same text; "last read" is there only for Until. The direct write is
 // there because Go's alarm panics without printing a running test's log, so a cleanup that
 // outlasted the margin would otherwise take the message with it. The text is one line: a newline
-// in what or in the reading is written as \n.
+// in what or in the reading is written as \n. The reading prints as %+v prints it at its top level;
+// below the top it reads a basic value or calls a Format, Error or String method behind a pointer
+// of an exported field, which prints <nil> where it is nil and its address otherwise, and it reads
+// nothing behind an unexported field (no method of its value, no pointer it holds) and no struct,
+// slice or map behind any pointer (describe). A reading that holds such an exported pointer to a
+// value a goroutine still writes must be a snapshot its caller takes, copied under that value's
+// lock. After the failure of any wait here that gives up, Receive's included, the test's output
+// carries the goroutine stacks as the wait gave up, the dump Go's alarm would print had the wait
+// not given up before it: the waiting goroutine's, then those its test started, bounded
+// (shared.Fail). A wait with a failure text of its own that takes its bound from Bounded,
+// Remaining or Context gets the same stacks, read at that bound's end and printed when its test
+// fails (shared.Watch).
 //
-// The cost of no cap: a wait whose fact never comes holds its test binary until 30 s before the
-// deadline (in CI's race step, -timeout 30m, about 29.5 minutes), and every later wait of
-// Eventually or Until in that binary begins with the margin already passed, asks its question
-// once and fails. Such a give-up adds ", a moment that had passed before this wait began: the
-// first give-up line in time order is the cause" before its reading, so the first give-up line in
-// time order names the wait that never held, and the later ones are its side effects. A wait in a
-// cleanup after its test's wait gave up is one of those, so the cleanups keep the margin to run in;
-// under a -timeout of 30 s or less every such wait is.
+// A wait whose fact never comes can hold its test binary until the deadline less the margin. A
+// later wait can then begin after its own end, ask once and fail. Its failure says it is collateral,
+// how long it waited, how far after that caller's end it began, and names the longest completed
+// testwait wait recorded so far; it does not claim the first line in time order was the cause.
+// Where no give-up of the binary has printed the goroutine stacks yet, they follow that line.
+// Under a -timeout of 30 s or less every wait begins after its end, so no completed testwait wait
+// is recorded and the line says that plainly.
 package testwait
 
 import (
@@ -37,6 +47,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 // Poll is pace, the package's own, for a caller that asks a condition in a loop of its own. One
@@ -71,12 +83,13 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 		var holds bool
 		value, holds = read()
 		return holds
-	}, func() string { return fmt.Sprintf("%+v", value) })
+	}, func() string { return describe(value) })
 	return value
 }
 
 // Context gives a context whose deadline is the binary's deadline less the margin, cancelled when
-// t ends. Under -timeout 0 it has no deadline.
+// t ends. Under -timeout 0 it has no deadline. Its deadline is watched (shared.Watch): a test that
+// fails after a call under it gave up prints the goroutine stacks as that deadline came.
 func Context(t testing.TB) context.Context {
 	end, bounded := giveUpAt(t)
 	if !bounded {
@@ -84,6 +97,7 @@ func Context(t testing.TB) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
+	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(margin), Site: callerSite()})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
@@ -92,13 +106,17 @@ func Context(t testing.TB) context.Context {
 // Bounded is bound, or what is left of the test binary's own deadline less spare when that is
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
 // A wait with a span or a spare of its own takes those; Eventually and Receive have none. spare is
-// the caller's, not this package's margin.
+// the caller's, not this package's margin. The bound it gives is watched (shared.Watch): a test
+// that fails after its wait gave up at that bound's end prints the goroutine stacks as that end
+// came.
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {
 		if left := time.Until(testDeadline) - spare; left < bound {
-			bound = left
+			shared.Watch(t, shared.Bound{Function: "Bounded", End: testDeadline.Add(-spare), EndDescription: shared.DeadlineLess(spare), Site: callerSite()})
+			return left
 		}
 	}
+	shared.Watch(t, shared.Bound{Function: "Bounded", End: time.Now().Add(bound), Span: true, EndDescription: "the wait's own span of " + bound.String(), Site: callerSite()})
 	return bound
 }
 
@@ -152,9 +170,9 @@ func marginOf(timeout time.Duration) time.Duration {
 	return min(marginCap, timeout/marginShare)
 }
 
-// clock is the time Receive, poll and asked read and the timer they wait on: waitClock, the real
-// one but in this package's own tests, which hand them one they move, so the moment a wait gives
-// up is read as an event rather than measured.
+// clock is the time Receive, poll, asked and gaveUp read and the timer they wait on: waitClock, the
+// real one but in this package's own tests, which hand them one they move, so the moment a wait
+// gives up is read as an event rather than measured.
 type clock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
@@ -184,33 +202,44 @@ func Receive[T any](t *testing.T, what string, ch <-chan T) T {
 	start := waitClock.Now()
 	deadline, bounded := deadlineOf(t)
 	timeout := timeoutFlag()
-	value, ended, ok := receive(waitClock, deadline, bounded, timeout, ch)
+	end := receiveEnd(deadline, timeout)
+	value, ended, ok := receive(waitClock, end, bounded, ch)
 	if ok {
 		return value
 	}
+	if !bounded {
+		panic("testwait.Receive: an unbounded receive returned no value")
+	}
+	spent := !start.Before(end)
+	receiveMargin := marginOf(timeout)
 	text := oneLine.Replace(fmt.Sprintf(
 		"testwait: %s: gave up waiting for %s after %s at %s, %s before the test binary's deadline %s (-test.timeout %s)",
-		t.Name(), what, ended.Sub(start).Round(time.Millisecond), ended.UTC().Format(time.RFC3339Nano), marginOf(timeout),
+		t.Name(), what, ended.Sub(start).Round(time.Millisecond), ended.UTC().Format(time.RFC3339Nano), receiveMargin,
 		deadline.UTC().Format(time.RFC3339Nano), timeout))
 	_, _ = os.Stderr.WriteString(text + "\n")
-	t.Fatalf("%s", text)
+	fail(t, text, shared.Wait{What: what, Began: start, End: end, GaveUp: ended, Spent: spent, EndDescription: shared.DeadlineLess(receiveMargin)})
 	return value
 }
 
-// receive waits on c for one receive from ch, until the margin of timeout before deadline when
-// bounded. It returns the value and true, or the zero value, false and c's reading at the moment
-// it gave up.
-func receive[T any](c clock, deadline time.Time, bounded bool, timeout time.Duration, ch <-chan T) (T, time.Time, bool) {
+// receiveEnd is the moment Receive gives up: deadline, the test binary's, less the margin of its
+// -test.timeout, timeout (marginOf).
+func receiveEnd(deadline time.Time, timeout time.Duration) time.Time {
+	return deadline.Add(-marginOf(timeout))
+}
+
+// receive waits on c for one receive from ch, until end when bounded. It returns the value and
+// true, or the zero value, false and c's reading at the moment it gave up.
+func receive[T any](c clock, end time.Time, bounded bool, ch <-chan T) (T, time.Time, bool) {
 	var expired <-chan time.Time
 	if bounded {
-		expired = c.After(deadline.Add(-marginOf(timeout)).Sub(c.Now()))
+		expired = c.After(end.Sub(c.Now()))
 	}
 	select {
 	case value := <-ch:
 		return value, time.Time{}, true
 	case <-expired:
 	}
-	// The margin has passed: a value that came beside the timer is still taken.
+	// end has passed: a value that came beside the timer is still taken.
 	select {
 	case value := <-ch:
 		return value, time.Time{}, true
@@ -291,23 +320,23 @@ func RequireGaveUp(t testing.TB, output, what string, timeout time.Duration) {
 
 // poll asks holds at the package's pace until it reports true. Once the moment giveUpAt names has
 // passed and holds still reports false, gaveUp fails t, with reading's text when the wait has one.
-// A wait that begins with that moment already passed (spent) asks once, and its failure says so:
-// the deadline was spent before this wait began, by an earlier wait that never held or by the run
-// itself, so the first give-up line in time order is the cause and this one its side effect.
+// A wait that begins with that moment already passed (spent) asks once, and the line printed after
+// its failure says it is collateral (diagnostics): the deadline was spent before this wait began,
+// by an earlier wait that never held or by the run itself.
 func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
+	started := waitClock.Now()
 	end, bounded := giveUpAt(t)
-	spent := bounded && !waitClock.Now().Before(end)
 	if !asked(end, bounded, holds) {
-		gaveUp(t, what, spent, reading)
+		gaveUp(t, what, started, end, reading)
 	}
 }
 
-// waitClock is the time Receive, poll and asked read and the timer they wait on: the real one.
-// Only this package's own tests replace it (TestEventuallyHasNoCapOfItsOwn, and the children of
-// TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure and TestReceiveFailsNamingWhenItGaveUp),
+// waitClock is the time Receive, poll, asked and gaveUp read and the timer they wait on: the real
+// one. Only this package's own tests replace it (TestEventuallyHasNoCapOfItsOwn, and the children
+// of TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure and TestReceiveFailsNamingWhenItGaveUp),
 // with a clock that moves only as a wait waits, so a wait's span is read without that span of
-// real time. No test of this package runs in parallel.
+// real time. No test of this package that reads waitClock runs in parallel.
 var waitClock clock = realClock{}
 
 // asked asks holds at the package's pace until it reports true, and reports whether it did. Once
@@ -364,13 +393,10 @@ func flagDeadline() (time.Time, bool) {
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
 // announce is the text of a wait the margin ended, in the test named name: it writes the text to
-// stderr at once, in one write, and returns it. spent says the margin had passed before the wait
-// began. reading is the wait's last reading, or nil for a wait that has none.
-func announce(name, what string, spent bool, reading func() string) string {
+// stderr at once and returns it. reading is the wait's last reading, or nil for a wait that has
+// none.
+func announce(name, what string, reading func() string) string {
 	text := fmt.Sprintf("testwait: %s: gave up waiting for %s %s before the test binary's deadline", name, what, margin)
-	if spent {
-		text += ", a moment that had passed before this wait began: the first give-up line in time order is the cause"
-	}
 	if reading != nil {
 		text += "; last read: " + reading()
 	}
@@ -379,9 +405,14 @@ func announce(name, what string, spent bool, reading func() string) string {
 	return text
 }
 
-// gaveUp ends a wait in t that the margin ended: it announces the failure, then fails t with the
-// same text.
-func gaveUp(t testing.TB, what string, spent bool, reading func() string) {
+// gaveUp ends a wait in t that ended at the test binary's deadline less margin: it writes the
+// failure's text at once, then fails t with it through the shared tail (fail), which, once t has
+// failed, prints the wait's diagnostics after that line. started is when the wait began on
+// waitClock, and the wait is spent where end had passed there by then; its caller gives up only
+// when it has an end (bounded). The diagnostics take the moment it gave up from waitClock too, now,
+// so the spans they print are that clock's.
+func gaveUp(t testing.TB, what string, started, end time.Time, reading func() string) {
 	t.Helper()
-	t.Fatalf("%s", announce(t.Name(), what, spent, reading))
+	text := announce(t.Name(), what, reading)
+	fail(t, text, shared.Wait{What: what, Began: started, End: end, GaveUp: waitClock.Now(), Spent: !started.Before(end), EndDescription: shared.DeadlineLess(margin)})
 }

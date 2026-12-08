@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A testwait wait that gives up prints bounded goroutine stacks after its failure line, with the waiting goroutine first. A wait that starts after its deadline names the longest completed wait recorded in the test binary and prints the stacks once if none was printed earlier. Below the top level, the last reading follows a pointer of an exported field only to a basic value or one with a String, Error or Format method; any other pointer, and any pointer an unexported field holds, prints as its address, and no method of an unexported field's value is called.
+time: 2026-12-07T17:58:50Z
+custom:
+    Issue: pr7805

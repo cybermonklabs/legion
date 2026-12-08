@@ -1,0 +1,37 @@
+captured by `go test -run '^TestTracebackFixtures$' ./testwait/ -update` from go1.27.3 linux/amd64, from the goroutines runtime.Stack dumped; file paths are written as -trimpath writes them
+
+=== GOTRACEBACK=single goroutine=running id=28 creator=19
+goroutine 28 [running]:
+github.com/sjawhar/envoy/internal/goroutinetest.Traces()
+	github.com/sjawhar/envoy/internal/goroutinetest/goroutinetest.go:18 +0x65
+github.com/sjawhar/envoy/testwait.dumpsTheStacks(0xa1442706380, 0xa14427064d0)
+	github.com/sjawhar/envoy/testwait/traceback_test.go:497 +0x36
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:386 +0x68b
+
+=== GOTRACEBACK=all goroutine=running id=8 creator=19
+goroutine 8 [running]:
+github.com/sjawhar/envoy/internal/goroutinetest.Traces()
+	github.com/sjawhar/envoy/internal/goroutinetest/goroutinetest.go:18 +0x65
+github.com/sjawhar/envoy/testwait.dumpsTheStacks(0x11d6d5086380, 0x11d6d50864d0)
+	github.com/sjawhar/envoy/testwait/traceback_test.go:497 +0x36
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:386 +0x68b
+
+=== GOTRACEBACK=system goroutine=running id=8 creator=19
+goroutine 8 [running]:
+github.com/sjawhar/envoy/internal/goroutinetest.Traces()
+	github.com/sjawhar/envoy/internal/goroutinetest/goroutinetest.go:18 +0x65
+github.com/sjawhar/envoy/testwait.dumpsTheStacks(0x144ce8804380, 0x144ce88044d0)
+	github.com/sjawhar/envoy/testwait/traceback_test.go:497 +0x36
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:386 +0x68b
+
+=== GOTRACEBACK=crash goroutine=running id=20 creator=7
+goroutine 20 [running]:
+github.com/sjawhar/envoy/internal/goroutinetest.Traces()
+	github.com/sjawhar/envoy/internal/goroutinetest/goroutinetest.go:18 +0x65
+github.com/sjawhar/envoy/testwait.dumpsTheStacks(0x12c8f5680460, 0x12c8f56805b0)
+	github.com/sjawhar/envoy/testwait/traceback_test.go:497 +0x36
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 7
+	github.com/sjawhar/envoy/testwait/traceback_test.go:386 +0x68b
