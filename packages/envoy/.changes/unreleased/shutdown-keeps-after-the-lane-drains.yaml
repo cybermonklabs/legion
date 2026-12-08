@@ -12,10 +12,11 @@ body: |-
   forward queued behind it parked too late for their keeps, which failed with an ERROR that the
   message was not kept. Each held message's end at the stop runs under one deadline inside the
   drain's 2 s wait, so it ends with its own line before the process exits: a message pinned to the
-  holder a forward of it may have reached makes that forward once more and is kept only where that
-  forward's copy was withdrawn, and one the deadline leaves too little time for a forward, or whose
-  forward once more settles nothing, is not kept, since a keep would give the role's next holder a
-  second copy. A message the stop neither forwards nor keeps ends with one ERROR line,
+  holder a forward of it may have reached makes that forward once more only if its hold bound has not passed.
+  It is kept only when that forward's copy was withdrawn.
+  A pinned message is not kept if its hold bound passed, too little time remains, or its forward's outcome is unknown.
+  A keep could give the role's next holder a second copy.
+  A message the stop neither forwards nor keeps ends with one ERROR line,
   `listener role message the lane stopped holding was not kept`, naming its event id, message id
   and role, and one count of `envoy_messages_delivered_total`: `stop_unstored`, with a
   `delivery_failed` exception, where every answer it had proves the stream stored no copy, and
@@ -46,4 +47,4 @@ body: |-
   nothing.
 time: 2026-11-17T23:39:16Z
 custom:
-  Issue: pr4342
+  Issue: shutdown-keeps-after-the-lane-drains
