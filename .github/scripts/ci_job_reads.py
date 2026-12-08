@@ -748,8 +748,10 @@ def legion_release_paths_runs():
 # the dispatch-modules command, and one for what golangci-lint loads, BOUNDARY_PACKAGES without
 # their tests, since BOUNDARY_CONFIG sets run.tests to false. `patterns` prints the list's patterns
 # that cover a package, so those load no package the whole list does not. The install names a
-# version, so go builds golangci-lint outside the workspace and reads no file of this repository.
-# It installs into the directory the quality report later in the job installs that version into
+# version and runs from `$RUNNER_TEMP`, outside the workspace, with `GOWORK=off` and empty
+# `GOFLAGS`, so go builds golangci-lint outside the workspace and reads no file of this repository.
+# It reads `go env GOVERSION` the same way and installs into `golangci-lint-<version>-<goversion>`,
+# the directory the quality report later in the job runs that version from
 # (`tools/quality/internal/tools/golangci.go#golangciInstall`), so the report finds the binary
 # there and builds none.
 BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
@@ -761,8 +763,9 @@ DISPATCH_MODULES_MODE = ".github/scripts/dispatch-modules-mode.sh"
 BOUNDARY_SCRIPT = r'''
 version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
 [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
-golangci_dir="$RUNNER_TEMP/quality-cache/golangci-lint-$version"
-GOBIN="$golangci_dir" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+go_version=$(cd "$RUNNER_TEMP" && GOWORK=off GOFLAGS= go env GOVERSION)
+golangci_dir="$RUNNER_TEMP/quality-cache/golangci-lint-$version-$go_version"
+(cd "$RUNNER_TEMP" && GOBIN="$golangci_dir" GOWORK=off GOFLAGS= go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version")
 golangci="$golangci_dir/golangci-lint"
 mode=$(../../.github/scripts/dispatch-modules-mode.sh)
 status=0

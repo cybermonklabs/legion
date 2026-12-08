@@ -47,9 +47,10 @@ held the report behind `check-ts-filters` would cover only the readers named tod
 
 ## Why the boundary step ends before the quality report starts
 
-The boundary step, "Dispatch reaches Envoy through public packages", installs golangci-lint with
-`GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-<version>" go install`, which writes the binary into
-that directory, and runs it. The quality report runs golangci-lint from the same directory
+The boundary step, "Dispatch reaches Envoy through public packages", installs golangci-lint into
+`$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`. It reads `go env GOVERSION` and runs
+the install from `$RUNNER_TEMP`, outside the workspace, with `GOWORK=off` and empty `GOFLAGS`.
+The quality report uses the same Go environment and directory
 (`tools/quality/internal/run/env.go#DefaultCache`), and where no binary is there it builds one in a
 staging directory, deletes the directory and renames the staging directory onto it
 (`tools/quality/internal/tools/golangci.go#golangciInstall`). So a report that started during the
