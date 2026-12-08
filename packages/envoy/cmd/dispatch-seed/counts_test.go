@@ -1008,27 +1008,9 @@ func TestCountsLeavesNoOwedObjectNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		create table test_counts_queue_record (kind text not null, key text not null);
-		create function test_counts_queue_record() returns trigger language plpgsql as $$
-		begin
-		  insert into test_counts_queue_record (kind, key) values (new.kind, new.key);
-		  return null;
-		end $$;
-		create trigger test_counts_queue_record after insert on object_nodes_owed for each row
-		  execute function test_counts_queue_record();
-	`); err != nil {
-		t.Fatalf("install the record of the object queue's writes: %v", err)
-	}
+	recorded := storetest.RecordObjectQueue(t, database)
 	seedErr := seedCounts(ctx, database, "ci", counts, "", io.Discard)
-	rows, err := database.Pool.Query(ctx, `select kind || ' ' || key from test_counts_queue_record order by kind, key`)
-	if err != nil {
-		t.Fatalf("read the record of the object queue's writes: %v", err)
-	}
-	queued, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the record of the object queue's writes: %v", err)
-	}
+	queued := recorded()
 	if len(queued) != 0 {
 		t.Errorf("the seed queued %d rows in object_nodes_owed (first %q), want none: each writer states the row's node before it inserts the row",
 			len(queued), queued[:min(len(queued), 5)])

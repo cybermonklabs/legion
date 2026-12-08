@@ -36,7 +36,7 @@
 // (testdb.MainSlots): every Dispatch test binary on a machine shares one budget per server, a slot
 // for each test at work, one for the binary's harness and one for each Dispatch process
 // (RunProcesses), so binaries that run at once wait for each other's slots rather than spend the
-// server's max_connections. docs/testing.md, "The test connection budget", says how it is counted.
+// server's max_connections. docs/testing/the-test-connection-budget.md says how it is counted.
 //
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the

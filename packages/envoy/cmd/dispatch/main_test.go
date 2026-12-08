@@ -1880,7 +1880,7 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 // started, on Postgres, on a product timer - rather than compute: serially the test binary and its
 // processes kept about a tenth of a core busy (41 CPU-s over 376 s, 4 CPUs, build pod). go test's
 // default, GOMAXPROCS, is four on CI's runner; eight lets the tests that start no process run
-// beside the ones that hold the four process slots (dispatchSlots).
+// beside the ones that hold the process slots (dispatchSlots, at most testlimits.MaxProcessesAtOnce).
 //
 // The memory build sets it to zero, which keeps go test's default (parallelism_memory_test.go):
 // its tests measure processes' memory against a runner's 16 GB and were sized at that default.

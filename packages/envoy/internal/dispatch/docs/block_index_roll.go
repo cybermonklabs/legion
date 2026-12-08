@@ -559,7 +559,7 @@ type objectPassDebt struct {
 //
 // It logs each pass it runs as a line of its own, `dispatch: block index object pass`, also when
 // the pass wrote nothing: seconds=, the pass's time from WriteOwedObjectNodes through the stale
-// sweep, and the rows each step wrote, object_nodes=, marked= (the queue rows of issues and
+// sweep, and the rows each step wrote, object_nodes=, cleared= (the queue rows of issues and
 // documents that owed nothing it deleted), orphans_gone= and stale_lenses_gone=, with more=,
 // whether it stopped with work left. So the time of a pass at a server's start is read from that
 // server's own log; a tick that runs no pass logs no such line.
@@ -599,7 +599,7 @@ func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *B
 		tick.StaleLensesGone = staleLensesGone
 	}
 	s.log().Info("dispatch: block index object pass", "seconds", time.Since(started).Seconds(),
-		"object_nodes", tick.ObjectNodes, "marked", pass.Cleared, "orphans_gone", tick.OrphansGone,
+		"object_nodes", tick.ObjectNodes, "cleared", pass.Cleared, "orphans_gone", tick.OrphansGone,
 		"stale_lenses_gone", tick.StaleLensesGone, "more", more)
 	switch err := errors.Join(failed...); {
 	case err != nil:

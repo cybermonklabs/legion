@@ -8,13 +8,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Each writer of an issue or a document row this build serves states the row's node before it
@@ -39,7 +39,7 @@ func TestObjectPassWritersOfThisBuildQueueNoOwedNode(t *testing.T) {
 		t.Run(writer, func(t *testing.T) {
 			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 			fixture := createInteractionIssue(t, handler, "OWE", "The queue writers' fixture", "The fixture spec.\n")
-			recordObjectQueue(t, database)
+			recorded := storetest.RecordObjectQueue(t, database)
 			ctx := t.Context()
 			var issue, document string
 			switch writer {
@@ -100,7 +100,7 @@ func TestObjectPassWritersOfThisBuildQueueNoOwedNode(t *testing.T) {
 				}
 				document = artifact.ID
 			}
-			if queued := recordedObjectQueue(t, database); len(queued) != 0 {
+			if queued := recorded(); len(queued) != 0 {
 				t.Errorf("the writer queued %q in object_nodes_owed, want nothing: each writer states the row's node before it inserts the row", queued)
 			}
 			if issue != "" {
@@ -153,13 +153,13 @@ func objectPassWriterRecreatesDocument(t *testing.T) {
 	if owed := owedOrphanAddresses(t, database); !slices.Contains(owed, removed.RefKey) {
 		t.Fatalf("after the release before removed %s, document_nodes_owed holds %q, want its address", removed.RefKey, owed)
 	}
-	recordObjectQueue(t, database)
+	recorded := storetest.RecordObjectQueue(t, database)
 	again := emptyDocument(t, handler, issue.Key, "Again.md")
 	if again.RefKey != removed.RefKey {
 		t.Fatalf("the upload made the document again at %s, want the address %s the removed one held", again.RefKey, removed.RefKey)
 	}
 	want := []string{graphstore.KindArtifact + " " + again.RefKey}
-	if queued := recordedObjectQueue(t, database); !slices.Equal(queued, want) {
+	if queued := recorded(); !slices.Equal(queued, want) {
 		t.Fatalf("the upload at an address document_nodes_owed holds queued %q, want %q", queued, want)
 	}
 	var left bool
@@ -190,40 +190,6 @@ func objectPassWriterRecreatesDocument(t *testing.T) {
 	if node := readDocumentNode(t, database, again.RefKey); node.State != graphstore.StateLive {
 		t.Errorf("after the pass the node of %s is %+v, want it live", again.RefKey, node)
 	}
-}
-
-// recordObjectQueue installs on object_nodes_owed a trigger that records, in
-// test_object_queue_record, the kind and key of every row an insert of the queue writes or writes
-// again (the triggers' `do update`), so a key queued and deleted since is still read
-// (recordedObjectQueue).
-func recordObjectQueue(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
-		create table test_object_queue_record (kind text not null, key text not null);
-		create function test_object_queue_record() returns trigger language plpgsql as $$
-		begin
-		  insert into test_object_queue_record (kind, key) values (new.kind, new.key);
-		  return null;
-		end $$;
-		create trigger test_object_queue_record after insert or update on object_nodes_owed for each row
-		  execute function test_object_queue_record();
-	`); err != nil {
-		t.Fatalf("install the record of the object queue's writes: %v", err)
-	}
-}
-
-// recordedObjectQueue is each "kind key" the record of recordObjectQueue holds, in its order.
-func recordedObjectQueue(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select kind || ' ' || key from test_object_queue_record order by kind, key`)
-	if err != nil {
-		t.Fatalf("read the record of the object queue's writes: %v", err)
-	}
-	queued, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the record of the object queue's writes: %v", err)
-	}
-	return queued
 }
 
 // requireStandingObjectNode fails unless the store holds, not gone, the node of kind at the

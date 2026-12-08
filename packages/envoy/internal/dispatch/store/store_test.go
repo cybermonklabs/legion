@@ -1498,7 +1498,7 @@ func execOnAdmin(ctx context.Context, admin url.URL, statement string) error {
 	return err
 }
 
-// dropTemplates drops each of names, the templates openMigratedTestStore built, on the server
+// dropTemplates drops each of names, the templates a ladder built (dropAll), on the server
 // admin names, each on a connection of its own made and used before deadline. TestMain gives it
 // testdb.TeardownDeadline: go test's alarm stops once m.Run returns, so a drop with no bound of its
 // own on a server that stops answering would hold the binary until cmd/go kills it ("ran too
