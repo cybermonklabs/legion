@@ -2,10 +2,10 @@
 
 // The basebuild tag, and how a test of it is run: store_census_test.go. This file's test builds two
 // earlier builds with baseBuildOf, main's, the commit MAIN_BASELINE_SHA names, and the one
-// BASELINE_SHA names. The command uses cybermonklabs/legion#4173's merge commit on main for
-// BASELINE_SHA (staleLensBaseCommit). It uses main's commit before cybermonklabs/legion#3178 added
-// the graph store for MAIN_BASELINE_SHA (staleLensMainCommit). The checkout must hold both commit
-// objects, regardless of its branch. The test is run as
+// BASELINE_SHA names. The command sets BASELINE_SHA to staleLensBaseCommit, a commit of main whose
+// migrations hold 20261109013400 (graph_store), and MAIN_BASELINE_SHA to staleLensMainCommit, a
+// commit of main whose migrations lack it. The checkout must hold both commit objects, whatever its
+// branch. The test is run as
 //
 //	BASELINE_SHA=e8ab76189899d08e6d13a4fd101911f7ae814638 MAIN_BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild -timeout 30m ./cmd/dispatch/ -run '^TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress$' -count=1 -v
 
@@ -52,9 +52,8 @@ const (
 	// staleLensBaseCommit is the commit the run command sets BASELINE_SHA to: the merge commit of
 	// cybermonklabs/legion#4173 on main, whose migrations hold predicateCostStoreMigration.
 	staleLensBaseCommit = "e8ab76189899d08e6d13a4fd101911f7ae814638"
-	// staleLensMainCommit is the commit the run command sets MAIN_BASELINE_SHA to: the commit of
-	// main before cybermonklabs/legion#3178 added the graph store, whose migrations lack
-	// predicateCostStoreMigration.
+	// staleLensMainCommit is the commit the run command sets MAIN_BASELINE_SHA to: a commit of main
+	// whose migrations lack predicateCostStoreMigration.
 	staleLensMainCommit = "62110c253b58ea2c852b60b85a7cd371f4951eac"
 )
 
