@@ -9,6 +9,7 @@ body: |-
   Block size, structure and style changes invalidate those offsets after layout, including changes inside nested lists and tables.
   Mark placements are still measured on every report, so comments, suggestions and asks follow their text.
   A report that measures no comment, suggestion or ask no longer walks the whole document to place them.
+  The margin places its cards again against the page on every report, so a card follows its block after a region above it opens or the editor moves, while an equal report re-renders nothing.
   A reader's selection inside a decision's text in the spec's margin now stays when the margin moves, hovers or selects that decision's card.
   A decision whose text changes still shows the new text.
 time: 2026-12-08T05:57:07Z

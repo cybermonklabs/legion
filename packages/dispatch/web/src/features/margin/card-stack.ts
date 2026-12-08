@@ -1,5 +1,7 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 
+import { usePlacementReports } from "./margin-context";
+
 /** The room between two cards one region of the margin stacks, in pixels. */
 const CARD_GAP = 8;
 
@@ -45,10 +47,15 @@ export interface CardStack {
  * Read at render instead, the height held a card's height from the render before: a reply
  * composer's picker that opened and closed inside a card left the region its open height, until
  * an unrelated render - the hover a pointer makes on its way to Send - read it again and the
- * margin's scroll clamped under the press. A pass that reads the same tops hands back the map
- * the stack already holds, so it draws no card again. A pass reads nothing while the region is
- * not drawn, which it is not while it holds no card. `keyOf` and `wantedTop` must keep one
- * identity while what they answer stays the same (`useCallback`), or every render reads again.
+ * margin's scroll clamped under the press. A pass runs again at each of the editor's placement
+ * reports too (`usePlacementReports`), one that repeats the placements the margin holds among
+ * them: a card wants the height the page draws its block or mark at now, which moves against
+ * the region's origin while every placement stays the same - a region opened above this one,
+ * the editor moved down the page - and such a report hands the stack no new input to measure
+ * for. A pass that reads the same tops and height keeps the state the stack already holds, so
+ * it draws no card again. A pass reads nothing while the region is not drawn, which it is not
+ * while it holds no card. `keyOf` and `wantedTop` must keep one identity while what they answer
+ * stays the same (`useCallback`), or every render reads again.
  */
 export function useCardStack<Card>(
   cards: readonly Card[],
@@ -56,6 +63,7 @@ export function useCardStack<Card>(
   wantedTop: (card: Card, origin: number) => number | undefined
 ): CardStack {
   const region = useRef<HTMLElement | null>(null);
+  const listenToReports = usePlacementReports();
   const boxes = useRef(new Map<string, HTMLDivElement>());
   const [tops, setTops] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [height, setHeight] = useState(0);
@@ -80,6 +88,7 @@ export function useCardStack<Card>(
   useLayoutEffect(() => {
     measure();
   }, [measure]);
+  useLayoutEffect(() => listenToReports(measure), [listenToReports, measure]);
   useLayoutEffect(() => {
     const observer = new ResizeObserver(measure);
     for (const box of boxes.current.values()) {

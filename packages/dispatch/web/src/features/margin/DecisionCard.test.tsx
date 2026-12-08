@@ -29,6 +29,7 @@ import type { StatementWords } from "../decision-card/adapters";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DecisionCard, DecisionList } from "./DecisionCard";
+import { MarginProvider, useMargin } from "./margin-context";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -472,6 +473,104 @@ test("the decisions' region follows its card's height when the card resizes, wit
   } finally {
     view.unmount();
     resize.restore();
+  }
+});
+
+/** What a row reads of the margin `ReportedDecisions` draws in: the publish the editor makes at
+ *  each placement report, and how many times `ReportedDecisions` has drawn, which it does each
+ *  time the margin's value changes, as `ProofDocument`, which reads that value too, does. */
+interface ReportingMargin {
+  publish: ((placements: ReadonlyMap<string, MarkPlacement>) => void) | undefined;
+  renders: number;
+}
+
+/** The decisions as `CommentsTab` draws them, at the block placements the margin holds, and the
+ *  block they stand beside, as the editor draws it on the same page. */
+function ReportedDecisions({
+  decisions,
+  margin,
+}: {
+  decisions: readonly DecisionMarginItem[];
+  margin: ReportingMargin;
+}): ReactNode {
+  const { blockPlacements, setBlockPlacements } = useMargin();
+  margin.publish = setBlockPlacements;
+  margin.renders += 1;
+  return (
+    <>
+      <p data-block-id="p-plan">The plan.</p>
+      <DecisionList
+        blockPlacements={blockPlacements}
+        decisions={decisions}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </>
+  );
+}
+
+// A decision card stands where the page draws its block now, against where the Decisions region
+// starts, so it follows the block when either moves while the block's placement stays the same:
+// a region opened above the Decisions moves the region down, and content above the editor moves
+// the block. The editor reports after each change, a remote character among them, and a report
+// that repeats the placements the margin holds leaves the margin's value as it was, so the
+// document that reads it draws nothing again; the card is placed again all the same.
+test("each placement report places a decision card again where its block and its region stand, and an equal report leaves the margin's value as it was", () => {
+  let blockTop = 500;
+  let origin = 100;
+  // Stubbed on Element, the prototype that owns the method (`Margin.landing.test.tsx` says why).
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    const top =
+      this.getAttribute("data-block-id") === "p-plan"
+        ? blockTop
+        : this.getAttribute("aria-label") === "Decisions"
+          ? origin
+          : 0;
+    return { bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top } as DOMRect;
+  });
+  const margin: ReportingMargin = { publish: undefined, renders: 0 };
+  const decisions = [item({})];
+  // Each report is a new map, as the editor reads one at each report, holding the same placement.
+  const report = (): void => {
+    const { publish } = margin;
+    if (publish === undefined) throw new Error("the margin drew no list");
+    act(() => publish(new Map([["p-plan", { pos: 5, top: 120 }]])));
+  };
+  const view = render(
+    <MemoryRouter>
+      <MarginProvider>
+        <ReportedDecisions decisions={decisions} margin={margin} />
+      </MarginProvider>
+    </MemoryRouter>
+  );
+  try {
+    report();
+    const wrapper = screen.getByRole("article", {
+      name: "Decision: Store notices in a table.",
+    }).parentElement;
+    expect(wrapper?.style.top).toBe(`${500 - 100}px`);
+    const renders = margin.renders;
+
+    // A region opened above the Decisions moves the region down, the block where it was.
+    origin = 150;
+    report();
+    expect(wrapper?.style.top).toBe(`${500 - 150}px`);
+
+    // Content above the editor moves the block down, the region where it was.
+    blockTop = 560;
+    report();
+    expect(wrapper?.style.top).toBe(`${560 - 150}px`);
+
+    // The reports after the first each repeated the placement the margin held.
+    expect(margin.renders).toBe(renders);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
   }
 });
 
