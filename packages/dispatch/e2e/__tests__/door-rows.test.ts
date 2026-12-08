@@ -5,6 +5,7 @@ import { doorRowsFault } from "../door-rows";
 const expected = ["Documents: zephyr.md", "Issues: Zephyr rollout", "Agents: Zephyr bot"];
 const autosaved = ["Issues: Where a person writes", "Documents: spec.md"];
 const invalidRows = [
+  ["a foreign row after the expected rows", [...expected, "Issues: Another issue"]],
   ["a foreign tail", [...expected, ...autosaved, "Issues: Another issue"]],
   ["a foreign row in the host tail", [...expected, autosaved[0], "Documents: Another document.md"]],
   ["an empty list", []],
