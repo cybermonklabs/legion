@@ -227,6 +227,18 @@ const DispatchEventPayloadsSchemaJSON = `{
             "plan_review"
           ]
         },
+        "carries_version": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "content_sha256": {
           "type": "string"
         },
@@ -969,6 +981,18 @@ const DispatchEventPayloadsSchemaJSON = `{
                   "enum": [
                     "person",
                     "plan_review"
+                  ]
+                },
+                "carries_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "documents": {
@@ -1861,6 +1885,18 @@ const DispatchEventPayloadsSchemaJSON = `{
                     "plan_review"
                   ]
                 },
+                "carries_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "documents": {
                   "type": "array",
                   "items": {
@@ -2640,6 +2676,18 @@ const DispatchEventPayloadsSchemaJSON = `{
                   "enum": [
                     "person",
                     "plan_review"
+                  ]
+                },
+                "carries_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "documents": {
