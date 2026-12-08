@@ -12,8 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // markerSubscriber subscribes to subject on a connection of its own to the test's server, straight

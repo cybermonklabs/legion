@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // shapeActionWords are the words no path segment may be, nor end in as its last hyphen-separated

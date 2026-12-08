@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 // TestABrokerRefusalReadsAsOneLine: a refusal from a broker at a clean address reads as one line

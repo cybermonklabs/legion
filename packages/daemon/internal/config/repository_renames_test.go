@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 )
 
 // repository_renames settles into the one equivalence every consumer takes, in file order: each

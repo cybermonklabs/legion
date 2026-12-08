@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
 )
 
 // A dispatch_url whose made-up password holds an unencoded "@" leaves the password's tail where

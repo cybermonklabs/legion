@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func createThreadComment(t testing.TB, handler http.Handler, issueKey string, input map[string]any, login string) model.Comment {
@@ -154,6 +154,55 @@ func TestMentionedCommentDeliversAndProjectsResolvedMention(t *testing.T) {
 	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"type":"comment.delivery"`) {
 		t.Fatalf("mention delivery event: status=%d body=%s", events.Code, events.Body.String())
+	}
+}
+
+func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "SIDE", "Comment mentions and attempts", "A spec")
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Check this."}, "alice")
+
+	// The stored rows include one mention with no attempts, one with two attempts,
+	// and an attempt with no mention. Insert them out of the order the list answers.
+	if _, err := database.Pool.Exec(t.Context(), `
+		with mentions as (
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+			values ($1, 'session:s2', 'aside', 's2'), ($1, 'role:reviewer', 'steer', null)
+		)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1, 'session:s2', 2, 'btw', 's3', 'sent'),
+		       ($1, 'session:s2', 1, 'aside', 's2', 'failed'),
+		       ($1, 'session:s1', 3, 'steer', null, 'failed')
+	`, comment.ID); err != nil {
+		t.Fatalf("seed the comment's mentions and attempts: %v", err)
+	}
+
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("list comments: status=%d body=%s", response.Code, response.Body.String())
+	}
+	comments := decodeBody[[]model.Comment](t, response)
+	if len(comments) != 1 || comments[0].ID != comment.ID {
+		t.Fatalf("listed comments = %#v, want only %s", comments, comment.ID)
+	}
+	got := comments[0]
+	if len(got.Mentions) != 2 || got.Mentions[0].Target != "role:reviewer" || got.Mentions[0].SessionID != nil ||
+		got.Mentions[1].Target != "session:s2" || deref(got.Mentions[1].SessionID) != "s2" {
+		t.Errorf("listed mentions = %#v, want role:reviewer then session:s2 (resolved to s2), once each", got.Mentions)
+	}
+	if len(got.Deliveries) != 3 {
+		t.Fatalf("listed deliveries = %#v, want all three attempts", got.Deliveries)
+	}
+	for index, want := range []struct {
+		target, session string
+		attempt         int
+	}{{"session:s1", "", 3}, {"session:s2", "s2", 1}, {"session:s2", "s3", 2}} {
+		attempt := got.Deliveries[index]
+		if attempt.CommentID != comment.ID || attempt.Target != want.target ||
+			attempt.Attempt != want.attempt || deref(attempt.SessionID) != want.session {
+			t.Errorf("delivery %d = %#v, want %s attempt %d with session %q", index, attempt, want.target, want.attempt, want.session)
+		}
 	}
 }
 

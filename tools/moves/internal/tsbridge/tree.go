@@ -14,7 +14,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
 )
 
 // ReadsContent reports whether resolution reads the content of the file at path, so that a
