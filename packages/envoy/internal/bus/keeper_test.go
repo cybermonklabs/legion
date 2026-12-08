@@ -44,11 +44,11 @@ func readOf(js nats.JetStreamContext, stream string, opts ...nats.JSOpt) infoRea
 // returns its info. Each of keepers keeps its period on a fake clock of its own (keptOnFake,
 // keepClockOf), and no pass comes while nothing moves those clocks: so each ask whose read does not
 // show the fact yet moves each keeper's clock to the period it armed (toArmedPeriod), and a keeper
-// whose pass is still running has armed none and is left to end it. The wait ends on that fact
-// alone: a keeper pass and the cluster's change of the stream take what they take on a loaded
-// machine, and the test binary's deadline is the one bound (testwait.Until). Each ask is one
-// STREAM.INFO the stream's leader answers, and it waits pollWait's wait: the bus's RequestTimeout,
-// or, through a context requestsUnder made, nothing beside that context.
+// whose pass is still running has armed none and is left to end it. The shared wait uses
+// testwait.GiveUpAt, 30 s before a bounded binary deadline, not the binary's later alarm.
+// Each ask reads STREAM.INFO within pollWait's RequestTimeout or the requestsUnder context.
+// The shared wait checks its bound after that synchronous read returns, so an in-flight read
+// can finish after the give-up moment.
 func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stream, what string, kept func(*nats.StreamInfo) bool) *nats.StreamInfo {
 	t.Helper()
 	clocks := make([]*clocktest.Fake, len(keepers))
