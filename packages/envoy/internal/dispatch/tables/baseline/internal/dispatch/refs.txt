@@ -175,7 +175,7 @@ place func QueueSettleOwed sites=1 writes=
 place func ReadBlockIndex sites=1 writes=
 place func ReadIndexedVersion sites=1 writes=
 place func ReadQuestionMapRevisions sites=1 writes=
-place func RebuildAll sites=12 writes=ask_block_state,comment_block_state,message_block_state,refs_grammar_owed
+place func RebuildAll sites=11 writes=ask_block_state,comment_block_state,message_block_state,refs_grammar_owed
 place func RecordExcerpts sites=1 writes=reference_excerpt_freshness,reference_excerpt_owed,refs
 place func RemovedBlockNode sites=2 writes=
 place func Replacement.Queue sites=2 writes=refs

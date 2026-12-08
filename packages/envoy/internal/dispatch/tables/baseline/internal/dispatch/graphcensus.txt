@@ -16,6 +16,7 @@ dynamic func censusOfKind sites=1 writes=
 dynamic func censusTableWalkIn sites=2 writes=
 dynamic func danglingCitations sites=1 writes=
 dynamic func heldBlockRefRows sites=1 writes=
+dynamic func heldBlockRows sites=1 writes=
 dynamic func heldNodes sites=1 writes=
 dynamic func lockDocumentOwners sites=1 writes=
 dynamic func lockObjectOwners sites=1 writes=
@@ -50,7 +51,6 @@ dynamic func writeRoleBatch sites=1 writes=
 dynamic func writeSessionBatch sites=1 writes=
 owner func writeAskBatch sites=1 writes=asks
 owner func writeAskFollowerBatch sites=1 writes=ask_followers
-place decl HeldBlockRowsStatement sites=1 writes=
 place decl askBatchRead sites=1 writes=
 place decl askFollowerBatchRead sites=1 writes=
 place decl askFollowerRowsRead sites=1 writes=
@@ -60,6 +60,7 @@ place decl backfillMarkHeldQuery sites=1 writes=
 place decl owedFrameRunsRead sites=1 writes=
 place decl owedRunsRead sites=1 writes=
 place decl priorityMemberFieldsDifferingQuery sites=1 writes=
+place decl priorityMembersCensus sites=1 writes=
 place decl projections sites=1 writes=
 place decl rowlessRunsRead sites=1 writes=
 place decl staleLenses sites=1 writes=
@@ -84,7 +85,7 @@ place func backfillRunFrames sites=2 writes=
 place func backfillRuns sites=2 writes=
 place func backfillScopes sites=1 writes=
 place func censusOfKind sites=3 writes=
-place func censusTableWalkIn sites=4 writes=
+place func censusTableWalkIn sites=3 writes=
 place func danglingCitations sites=1 writes=
 place func heldBlockRefRows sites=1 writes=
 place func heldBlockRows sites=1 writes=
@@ -120,6 +121,7 @@ place func requireBackfillIndexes sites=1 writes=
 place func storeAbsence sites=1 writes=
 place func storeCensus sites=1 writes=
 place func storeKinds sites=21 writes=
+place func tableWalkCensus.onlyIn sites=1 writes=
 place func writeAskBatch sites=3 writes=asks
 place func writeAskFollowerBatch sites=2 writes=ask_followers
 place func writeBlockBatch sites=2 writes=document_blocks

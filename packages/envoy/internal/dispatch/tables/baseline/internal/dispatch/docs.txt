@@ -1,5 +1,5 @@
 dynamic func DecisionStep.catchUpAsk sites=1 writes=
-dynamic func DecisionStep.recountOwed sites=1 writes=
+dynamic func DecisionStep.recountOwed sites=2 writes=
 dynamic func PgVersioned.Delete sites=1 writes=
 dynamic func PgVersioned.RebuildTx sites=1 writes=
 dynamic func PgVersioned.readCompaction sites=1 writes=

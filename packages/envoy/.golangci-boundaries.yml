@@ -138,6 +138,10 @@ linters:
             - '!${config-path}/internal/dispatch/processes/*.go'
             - '!${config-path}/internal/dispatch/startup/*.go'
             # baseline
+            - '!${config-path}/internal/dispatch/api/route_api_v2_issues_\{key\}_status-writes+post.go'
+            - '!${config-path}/internal/dispatch/mergewindow/cancel/calls.go'
+            - '!${config-path}/internal/dispatch/mergewindow/cancel/cancel.go'
+            - '!${config-path}/internal/dispatch/mergewindow/cancel/events.go'
             - '!${config-path}/internal/dispatch/delivery/window_checks.go'
             - '!${config-path}/internal/dispatch/api/approval_gate.go'
             - '!${config-path}/internal/dispatch/api/inbox.go'
@@ -1730,6 +1734,9 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routefile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/tables$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/tables/cmd/tables$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/tables/sqltree$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-modules$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-grant$
@@ -1744,6 +1751,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
+            - pkg: github.com/sjawhar/envoy/sqlcheck/cmd/sqlbaseline$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$

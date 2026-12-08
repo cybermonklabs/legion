@@ -186,6 +186,7 @@ owner func putIssueRoleHoldersFrom sites=2 writes=issue_role_holders,issue_role_
 owner func queueCommentRow sites=1 writes=comments
 owner func queueRequestKeyRecovery sites=1 writes=request_keys
 owner func queueStatusChangeStep sites=1 writes=request_key_steps,request_keys
+owner func queueWriteID sites=1 writes=event_write_ids
 owner func recordOrphanedCommentAnchor sites=1 writes=comments
 owner func refreshSearchTermStats sites=3 writes=search_term_queue,search_term_stats,search_term_totals
 owner func renameAcceptedVersion sites=1 writes=artifact_versions
@@ -540,6 +541,7 @@ place func queueRequestKeyRecovery sites=1 writes=request_keys
 place func queueRequirementStates sites=1 writes=
 place func queueServingBlockCounts sites=1 writes=
 place func queueStatusChangeStep sites=1 writes=request_key_steps,request_keys
+place func queueWriteID sites=1 writes=event_write_ids
 place func rankBoundary sites=1 writes=
 place func readCreateParent sites=1 writes=
 place func readDaemonRead sites=1 writes=
