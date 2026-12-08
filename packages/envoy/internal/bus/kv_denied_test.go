@@ -183,8 +183,8 @@ func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *tes
 // Each resend is safe because it changes no state the row reads: a bucket lookup and a read change
 // nothing, and a write the grant refuses is never applied (no write the server may apply is made
 // on the short wait). No verdict depends on how short the wait is or how many tries a request
-// took. refusedInTime and requireUnansweredBesideInTime arm the relay again before each try
-// (relay.arm), which resets its count of the request's sends, so the count each of them reads is
+// took. refusedInTime and requireUnansweredBesideInTime arm the relay again before each try,
+// which resets its count of the request's sends, so the count each of them reads is
 // that try's own and holds nothing sent before it. shortWaitKeyValue's retry and a row's control
 // read arm nothing and read no count. Because the bus reads the record of a refusal only once such
 // a wait has ended (refusedAfter), a refusal the connection records after that is, by the bus's

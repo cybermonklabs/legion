@@ -13,10 +13,9 @@ import (
 
 // TestAnotherSubscriptionOnOneTransportIsRefused: a client holds one subscription per transport, so
 // a registration on another subject, or the same subject in another queue group, than the one it
-// holds is refused with ErrSubscriptionHeld and leaves the held subscription delivering. Replacing it
-// silently is how two of Dispatch's delivery intakes on one client lost one of their durables
-// (LEGION-690). A registration of the same subject and queue still replaces the held one, as the
-// listener's self-health rebuild relies on.
+// holds is refused with ErrSubscriptionHeld and leaves the held subscription delivering. A
+// registration of the same subject and queue still replaces the held one, as the listener's
+// self-health rebuild relies on.
 func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

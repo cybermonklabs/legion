@@ -538,8 +538,8 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	}
 
 	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), keptOnFake(), WithLogger(logs.logger))
-	// Each lowering is read back (testnats.UpdateStream): a replica change on a loaded cluster was
-	// answered after jetStreamWait, or never, and failed the row as "context deadline exceeded".
+	// Each lowering is read back (testnats.UpdateStream): a replica change on a loaded cluster may
+	// be answered after jetStreamWait, or never.
 	before := map[string]nats.StreamConfig{}
 	for _, bucket := range []string{listed, unlisted} {
 		if _, err := EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5, TTL: time.Hour}); err != nil {

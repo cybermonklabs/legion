@@ -674,7 +674,7 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 // next holder as an unclaimed role's is, rather than being retried for a session that will not
 // answer. The claim is not touched - releasing it is the listener's role-claim reaper's alone,
 // and a resolution that released it here would take an unresponsive holder's role on the next
-// event (dispatch://INFRA-392).
+// event.
 // The copy on the role's kept lane is the envelope as its sender sent it, kept for the holder the
 // role-claim reaper's release of this claim lets claim the role next.
 func TestARoleRouteWhoseHolderIsGoneKeepsTheClaimAndIsPublished(t *testing.T) {
@@ -750,8 +750,7 @@ func TestARoleRouteToAnUnresponsiveHolderStaysPending(t *testing.T) {
 //
 // That publish is the harm, not a slower delivery: the listener, carrying the operator's
 // horizon, still calls the holder unresponsive and keeps its role, so an event Dispatch marks
-// reached with nothing sent reaches the holder never, however long it stalled
-// (dispatch://INFRA-392).
+// reached with nothing sent reaches the holder never, however long it stalled.
 func TestARoleRouteIsJudgedOnTheWindowsDispatchWasGiven(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -800,10 +799,7 @@ func TestARoleRouteIsJudgedOnTheWindowsDispatchWasGiven(t *testing.T) {
 // A holder whose session record has expired keeps its role and holds its events back.
 // The test removes the record the way expiry does, without a delete marker. A missing key says
 // the bucket forgot the holder, not that the holder died. The event stays pending for the
-// role-claim reaper or the holder's own return to settle,
-// and is not published with nothing sent. This is the case that cost a stalled Legion architect
-// its role: the resolution read the expired key as a session that is gone and released the claim
-// on the next event routed to the role (dispatch://INFRA-392).
+// role-claim reaper or the holder's own return to settle, and is not published with nothing sent.
 func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)

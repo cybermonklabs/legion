@@ -139,8 +139,7 @@ func moveTo(t *testing.T, fake *clocktest.Fake, at time.Time, what string) {
 
 // moveToEarliest moves fake to its earliest pending deadline and returns that deadline.
 // If none is pending, it fails the test at once with what as the failure message.
-// It does not wait for a timer to be armed, as moveTo does: at the comparison commit the earliest
-// deadline of these rows is the start's hang guard, and the row fails at once on its verdict.
+// It does not wait for a timer to be armed, as moveTo does.
 func moveToEarliest(t *testing.T, fake *clocktest.Fake, what string) time.Time {
 	t.Helper()
 	pending, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {

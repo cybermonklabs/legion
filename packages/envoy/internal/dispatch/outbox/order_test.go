@@ -1690,25 +1690,17 @@ func someIDs(ids []int64) string {
 // claim's predicate names gives: rebuild events_outbox_retry as (id, next_attempt_at) and the
 // claim's retry node becomes an index scan of it with next_attempt_at <= now() as its index
 // condition, which walks every entry of the index, returns none of them and touches no heap row.
-// On 2026-11-09 that claim read the same 30 rows at both sizes, removed no row by filter or
-// recheck and returned the right ten ids, so every other clause here passed it; of the figures
-// the row logged before it counted index blocks, only the time moved, 0.43 ms to 1.08 ms at
-// 20,000.
 //
 // The blocks the claim fetched from the indexes of events, summed over pg_index with
 // pg_stat_get_xact_blocks_fetched in the same transaction and on the same connection, see that
-// walk: on 2026-11-09 the healthy claim fetched 37 blocks at 5,000 and 37 at 20,000, and the
-// claim over the rebuilt index 56 and 113; the row now measures 1,000 and 16,000 rows of each
-// population, and the bound below gives its counts at those sizes. blocks_fetched counts a hit
-// and a read alike, so cache pressure does not move it. The tuples an index returned do not
-// separate the two cases, which the review of INFRA-2065 measured: the access method skips the
-// entries without returning them.
+// walk. The row measures 1,000 and 16,000 rows of each population, and the bound below gives its
+// counts at those sizes. blocks_fetched counts a hit and a read alike, so cache pressure does not
+// move it. The tuples an index returned do not separate the two cases: the access method skips
+// the entries without returning them.
 //
-// A count is the same on a loaded machine as on an idle one, which no wall clock is. This row
-// asserted the claim ran in under 0.5 ms, and on 2026-11-08 the claim, unchanged and healthy,
-// ran in 0.434 to 0.448 ms on an idle pod and in 0.749 to 0.799 ms on the same pod under 48 busy
-// loops. No one wall-clock bound separates a healthy claim from a broken one on every machine
-// that runs this row, so the row asserts the counts and only logs the time.
+// A count is the same on a loaded machine as on an idle one, which no wall clock is. No one
+// wall-clock bound separates a healthy claim from a broken one on every machine that runs this
+// row, so the row asserts the counts and only logs the time.
 func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 	// Not parallel: building both backlogs occupies the same Postgres server
 	// as the other tests. Run this fixture before the parallel tests resume.

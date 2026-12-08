@@ -20,11 +20,11 @@ import (
 // A KV watcher's ordered consumer reports nats.ErrConsumerNotActive only while its connection is
 // not connected - connected, nats.go resets the consumer instead - and every consumer Envoy runs
 // with idle heartbeats is such a watcher. The report restates a disconnect the bus has already
-// logged, once per watcher: six ERROR lines in one NATS gap of a deployment pin rehearsal. It is a
-// WARN. Every other async error stays an ERROR (LEGION-278), "consumer not found" among them,
-// bare or wrapped: a shutdown ends each KV watcher and deletes its consumer itself, before the
-// connection's drain (kvwatch.Watcher.End), so a delete nats.go's drain reports belongs to a
-// watcher nothing ended, and an ordered consumer nats.go failed to recreate wraps the error.
+// logged, once per watcher. It is a WARN. Every other async error stays an ERROR,
+// "consumer not found" among them, bare or wrapped: a shutdown ends each KV watcher and deletes
+// its consumer itself, before the connection's drain (kvwatch.Watcher.End), so a delete nats.go's
+// drain reports belongs to a watcher nothing ended, and an ordered consumer nats.go failed to
+// recreate wraps the error.
 func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()

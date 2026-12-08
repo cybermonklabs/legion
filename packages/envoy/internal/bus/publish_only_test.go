@@ -53,7 +53,7 @@ func streamConfig(t *testing.T, js nats.JetStreamContext) nats.StreamConfig {
 
 // A caller that only publishes or only tails - natstail, the MCP bridge, envoy-dispatch's
 // operator commands - owns nothing on the bus it reaches, so its connect leaves the shared
-// stream's configuration exactly as the deployment that owns it left it (LEGION-249).
+// stream's configuration exactly as the deployment that owns it left it.
 func TestConnectLeavesADeployedStreamAlone(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

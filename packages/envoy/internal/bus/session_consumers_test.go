@@ -101,19 +101,19 @@ func TestReduceFilterSubjects(t *testing.T) {
 	}
 }
 
-// INFRA-1555. A registration reduces its topics to its consumer's filters (SessionConsumerFilters)
+// A registration reduces its topics to its consumer's filters (SessionConsumerFilters)
 // inside its own 3.5 s budget, and its role claim renewal runs on what that leaves. At the largest
-// registration production had seen, the reduction spent that budget: it went back to the first
-// pair after every subject it dropped, so the renewal's claim read ran out of time on every
-// heartbeat and the holder's claim was never renewed. The reduction now goes on from a drop
+// shape in production, a reduction that went back to the first pair after every subject it
+// dropped would spend that budget, so the renewal's claim read would run out of time on every
+// heartbeat and the holder's claim would never be renewed. The reduction goes on from a drop
 // (reduceFilterPairs), so between merges it weighs no pair twice. A merge does start the scan
 // again, by design: the merged subject is new and must be weighed against every other.
 //
 // This case holds that by the pairs the reduction weighs, which are the same on every machine, and
 // not by a clock. cmd/listener's TestReducingTheLargestShapeInProductionAllocatesPerSubjectNotPerPair
 // counts the allocations of a registration's reductions. Those see a split of both subjects of
-// every pair weighed, the other half of INFRA-1555, and not a scan started again on tokens already
-// split, which allocates nothing: this count sees that scan.
+// every pair weighed, and not a scan started again on tokens already split, which allocates
+// nothing: this count sees that scan.
 //
 // The bound, n(n-1)/2 for n subjects, is the pairs there are, and it holds only within one pass, a
 // scan of the pairs that ends in no merge. So the case runs one pass of the reduction
@@ -494,15 +494,14 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 // delivered nothing, not when its first delivery is still unacked, and not once everything it
 // delivered is acked. nats-server v2.15.1 reports the ack floor of a consumer that has acked
 // nothing as the sequence before the consumer's start, the same value the start-sequence clause
-// of ackFloor answers (both logged below); nats-server 2.10.29 reported 0 there
-// (docs/solutions/envoy/a-fresh-jetstream-consumer-reports-ack-floor-0-so-create-it-at-a-start-sequence-INFRA-594.md),
-// and the clause is what keeps the floor right under either.
+// of ackFloor answers (both logged below); nats-server 2.10.29 reported 0 there, and the clause is
+// what keeps the floor right under either.
 //
 // What the stream holds before the consumer is on a topic the session follows, not on its own
 // agent subject: a create with no position starts at the first message stored on that agent
 // subject, since that message is the session's own and nothing else would ever deliver it
-// (Ensure, dispatch://INFRA-771). A followed topic's history from before the session is not the
-// session's, and this is the test that it is never delivered.
+// (Ensure). A followed topic's history from before the session is not the session's, and this is
+// the test that it is never delivered.
 //
 // That the restart with the first delivery unacked hands over nothing after it is shown by a
 // marker stored on the session's agent subject and handed over next (requireMarkerNext). The
@@ -2155,8 +2154,8 @@ func TestAConsumerCreatedAgainStartsAtTheRecordedResumeFloor(t *testing.T) {
 // A resume record naming another stream's identity names sequences of a stream this one is not,
 // so it is ignored and the consumer is created where a session with no record at all is created:
 // at the first message this stream holds on the session's own agent subject, which is what hands
-// a session what was stored for it before it could register (create, dispatch://INFRA-771), and
-// at the stream's end only where it holds none.
+// a session what was stored for it before it could register (create), and at the stream's end
+// only where it holds none.
 func TestAResumeRecordOfAnotherStreamIsIgnored(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -2165,8 +2164,8 @@ func TestAResumeRecordOfAnotherStreamIsIgnored(t *testing.T) {
 	agent := contracts.LegacyAgentSubject(session)
 	// Floor 7 is no sequence this fixture's start could be by accident: a trusted record would
 	// start the consumer at 8, while the agent-subject start is the second sequence the stream
-	// holds. With a floor of 1 the two were the same number, so the case passed whether the
-	// record was ignored or trusted (dispatch://INFRA-771, the tester's reading of this round).
+	// holds. A floor of 1 would make the two the same number, and the case would pass whether the
+	// record was ignored or trusted.
 	record, err := json.Marshal(SessionResumeRecord{Floor: 7, StreamID: "a stream this is not"})
 	if err != nil {
 		t.Fatalf("marshal the resume record: %v", err)

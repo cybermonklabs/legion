@@ -1,11 +1,14 @@
 # A test of `internal/bus` sets the bus's durations on its own client
 
-A test of `packages/envoy/internal/bus` waits out no duration of the bus.
+A test of `packages/envoy/internal/bus` waits out no duration of the bus whose timing it asserts.
 
-A timer of the bus's own code runs on a clock that the test gives its client (`clock.Clock`, which `clocktest` fakes), and the test moves that clock after the code has armed the timer.
+Where a test asserts when a timer of the bus's own code fires, that timer runs on a clock that the test gives its client (`clock.Clock`, which `clocktest` fakes), and the test moves that clock after the code has armed the timer.
 The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepClock`, `WithPullClock`, `WithStreamSubjectsRefreshClock`, `WithWindowClock` and `WithPublishAcknowledgementClock`.
 `WithReconnectErrClock` is not a clock with timers: it takes a function that reads the present, `time.Now` by default.
 The throttle of the warning that a failed reconnect attempt logs, and the stall that `HookStall` reports, read that function, so a test gives it the `Now` of a moment it holds (`reconnectErrClock` in the bus's tests) and advances that moment, with no timer to fire.
+
+No clock option reaches `pause(bucketAppliedInterval)` in `start_wait.go`, a 25 ms timer of the bus's own code on the wall clock: the pause between two sends of a request the server left unanswered and between two reads of a stream or bucket a start waits for, such as a raised stream's copies.
+A test that drops a send or a read on purpose, such as the dropped-raise row of `TestABucketStartOnAClusterOfThreeMembers` or `TestAStartThatFindsItsBucketSendsTheStreamReadAgain`, waits that pause out, and no verdict reads how long it took.
 
 No clock reaches a timer that nats.go runs itself.
 The test sets such a timer short on its own client, and only where no verdict reads how long the timer took: `WithReconnectWait` for the 1 s `ReconnectWait`, `WithRequestWait` for the 10 s request wait, and `WithSilentCutPingInterval` for the pings of `WithSilentCutDetection`.

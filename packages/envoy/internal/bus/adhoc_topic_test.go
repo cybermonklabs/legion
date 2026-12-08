@@ -185,10 +185,8 @@ func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 
 // An ad-hoc topic, one no stream subject captures, is published over core NATS: the publish
 // answers with no error and no reply inbox, a subscriber receives the envelope, and the stream
-// retains nothing for it. Before the fix the publish went to JetStream, which never answers it
-// while a core subscriber holds the subject, so it failed at its five-second acknowledgement
-// deadline. Each publish is answered by the server alone: the bound a publish takes on the
-// client's clock (publishBound, which also bounds a core publish's wait for its flush,
+// retains nothing for it. Each publish is answered by the server alone: the bound a publish takes
+// on the client's clock (publishBound, which also bounds a core publish's wait for its flush,
 // PublishCoreContext) runs on a fake (WithClock) that nothing moves before the test's give-up
 // (movedAtTheGiveUp), and the stored control's own bound on the acknowledgement clock answered
 // gives the client, so no bound ends a publish however long the server takes.

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// LEGION-271. A Dispatch publish carries a JetStream MsgId built from the envelope's dedupe key,
+// A Dispatch publish carries a JetStream MsgId built from the envelope's dedupe key,
 // so the stream recognises a repeat of a key it already holds: it stores nothing new, and the
 // publish still reaches the agent's subject. Publish throws that verdict away, which is why
 // Dispatch cannot tell a retry the stream already held from one it stored.
