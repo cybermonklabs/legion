@@ -155,6 +155,20 @@ func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, boo
 	return groups[0], true, nil
 }
 
+// GroupAtOrBefore answers the latest group of repo whose pass is at or before at.
+func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time) (mergebot.Group, bool, error) {
+	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
+		where repo = $1 and pass_at <= $2 order by pass_at desc, id desc limit 1`, repo, at)
+	if err != nil {
+		return mergebot.Group{}, false, err
+	}
+	groups, err := pgx.CollectRows(rows, scanGroup)
+	if err != nil || len(groups) == 0 {
+		return mergebot.Group{}, false, err
+	}
+	return groups[0], true, nil
+}
+
 // DayGroups answers repo's groups whose pass fell in the UTC day of day, oldest first (pass_at,
 // then id), and an empty list where there are none.
 func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error) {
