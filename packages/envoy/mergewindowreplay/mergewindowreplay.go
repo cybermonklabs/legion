@@ -4,12 +4,12 @@
 // with no request to GitHub.
 //
 // The rules are the window's own. Questions and Judge build the window's snapshot with
-// mergewindow.BuildSnapshot, give it the repository's queue cap with mergewindow.QueueCaps, and
-// read it with mergewindow.Needed and mergewindow.Evaluate, the functions the evaluator's pass
-// calls, and every type here is an alias of a type of mergewindow or of its conflict worker
-// (conflicts), so a record is read as the window reads Dispatch's facts, and no copy of a rule can
+// mergewindow.BuildSnapshot and give it the repository's queue cap with mergewindow.QueueCaps.
+// Questions reads mergewindow.Needed; Judge derives approval proofs with mergewindow.ProveCarry
+// and reads mergewindow.Evaluate, the same functions the evaluator's pass calls. Every type here
+// is an alias of a type of mergewindow or its conflict worker (conflicts), so no copy of a rule can
 // drift from it. Those packages are internal, unreachable from another module; this package is the
-// one public door onto them, which is why it exists at all.
+// public entry point for their recorded facts and lookups.
 //
 // No package of the envoy module imports this one: an envoy package that needs the window reads
 // internal/dispatch/mergewindow directly.
@@ -24,8 +24,8 @@ import (
 )
 
 // The facts of one repository's window, as Dispatch's loader gives them to BuildSnapshot
-// (mergewindow.SnapshotInput), and the types they hold. Judge refuses an Approval and a delivery
-// rank in a record (Refusal).
+// (mergewindow.SnapshotInput), and the types they hold. Judge derives approval proofs from the
+// caller's carry lookups and refuses a delivery rank in a record (Refusal).
 type (
 	SnapshotInput       = mergewindow.SnapshotInput
 	SnapshotPullRequest = mergewindow.SnapshotPullRequest
@@ -37,6 +37,17 @@ type (
 	ApprovalCheckRun    = mergewindow.ApprovalCheckRun
 	Approval            = mergewindow.Approval
 	DeliveryRank        = mergewindow.DeliveryRank
+)
+
+// CarryLookups supplies recorded forward-merge answers and conflict-merge accounts to the
+// window's own approval prover. A missing answer, including a nil lookup, is unread, never clean.
+// ForwardMergePair and ForwardMergeAnswer are the conflict worker's carry question and answer;
+// ConflictMerge holds a merge's commit and its author's and committer's linked GitHub accounts.
+type (
+	CarryLookups       = mergewindow.CarryLookups
+	ConflictMerge      = mergewindow.ConflictMerge
+	ForwardMergePair   = conflicts.ForwardMergePair
+	ForwardMergeAnswer = conflicts.ForwardMergeAnswer
 )
 
 // The facts a pull request's Unread can name, each one whose last read failed
@@ -121,13 +132,17 @@ func Name(kind VerdictKind) string {
 	return kindNames[kind]
 }
 
-// Questions is every conflict question the window's verdicts of in at now read, under the queue
-// cap queueCap, each once, in the order mergewindow.Needed gives them for that snapshot (snapshot).
+// Questions lists mergewindow.Needed's conflict questions for the recorded snapshot of in at now,
+// under queueCap, each once and in Needed's order (snapshot).
 // Each is asked at in.BaseSHA, and its answer goes in Answers under ConflictKey{Base: in.BaseSHA,
 // Below: q.Below, Head: q.Head, Protected: q.Protected}, the key the evaluator gives its worker's
 // answers. Questions lists them also where the repository is unread as a whole (ReadAt nil, or
 // older than mergewindow.GitHubReadBound at now), where the evaluator's pass asks none, since each
 // pull request not queued is then Not judged or gives way, whatever an answer says.
+//
+// Questions has no carry lookups and does not derive approval proofs. In review mode a holder
+// proved by Judge can require a directional question this list omits; with no answer Judge names
+// that conflict as unread, never clean. The caller can supply such answers directly in Answers.
 func Questions(in SnapshotInput, queueCap uint, now time.Time) []Question {
 	return mergewindow.Needed(snapshot(in, queueCap, now))
 }
@@ -142,8 +157,9 @@ func snapshot(in SnapshotInput, queueCap uint, now time.Time) mergewindow.Snapsh
 }
 
 // Judge is the window's verdict of each head of in at now, under the queue cap queueCap (0 for
-// none, else the repository's cap), with answers in place of the conflict worker:
-// mergewindow.Evaluate of that snapshot (snapshot).
+// none, else the repository's cap), with answers in place of the conflict worker and carry
+// supplying the recorded facts for approval proofs. It builds the snapshot (snapshot), derives
+// those proofs with mergewindow.ProveCarry, then calls mergewindow.Evaluate.
 //
 // A question that Questions lists and answers does not answer, or answers with neither clean,
 // conflict nor change_conflicts_base, stays unanswered, and Judge never reads it as clean.
@@ -153,63 +169,40 @@ func snapshot(in SnapshotInput, queueCap uint, now time.Time) mergewindow.Snapsh
 // about was not read, and "the conflict of #<layer> with #<other>" otherwise. The pull request is
 // then NotJudged, unless an answered question holds it (Held).
 //
-// Judge adds to the snapshot nothing that in and queueCap do not hold. The evaluator's pass adds
-// two more things, which Judge leaves out (Evaluator.classify). One is the time the window began
-// to watch a repository never read (mergewindow.GiveWayUnreadSince), so with ReadAt nil each pull
-// request not queued is NotJudged, "GitHub not read yet", and never gives way. The other is the
-// runs published at heads (Snapshot.Published), which only a cap reads: under a cap the pass keeps
+// Judge adds to the snapshot only the cap and approval proofs derived from carry. The evaluator's
+// pass adds two more things, which Judge leaves out (Evaluator.classify). One is the time the
+// window began to watch a repository never read (mergewindow.GiveWayUnreadSince), so with ReadAt
+// nil each pull request not queued is NotJudged, "GitHub not read yet", and never gives way. The
+// other is the runs published at heads (Snapshot.Published), which only a cap reads: under a cap the pass keeps
 // the run published at the head of a pull request the recorded queue names whose queue move waits
 // for a read, where the cap alone decides that head's verdict (keptAsRecorded, kept in
 // queuecap.go), and Judge, which knows of no published run, keeps none and gives each such head the
 // window's own verdict.
 //
-// Judge refuses in, with a *Refusal that names the first pull request and field, where a pull
-// request sets, to any value but the zero value, a field the window would not read as recorded:
-//   - Approvals, ApprovalReads or FirstApproved, the approval evidence of review mode, in either
-//     mode. An approval counts only with its Proof (mergewindow.Approval), which the live evaluator
-//     derives (Evaluator.carry, proveApprovals) from the conflict worker's forward-merge answers
-//     and GitHub's current account links, and which is never a loader fact. Evaluate reads Proof
-//     as given (reviewApproval), and a zero Proof is a settled refusal with no fact unread: the
-//     pull request would be not ready and hold nothing, so a pull request of lower rank whose
-//     change conflicts with it would read Free. A record carries a pull request's approvals as
-//     reviews not read (UnreadReviews) instead: it is then NotJudged on its reviews, and each pull
-//     request of lower rank whose change conflicts with it is NotJudged on its state.
-//   - Rank, which BuildSnapshot derives from IssueKey, CheckedAt, LinkReadOwed and Issues, over
-//     any rank the record gives.
-func Judge(in SnapshotInput, queueCap uint, answers Answers, now time.Time) (Evaluation, error) {
+// Judge accepts Approvals, ApprovalReads and FirstApproved as recorded, but ignores any caller's
+// standing Approval.Proof and derives it through carry, exactly as the live evaluator does.
+// Missing carry evidence leaves a needed proof unread, naming "the approval carry of #<n>".
+// In check mode reviews and their proofs do not affect readiness, as in the live evaluator.
+//
+// Judge refuses in with a *Refusal naming the first pull request whose Rank is not its zero value:
+// BuildSnapshot derives Rank from IssueKey, CheckedAt, LinkReadOwed and Issues instead.
+func Judge(in SnapshotInput, queueCap uint, answers Answers, carry CarryLookups, now time.Time) (Evaluation, error) {
 	for _, p := range in.PullRequests {
-		if field := refusedField(p.PullRequest); field != "" {
-			return Evaluation{}, &Refusal{Number: p.Number, Field: field}
+		if p.Rank != (DeliveryRank{}) {
+			return Evaluation{}, &Refusal{Number: p.Number, Field: "Rank"}
 		}
 	}
-	return mergewindow.Evaluate(snapshot(in, queueCap, now), answers), nil
-}
-
-// refusedField is the first field of p that Judge refuses, or "".
-func refusedField(p PullRequest) string {
-	switch {
-	case p.Approvals != nil:
-		return "Approvals"
-	case p.ApprovalReads != nil:
-		return "ApprovalReads"
-	case p.FirstApproved != "":
-		return "FirstApproved"
-	case p.Rank != (DeliveryRank{}):
-		return "Rank"
-	}
-	return ""
+	s := mergewindow.ProveCarry(snapshot(in, queueCap, now), carry)
+	return mergewindow.Evaluate(s, answers), nil
 }
 
 // Refusal is Judge's refusal of a record: the pull request (Number) that sets a field Judge does
-// not take (Field: "Approvals", "ApprovalReads", "FirstApproved" or "Rank").
+// not take (Field: "Rank", which BuildSnapshot derives from the issue facts).
 type Refusal struct {
 	Number int
 	Field  string
 }
 
 func (r *Refusal) Error() string {
-	if r.Field == "Rank" {
-		return fmt.Sprintf("pull request #%d sets Rank: the snapshot derives the delivery rank from IssueKey, CheckedAt, LinkReadOwed and Issues", r.Number)
-	}
-	return fmt.Sprintf("pull request #%d sets %s: an approval counts only with the proof the live evaluator derives, which no record holds; mark its reviews unread (UnreadReviews)", r.Number, r.Field)
+	return fmt.Sprintf("pull request #%d sets %s: the snapshot derives the delivery rank from IssueKey, CheckedAt, LinkReadOwed and Issues", r.Number, r.Field)
 }

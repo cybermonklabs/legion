@@ -188,9 +188,11 @@ It stores each published verdict in `merge_window_verdicts`.
 With no repository in `DISPATCH_MERGE_WINDOW_REPOS`, neither `WindowReconcile` nor `Evaluator` runs, so the window reads nothing from GitHub and posts no check run.
 
 `mergewindowreplay` is the one public door onto `mergewindow`, for a caller outside this Go module that holds a stored record of a past window and asks a git engine of its own the conflict questions.
-`Questions` builds the snapshot from the record (`BuildSnapshot`), gives it the queue cap the caller names (`QueueCaps.Apply`, as the evaluator's pass does; 0 is no cap) and lists the questions `Needed` asks of it, and `Judge` builds it the same way and answers `Evaluate`'s verdicts with the caller's answers.
+`Questions` builds the snapshot from the record (`BuildSnapshot`), gives it the queue cap the caller names (`QueueCaps.Apply`, as the evaluator's pass does; 0 is no cap) and lists the questions `Needed` asks of it; `Judge` builds it the same way, derives its approval proofs through `ProveCarry`, then answers `Evaluate`'s verdicts with the caller's answers.
 A question left unanswered leaves the pull request that asks it Not judged, unless an answered question holds it.
+`Questions` has no carry lookups and does not derive approval proofs, so in review mode a holder newly proved by `Judge` can require a directional conflict question it did not list; without that answer `Judge` returns Not judged naming the conflict.
 Its types are aliases of those of `mergewindow` and `conflicts`, so it holds no copy of a rule.
-`Judge` refuses a record in which a pull request gives approval evidence (`Approvals`, `ApprovalReads` or `FirstApproved`) or a delivery rank, and names the pull request and the field.
-An approval counts only with the proof the evaluator derives (`Approval.Proof`), which no record holds, and a zero proof reads as a settled refusal that holds nothing, so a record gives a pull request's approvals as reviews not read; the snapshot derives the rank from the issue facts.
+`Judge` accepts recorded approval evidence (`Approvals`, `ApprovalReads` and `FirstApproved`), but overwrites each standing approval's proof that the window needs with the proof the live evaluator derives: `ProveCarry` calls the same private prover over the caller's forward-merge answers and conflict-merge accounts (`CarryLookups`), with no I/O or changes to the recorded input.
+A missing answer, including a nil lookup, leaves a needed carry unread, naming the approval carry rather than settling the pull request as not ready.
+`Judge` refuses only a recorded delivery rank, naming the pull request and `Rank`, since the snapshot derives it from the issue facts.
 `Judge` adds no time the window began to watch the repository and no run published at a head, so it judges a repository never read as Not judged rather than given way, and under a cap keeps no published run.

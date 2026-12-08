@@ -819,7 +819,6 @@ func baseHeads(s Snapshot) map[string]string {
 // (proveBaseUnknown). An older worker that omits conflict merges supplies no proof. With no base
 // the worker is asked nothing and the pass is complete, as before the first repository read.
 func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, cost *passCost) bool {
-	s.PullRequests = slices.Clone(s.PullRequests)
 	// review is whether s's repository is in review mode: in check mode approval is the approval
 	// check alone, so no pull request needs approval proof and the worker is asked for none.
 	review := !s.ApprovalCheck.CheckMode(s.RequiredChecks)
@@ -832,7 +831,6 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 		if !review || !needsCarry(*p) {
 			continue
 		}
-		p.Approvals = slices.Clone(p.Approvals)
 		base, known := heads[p.BaseRef]
 		bases[i], unknown[i] = base, !known && s.BaseSHA != ""
 		if !known {
@@ -910,15 +908,13 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 			memo.carries[carryKey{Base: base, Pair: pair}] = a
 		}
 	}
-	mergesByPull := make([][]string, len(s.PullRequests))
-	exactByPull := make([]bool, len(s.PullRequests))
 	var commits []string
 	for i, p := range s.PullRequests {
 		if !review || !needsCarry(p) || unknown[i] {
 			continue
 		}
-		mergesByPull[i], exactByPull[i] = approvalMerges(p, bases[i], carried[bases[i]])
-		for _, sha := range mergesByPull[i] {
+		merges, _ := approvalMerges(p, bases[i], carried[bases[i]])
+		for _, sha := range merges {
 			if !slices.Contains(commits, sha) {
 				commits = append(commits, sha)
 			}
@@ -926,16 +922,16 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 	}
 	accounts, complete := e.conflictMergeAccounts(ctx, repo, token, commits)
 	cost.carryFailed = len(keys) - answered
-	for i := range s.PullRequests {
-		p := &s.PullRequests[i]
-		switch {
-		case !review || !needsCarry(*p):
-		case unknown[i]:
-			proveBaseUnknown(p)
-		default:
-			proveApprovals(p, mergesByPull[i], exactByPull[i], carried[bases[i]], accounts)
-		}
-	}
+	*s = ProveCarry(*s, CarryLookups{
+		Answer: func(base string, pair conflicts.ForwardMergePair) (conflicts.ForwardMergeAnswer, bool) {
+			answer, ok := carried[base][pair]
+			return answer, ok
+		},
+		Account: func(commit string) (ConflictMerge, bool) {
+			account, ok := accounts[commit]
+			return account, ok
+		},
+	})
 	return complete && (cost.carryFailed == 0 || s.BaseSHA == "")
 }
 

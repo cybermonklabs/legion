@@ -84,7 +84,7 @@ func answerAll(in SnapshotInput, queueCap uint, verdict Verdict) Answers {
 // refuses it.
 func judged(t *testing.T, in SnapshotInput, queueCap uint, answers Answers) Evaluation {
 	t.Helper()
-	e, err := Judge(in, queueCap, answers, now)
+	e, err := Judge(in, queueCap, answers, CarryLookups{}, now)
 	if err != nil {
 		t.Fatalf("Judge refused the record: %v", err)
 	}
@@ -139,51 +139,130 @@ func TestJudgeLeavesAWaitingPullRequestNotJudgedBeforeTheFirstRead(t *testing.T)
 	requireVerdict(t, e, 2, NotJudged, "Not judged: GitHub not read yet", "GitHub not read yet")
 }
 
-// Judge refuses a pull request that sets approval evidence, which counts only with a proof the
-// live evaluator derives, or a rank, which the snapshot derives, naming the first one and the
-// field, and answers no evaluation. A record carries approvals as reviews not read: a pull request
-// whose reviews were not read is Not judged on them, and one of lower rank whose change conflicts
-// with it is Not judged on its state.
-func TestJudgeRefusesApprovalEvidenceAndARank(t *testing.T) {
+// Judge refuses only a recorded rank, which BuildSnapshot derives, naming the first pull request
+// and the field, and answering no evaluation.
+func TestJudgeRefusesARecordedRank(t *testing.T) {
 	t.Parallel()
-	approval := Approval{Reviewer: "reviewer-a", Commit: head(2), ReviewID: 1, Proof: mergewindow.Readiness{Ready: true}}
+	second, third := waiting(2), waiting(3)
+	second.Rank, third.Rank = DeliveryRank{Known: true}, DeliveryRank{Known: true}
+	e, err := Judge(record(nil, waiting(1), second, third), 0, nil, CarryLookups{}, now)
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || *refusal != (Refusal{Number: 2, Field: "Rank"}) {
+		t.Fatalf("Judge answered the error %v, want the refusal of #2's Rank", err)
+	}
+	if !reflect.DeepEqual(e, Evaluation{}) {
+		t.Fatalf("Judge refused the record and answered the evaluation %+v", e)
+	}
+	if !strings.Contains(err.Error(), "#2 sets Rank: ") {
+		t.Fatalf("the refusal %q names no pull request and field", err)
+	}
+}
+
+// An unread review remains unread, including for a lower-ranked pull request that conflicts with it.
+func TestJudgeKeepsUnreadReviews(t *testing.T) {
+	t.Parallel()
+	in := record(nil, opened(1), opened(2))
+	in.RequiredChecks, in.ApprovalCheck = []string{"ci-ok"}, ApprovalCheck{}
+	for k := range in.PullRequests {
+		in.PullRequests[k].Unread = []string{UnreadReviews}
+	}
+	e := judged(t, in, 0, answerAll(in, 0, VerdictConflict))
+	requireVerdict(t, e, 1, NotJudged, "Not judged: the reviews of #1", "the reviews of #1")
+	requireVerdict(t, e, 2, NotJudged, "Not judged: the reviews of #2", "the reviews of #2", "the state of #1")
+}
+
+// Recorded approval evidence is proved by the window, never by a Proof in the caller's record.
+func TestJudgeDerivesApprovalCarry(t *testing.T) {
+	t.Parallel()
+	const merge = "resolve123456"
+	ready := mergewindow.Readiness{Ready: true}
+	refusal := "approved at h2 by reviewer-a, who made merge resolve, which resolved a conflict"
 	for _, row := range []struct {
-		name, field string
-		set         func(*PullRequest)
+		name, author string
+		noLookups    bool
+		proof        mergewindow.Readiness
+		want         mergewindow.Readiness
 	}{
-		{"an approval with its proof", "Approvals", func(p *PullRequest) { p.Approvals = []Approval{approval} }},
-		{"an approval with no proof", "Approvals", func(p *PullRequest) { p.Approvals = []Approval{{Reviewer: "reviewer-a", Commit: head(2)}} }},
-		{"a history read with no approval", "ApprovalReads", func(p *PullRequest) { p.ApprovalReads = []Approval{} }},
-		{"a first approved commit", "FirstApproved", func(p *PullRequest) { p.FirstApproved = head(2) }},
-		{"a rank", "Rank", func(p *PullRequest) { p.Rank = DeliveryRank{Known: true} }},
+		{name: "independent review ready", author: "maker", want: ready},
+		{name: "maker-only resolution refused", author: "reviewer-a", want: mergewindow.Readiness{Reason: refusal}},
+		{name: "zero lookups leave carry unread", noLookups: true, want: mergewindow.Readiness{Unread: "the approval carry of #2"}},
+		{name: "caller ready proof cannot replace missing evidence", noLookups: true, proof: ready, want: mergewindow.Readiness{Unread: "the approval carry of #2"}},
+		{name: "caller ready proof cannot waive a maker refusal", author: "reviewer-a", proof: ready, want: mergewindow.Readiness{Reason: refusal}},
+		{name: "caller refusal cannot suppress an independent review", author: "maker", proof: mergewindow.Readiness{Reason: "caller refusal"}, want: ready},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			second, third := waiting(2), waiting(3)
-			row.set(&second.PullRequest)
-			row.set(&third.PullRequest)
-			e, err := Judge(record(nil, waiting(1), second, third), 0, nil, now)
-			var refusal *Refusal
-			if !errors.As(err, &refusal) || *refusal != (Refusal{Number: 2, Field: row.field}) {
-				t.Fatalf("Judge answered the error %v, want the refusal of #2's %s", err, row.field)
+			p := waiting(2)
+			p.Approvals = []Approval{{Reviewer: "reviewer-a", Commit: p.Head, Proof: row.proof}}
+			p.FirstApproved, p.ApprovalReads = "first", p.Approvals
+			in := record(nil, p)
+			in.RequiredChecks, in.ApprovalCheck = []string{"ci-ok"}, ApprovalCheck{}
+			carry := CarryLookups{}
+			if !row.noLookups {
+				carry.Answer = func(base string, pair ForwardMergePair) (ForwardMergeAnswer, bool) {
+					if base != in.BaseSHA || pair.To != p.Head || pair.From != in.BaseSHA && pair.From != p.FirstApproved {
+						t.Fatalf("unexpected carry question at %s: %+v", base, pair)
+					}
+					return ForwardMergeAnswer{Pair: pair, ConflictMerges: []string{merge}}, true
+				}
+				carry.Account = func(commit string) (ConflictMerge, bool) {
+					if commit != merge {
+						t.Fatalf("unexpected conflict merge %s", commit)
+					}
+					return ConflictMerge{Commit: commit, Author: row.author, Committer: "committer"}, true
+				}
 			}
-			if !reflect.DeepEqual(e, Evaluation{}) {
-				t.Fatalf("Judge refused the record and answered the evaluation %+v", e)
+			e, err := Judge(in, 0, nil, carry, now)
+			if err != nil {
+				t.Fatalf("Judge refused recorded approval evidence: %v", err)
 			}
-			if !strings.Contains(err.Error(), "#2 sets "+row.field+": ") {
-				t.Fatalf("the refusal %q names no pull request and field", err)
+			h, _ := verdictOf(t, e, 2)
+			if row.want.Unread != "" {
+				requireVerdict(t, e, 2, NotJudged, "Not judged: "+row.want.Unread, row.want.Unread)
+			} else {
+				requireVerdict(t, e, 2, Free, freeTitle(2))
+				words := "; approved at h2)"
+				if row.want.Reason != "" {
+					words = "; not ready: " + row.want.Reason + ")"
+				}
+				if !strings.Contains(h.Summary, words) {
+					t.Fatalf("summary does not say %q:\n%s", words, h.Summary)
+				}
+			}
+			if in.PullRequests[0].Approvals[0].Proof != row.proof || in.PullRequests[0].ApprovalReads[0].Proof != row.proof {
+				t.Fatal("Judge mutated the recorded approval evidence")
 			}
 		})
 	}
-	t.Run("approvals carried as reviews not read", func(t *testing.T) {
-		in := record(nil, opened(1), opened(2))
-		in.RequiredChecks, in.ApprovalCheck = []string{"ci-ok"}, ApprovalCheck{}
-		for k := range in.PullRequests {
-			in.PullRequests[k].Unread = []string{UnreadReviews}
-		}
-		e := judged(t, in, 0, answerAll(in, 0, VerdictConflict))
-		requireVerdict(t, e, 1, NotJudged, "Not judged: the reviews of #1", "the reviews of #1")
-		requireVerdict(t, e, 2, NotJudged, "Not judged: the reviews of #2", "the reviews of #2", "the state of #1")
-	})
+}
+
+// Questions has no carry lookups, so a newly proved holder may introduce a directional question
+// it did not list. Judge must name that missing answer rather than read it as clean.
+func TestJudgeLeavesAnUnplannedCarryDependentConflictUnread(t *testing.T) {
+	t.Parallel()
+	first, second := waiting(1), waiting(2)
+	first.Approvals = []Approval{{Reviewer: "reviewer-a", Commit: first.Head}}
+	first.FirstApproved, first.ApprovalReads = "earlier", first.Approvals
+	second.Approvals = []Approval{{Reviewer: "reviewer-b", Commit: second.Head}}
+	second.FirstApproved, second.ApprovalReads = second.Head, second.Approvals
+	in := record(nil, first, second)
+	in.RequiredChecks, in.ApprovalCheck = []string{"ci-ok"}, ApprovalCheck{}
+	questions := Questions(in, 0, now)
+	if len(questions) != 0 {
+		t.Fatalf("Questions listed %+v before the approvals were proved", questions)
+	}
+	e, err := Judge(in, 0, answerAll(in, 0, VerdictClean), CarryLookups{
+		Answer: func(base string, pair ForwardMergePair) (ForwardMergeAnswer, bool) {
+			if base != in.BaseSHA || pair.To != first.Head || pair.From != in.BaseSHA && pair.From != first.FirstApproved {
+				t.Fatalf("unexpected carry question at %s: %+v", base, pair)
+			}
+			return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, ConflictMerges: []string{}}, true
+		},
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireVerdict(t, e, 1, Free, freeTitle(1))
+	requireVerdict(t, e, 2, NotJudged, "Not judged: the conflict of #2 with #1", "the conflict of #2 with #1")
 }
 
 // A question Questions lists and no answer answers leaves the pull request asking it Not judged,
@@ -371,9 +450,11 @@ func verdictKindConstants(t *testing.T) []string {
 	return constants
 }
 
-// How Judge takes a field of a record: as recorded, or refused where it is set (Refusal).
+// How Judge takes a field of a record: as recorded, with derived approval proofs, or refused.
 const (
 	carried = "carried as recorded"
+	proven  = "carried as recorded; Proof derived"
+	derived = "derived"
 	refused = "refused when set"
 )
 
@@ -394,12 +475,11 @@ var census = []struct {
 		"PullRequest": carried, "IssueKey": carried, "CheckedAt": carried, "LinkReadOwed": carried,
 	}},
 	{reflect.TypeFor[IssueFacts](), map[string]string{"Project": carried, "Rank": carried, "Priority": carried}},
-	// Approvals, ApprovalReads and FirstApproved need the evaluator's proof, and BuildSnapshot
-	// derives Rank (Judge).
+	// ProveCarry derives standing approval proofs; BuildSnapshot derives Rank (Judge).
 	{reflect.TypeFor[PullRequest](), map[string]string{
 		"Number": carried, "Head": carried, "FactsHead": carried, "HeadRef": carried, "BaseRef": carried,
-		"Draft": carried, "Queued": carried, "QueueHead": carried, "Approvals": refused, "FirstApproved": refused,
-		"ApprovalReads": refused, "ApprovalCheck": carried, "FailedChecks": carried, "PassedChecks": carried,
+		"Draft": carried, "Queued": carried, "QueueHead": carried, "Approvals": proven, "FirstApproved": proven,
+		"ApprovalReads": proven, "ApprovalCheck": carried, "FailedChecks": carried, "PassedChecks": carried,
 		"RunningChecks": carried, "ChecksHead": carried, "Stack": carried, "StackKnown": carried, "Rank": refused,
 		"Unread": carried, "QueueStay": carried, "Conflicting": carried,
 	}},
@@ -411,9 +491,9 @@ var census = []struct {
 	{reflect.TypeFor[ApprovalCheckRun](), map[string]string{
 		"Head": carried, "AppID": carried, "ID": carried, "Conclusion": carried, "CompletedAt": carried,
 	}},
-	// Only Approvals and ApprovalReads hold an Approval, and Judge refuses both when set.
+	// Standing approval Proof is derived; historical approval Proof is not read.
 	{reflect.TypeFor[Approval](), map[string]string{
-		"Reviewer": refused, "Commit": refused, "ReviewID": refused, "At": refused, "Proof": refused,
+		"Reviewer": carried, "Commit": carried, "ReviewID": carried, "At": carried, "Proof": derived,
 	}},
 }
 
@@ -443,12 +523,12 @@ func TestTheCensusNamesEveryFieldOfARecord(t *testing.T) {
 			in := record(nil, waiting(1))
 			value := reflect.ValueOf(&in.PullRequests[0].PullRequest).Elem().FieldByName(field)
 			value.Set(notZero(t, value.Type()))
-			_, err := Judge(in, 0, nil, now)
+			_, err := Judge(in, 0, nil, CarryLookups{}, now)
 			var refusal *Refusal
 			switch {
 			case treatment == refused && (!errors.As(err, &refusal) || refusal.Field != field):
 				t.Errorf("with %s set, Judge answered the error %v, want its refusal", field, err)
-			case treatment == carried && err != nil:
+			case treatment != refused && err != nil:
 				t.Errorf("with %s set, Judge refused the record: %v", field, err)
 			}
 		}

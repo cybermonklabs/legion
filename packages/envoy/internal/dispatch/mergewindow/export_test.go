@@ -11,6 +11,12 @@ func (e *Evaluator) PassSnapshot(ctx context.Context, repo string, now time.Time
 	return e.snapshot(ctx, repo, now)
 }
 
+// CarrySnapshot applies the evaluator's carry, including its worker and account reads, for the
+// tests of package mergewindow_test.
+func (e *Evaluator) CarrySnapshot(ctx context.Context, repo, token string, s *Snapshot) bool {
+	return e.carry(ctx, repo, token, s, &passCost{})
+}
+
 // FingerprintOf is fingerprintOf and AdmissionLog admissionLog, for those tests.
 var (
 	FingerprintOf = fingerprintOf

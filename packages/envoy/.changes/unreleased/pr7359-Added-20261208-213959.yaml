@@ -4,9 +4,11 @@ body: |-
   own rules, for a caller outside this module: `Questions` lists the conflict questions the window
   asks of a record, and `Judge` answers the window's verdict of each head with the caller's
   answers, through aliases of the window's own types. A question left unanswered leaves the pull
-  request that asks it Not judged. `Judge` refuses a record whose pull request gives approval
-  evidence or a delivery rank, naming the pull request and the field: an approval counts only with
-  the proof the live evaluator derives, so a record gives approvals as reviews not read. `Name`
+  request that asks it Not judged. `Judge` accepts recorded approval evidence and derives its
+  proofs through the same pure `ProveCarry` function the live evaluator calls, using the caller's
+  forward-merge answers and conflict-merge accounts (`CarryLookups`). Caller-supplied proofs do
+  not count; missing carry evidence stays unread. `Judge` refuses only a recorded delivery rank,
+  naming the pull request and `Rank`, which the snapshot derives from the issue facts. `Name`
   gives each verdict kind's name.
 time: 2026-12-08T21:39:59Z
 custom:
