@@ -6,7 +6,7 @@ name: PR Title trial
 # `scratch/infra-7843/edits/` branch into `scratch/infra-7843/edits/main`, the main-equivalent base: every job's
 # `if:` holds both. It has the candidate's run name and concurrency groups (`pr-title-trial-`
 # prefix), an edit job that reports `pr-title` and runs the repair helper with `--apply`, and a scan
-# job, `trial-private-names`, for a change of the base into that base. Under `pull_request` it
+# job, `private-names`, for a change of the base into that base. Under `pull_request` it
 # runs the merge tree's scripts, not main's. The edit job holds `actions: write`, which only the
 # repair step uses, beside `contents`, `issues` and `pull-requests` read, and reads no secret and
 # no Environment. Its finite post-check hold waits on an owned scratch ref for the burst case.
@@ -32,9 +32,9 @@ jobs:
     name: ${{ startsWith(github.head_ref, 'scratch/infra-7843/edits/') && github.base_ref == 'scratch/infra-7843/edits/main' && (github.event.changes.title || github.event.changes.body) && 'pr-title' || 'pr-title (not run)' }}
     if: startsWith(github.head_ref, 'scratch/infra-7843/edits/') && github.base_ref == 'scratch/infra-7843/edits/main' && (github.event.changes.title || github.event.changes.body)
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 65
     env:
-      JOB_TIMEOUT_MINUTES: 55 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 65 # finite burst hold plus the candidate's bounded steps
     permissions:
       actions: write
       contents: read
@@ -42,11 +42,20 @@ jobs:
       pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           persist-credentials: false
 
+      - name: Check the head's files, public-only
+        timeout-minutes: 2
+        env:
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
+
       - name: Check the title, body, branch name, commits, comments and reviews, public-only
         if: ${{ !cancelled() }}
+        timeout-minutes: 7
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
