@@ -29,6 +29,7 @@ import {
   MIN_MARGIN_WIDTH,
   maxMarginWidth,
 } from "./margin-width";
+import { useMarginDialogReturn } from "./useMarginDialogReturn";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 import { useMarginSheet } from "./useMarginSheet";
 
@@ -285,10 +286,17 @@ function DetailsDrawer({
   pageNow.current = page;
   // The phone's sheet covers the page, so it is a dialog: the focus stays inside it, the page
   // under it does not scroll, and Escape closes it and gives the focus back (`useDialog`).
+  const phoneOpen = open && isPhoneViewport;
+  const restorePhone = useMarginDialogReturn(
+    phoneOpen,
+    PHONE_VIEWPORT_QUERY,
+    () => drawer.closedByReader() || model.readerNavigated()
+  );
   const sheet = useDialog<HTMLElement>({
     initialFocusRef: closeButton,
     onClose: () => setOpenNow.current(false, "reader"),
-    open: open && isPhoneViewport,
+    open: phoneOpen,
+    restoreFocusTo: restorePhone,
   });
   // An open dialog masks every global binding, `Shift+M` among them, so the sheet binds its own
   // in the dialog's scope: it closes Details, as the global one does at every other width, while
@@ -384,7 +392,7 @@ function DetailsDrawer({
         link.getAttribute("target") === null &&
         link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
       ) {
-        setOpenNow.current(false, "automatic");
+        setOpenNow.current(false, "reader");
       }
     };
     drawerBox.addEventListener("click", closeOnLink, true);

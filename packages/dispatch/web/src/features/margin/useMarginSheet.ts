@@ -1,7 +1,7 @@
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import type { WriteBounds } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
@@ -103,6 +103,19 @@ export function useMarginSheet(
   const store = useHeldSends();
   const queryClient = useQueryClient();
   const { hash, key: locationKey, pathname, search } = useLocation();
+  const navigationType = useNavigationType();
+  const address = `${pathname}${search}${hash}`;
+  const previousLocation = useRef({ address, key: locationKey });
+  const readerNavigation = useRef(false);
+  readerNavigation.current =
+    previousLocation.current.key !== locationKey &&
+    !(navigationType === NavigationType.Replace && previousLocation.current.address !== address);
+  // A navigation's cause lasts through the child dialogs' cleanup in this commit, not through
+  // a later data change or unmount. Correcting an address after a read is no reader navigation.
+  useEffect(() => {
+    previousLocation.current = { address, key: locationKey };
+    readerNavigation.current = false;
+  });
   // The owner's rule (`useMarginOwner`): today's page knows no address of the new page alone.
   const newPage = useIssuePageChoice()[0] === "outline";
   const issueRoute = unknownToShell(pathname, newPage)
@@ -151,6 +164,7 @@ export function useMarginSheet(
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
+  const readerClosed = useRef({ review: false, thread: false });
   // Threads whose reply holds a send of its own, out or refused, in the held-send store: each
   // stays in the list it was in (`useMarginItems`'s `held`), whoever resolves it meanwhile.
   const heldReplies = useHeldSendsUnder(MARGIN_REPLY_SEND_KEY);
@@ -175,6 +189,7 @@ export function useMarginSheet(
   // again brings it back, and the list's card says it is kept meanwhile (`ThreadCard`).
   const closeThread = useCallback(() => {
     if (sheetReplySendingNow()) return;
+    readerClosed.current.thread = true;
     setSheetThreadKey(undefined);
   }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
@@ -345,6 +360,7 @@ export function useMarginSheet(
   const openCompactSheet = useCallback(() => {
     if (ownerId !== undefined && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
       setExpandedOwnerId(ownerId);
+      readerClosed.current.review = false;
     }
   }, [ownerId]);
   const selectedBlockFocus = useRef<string | undefined>(undefined);
@@ -379,9 +395,12 @@ export function useMarginSheet(
         // card is reachable, but leaves the thread collapsed.
         if (openPhoneThread) {
           setExpandedThreadKey(thread.key);
+          readerClosed.current.review = false;
+          readerClosed.current.thread = false;
           setExpandedOwnerId(ownerId);
           setSheetThreadKey(thread.key);
         } else if (owner?.kind === "document") {
+          readerClosed.current.review = false;
           setExpandedOwnerId(ownerId);
         }
         return;
@@ -412,7 +431,9 @@ export function useMarginSheet(
         }
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
+        readerClosed.current.review = false;
         setExpandedOwnerId(ownerId);
+        readerClosed.current.thread = false;
         setSheetThreadKey(key);
         return;
       }
@@ -424,6 +445,7 @@ export function useMarginSheet(
   const toggleSheet = useCallback(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
+      readerClosed.current.review = !nextExpanded;
       if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
         grantComposeFocus(visibleArtifactId);
       }
@@ -744,6 +766,7 @@ export function useMarginSheet(
   });
 
   return {
+    readerNavigated: () => readerNavigation.current,
     actions: {
       onEditingChange: setEditingCommentId,
       closeComposer,
@@ -809,6 +832,7 @@ export function useMarginSheet(
       showResolved,
     },
     sheet: {
+      closedByReader: (dialog) => readerClosed.current[dialog],
       closeThread,
       expanded: sheetExpanded,
       replySending: sheetReplySending,

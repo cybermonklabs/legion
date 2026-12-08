@@ -206,6 +206,15 @@ function giveBackToField(container: HTMLElement, field: HTMLElement): void {
  *  when it closes (the margin sheet's `aside`, the conversation's thread section) still holds the
  *  focus at its cleanup, and an open dialog around it is no holder of that focus. */
 function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | null): boolean {
+  // A dialog can stay mounted inside a parent that just became hidden. Its focus may already
+  // be on the body, so no holder below would visit its now-invalid return target.
+  if (giveBackTo === null && container !== null) {
+    for (const record of focusRecords.values()) {
+      if (record.giveBackTo !== null && container.contains(record.giveBackTo)) {
+        record.giveBackTo = null;
+      }
+    }
+  }
   const active = document.activeElement;
   if (container?.contains(active) === true) {
     return false;
@@ -228,8 +237,10 @@ export interface UseDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   open: boolean;
-  /** Overrides the saved return target on close. Return null to leave focus alone. */
-  restoreFocusTo?: () => HTMLElement | null;
+  /** Overrides the return target at cleanup, before handing it to another dialog. Null vetoes
+   *  both restoration and target inheritance; undefined uses the saved opener and its marked
+   *  ancestor. An element overrides that target without taking focus from an open dialog. */
+  restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
 export interface DialogHandle<T extends HTMLElement> {
@@ -255,11 +266,11 @@ export interface DialogHandle<T extends HTMLElement> {
  * in its own scope for the words selected inside it, as fallbacks under any binding of the scope
  * that takes the key first (the Inbox drawer's own, an ask card's).
  *
- * At close, an open dialog holding focus keeps it and can take over the saved target.
- * Otherwise focus goes to the caller's override, if given, or back to the element that held
- * it at open (or the target another dialog handed it). Where that element has gone, focus
- * goes to its nearest marked `DIALOG_RETURN_ATTRIBUTE` ancestor while it is on the page,
- * else to the body.
+ * At close, the caller's override is read once: null leaves focus alone and invalidates a target
+ * inside this dialog that another dialog would inherit; undefined keeps the standard return.
+ * An open dialog holding focus keeps it and can take over the permitted target. Otherwise focus
+ * goes to that target, or to its nearest marked `DIALOG_RETURN_ATTRIBUTE` ancestor while it is
+ * on the page, else to the body.
  * Before a dialog with an element reads where the focus is as it opens, every listener of
  * `hearDialogsOpen` hears it: a shared panel or a popover the dialog would open under closes
  * then, and hands the focus it holds to its anchor (`closeUnderDialogs`).
@@ -459,11 +470,11 @@ export function useDialog<T extends HTMLElement>({
       container?.removeEventListener("keydown", handleTab);
       stopBeingFocusable();
       scrollLock.release();
-      const giveBackTo = record?.giveBackTo ?? null;
-      if (handOverFocus(container, giveBackTo)) return;
-      const restoreTo = restoreFocusToRef.current;
-      if (restoreTo !== undefined) {
-        restoreTo()?.focus({ preventScroll: true });
+      const override = restoreFocusToRef.current?.();
+      const giveBackTo = override === undefined ? (record?.giveBackTo ?? null) : override;
+      if (handOverFocus(container, giveBackTo) || override === null) return;
+      if (override !== undefined) {
+        override.focus({ preventScroll: true });
         return;
       }
       const returnTo = giveBackTo === null ? undefined : markedAncestors.get(giveBackTo);
