@@ -271,7 +271,10 @@ The candidate may remain unmerged.
   Keep `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` available to the driver.
   The helper requests a genuine token for its proof-only audience after the candidate build.
   It never changes the candidate's GitHub issuer or verifier.
-  Outbound HTTPS to GitHub's API and Actions issuer must work, as must access to the Go module proxy and checksum database (`proxy.golang.org` and `sum.golang.org`, or the configured `GOPROXY` and `GOSUMDB`).
+  Outbound HTTPS to GitHub's API and Actions issuer must work.
+  The helper also requires the default public Go module proxy and checksum database, `proxy.golang.org` and `sum.golang.org`.
+  It passes no `GOPROXY`, `GOSUMDB` or Go configuration into the isolated build.
+  GitHub and runner credentials stay out of the build environment.
   Each run builds with a fresh empty module cache, so its first build downloads the modules.
 
 - Configure checked ancestor `A` as nonsecret committed configuration, not an extra manual workflow input.
@@ -358,6 +361,7 @@ The JSON receipt records:
 - Immutable driver, candidate, sandbox, reporting, workflow, checked and configured-ancestor commits, plus the reporting run URL.
 - Expected and actual HTTP status/code, with complete before/after result-row counts.
 - Required claim-presence and equality booleans, never a decoded claim dump.
+  `configured_ancestor_differs_from_reporting` checks only that the configured ancestor and reporting commits differ; it does not establish ancestry.
 - Every metadata read actually served, its source and sanitized answer.
   File answers retain the actual object identity, decoded size and SHA-256 digest, not raw source.
   A head substitution retains its genuine original head and a `fixture_override` marker.
@@ -368,8 +372,11 @@ The JSON receipt records:
 The driver prints only a short JSON outcome.
 It does not print bearer values, runner request credentials, keys, database URLs, environment dumps, child logs or unfiltered exceptions.
 Upload only the requested receipt file, never scratch or an environment dump.
+A failure before the output path and both checkouts are validated writes no receipt.
 The helper stops Dispatch before dropping its database, stops the metadata adapter, and removes its exact scratch tree on success or failure.
 Cleanup attempts every resource even when another cleanup fails.
+`SIGINT` and `SIGTERM` cancel pending run-stage work and enter cleanup; the probe exits non-zero with its stage named.
+The signal does not cancel cleanup.
 A runner killed with `SIGKILL` cannot execute teardown, so use a disposable job and isolated PostgreSQL service.
 
 For a local signature-refusal smoke, use the same command with `--probe-context forged-token --local-forged`.

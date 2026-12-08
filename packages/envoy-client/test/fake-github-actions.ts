@@ -1,4 +1,5 @@
 import { createHash, generateKeyPairSync, type KeyObject, sign } from "node:crypto";
+import { isIP } from "node:net";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
 
@@ -192,7 +193,8 @@ function metadataSummary(route: string, status: number, answer: unknown): unknow
  */
 export function githubTokenMetadata(
   token: string,
-  api = "https://api.github.com"
+  api = "https://api.github.com",
+  stopped?: AbortSignal
 ): GitHubMetadataSource {
   let base: URL;
   try {
@@ -200,12 +202,14 @@ export function githubTokenMetadata(
   } catch {
     throw new Error("the GitHub API URL is not an absolute URL");
   }
+  const hostname = base.hostname.startsWith("[") ? base.hostname.slice(1, -1) : base.hostname;
+  const loopback = isIP(hostname) !== 0 && (hostname.startsWith("127.") || hostname === "::1");
   if (
     base.username !== "" ||
     base.password !== "" ||
     base.search !== "" ||
     base.hash !== "" ||
-    (base.protocol !== "https:" && !(base.protocol === "http:" && /^127\./.test(base.hostname)))
+    (base.protocol !== "https:" && !(base.protocol === "http:" && loopback))
   ) {
     throw new Error(
       "the GitHub API URL must be HTTPS, or loopback HTTP, without credentials or query"
@@ -226,7 +230,10 @@ export function githubTokenMetadata(
           "X-GitHub-Api-Version": "2022-11-28",
         },
         redirect: "manual",
-        signal: AbortSignal.timeout(30_000),
+        signal:
+          stopped === undefined
+            ? AbortSignal.timeout(30_000)
+            : AbortSignal.any([stopped, AbortSignal.timeout(30_000)]),
       });
     } catch {
       throw new Error("the GitHub metadata request failed");

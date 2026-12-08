@@ -282,6 +282,23 @@ export async function readInRow<T>(
   return value;
 }
 
+/** Stops waiting when `stopped` aborts. The operation still owns its eventual cleanup. */
+export async function untilStopped<T>(
+  stopped: AbortSignal | undefined,
+  operation: () => Promise<T>
+): Promise<T> {
+  if (stopped === undefined) return operation();
+  if (stopped.aborted) throw new Error("stopped");
+  const cancelled = Promise.withResolvers<never>();
+  const stop = (): void => cancelled.reject(new Error("stopped"));
+  stopped.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([operation(), cancelled.promise]);
+  } finally {
+    stopped.removeEventListener("abort", stop);
+  }
+}
+
 /**
  * Runs each of `releases`, the last added first, until none is left, one added while this runs
  * included. Every release runs even when one fails; this then throws that failure, or an

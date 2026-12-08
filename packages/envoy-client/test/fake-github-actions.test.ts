@@ -24,6 +24,22 @@ async function installationToken(base: string): Promise<string> {
 }
 
 describe("GitHub result metadata adapter", () => {
+  test.each(["http://127.0.0.1:1", "http://[::1]:1"])(
+    "accepts the loopback IP metadata URL %s without making a request",
+    (api) => {
+      expect(() => githubTokenMetadata("", api)).not.toThrow();
+    }
+  );
+
+  test.each(["http://127.example.test", "http://localhost", "http://10.0.0.1"])(
+    "refuses the non-loopback-IP metadata URL %s before making a request",
+    (api) => {
+      expect(() => githubTokenMetadata("", api)).toThrow(
+        "the GitHub API URL must be HTTPS, or loopback HTTP, without credentials or query"
+      );
+    }
+  );
+
   test("API-only metadata smoke forwards the actual HTTP reads and never serves an issuer", async () => {
     const githubToken = fixtureSecret("github");
     const content = "name: probe\njobs:\n  reconcile:\n    runs-on: ubuntu-latest\n";

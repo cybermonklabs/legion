@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   claimChecks,
+  cleanupProof,
   forgeActionsToken,
   PROBE_OUTCOMES,
   type ProbeContext,
@@ -9,6 +11,7 @@ import {
   requireProbeOutcome,
   requireStoredProbe,
 } from "./actions-result-proof";
+import { untilStopped } from "./envoy-stack";
 import { GITHUB_ACTIONS_ISSUER } from "./fake-github-actions";
 
 const A = "a1".repeat(20);
@@ -142,7 +145,7 @@ describe("Actions result proof contract", () => {
       expect(Object.keys(claimChecks(configured, claims)).sort()).toEqual([
         "audience_matches",
         "check_run_id_present",
-        "checked_commit_is_older_input",
+        "configured_ancestor_differs_from_reporting",
         "event_is_manual",
         "issuer_is_github",
         "job_workflow_commit_present",
@@ -158,6 +161,71 @@ describe("Actions result proof contract", () => {
         "workflow_matches_context",
       ]);
     }
+  });
+
+  test("the configured ancestor check records inequality, not an ancestry claim", () => {
+    expect(claimChecks(options, baseClaims).configured_ancestor_differs_from_reporting).toBe(true);
+    expect(
+      claimChecks(options, { ...baseClaims, sha: A }).configured_ancestor_differs_from_reporting
+    ).toBe(false);
+  });
+
+  test("a stopped pending operation rejects and runs every registered cleanup in order", async () => {
+    const stopped = new AbortController();
+    const never = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const operation = (async () => {
+      try {
+        await untilStopped(stopped.signal, () => {
+          events.push("started");
+          return never.promise;
+        });
+      } finally {
+        await cleanupProof([
+          async () => {
+            events.push("candidate stopped");
+            events.push("database dropped");
+          },
+          async () => {
+            events.push("adapter stopped");
+          },
+          async () => {
+            events.push("scratch removed");
+          },
+        ]);
+      }
+    })();
+    expect(events).toEqual(["started"]);
+    stopped.abort();
+    await expect(settled("the cancelled proof and its cleanup", operation)).rejects.toThrow(
+      "stopped"
+    );
+    expect(events).toEqual([
+      "started",
+      "candidate stopped",
+      "database dropped",
+      "adapter stopped",
+      "scratch removed",
+    ]);
+  });
+
+  test("cleanup attempts every remaining callback after a failed release", async () => {
+    const events: string[] = [];
+    expect(
+      await cleanupProof([
+        async () => {
+          events.push("candidate");
+          throw new Error("fixture cleanup failed");
+        },
+        async () => {
+          events.push("adapter");
+        },
+        async () => {
+          events.push("scratch");
+        },
+      ])
+    ).toBe(false);
+    expect(events).toEqual(["candidate", "adapter", "scratch"]);
   });
 
   test("the forged token keeps the genuine run claims and key id with a 256-byte signature", () => {

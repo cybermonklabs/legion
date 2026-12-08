@@ -12,6 +12,7 @@ import {
   type ReadyBudget,
   startOnHeldPort,
   stopProcess,
+  untilStopped,
 } from "./envoy-stack";
 
 const {
@@ -67,7 +68,7 @@ export interface DispatchStackOptions {
   readonly checkout?: string;
   /** An isolated build environment for a separately pinned candidate. */
   readonly buildEnv?: Readonly<Record<string, string>>;
-  /** Aborts the candidate build when its caller stops. */
+  /** Aborts startup and stops waiting for its database or readiness when its caller stops. */
   readonly signal?: AbortSignal;
   /**
    * Settings the server is given beside the stack's own, for a row that needs a deployment the
@@ -126,7 +127,18 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
   const module = path.join(root, "packages", "envoy");
   const webDist = path.join(root, "packages", "dispatch", "web", "dist");
   // The server applies its migrations into this database at boot.
-  const database = await ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
+  options.signal?.throwIfAborted();
+  const acquiring = ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
+  let database: Awaited<typeof acquiring>;
+  try {
+    database = await untilStopped(options.signal, () => acquiring);
+  } catch (error) {
+    if (options.signal?.aborted) {
+      // Acquisition still owns a database that arrives after cancellation.
+      void acquiring.then((owned) => owned.drop()).catch(() => {});
+    }
+    throw error;
+  }
   let child: Subprocess | undefined;
   const stop = async (): Promise<void> => {
     try {
@@ -153,6 +165,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       ...(options.buildEnv === undefined ? {} : { env: options.buildEnv }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
+    options.signal?.throwIfAborted();
     const token = fixtureSecret("dsp");
     const home = path.join(work, "home");
     mkdirSync(home);
@@ -188,10 +201,18 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     );
     child = started.child;
     const url = `http://127.0.0.1:${started.port}`;
-    await awaitReady("Dispatch", started.child, log, DISPATCH_READY, async () => {
-      const response = await fetch(`${url}/api/v1`, { signal: AbortSignal.timeout(2_000) });
-      return response.ok;
-    });
+    await untilStopped(options.signal, () =>
+      awaitReady("Dispatch", started.child, log, DISPATCH_READY, async (spent) => {
+        const response = await fetch(`${url}/api/v1`, {
+          signal: AbortSignal.any([
+            spent,
+            AbortSignal.timeout(2_000),
+            ...(options.signal === undefined ? [] : [options.signal]),
+          ]),
+        });
+        return response.ok;
+      })
+    );
     return {
       url,
       token,

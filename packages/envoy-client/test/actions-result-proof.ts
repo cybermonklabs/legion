@@ -5,7 +5,9 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { z } from "zod";
+import { dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
+import { untilStopped } from "./envoy-stack";
 import {
   type FakeGitHubActions,
   GITHUB_ACTIONS_ISSUER,
@@ -95,7 +97,7 @@ Required:
   --checked-ancestor <sha>   A, the older committed probe check (nonsecret configuration)
   --check <id>               The probe check at A, naming job reconcile
   --probe-context <context>  ${Object.keys(PROBE_OUTCOMES).join(" | ")}
-  --receipt <path>           Credential-free JSON output, including failures
+  --receipt <path>           Credential-free JSON output after checkout/output validation
 
 Other options:
   --default-branch <branch>  Expected real default branch (default: main)
@@ -112,6 +114,7 @@ Environment:
 
 One POST, no outcome retries or skips. The driver stops its candidate and metadata adapter,
 drops its fresh database, and removes its scratch on success or failure. It starts no broker.
+A failure before both checkouts and the output path are validated writes no receipt.
 `;
 
 /** Parses nonsecret configuration. Credentials are environment inputs, never command arguments. */
@@ -221,7 +224,7 @@ export function claimChecks(options: ProofOptions, claims: RunClaims): Record<st
     reporting_commit_matches:
       claims.sha ===
       (options.context === "offdefault" ? options.negativeCommit : options.sandboxCommit),
-    checked_commit_is_older_input: claims.sha !== options.checkedAncestor,
+    configured_ancestor_differs_from_reporting: claims.sha !== options.checkedAncestor,
     workflow_commit_present: COMMIT.test(claims.workflow_sha),
     job_workflow_commit_present: COMMIT.test(claims.job_workflow_sha),
     run_id_present: DECIMAL.test(claims.run_id),
@@ -346,7 +349,12 @@ export function requireStoredProbe(
   }
 }
 
-async function confirmCheckout(checkout: string, commit: string): Promise<void> {
+async function confirmCheckout(
+  checkout: string,
+  commit: string,
+  stopped: AbortSignal
+): Promise<void> {
+  stopped.throwIfAborted();
   const run = async (args: string[]): Promise<string> => {
     const child = Bun.spawn(["git", ...args], {
       cwd: checkout,
@@ -356,6 +364,7 @@ async function confirmCheckout(checkout: string, commit: string): Promise<void> 
         ...GIT_ISOLATION,
         GIT_OPTIONAL_LOCKS: "0",
       },
+      signal: stopped,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -379,7 +388,8 @@ async function confirmCheckout(checkout: string, commit: string): Promise<void> 
 }
 
 async function runnerToken(
-  audience: string
+  audience: string,
+  stopped: AbortSignal
 ): Promise<{ token: string; claims: RunClaims; kid: string }> {
   const { ACTIONS_ID_TOKEN_REQUEST_URL: endpoint, ACTIONS_ID_TOKEN_REQUEST_TOKEN: credential } =
     process.env;
@@ -393,7 +403,7 @@ async function runnerToken(
     response = await fetch(url, {
       headers: { Authorization: `Bearer ${credential}` },
       redirect: "manual",
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.any([stopped, AbortSignal.timeout(30_000)]),
     });
   } catch {
     throw new Error("the runner OIDC request failed");
@@ -416,14 +426,15 @@ async function runnerToken(
 }
 
 async function localForgedClaims(
-  options: ProofOptions
+  options: ProofOptions,
+  stopped: AbortSignal
 ): Promise<{ token: string; claims: RunClaims; kid: string }> {
   // Select a genuine published key id: signature verification, not a missing-key shortcut, must refuse it.
   let kid: string;
   try {
     const discovery = await fetch(`${GITHUB_ACTIONS_ISSUER}/.well-known/openid-configuration`, {
       redirect: "error",
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.any([stopped, AbortSignal.timeout(30_000)]),
     });
     if (!discovery.ok) throw new Error();
     const document = z
@@ -433,7 +444,7 @@ async function localForgedClaims(
     if (keysUrl.origin !== GITHUB_ACTIONS_ISSUER) throw new Error();
     const response = await fetch(keysUrl, {
       redirect: "error",
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.any([stopped, AbortSignal.timeout(30_000)]),
     });
     if (!response.ok) throw new Error();
     const keys = z
@@ -478,7 +489,8 @@ async function localForgedClaims(
 async function clientResults(
   stack: DispatchStack,
   work: string,
-  commit: string
+  commit: string,
+  stopped: AbortSignal
 ): Promise<unknown[]> {
   const child = Bun.spawn(
     [
@@ -493,16 +505,14 @@ async function clientResults(
     ],
     {
       cwd: work,
-      env: {
-        ...bunCacheOff,
-        PATH: SHELL_PATH,
-        HOME: work,
-        DISPATCH_STATE_DIR: work,
-        DISPATCH_URL: stack.url,
-        DISPATCH_TOKEN: stack.token,
-        DISPATCH_HOST: "omp",
-        DISPATCH_SESSION_ID: "actions-result-proof",
-      },
+      env: dispatchCliEnvironment({
+        path: SHELL_PATH,
+        state: work,
+        session: "actions-result-proof",
+        url: stack.url,
+        token: stack.token,
+      }),
+      signal: stopped,
       stdout: "pipe",
       stderr: "pipe",
     }
@@ -518,6 +528,19 @@ async function clientResults(
   } catch {
     throw new Error("the existing results client answered no result array");
   }
+}
+
+/** Attempts every registered cleanup in order, even when another one fails. */
+export async function cleanupProof(cleanups: readonly (() => Promise<void>)[]): Promise<boolean> {
+  let complete = true;
+  for (const cleanup of cleanups) {
+    try {
+      await cleanup();
+    } catch {
+      complete = false;
+    }
+  }
+  return complete;
 }
 
 /** Runs the real candidate. The sole artifact is an allow-listed, credential-free receipt. */
@@ -575,8 +598,8 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     )
       throw new Error();
     await Promise.all([
-      confirmCheckout(options.driverCheckout, options.driverCommit),
-      confirmCheckout(options.candidateCheckout, options.candidateCommit),
+      confirmCheckout(options.driverCheckout, options.driverCommit, stopped.signal),
+      confirmCheckout(options.candidateCheckout, options.candidateCommit, stopped.signal),
     ]);
     const {
       GITHUB_TOKEN: githubToken = "",
@@ -601,7 +624,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     receiptFile = openSync(options.receipt, "wx", 0o644);
     testDatabaseServer();
     if (!options.localForged && (!githubToken || !oidcUrl || !oidcRequestToken)) throw new Error();
-    const source = githubTokenMetadata(githubToken);
+    const source = githubTokenMetadata(githubToken, undefined, stopped.signal);
     receipt.stage = "real negative ref";
     if (options.negativeRef !== undefined) {
       const branch = options.negativeRef
@@ -674,10 +697,11 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
         TMPDIR: work,
       },
     });
+    const candidate = stack;
     // The build must not change either source tree. A cached binary from another checkout is never selected.
     await Promise.all([
-      confirmCheckout(options.candidateCheckout, options.candidateCommit),
-      confirmCheckout(options.driverCheckout, options.driverCommit),
+      confirmCheckout(options.candidateCheckout, options.candidateCommit, stopped.signal),
+      confirmCheckout(options.driverCheckout, options.driverCommit, stopped.signal),
     ]);
     const asPerson = async (method: string, route: string, body: unknown): Promise<void> => {
       const response = await fetch(`${stack?.url}${route}`, {
@@ -685,6 +709,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
         headers: { "X-Dispatch-User": PERSON, "Content-Type": "application/json" },
         body: JSON.stringify(body),
         redirect: "manual",
+        signal: AbortSignal.any([stopped.signal, AbortSignal.timeout(30_000)]),
       });
       if (!response.ok) throw new Error();
       await response.arrayBuffer();
@@ -696,8 +721,8 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     });
     receipt.stage = "job identity";
     const identity = await (options.localForged
-      ? localForgedClaims(options)
-      : runnerToken(options.audience));
+      ? localForgedClaims(options, stopped.signal)
+      : runnerToken(options.audience, stopped.signal));
     const { claims } = identity;
     checkRunId = claims.check_run_id;
     receipt.claims = claimChecks(options, claims);
@@ -712,8 +737,10 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     const token =
       options.context === "forged-token" ? forgeActionsToken(claims, identity.kid) : identity.token;
     const count = async (): Promise<number> => {
-      const rows = await stack?.readDatabase<{ total: number }[]>(
-        (database) => database`select count(*)::int as total from spec_check_results`
+      const rows = await untilStopped(stopped.signal, () =>
+        candidate.readDatabase<{ total: number }[]>(
+          (database) => database`select count(*)::int as total from spec_check_results`
+        )
       );
       if (rows?.[0] === undefined) throw new Error();
       return rows[0].total;
@@ -725,7 +752,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       const response = await fetch(`${stack.url}/api/v1/projects/${PROJECT}/results`, {
         method: "POST",
         redirect: "manual",
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.any([stopped.signal, AbortSignal.timeout(60_000)]),
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
@@ -765,12 +792,14 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     }
     receipt.stage = "stored identity and client reads";
     if (options.context === "standalone") {
-      receipt.stored = await stack.readDatabase<StoredIdentity[]>(
-        (database) => database`
-        select id::text, commit_sha, repository, check_id, verdict, job, leg,
-          run_id::text, attempt, check_run_id::text,
-          attestation->'predicate'->'run'->>'workflow_ref' as workflow_ref
-        from spec_check_results order by seq`
+      receipt.stored = await untilStopped(stopped.signal, () =>
+        candidate.readDatabase<StoredIdentity[]>(
+          (database) => database`
+          select id::text, commit_sha, repository, check_id, verdict, job, leg,
+            run_id::text, attempt, check_run_id::text,
+            attestation->'predicate'->'run'->>'workflow_ref' as workflow_ref
+          from spec_check_results order by seq`
+        )
       );
       const row = receipt.stored[0];
       if (
@@ -790,8 +819,8 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
         throw new Error();
       const cliWork = path.join(work, "client");
       mkdirSync(cliWork);
-      const checked = await clientResults(stack, cliWork, options.checkedAncestor);
-      const reporting = await clientResults(stack, cliWork, claims.sha);
+      const checked = await clientResults(stack, cliWork, options.checkedAncestor, stopped.signal);
+      const reporting = await clientResults(stack, cliWork, claims.sha, stopped.signal);
       receipt.client_reads = { checked: checked.length, reporting: reporting.length };
       if (checked.length !== 1 || reporting.length !== 0) throw new Error();
       requireStoredProbe(options, claims, row.id, checked[0]);
@@ -823,20 +852,17 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     receipt.outcome = "failed";
   } finally {
     receipt.metadata_reads = github?.reads ?? [];
-    let cleanupFailed = false;
-    try {
-      await stack?.stop();
-    } catch {
-      cleanupFailed = true;
-    }
-    try {
-      await github?.stop();
-    } catch {
-      cleanupFailed = true;
-    }
-    if (work !== undefined) {
-      try {
-        // Reuse the shared removal that handles Go's read-only module cache without following links.
+    const cleanupComplete = await cleanupProof([
+      async () => {
+        await stack?.stop();
+      },
+      async () => {
+        await github?.stop();
+      },
+      async () => {
+        if (work === undefined) return;
+        // Cleanup must finish even when the run's signal has already aborted.
+        // The shared removal handles Go's read-only module cache without following links.
         const removal = Bun.spawn(
           [
             process.execPath,
@@ -850,16 +876,18 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
             stderr: "ignore",
           }
         );
-        if ((await removal.exited) !== 0) cleanupFailed = true;
-      } catch {
-        cleanupFailed = true;
-      }
-    }
+        if ((await removal.exited) !== 0) throw new Error("scratch removal failed");
+      },
+    ]);
     // A rejected start owns its own teardown. With no returned handle, do not certify it here.
-    receipt.cleanup_complete = !cleanupFailed && (work === undefined || stack !== undefined);
-    if (cleanupFailed) {
+    receipt.cleanup_complete = cleanupComplete && (work === undefined || stack !== undefined);
+    if (!cleanupComplete) {
       receipt.outcome = "failed";
       receipt.stage = "cleanup";
+    }
+    if (stopped.signal.aborted) {
+      receipt.outcome = "failed";
+      if (receipt.stage === "complete") receipt.stage = "cleanup";
     }
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
