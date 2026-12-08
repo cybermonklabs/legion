@@ -341,7 +341,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		walksTodaysLine(t, pool, root.Key, root.Generation)
 		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+		if result := signsOff(t, pool, engine, root.Key, "sign-off-"+root.Key); result.Refusal != nil {
 			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
@@ -395,7 +395,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		walksTodaysLine(t, pool, root.Key, root.Generation)
 		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+		if result := signsOff(t, pool, engine, root.Key, "sign-off-"+root.Key); result.Refusal != nil {
 			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
@@ -425,7 +425,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		approveReview(t, pool, engine)
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 
-		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+		if result := signsOff(t, pool, engine, root.Key, "sign-off-"+root.Key); result.Refusal != nil {
 			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 		}
 

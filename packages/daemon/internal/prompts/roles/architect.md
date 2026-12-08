@@ -258,10 +258,13 @@ root architect, you run no file-backed phase: write no
 handoff and report no phase completion, since the daemon refuses an architect's completion
 (`ACCEPTANCE_IS_SIGN_OFF`).
 Until then, other roles on this issue may message you through Envoy with questions; answer them.
-You may message any role on this issue, and the architect above you, with `envoy_publish` to
-`notifications.role.` followed by its encoded role token — never hand-format one: your own role
-topic and the topic of the architect above you are in the `Legion addressing` line of your system
-prompt, and a sibling role's topic is yours with the trailing
-`-<role>` replaced; or compute one with the `roleToken` helper from cybermonklabs/legion's `@legion/contracts` exactly the
-way the daemon does (`legion-<project>-<key>-<role>` with the issue key lower-cased; for example,
-project `acme`, issue `LEGION-41`, role `architect` encodes to `legion-acme-legion-41-architect`).
+You may message any agent on this issue, and the architect above you, with `envoy_publish` to
+`notifications.role.` followed by its claim token — never hand-format one: your own role topic and
+the topic of the architect above you are in the `Legion addressing` line of your system prompt,
+and the agent of another step on your issue is reached on its own claim token, which
+`dispatch steps --issue <KEY>` names, never on a token built from its role. The `roleToken` helper
+from cybermonklabs/legion's `@legion/contracts` computes, exactly the way the daemon does, only the
+token of a role's first agent (`legion-<project>-<key>-<role>` with the issue key lower-cased; for
+example, project `acme`, issue `LEGION-41`, role `architect` encodes to
+`legion-acme-legion-41-architect`): a second agent of a role, such as `implementer-2`, has a token
+of its own (`skill://envoy/references/legion.md`).

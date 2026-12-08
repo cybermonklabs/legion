@@ -29,9 +29,10 @@ import (
 // requested opening, nil if no opening is requested or none is recorded there, and, where an
 // opening is requested or the issue is done, the newest open check, which only a refusal's text
 // reads (checkReport, doneNotServed). The snapshot also holds the newest run with a retro opened
-// after the issue's close (record.RunRetro.AfterClose), open or ended, nil if none. Each route
+// after the issue's close (record.RunRetro.AfterClose), open or ended, nil if none. The owed route
 // reads a role's row where the task stands from these (roleRow), and the run of the role's entry
-// there (roleEntry).
+// there (roleEntry); the completion route reads the row and the entry run of the run a completion
+// reports (run).
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
@@ -100,6 +101,36 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 	}
 	place, placed := record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold))
 	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
+}
+
+// completingRun is the run a completion reports, as the completion route reads it (run): its
+// phases row, the run of the entry that row's step stands on, which the entry fence reads, and the
+// place of its step where the task names the role at two steps, which the completion's key names.
+type completingRun struct {
+	row   record.PhaseRow
+	entry record.Run
+	place int
+}
+
+// run is the run that role's completion serving entry reports (completingRun). Where the claim's
+// run is of the phase the task stands in, or the claim runs none, it is the role's row where the
+// task stands (roleRow) and the run of the role's entry there (roleEntry), as before. Where the
+// claim's run is of a phase the task has left, it is the row of the run whose start raised entry,
+// among the task's runs alone (record.CompletionRow), and the run of the entry that row's step
+// stands on (record.RowRun), so a role at two steps is held to the step whose run it reports, as
+// the workflow holds it (workflow's handoff). The place is the step of that row (record.RunPlace)
+// where the task's steps name role at two places or more (record.StandsTwice), and 0 otherwise.
+// p holds an issue.
+func (p completionPosition) run(role claim.Role, entry int64) completingRun {
+	run := completingRun{row: p.roleRow(role), entry: p.roleEntry(role)}
+	if role != claim.RoleArchitect && p.ran && p.completion != p.phase {
+		run.row = record.CompletionRow(p.rows, p.entries, p.issue.Key, p.issue.Generation, role, entry, p.task)
+		run.entry = record.RowRun(p.entries, p.issue.Key, p.issue.Generation, run.row)
+	}
+	if record.StandsTwice(role, p.steps) {
+		run.place = record.RunPlace(run.row, p.at, p.steps, p.merges)
+	}
+	return run
 }
 
 // handoffPosition reads key's position (completionPosition) for the claim completing, the

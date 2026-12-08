@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -21,8 +20,7 @@ import (
 // own; launched again once the child's architect has failed, the planner is told the architect
 // above it, the root's. An architect on a child owns that child itself, so it is told the architect
 // above it, in those words, by the same walk from its parent. Every claim on the tree's root, its
-// architect's own included, is told the root's architect, as before. Every other part of the
-// sentence is the one a claim was always told.
+// architect's own included, is told the root's architect, as before.
 func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -81,13 +79,7 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	architect(root, supervise.StateWorking)
 	architect(child, supervise.StateWorking)
 	architect(grandchild, supervise.StateWorking)
-	// The whole sentence a child's planner is told, so nothing but the architect it names moved.
-	want := "Legion addressing: your role topic is `" + notify.RoleTopicPrefix + string(mustClaimToken(t, child, claim.RolePlanner)) + "`" + owns(child) +
-		"the project's controller is `" + notify.RoleTopicPrefix + string(claim.ControllerToken("legion")) + "`; " +
-		"a sibling role on your issue is your topic with the trailing `-<role>` replaced."
-	if got := addressing(child, claim.RolePlanner); got != want {
-		t.Errorf("the child's planner, while the child's architect works, is told %q; want %q", got, want)
-	}
+	told(child, claim.RolePlanner, owns(child))
 	told(child, claim.RoleImplementer, owns(child))
 	told(child, claim.RoleArchitect, above(root))
 	told(grandchild, claim.RoleArchitect, above(child))

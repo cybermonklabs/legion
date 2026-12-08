@@ -305,8 +305,9 @@ func keptEnded(stays, reasons string) string {
 
 // workspaceTakenMessage is the issue's architect's workspace-taken notice for a replacement round
 // made of pod although the read of its workspace before it found work that no branch or tag on
-// origin holds (work, failed nil), or failed (failed): why the round replaced the pod, the roles of
-// named with their states, what the read found, and whether the work is gone or on a kept volume
+// origin holds (work, failed nil), or failed (failed): why the round replaced the pod, the agents
+// of named, each by its slot (agentStates) with its state, what the read found, and whether the
+// work is gone or on a kept volume
 // (kept, read once the replacement is made; a kept volume the replacement found failed and marked
 // for a reset is not kept, the Legion reviewer's point 9). A round over a drift its roles can keep
 // working under replaces the pod only over its own clean read (roundKeeps), whatever the disk, so
@@ -341,7 +342,7 @@ func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.
 	}
 	parts := []string{fmt.Sprintf("The daemon replaced the pod of %s (pod %s) for the update round %s. %s %s %s", issue, pod, round, roundOpenedFor(reasons), why, gone)}
 	if len(named) > 0 {
-		parts = append(parts, "These roles had not answered the round, and no process of these roles ran in the pod: "+roleStates(named)+".")
+		parts = append(parts, "These agents had not answered the round, and no process of these agents ran in the pod: "+agentStates(named)+".")
 	}
 	parts = append(parts, readFound(work, failed, podOrigin(moved)), lost,
 		pushedWorkMessage(moved)+" You are told this once for this replacement.")

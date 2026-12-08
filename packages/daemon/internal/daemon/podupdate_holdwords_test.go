@@ -10,8 +10,70 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+// The pod-wait-held notice of a pod that two held agents of one role keep, the role's own agent on
+// the role's token and a second agent on its `-implementer-2` token, both suspended by the
+// operator, names the two apart by their slots (heldSuspensions, which the notice's words read).
+//
+// The negative control is heldSuspensions naming a claim by c.Role: the notice then reads
+// `implementer (suspended), implementer (suspended)`, and this test fails.
+func TestThePodWaitHeldNoticeNamesTwoHeldAgentsOfOneRoleApart(t *testing.T) {
+	t.Parallel()
+	first, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	if err != nil {
+		t.Fatalf("the role's own token: %v", err)
+	}
+	second, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
+	if err != nil {
+		t.Fatalf("the second agent's token: %v", err)
+	}
+	view := pods.IdleView{Issue: "LEGION-208", Claims: []pods.IdleClaim{
+		{Token: first, Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator},
+		{Token: second, Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator},
+	}}
+	byOperator, byController := heldSuspensions(view)
+	if len(byController) != 0 {
+		t.Errorf("heldSuspensions names %q as the controller's, want none", byController)
+	}
+	if want := []string{"implementer (suspended)", "implementer-2 (suspended)"}; !slices.Equal(byOperator, want) {
+		t.Errorf("heldSuspensions names %q as the operator's, want %q: each held agent named by its slot", byOperator, want)
+	}
+}
+
+// Two agents of one role that an operator suspended, the role's own agent on the role's token and
+// a second agent on its `-implementer-2` token, are named apart wherever a hold is told: the
+// late-round notice's sentence (holdSentences) names each by its slot with its state, and the log
+// line's names (holdNames) name each by its slot. Both claims hold the role implementer, so a name
+// read from the role would name them alike.
+//
+// The negative control is agentStates and holdNames naming a claim by c.Role rather than by
+// agentName(c.Token): the notice then reads `implementer (suspended), implementer (suspended)` and
+// the names `holds implementer` twice, and this test fails on both.
+func TestTwoSuspendedAgentsOfOneRoleAreNamedApartByTheirSlots(t *testing.T) {
+	t.Parallel()
+	first, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	if err != nil {
+		t.Fatalf("the role's own token: %v", err)
+	}
+	second, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
+	if err != nil {
+		t.Fatalf("the second agent's token: %v", err)
+	}
+	held := []supervise.Claim{
+		{Token: first, Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator},
+		{Token: second, Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator},
+	}
+	if got, want := holdSentences(held), "An operator suspended implementer (suspended), implementer-2 (suspended). Only the operator can resume them."; got != want {
+		t.Errorf("holdSentences = %q, want %q: each agent named by its slot", got, want)
+	}
+	if got, want := holdNames(held), []string{"an operator's suspension holds implementer", "an operator's suspension holds implementer-2"}; !slices.Equal(got, want) {
+		t.Errorf("holdNames = %q, want %q: each agent named by its slot", got, want)
+	}
+}
 
 // Every source whose suspension holds (supervise.SuspendSource.Holds) has exactly one row of
 // holdWords, and no other source has one. A holding source with no row would drop its claims out

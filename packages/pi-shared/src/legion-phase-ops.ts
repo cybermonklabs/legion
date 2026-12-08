@@ -490,7 +490,7 @@ export function legionToolDescription(host: {
     "--insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), push it and complete at that new `@-` with a " +
     "handoff that names it; one naming a closed pull request is the architect's to decide); " +
     "a refused completion changed " +
-    "nothing, so fix what it names and complete again. " +
+    "nothing: where the refusal above says to end the turn, end it, and otherwise fix what it names and complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. The reviewer creates no commit and pushes nothing, so each commit " +
     "and push this description names is not its own, and the merger pushes the merge of the base it made. Push every commit you want kept to the issue branch " +
@@ -499,12 +499,12 @@ export function legionToolDescription(host: {
     "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
     "finds work that origin does not hold, it keeps the pod and says so; push that work. A round over a drift that breaks the " +
     "pod replaces the pod anyway. The round ends at the moment the message " +
-    "names. It can end earlier, once every role has answered, no role is in a turn and each role's last report names no running " +
-    "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
+    "names. It can end earlier, once every agent it asks has answered, two agents of one role each for itself, no agent is in a turn " +
+    "and each agent's last report names no running subagent or background job of its own. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
     "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
     (host.after ?? "") +
-    `What a later phase needs goes in your handoff; a question for another live role goes to its role topic with ${host.envoyPublish}.`
+    `What a later phase needs goes in your handoff; a question for another live agent goes to the topic of that agent's claim token, never one built from a role, with ${host.envoyPublish}.`
   );
 }
 

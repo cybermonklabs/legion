@@ -1,0 +1,149 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// A role that stands at two steps of a task completes each, and the key names the place of the step
+// where the task names the role at two places. In `implementer tester:a reviewer tester:a`, the
+// tester's completions of steps 2 and 4 name one handoff record and the verdict pass in pass 0,
+// with no return between, yet take distinct keys, `:p2` and `:p4`, so each is a fact of its own and
+// the second is not answered HANDOFF_ALREADY_RECORDED. The harness records facts and runs no
+// workflow (newHandoffHarness), so this checks the keys; the workflow judges the second on its own
+// (HANDOFF_NOT_NEW). A role at one place keys its completion with no place.
+func TestTwoCompletionsOfOneRoleInOnePassAreTwoFacts(t *testing.T) {
+	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-208"
+	seedStepsOf(t, h, key, "implementer", "tester:a", "reviewer", "tester:a")
+	seedIssueAt(t, h, key, phase.Testing)
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	written := tester.writeHandoff("test", 1)
+	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
+	completion(t, h.complete(request))
+
+	runTaskAt(t, h, key, 4)
+	request.GrantID = tester.grant(t)
+	if answer := h.complete(request); answer.Code != http.StatusOK {
+		t.Fatalf("the tester's completion of step 4 = %d %s, want it applied as a fact of its own", answer.Code, answer.Body)
+	}
+	prefix := "handoff:" + key + ":1:1:1:tester:testing:a:0:" + written + ":pass"
+	if got, want := completionKeys(t, h, key), []string{prefix + ":p2", prefix + ":p4"}; !slices.Equal(got, want) {
+		t.Fatalf("the completion keys of %s = %q, want %q", key, got, want)
+	}
+}
+
+// runTaskAt runs task a of key's plan at step place.
+func runTaskAt(t *testing.T, h *harness, key string, place int) {
+	t.Helper()
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: place}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("run task a of %s at step %d: %v", key, place, err)
+	}
+}
+
+// seedStepsOf gives key, at generation 1, the owner's plan of task a whose steps are words, each
+// `role` or `role:key`, with the type plan.BuiltinRoles gives its role, each named as a plan's
+// write names its agents (record.NameAgents), the task waiting at no act: the issue is seeded over
+// it next (recordtest.SeedAt), which puts the task where the issue stands.
+func seedStepsOf(t *testing.T, h *harness, key string, words ...string) {
+	t.Helper()
+	builtin := plan.BuiltinRoles()
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+			GivenBy: "owner", GivenAt: time.Date(2026, 11, 22, 7, 0, 0, 0, time.UTC)}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting}
+		steps := make([]record.PlanStep, 0, len(words))
+		for i, word := range words {
+			name, agentKey, _ := strings.Cut(word, ":")
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: name, AgentKey: agentKey, Type: builtin[name].Type})
+		}
+		return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, steps, nil))
+	}); err != nil {
+		t.Fatalf("seed the steps %v of %s: %v", words, key, err)
+	}
+}
+
+// seedEndedRun writes a run of task a's step at place of key, at generation 1, under token, whose
+// start raised entry, and ends it, as a start and the move off that step leave it
+// (record.Store.StartRun, EndRun): a phase worker's entry is its run's.
+func seedEndedRun(t *testing.T, h *harness, key string, place int, token claim.Token, entry int64) {
+	t.Helper()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: place},
+			record.RunStart{Claim: token, StartedAt: at, Entry: record.RunEntry{Entry: entry, Task: "work step " + string(rune('0'+place))},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Step: place, Kind: record.PlaceStep, Agent: string(token), StartedAt: &at}
+				}})
+		if err != nil {
+			return err
+		}
+		_, _, err = records.EndRun(ctx, tx, run.Ref)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the ended run of step %d of %s under %s at entry %d: %v", place, key, token, entry, err)
+	}
+}
+
+// A late completion of a role's later step is held to the run of that step, the run whose entry it
+// serves. In `implementer:a reviewer:r implementer:a reviewer:r`, the review of step 4 requested
+// changes before the reviewer completed, so the task stands at step 3, between the reviewer's two
+// steps, and the reviewer's claim still serves step 4's entry. Its completion is applied, its key
+// naming step 4 (`:p4`). The control is the same completion serving an entry no run of the reviewer
+// stands on: refused HANDOFF_NOT_CURRENT_PHASE, with no fact applied.
+func TestALateCompletionOfARolesLaterStepIsHeldToThatStep(t *testing.T) {
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name   string
+		served int64
+		taken  bool
+	}{
+		{"serving step 4's entry", 4, true},
+		{"the control: serving an entry no run stands on", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedStepsOf(t, h, key, "implementer:a", "reviewer:r", "implementer:a", "reviewer:r")
+			seedIssueAt(t, h, key, phase.Implementing)
+			seedPullRequest(t, h, key, headSHA)
+			reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
+			seedEndedRun(t, h, key, 2, reviewer.token, 2)
+			seedEndedRun(t, h, key, 4, reviewer.token, 4)
+			runTaskAt(t, h, key, 3)
+			takeTask(t, h, reviewer.token, "outbox:77", "review "+key, tc.served, 1)
+
+			answer := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "changes requested",
+				HandoffID: reviewer.writeHandoff("review", 2), HandoffVersion: 2})
+			if !tc.taken {
+				refused(t, answer, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+				if got := facts.recorded(); len(got) != 0 {
+					t.Fatalf("facts after the refusal = %#v, want none applied", got)
+				}
+				return
+			}
+			completion(t, answer)
+			if got := facts.recorded(); len(got) != 1 {
+				t.Fatalf("facts after the completion = %#v, want the one completion applied", got)
+			}
+			if keys := completionKeys(t, h, key); len(keys) != 1 || !strings.HasSuffix(keys[0], ":p4") {
+				t.Fatalf("the completion keys of %s = %q, want one, naming step 4 (:p4)", key, keys)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,7 +31,7 @@ import (
 //
 // (c) lateReport itself, asked of each role as a report of the step the stop ended
 // (stoppedStepReported), refuses the checker's and answers nil for the linter's: the linter's own
-// place, step 2, is not where the task stopped (Walk.placeOfRole against Walk.Place).
+// place, step 2, is not where the task stopped (Walk.runPlace against Walk.Place).
 func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -129,6 +130,68 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 		}
 		if late := lateOf("linter", linter); late != nil {
 			t.Fatalf("lateReport of the linter's report = %+v, want nil: the linter's step 2 is not step 3, where the task stopped", late)
+		}
+	})
+}
+
+// A role that stands at two steps and is stopped at its later one. In `implementer checker reviewer
+// checker` the checker runs steps 2 and 4, and the owner stops task a at step 4. Each step's run
+// holds the entry its start raised (record.RunEntry): step 2's run ended at entry 2, and step 4's
+// run, entry 4, is open until the stop ends it. The report of step 4 is the late report of the run
+// the stop ended (lateReport reads the run by Walk.runPlace, the step the report is of), answered
+// TASK_STOPPED. The report of step 2, a run the task left while the checker works the stopped step
+// 4, is taken as a left phase and moves nothing (leftItsPhase): its report is recorded on step 2's
+// row, the row of the run whose entry it serves (record.CompletionRow), and step 4's row, the run
+// the stop ended, stays unreported.
+func TestALateReportOfARoleStoppedAtItsLaterStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Step)
+	seedStepsAt(t, pool, root.Key, root.Generation, 4, map[string]string{"checker": "testing"}, "implementer", "checker", "reviewer", "checker")
+	checker := seedPhaseWorker(t, pool, root.Key, "checker", "")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: checker, StepTask: "a", StepPlace: 2})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: checker, StepTask: "a", StepPlace: 4})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, checker,
+		record.RunEntry{Entry: 2, Task: "check step 2"}, stepClock, false)
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 4}, checker,
+		record.RunEntry{Entry: 4, Task: "check step 4"}, stepClock.Add(time.Minute), true)
+	apply := applyFacts(t, pool, engine)
+	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
+		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+	}
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != stepPlace(4) {
+		t.Fatalf("premise: task a = %s at %+v, want stopped at step 4", task.State, task.Place)
+	}
+
+	t.Run("the report of the stopped later step is late", func(t *testing.T) {
+		before := reportedOf(t, pool, engine, root.Key, "checker", true)
+		report := reportOf("checker", checker, "check-4")
+		report.Entry = 4
+		assertLateReport(t, pool, engine, "checker", apply("checker-step-4", report), "TASK_STOPPED",
+			"task a of LEGION-208 was stopped by its owner. Step 4 (checker) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended."+usedTail,
+			"check-4", before)
+	})
+
+	t.Run("the report of the earlier step is taken as a left phase", func(t *testing.T) {
+		issue, task := issueOf(t, pool, engine, root.Key), taskOf(t, pool, engine, root.Key)
+		report := reportOf("checker", checker, "check-2")
+		report.Entry = 2
+		if result := apply("checker-step-2", report); result.Refusal != nil {
+			t.Fatalf("the checker's report of its step 2 = %+v, want it taken: the stop ended step 4, so step 2 is a run the task left", result.Refusal)
+		}
+		if after := issueOf(t, pool, engine, root.Key); after.Phase != issue.Phase || !reflect.DeepEqual(after.Hold, issue.Hold) {
+			t.Fatalf("the report of step 2 moved %s to %s with hold %+v, want it as it stood: %s with %+v", root.Key, after.Phase, after.Hold, issue.Phase, issue.Hold)
+		}
+		if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
+			t.Fatalf("task a after the report of step 2 = %+v, want %+v as it stood", after, task)
+		}
+		rows := rolesRows(t, pool, root.Key, "checker")
+		if step2 := rows[rowStep{"a", 2}]; step2.HandoffRecord != "check-2" {
+			t.Fatalf("step 2's row after its report = %+v, want check-2 recorded, the step the report is of", step2)
+		}
+		if step4 := rows[rowStep{"a", 4}]; step4.Completed() {
+			t.Fatalf("step 4's row after step 2's report = %+v, want it still unreported, the run the stop ended", step4)
 		}
 	})
 }

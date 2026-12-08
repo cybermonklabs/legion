@@ -461,9 +461,9 @@ const (
 // that run.
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
 // merely a claim that may have been created to look at a production check. row is the role's row
-// where s's task stands, as the caller read it.
+// of the run the completion reports on s's walk (record.CompletionRow), as the caller read it.
 func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
-	left, err := e.leftItsPhase(ctx, tx, s, row, fact.Role, fact.Claim)
+	left, err := e.leftItsPhase(ctx, tx, s, row, fact.Role, fact.Claim, reported)
 	if err != nil {
 		return noRunReported, err
 	}
@@ -489,28 +489,29 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // gone; one of the retro or the merge; one of a task whose issue left the workflow
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
 // writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
-// handoff record (spendLateHandoff). row is the role's row where s's task stands, as the caller
-// read it, and entry the run of the role's entry there (entryRunIn).
+// handoff record (spendLateHandoff). row is the role's row of the run the completion reports on
+// s's walk (record.CompletionRow), as the caller read it, and entry the run of the role's entry at
+// that row's step (record.RowRun).
 func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	issue, w := s.issue, s.walk
 	if past != stoppedStepReported || !w.Stored {
 		return nil
 	}
-	// The report is of the role's own step, so of two steps that run as step, only the one the stop
-	// ended (the task keeps its place at its stop) is late.
-	at, ok := w.placeOfRole(fact.Role)
+	// The report is of the run row names, the one the stop ended: the task keeps its place at its
+	// stop, so of a role at two steps only the report of the step the task stands at is late.
+	at, ok := w.runPlace(row, reported)
 	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, entry, fact.Claim) {
 		return nil
 	}
 	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != "")
 }
 
-// spendLateHandoff keeps the handoff record fact names, a late report lateReport refused, as its
-// role's last one (record.PhaseRow.LastHandoff), and writes nothing else: the issue, its task and
-// the rest of the row stand as they were, and no movement is marked. The record counts as used, so
-// the step's next run is refused it (HANDOFF_NOT_NEW) and writes a handoff of its own, as the
-// refusal tells the agent. A report that names no record writes nothing. row is the role's phases
-// row as handoff read it in this transaction, which nothing has written since.
+// spendLateHandoff keeps the handoff record fact names, a late report lateReport refused, as the
+// last one of the row's agent (record.PhaseRow.LastHandoff), and writes nothing else: the issue,
+// its task and the rest of the row stand as they were, and no movement is marked. The record
+// counts as used, so the step's next run is refused it (HANDOFF_NOT_NEW) and writes a handoff of
+// its own, as the refusal tells the agent. A report that names no record writes nothing. row is
+// the role's phases row as handoff read it in this transaction, which nothing has written since.
 func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete, row record.PhaseRow) error {
 	if fact.HandoffRecord == "" || row.LastHandoff == fact.HandoffRecord {
 		return nil

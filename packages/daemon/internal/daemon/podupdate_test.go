@@ -1549,9 +1549,9 @@ const podUpdateOldWorkspace = "/legion/workspaces/acme/widgets/legion-484"
 // last sentence on a round of an issue that moved to no other repository, whatever the disk.
 const (
 	podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volume is still there. " +
-		"Work that these roles did not push is on that volume. " +
+		"Work that these agents did not push is on that volume. " +
 		"The next pod of this issue mounts the volume."
-	podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
+	podUpdateDiskLost = "The pod's disk went with the pod. Work that these agents did not push is lost."
 	podUpdateAtOrigin = "Each role must read its issue branch at origin " +
 		"to see the work that it pushed."
 )
@@ -1564,7 +1564,7 @@ func implementerLostWith(reasons, disk, pushed string) string {
 		"The daemon opened an update round over that pod (" + podUpdateRound + "). " +
 		"The reasons were: " + reasons + ". " +
 		"The pod went before the round was over.\n\n" +
-		"These roles did not answer the update round before the pod went: " +
+		"These agents did not answer the update round before the pod went: " +
 		"implementer (ready). " + disk +
 		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
 }
@@ -1574,7 +1574,7 @@ func implementerLostWith(reasons, disk, pushed string) string {
 // the message is written, whatever drift opened the round.
 func keptVolumeMovedTo(to string) string {
 	return "The pod's disk is a kept volume, and the volume is still there. " +
-		keptWorkMovedTo("Work that these roles did not push", to)
+		keptWorkMovedTo("Work that these agents did not push", to)
 }
 
 // keptWorkMovedTo is what a message of a round on the issue says of the work on such a kept

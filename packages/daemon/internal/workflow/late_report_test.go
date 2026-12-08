@@ -311,3 +311,52 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 		})
 	}
 }
+
+// A completion of a retro the issue has left is refused HANDOFF_NOT_CURRENT_PHASE and records
+// nothing: the retro is no step of the task, and a completion counts only for the step it is of, so
+// the completion is held to the retro the move left, and the retro writes no handoff to name. In
+// `implementer tester` the implementer runs step 1 and the retro; after step 2's pass starts the
+// retro, a move back to testing leaves it, and the implementer's retro turn completing is refused
+// HANDOFF_NOT_CURRENT_PHASE. It is told apart from the completion of a step a move left mid-run,
+// which owes that step's handoff (HANDOFF_RECORD_REQUIRED), by the place its row keeps: 0 for the
+// retro, a step's place from 1 otherwise (record.PhaseRow.StepPlace, leftItsPhase).
+func TestACompletionOfALeftRetroIsNotCurrentPhase(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	walksTodaysLine(t, pool, root.Key, root.Generation)
+	implementer := seedPhaseWorker(t, pool, root.Key, claim.RoleImplementer, "")
+	completesAs(t, pool, engine, claim.RoleImplementer, implementer, "implement", 1, "head")
+	tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester, "")
+	completesAs(t, pool, engine, claim.RoleTester, tester, "test", 1, "head")
+	assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	retro := seedPhaseWorker(t, pool, root.Key, claim.RoleImplementer, "")
+	retroRow := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer)
+	retroEntry := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer)
+	if retroRow.StepTask == "" || retroRow.StepPlace != 0 || retroEntry.Entry.Task == "" || retroRow.Completed() {
+		t.Fatalf("premise: the implementer's row at the retro = %+v on the run %+v, want its run of no step (place 0) raised and unreported", retroRow, retroEntry)
+	}
+	move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
+	if at := issueOf(t, pool, engine, root.Key); at.Phase != phase.Testing {
+		t.Fatalf("premise: after the move back %s stands in %s, want testing", root.Key, at.Phase)
+	}
+	before := reportedOf(t, pool, engine, root.Key, claim.RoleImplementer, true)
+	rowsBefore := rolesRows(t, pool, root.Key, claim.RoleImplementer)
+
+	result := apply("retro-late", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: retro,
+		Entry: retroEntry.Entry.Entry, Summary: "the retro turn", Commit: "head"})
+
+	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+		t.Fatalf("the implementer's retro completion after the move back to testing = %+v, want 409 HANDOFF_NOT_CURRENT_PHASE", result.Refusal)
+	}
+	if after := reportedOf(t, pool, engine, root.Key, claim.RoleImplementer, true); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused retro completion changed the implementer's report:\n want %+v\n got  %+v", before, after)
+	}
+	if rowsAfter := rolesRows(t, pool, root.Key, claim.RoleImplementer); !reflect.DeepEqual(rowsAfter, rowsBefore) {
+		t.Fatalf("the refused retro completion changed the implementer's rows:\n want %+v\n got  %+v", rowsBefore, rowsAfter)
+	}
+}

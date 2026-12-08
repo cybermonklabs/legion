@@ -62,7 +62,7 @@ The controller replies under your comment with what it ran, or why it ran nothin
 ## What the ask says
 
 The question stands alone in at most 2,000 characters, the `Ref:` line `--ref` appends included; `--ref` appends none when the question already holds its link.
-Its first line is `Finding from <your role token>`.
+Its first line is `Finding from <your claim token>`: the token of your own topic on your `Legion addressing` line, which tells two agents of one role apart (`implementer-2`), never a token built from your role.
 Then the concrete case: what went wrong, where and to whom (the issue in plain words with its `dispatch://<KEY>` link after them, the machine, file, command or session, the numbers);
 where the fix belongs, saying plainly when it is not Legion's;
 the decision a person must make, each option's effect, and your recommendation with its reason where the options are real choices (`skill://dispatch/SKILL.md#asks-and-ask-blocks`).
@@ -78,7 +78,7 @@ dispatch ask --issue '<ASK KEY>' --ref 'dispatch://<ASK KEY>/comment/<id>' --que
   --option 'File an issue: <what it would track, and who would work it>' \
   --option 'File it for Legion: Legion works it once it is filed' \
   --option 'Do not file: <what stays as it is, and what that costs>' <<'EOF'
-Finding from <your role token>
+Finding from <your claim token>
 <what went wrong, where and to whom, with the issue in plain words followed by its link (dispatch://<KEY>) and the numbers; where the fix belongs; what each option does to whom; where the options are real choices, your recommendation and why>
 The evidence is in <what the comment holds, in plain words> (dispatch://<ASK KEY>/comment/<id>).
 EOF

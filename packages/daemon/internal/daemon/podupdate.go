@@ -2207,9 +2207,9 @@ var holdWords = []struct {
 	{supervise.SuspendedByController, "The controller suspended", "The controller can resume", "the controller's suspension"},
 }
 
-// holdSentences names, for each holder of an agent of held, the agents it holds and who may
-// resume them, in the order holdWords runs. The controller reads it in the late-round notice, so
-// it follows ASD-STE100.
+// holdSentences names, for each holder of an agent of held, the agents it holds, each by its slot
+// (agentStates), and who may resume them, in the order holdWords runs. The controller reads it in
+// the late-round notice, so it follows ASD-STE100.
 func holdSentences(held []supervise.Claim) string {
 	var sentences []string
 	for _, holder := range holdWords {
@@ -2226,20 +2226,20 @@ func holdSentences(held []supervise.Claim) string {
 		if len(of) > 1 {
 			them = "them"
 		}
-		sentences = append(sentences, fmt.Sprintf("%s %s. %s %s.", holder.suspended, roleStates(of), holder.resumes, them))
+		sentences = append(sentences, fmt.Sprintf("%s %s. %s %s.", holder.suspended, agentStates(of), holder.resumes, them))
 	}
 	return strings.Join(sentences, " ")
 }
 
 // holdNames names the suspension over each agent of held by its holder, for a log line or an
 // error — "an operator's suspension holds tester", "the controller's suspension holds
-// implementer" — in the order holdWords runs.
+// implementer-2" — each agent by its slot (agentName), in the order holdWords runs.
 func holdNames(held []supervise.Claim) []string {
 	var named []string
 	for _, holder := range holdWords {
 		for _, c := range held {
 			if c.Holder() == holder.by {
-				named = append(named, fmt.Sprintf("%s holds %s", holder.suspensionOf, c.Role))
+				named = append(named, fmt.Sprintf("%s holds %s", holder.suspensionOf, agentName(c.Token)))
 			}
 		}
 	}
@@ -5596,20 +5596,28 @@ func waitingOf(round string, claims []supervise.Claim) []record.UpdateWaiting {
 	return waiting
 }
 
-// namesOf is the roles of claims, for a log line.
+// namesOf is the agents of claims, each by its name (agentName), for a log line or an error.
 func namesOf(claims []supervise.Claim) []string {
 	names := make([]string, len(claims))
 	for i, c := range claims {
-		names[i] = string(c.Role)
+		names[i] = agentName(c.Token)
 	}
 	return names
 }
 
-// roleStates is each claim as a message names it: its role and the state it is in.
-func roleStates(claims []supervise.Claim) string {
+// agentName is how a message or a log line names the agent of the claim token, its slot
+// (claim.Token.Slot), so two agents of one role read apart. Every claim of an issue's agent and the
+// controller's own claim have one.
+func agentName(token claim.Token) string {
+	slot, _ := token.Slot()
+	return string(slot)
+}
+
+// agentStates is each claim as a message names it: its agent (agentName) and the state it is in.
+func agentStates(claims []supervise.Claim) string {
 	named := make([]string, len(claims))
 	for i, c := range claims {
-		named[i] = fmt.Sprintf("%s (%s)", c.Role, c.State)
+		named[i] = fmt.Sprintf("%s (%s)", agentName(c.Token), c.State)
 	}
 	return strings.Join(named, ", ")
 }
@@ -5639,17 +5647,17 @@ func roundOpenedFor(reasons string) string {
 // (repositoryMove.unread), the same sentences name the pod's repository and say that the daemon
 // does not know the new pod's origin.
 func podWentMessage(issue, round, reasons string, lost []supervise.Claim, kept bool, moved repositoryMove) string {
-	disk := "The pod's disk went with the pod. Work that these roles did not push is lost."
+	disk := "The pod's disk went with the pod. Work that these agents did not push is lost."
 	if kept {
 		disk = "The pod's disk is a kept volume, and the volume is still there. " +
-			keptDiskMessage(issue, "Work that these roles did not push", moved)
+			keptDiskMessage(issue, "Work that these agents did not push", moved)
 	}
 	return fmt.Sprintf(`The pod that ran this issue's roles is gone. The daemon opened an update round over that pod (%s). %s The pod went before the round was over.
 
-These roles did not answer the update round before the pod went: %s. %s
+These agents did not answer the update round before the pod went: %s. %s
 
 The daemon starts each role again, in the same session, on a new pod. %s`,
-		round, roundOpenedFor(reasons), roleStates(lost), disk, pushedWorkMessage(moved))
+		round, roundOpenedFor(reasons), agentStates(lost), disk, pushedWorkMessage(moved))
 }
 
 // pushedWorkMessage is the sentence of a message of a round (podWentMessage, workspaceTakenMessage)

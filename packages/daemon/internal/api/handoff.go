@@ -324,9 +324,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
 	// workflow judges the same rule again on the run its own transaction reads. The entry the role
-	// stands on is its run's, the run of its step where the task stands (roleEntry).
-	completing := position.roleEntry(grant.Role)
-	if refusal := intake.EntryFence(*issue, stands, grant.Role, entry, completing.Entry.Entry, completing.Entry.MovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
+	// stands on is its run's: the run of the step the completion reports (completionPosition.run),
+	// the role's step where the task stands for a completion of the phase the task stands in, and
+	// for one of a phase the task has left the step whose run raised the entry served, so a role at
+	// two steps is held to the step it reports.
+	run := position.run(grant.Role, entry)
+	if refusal := intake.EntryFence(*issue, stands, grant.Role, entry, run.entry.Entry.Entry, run.entry.Entry.MovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -418,19 +421,23 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		counted = position.task + ":" + counted
 	}
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, grant.Role, stands, counted, reported, req.Verdict)
+	// A role at two steps keeps its two completions distinct within one pass.
+	if run.place > 0 {
+		eventID += fmt.Sprintf(":p%d", run.place)
+	}
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
 		eventID += fmt.Sprintf(":%d", returnTo)
 	}
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
-	// store would keep it (storetext.Text). The implementer's row of the completing step keeps it
-	// (completionPosition.roleRow); its entry is the run's, read above. A completion the route
-	// could not read GitHub for says so on its fact (intake.HandoffComplete.GitHubUnread), which
-	// the workflow holds to the record.
+	// store would keep it (storetext.Text). The implementer's row of the step the completion
+	// reports keeps it (completionPosition.run); its entry is the run's, read above. A completion
+	// the route could not read GitHub for says so on its fact (intake.HandoffComplete.GitHubUnread),
+	// which the workflow holds to the record.
 	githubUnread := false
 	if grant.Role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers &&
-		storetext.Text(reported) != position.roleRow(grant.Role).LastHandoff {
+		storetext.Text(reported) != run.row.LastHandoff {
 		var goesOn bool
 		if goesOn, githubUnread = s.implementationPullRequest(w, r, issue, position.branch, position.pullRequest, req.Commit, eventID); !goesOn {
 			return

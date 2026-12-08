@@ -1,0 +1,92 @@
+package record
+
+import (
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
+
+// CompletionRow is the phases row of the run that role's completion of a phase its task has left
+// reports, among rows, issue's phases rows, read on the task's rows alone (RowsOfTask): in a plan
+// of several tasks the role's newest row can be another task's, whose claim, record and verdict a
+// completion of this task must not overwrite. A phase worker's entry is its run's (run_entries.go),
+// so the run is the one of runs, the issue's entry runs (Store.EntryRuns), that is task's and
+// whose start raised entry, the entry the completion serves, at generation; its row is the row of
+// that run's step (StepRowOf), whichever of the role's places the task stands at since, before,
+// between or after its steps. Where no run of the task stands on that entry (a completion of no
+// entry, or of one a later run of its step raised past), it is the role's row now among the task's
+// rows (RoleRowNow over the task's runs), the run the role ran last there, and where the role has
+// no row there at all, the zero row stamped with role, never another task's row. task is "" for an
+// issue with no plan rows, every row and run of which is the task's. A completion of the phase the
+// task stands in is read on the role's row where the task stands, which its callers read
+// themselves.
+func CompletionRow(rows []PhaseRow, runs []Run, issue string, generation uint64, role claim.Role, entry int64, task string) PhaseRow {
+	ofTask := RowsOfTask(rows, task)
+	var taskRuns []Run
+	for _, run := range runs {
+		if run.Ref.Issue() != issue || run.Role != role || task != "" && run.Ref.Task().String() != task {
+			continue
+		}
+		if entry > 0 && run.Ref.Generation() == generation && run.Entry.Entry == entry {
+			row, _ := StepRowOf(ofTask, role, run.Ref.Task().String(), run.Ref.Position())
+			return row
+		}
+		taskRuns = append(taskRuns, run)
+	}
+	return RoleRowNow(ofTask, taskRuns, issue, role)
+}
+
+// RowRun is the run, among runs (Store.EntryRuns), whose start raised the entry row's step stands
+// on at generation: EntryRunAt at the place of that step, the retro on the implementer's row of
+// place 0 and the merge on the merger's, which is the entry of that step's run as its row's was;
+// for a row of no step, of an issue with no plan rows or one a new generation's clear kept, the
+// role's entry now (EntryRunAt of no place). It is the run a completion of the run row holds is
+// fenced against (intake.EntryFence) and whose started task says it ran unreported.
+func RowRun(runs []Run, issue string, generation uint64, row PhaseRow) Run {
+	if row.StepTask == "" {
+		return EntryRunAt(runs, issue, generation, row.Role, StepPlace{}, false)
+	}
+	kind := PlaceStep
+	if row.StepPlace == 0 {
+		kind = PlaceRetro
+		if row.Role == claim.RoleMerger {
+			kind = PlaceMerge
+		}
+	}
+	return EntryRunAt(runs, issue, generation, row.Role, StepPlace{Task: row.StepTask, Kind: kind, Place: row.StepPlace}, true)
+}
+
+// RowsOfTask is the phases rows among rows of task's steps and the rows of no step, which stand for
+// a step's row until its entry moves them to the step (RowOfNoStep), so the role's row now among
+// them is the row of task's step and not the row of another task's step entered later; every row
+// where task is "", a run with no plan rows or a copy read for no task.
+func RowsOfTask(rows []PhaseRow, task string) []PhaseRow {
+	if task == "" {
+		return rows
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row PhaseRow) bool { return row.StepTask != "" && row.StepTask != task })
+}
+
+// RunPlace is the place of the step whose run row holds, on a task whose steps are steps standing
+// at at: the step row ran (PhaseRow.StepPlace), and for a row of no step, one a new generation
+// cleared or the release before wrote, its role's place nearest at (rolePlace): the place a
+// completion's key names for a role at two steps, and the place a report's run stands at.
+func RunPlace(row PhaseRow, at TaskPlace, steps []PlanStep, merges bool) int {
+	if row.StepTask == "" {
+		place, _ := rolePlace(row.Role, at, steps, merges)
+		return place.Position
+	}
+	return row.StepPlace
+}
+
+// StandsTwice says whether steps name role at two places or more: a role that stands at two steps
+// of one task, whose runs keep a row each.
+func StandsTwice(role claim.Role, steps []PlanStep) bool {
+	places := 0
+	for _, step := range steps {
+		if claim.Role(step.Role) == role {
+			places++
+		}
+	}
+	return places >= 2
+}

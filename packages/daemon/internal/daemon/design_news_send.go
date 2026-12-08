@@ -682,17 +682,13 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 }
 
 // moveBackOf is the phases a move back of issue, standing in accepting, reaches, read from the
-// line of its task (workflow.MoveBackTargets over workflow.LineOf), which the answer of its news
-// names. It is the one reader of them for both forms that name that answer, the holder form and
-// the root architect's line for a member it answers itself. A line that holds no accepting, or no
-// phase before it that a move back reaches, is an error, so no news goes out with an answer that
-// names no move back.
+// line of its task and the acceptance it stands at (workflow.MoveBackTargetsOf), which the answer
+// of its news names. It is the one reader of them for both forms that name that answer, the holder
+// form and the root architect's line for a member it answers itself. A line that holds no
+// accepting at the task's place, or no phase before that acceptance that a move back reaches, is
+// an error, so no news goes out with an answer that names no move back.
 func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]phase.Phase, error) {
-	line, err := workflow.LineOf(ctx, records, tx, issue)
-	if err != nil {
-		return nil, err
-	}
-	back, err := workflow.MoveBackTargets(line)
+	back, err := workflow.MoveBackTargetsOf(ctx, records, tx, issue)
 	if err != nil {
 		return nil, fmt.Errorf("the answer to the news of %s in accepting: %w", issue.Key, err)
 	}

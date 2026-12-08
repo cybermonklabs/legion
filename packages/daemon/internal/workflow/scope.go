@@ -305,8 +305,7 @@ func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, e
 // phase), the first in task id order, else the task that merges (mergingScopeOn), read in tx: the
 // scope a reader of the step issue itself stands in reads where nothing names a task, as the
 // admission pass's stop of a parent for its children (StopForChildren) and the return out of
-// awaiting_children (ReturnFromChildren) do, and the line a reader outside the engine names
-// (LineOf). A run with no plan rows is its issue (noPlanScope).
+// awaiting_children (ReturnFromChildren) do. A run with no plan rows is its issue (noPlanScope).
 func (e *Engine) standingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -391,9 +390,8 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 // phases that task walks (Walk.Line), as store holds them in tx: the copy of the issue and the walk
 // of the scope each handler of a fact of the pull request acts on (issueOfPullRequest), and the
 // issue itself on today's line for a run with no plan rows. ok is false where the record holds no
-// such issue. It is the one reader of them outside the engine, as LineOf is of the line of the
-// scope that stands where the issue stands: the daemon's read of a head GitHub answers
-// conflicting asks on them whether that read reads the head's checks too
+// such issue. It is the one reader of them outside the engine: the daemon's read of a head GitHub
+// answers conflicting asks on them whether that read reads the head's checks too
 // (classify.ConflictReadsHeadChecks, the daemon's conflictReadsHeadChecks), which the decision on
 // a confirmed conflict waits on there (mergeability).
 func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (record.Issue, []phase.Phase, bool, error) {
