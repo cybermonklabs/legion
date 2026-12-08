@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -366,7 +367,7 @@ func TestARepeatedPublishShowsAPrivateCopyOnlyToATokenThatSeesItsProject(t *test
 		)
 		rig.withLegionAgent(t, legionagents.Entry{
 			SessionID: stopped, LegionProject: "priv", Issue: "PRIV-77", Role: "implementer",
-			RoleToken: legionagents.RoleToken("priv", "PRIV-77", "implementer"), Title: "Legion implementer · PRIV-77",
+			RoleToken: legionclaim.RoleToken("priv", "PRIV-77", "implementer"), Title: "Legion implementer · PRIV-77",
 			Harness: "omp", StartedAt: "2026-11-28T03:00:00Z",
 		})
 		send := func(t *testing.T, call func(body string) *httptest.ResponseRecorder, key, message, what string) repeated {

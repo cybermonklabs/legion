@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // The public project of every row, which no key of envoy_private_projects names, its Legion

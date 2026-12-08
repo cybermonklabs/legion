@@ -7,7 +7,7 @@
 -- and specresults.RecordRead and specresults.RefuseRead insert its row first in the transaction of
 -- the read, which writes the read's spec_check_results where it records them; the boot's
 -- repository-rename pass (store.RewriteRenamedRepositories) rewrites its repository on the system
--- pool. It takes the project policy 20261128165629_row_security_projects gives
+-- pool. It takes the project policy 20261128165642_row_security_spec_check_results gives
 -- spec_check_results: the key is one the viewer sees (read once per statement), else
 -- dispatch_sees_project, which probes projects as its owner, so the policy never reads projects
 -- under row security.
@@ -19,7 +19,7 @@
 -- bypasses row security, which is not forced, so the migrations, the system pool and the release
 -- before this one, which run as the owner, read and write every row as before, and every other
 -- role (the read login) passes the first arm. The policy names no role, so it is made before
--- dispatch_app exists (20261204150515_dispatch_app_role makes it after every row-security
+-- dispatch_app exists (20261207104634_dispatch_app_role makes it after every row-security
 -- migration, and its grant covers the tables made earlier). store.RowSecurityClasses names the
 -- table's class and reason, and store.TestEveryTableIsClassedForRowSecurity holds it to the
 -- catalog.

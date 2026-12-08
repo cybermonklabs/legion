@@ -14,10 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
-	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // UNSURE is the project whose answer the rows below turn unknown; unsureMember is the person its
@@ -333,7 +334,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 	t.Run("handoff", func(t *testing.T) {
 		const stopped, issue, durable = "ses_unsure_stopped_agent", "UNSURE-86", "unsure-handoff"
 		rig := newUnsureRig(t, privateRigOptions{}, true)
-		token := legionagents.RoleToken("unsure", issue, "implementer")
+		token := legionclaim.RoleToken("unsure", issue, "implementer")
 		rig.withLegionAgent(t, legionagents.Entry{
 			SessionID: stopped, LegionProject: "unsure", Issue: issue, Role: "implementer",
 			RoleToken: token, Title: "Legion implementer · " + issue, Harness: "omp", StartedAt: "2026-11-28T03:00:00Z",

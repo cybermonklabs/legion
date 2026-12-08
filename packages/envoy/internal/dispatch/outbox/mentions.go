@@ -1212,11 +1212,14 @@ func (c fallbackCopy) ofASessionsOwnTopic() bool {
 // (loadFallbackEvents), and private, the event's project when the pass's read found it closing or
 // private and "" for a public one (fallbackEventsQuery): the copy goes out in that project's form
 // (publishInForm, roleForward.private), as a batch's copies of its event do (pendingEvent.private).
+// maskIssueNames reports whether any project is private or any member is limited.
+// It is read beside the event. With neither, loadFallbackIssueScope adds no statement.
 type fallbackEvent struct {
-	event       model.Event
-	slug        string
-	mayWithhold bool
-	private     string
+	event          model.Event
+	slug           string
+	mayWithhold    bool
+	private        string
+	maskIssueNames bool
 }
 
 // judged reports whether the pass judges the sessions its copies of the event reach
@@ -1446,7 +1449,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		failedAttempt(held.attempts+1, "fallback copy", "comment_id", held.commentID, "destination", held.destination)
 		records = append(records, fallbackRecord{held: held, failed: true})
 	}
-	events, err := loadFallbackEvents(ctx, deps, copies)
+	events, scope, err := loadFallbackEvents(ctx, deps, copies)
 	if err != nil {
 		slog.Error("dispatch outbox: read the events of fallback copies", "error", err)
 		for _, held := range copies {
@@ -1454,11 +1457,10 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		}
 		return full, false, false
 	}
-	// What the pass reads of the sight of the sessions its rows are bound for, once for the
-	// pass (fallbackSight), and of the sessions its copies name that their readers may not learn
-	// of (copyMasks).
-	sight := newFallbackSight(ctx, deps, copies, events)
+	// Reuse the pass's session-project verdicts and delivery readers for its issue masks.
+	sight := newFallbackSight(ctx, deps, copies, events, scope)
 	masks := newCopyMasks(deps)
+	masks.issueScope, masks.issueSight = scope, sight.sees
 	type sentCopy struct {
 		held   fallbackCopy
 		out    fallbackSend
@@ -1691,7 +1693,7 @@ func decideFallbackCopy(
 	}
 	forward := fallbackRoleForward(ctx, deps, item, held.destination)
 	if forward != nil {
-		forward.private = event.private
+		forward.private, forward.maskIssueNames = event.private, event.maskIssueNames
 		forward.mentionKeys, forward.settledKeys = deliveries.fallbackKeys, deliveries.settledKeys
 		if forward.keptFor == "" {
 			if deliveries.liveFor(forward.holder) {
@@ -1885,15 +1887,13 @@ func claimFallbackCopies(ctx context.Context, deps Deps) ([]fallbackCopy, error)
 	return copies, err
 }
 
-// fallbackEventsQuery is loadFallbackEvents's one statement, named as fallbackClaimQuery is. It
-// reads each event's project as the batch read does (readBatchSQL, eventProjectJoinSQL), with
-// whether a session may be withheld the event's project (access.SightMayWithholdSQL) and the
-// project itself when it is closing or private (privateProjectSQL) and an empty string otherwise
-// (fallbackEvent.private).
+// fallbackEventsQuery reads event ownership, slug and current publish form, as readBatchSQL does.
+// SightMayWithholdSQL reports whether this event project can hide a session.
+// AnySightMayWithholdSQL reports whether any project or member can require an issue mask.
 var fallbackEventsQuery = `
 		select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
 		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, ''),
-		       ` + access.SightMayWithholdSQL("p") + `, coalesce(` + privateProjectSQL + `, '')
+		       ` + access.SightMayWithholdSQL("p") + `, coalesce(` + privateProjectSQL + `, ''), ` + access.AnySightMayWithholdSQL() + `
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
@@ -1901,25 +1901,25 @@ var fallbackEventsQuery = `
 		where e.id = any($1)
 	`
 
-// loadFallbackEvents reads, by id, the comment.created events copies are the envelopes of, with
-// the artifact slug a document's envelope needs and whether a session may be withheld the event's
-// project (fallbackEvent.mayWithhold), so a pass none of whose events a session may be withheld
-// reads no session's sight (fallbackSight).
-func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (map[int64]fallbackEvent, error) {
+// loadFallbackEvents reads the claimed events and their issue scope.
+// It reads no extra scope statement when no project is private and no member is limited.
+// A failed statement fails the pass. A payload error affects only that event's fallback rows.
+// fallbackSight reads no session sight when no event needs a project check and the scope is nil.
+func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (map[int64]fallbackEvent, *issueCopyScope, error) {
 	ids := make([]int64, 0, len(copies))
 	for _, held := range copies {
 		ids = append(ids, held.eventID)
 	}
 	rows, err := deps.Store.Pool.Query(ctx, fallbackEventsQuery, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fallbackEvent, error) {
 		var item fallbackEvent
 		var actor, payload []byte
 		if err := row.Scan(
 			&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.Project, &item.event.Seq,
-			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug, &item.mayWithhold, &item.private,
+			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug, &item.mayWithhold, &item.private, &item.maskIssueNames,
 		); err != nil {
 			return fallbackEvent{}, err
 		}
@@ -1932,13 +1932,17 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 		return item, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	events := make(map[int64]fallbackEvent, len(read))
 	for _, item := range read {
 		events[item.event.ID] = item
 	}
-	return events, nil
+	scope, err := loadFallbackIssueScope(ctx, deps, events)
+	if err != nil {
+		return nil, nil, err
+	}
+	return events, scope, nil
 }
 
 const fallbackRecordQuery = fallbackRecordWrites + fallbackRecordAnswer

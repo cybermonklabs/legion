@@ -330,15 +330,15 @@ type DispatchPost struct {
 // minted once for its message, which @legion/envoy-client mints for every send that names none,
 // so a repeat of either gets it. The listener's sender limit reads the same verdict and charges
 // such a repeat nothing (its senderCharge.published), unless the verdict answers the bus's resend
-// after a closed connection (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
-// daemon (the listener's handOffToLegion) answers the verdict of that hand-off's publish instead,
-// whose MsgId comes from the envelope's dedupe key whatever that key names, so a repeat under one
-// idempotency key gets it whoever minted the key. Its envelope then comes from the hand-off the
-// stream holds, read back on the hand-off's own subject (the listener's answerHandedOff) by the
-// rules above, as a live session's repeat's does. A send handed off reports no wake, and it is
-// charged what the verdict of the hand-off's publish marks (senderCharge.published), which is
-// nothing for a repeat the stream already held. Absent means false, which is what an older
-// listener's answer reads as.
+// after a closed connection (contracts.StoredAck.Resent). A send handed to a stopped Legion
+// agent's daemon (the listener's handOffToLegion) answers the verdict of that hand-off's publish
+// instead, whose MsgId comes from the envelope's dedupe key whatever that key names, so a repeat
+// under one idempotency key gets it whoever minted the key. Its envelope then comes from the
+// hand-off the stream holds, read back on the hand-off's own subject (the listener's
+// answerHandedOff) by the rules above, as a live session's repeat's does. A send handed off
+// reports no wake, and it is charged what the verdict of the hand-off's publish marks
+// (senderCharge.published), which is nothing for a repeat the stream already held. Absent means
+// false, which is what an older listener's answer reads as.
 type SendResponse struct {
 	Envelope
 	// ExpectsReply is this answer's expects_reply: the answered envelope's, written in the
@@ -943,7 +943,7 @@ type LegionAgent struct {
 // Answering is the flag the entry's project last stated in its answering record (LegionProject),
 // false while the project has stated none: the condition the listener's hand-off reads on the
 // project (its answeringAgent). A reader that sends a message to a stopped agent so that its
-// daemon answers it (Dispatch's registeredAgent and unheldRoleTarget) sends it only while this is
+// daemon answers it sends it only while this is
 // true, since a send the listener hands to no daemon is stored for a session that will not run
 // again. A listener that predates the field leaves it out, which decodes as false.
 type LegionAgentAnswer struct {
@@ -961,8 +961,8 @@ type LegionAgentList struct {
 // role token's entries, newest first, the first being its current holder, and Answering, the flag
 // the role token's own project last stated in its answering record, false while the project has
 // stated none. It is written out whether the read holds entries or not, so a reader learns whether
-// a daemon answers for a role the registry holds no entry for: Dispatch keeps a message for such a
-// role for its first holder only while one does (unheldRoleTarget). An edge listener answers it
+// a daemon answers for a role the registry holds no entry for: a reader that keeps a message for
+// such a role for its first holder does so only while one does. An edge listener answers it
 // only for a role of one of its token's projects, and false for any other. A listener that
 // predates the field leaves it out, which decodes as false.
 type LegionRoleAgentList struct {

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,9 +20,16 @@ import (
 // projectListQuery counts every project's open asks in one grouped read, in place of a subquery
 // per project row (projectOpenAsksJoin). It is named here rather than written inside the handler
 // so the plan test explains the statement the route runs.
+//
+// The count reads the ask's row's state, not its node's: the one writer of an answer state writes
+// the two in one transaction (asks.Settle), so they differ only inside a roll's window, between a
+// process of the release before writing an answer state to the row alone and the decisions step's
+// catch-up tick that states it on the node; R3 holds the reads that show an answer to the node,
+// and a count shows none.
 const projectListQuery = `
-		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at
-		from projects p` + projectOpenAsksJoin + `
+		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
+			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order
+		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + `
 		order by p.key
 	`
 
@@ -45,12 +53,18 @@ const projectOpenAsksJoin = `
 // answer of the proven-sessions routes carries the open-ask count the list shows, not a zero.
 const projectRowQuery = `select * from (` + projectListQuery + `) listed where listed.key = $1`
 
-// scanListedProject reads one row of projectListQuery or projectRowQuery.
+// scanListedProject reads one row of projectListQuery or projectRowQuery. A stored list of gated
+// steps may hold the retired `decisions` step until the decisions step rewrites it, and the
+// database's check still admits it: the project is answered without it, by the list and by the
+// route that answers one row alike.
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project
-	if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt); err != nil {
+	if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps,
+		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankOrder); err != nil {
 		return model.Project{}, err
 	}
+	// kept for one release: check-narrowings
+	project.GatedSteps = gatedStepsWithout(project.GatedSteps)
 	return project, nil
 }
 
@@ -202,7 +216,8 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		insert into projects (key, name, default_assignee) values ($1, $2, $3)
 		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at
 	`, input.Key, input.Name, projectDefault).Scan(
-		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt); err != nil {
+		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions,
+		&created.DefaultAssignee, &created.CreatedAt); err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, r, apicode.ProjectExists, "a project with this key already exists")
 			return createdProject{}, false
@@ -210,13 +225,25 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	// The project's created event is the create's own record of its own write, of the project this
-	// request made: the viewer's list, read before the project existed, does not name it, so
-	// events' policy refused a limited member, whose viewer is never open, the event of her own
-	// project. It is appended as the owner (store.AsOwner); the project's row passed its policy's
-	// arm of a project its writer owns (20261202234015_limited_member_own_writes).
+	// The project's row of project_rank_orders is inserted in the create's transaction, so a create
+	// whose row fails leaves no project and no event. The answer and project.created read the
+	// setting off the row the insert returns, through the one expression of it
+	// (deliveryrank.SettingColumn), not through a join: a statement's other parts read its one
+	// snapshot, which does not hold a row the statement inserts. The table has no foreign key, so a
+	// row stored by hand for a key no project held refuses the create. The insert and event run as
+	// the owner: the request's viewer was resolved before its new project existed, so a limited
+	// member's viewer does not yet list it (the projects insert passed its own-owner policy).
 	var event model.Event
-	if err := store.AsOwner(r.Context(), tx, func(tx pgx.Tx) (err error) {
+	if err := store.AsOwner(r.Context(), tx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(), `
+			insert into `+deliveryrank.SettingTable+` (project_key) values ($1)
+			returning `+deliveryrank.SettingColumn, created.Key).Scan(&created.RankOrder); err != nil {
+			if isUniqueViolation(err) {
+				return errorf(apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
+			}
+			return err
+		}
+		var err error
 		event, err = s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
 		return err
 	}); err != nil {

@@ -1,0 +1,770 @@
+[
+  {
+    "event": "document.retired",
+    "path": "superseded_approval.approved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.approved",
+    "path": "actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.changes_requested",
+    "path": "actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.created",
+    "path": "artifact.approval.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.created",
+    "path": "artifact.approval.requested_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.created",
+    "path": "artifact.created_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.created",
+    "path": "artifact.versions[].authors[]",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.removed",
+    "path": "artifact.approval.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.removed",
+    "path": "artifact.approval.requested_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.removed",
+    "path": "artifact.created_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.removed",
+    "path": "artifact.versions[].authors[]",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.renamed",
+    "path": "artifact.approval.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.renamed",
+    "path": "artifact.approval.requested_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.renamed",
+    "path": "artifact.created_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.renamed",
+    "path": "artifact.versions[].authors[]",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "artifact.version",
+    "path": "version.authors[]",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.anchor_refreshed",
+    "path": "answer.act",
+    "kind": "act",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.anchor_refreshed",
+    "path": "approval.approved.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.anchor_refreshed",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.anchor_refreshed",
+    "path": "last_reply.author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.anchor_refreshed",
+    "path": "resolution.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.answered",
+    "path": "answer.act",
+    "kind": "act",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.answered",
+    "path": "approval.approved.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.answered",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.answered",
+    "path": "last_reply.author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.answered",
+    "path": "previous_answer.act",
+    "kind": "act",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.answered",
+    "path": "resolution.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.asked_of",
+    "path": "answer.act",
+    "kind": "act",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.asked_of",
+    "path": "approval.approved.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.asked_of",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.asked_of",
+    "path": "last_reply.author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.asked_of",
+    "path": "resolution.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.edited",
+    "path": "answer.act",
+    "kind": "act",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.edited",
+    "path": "approval.approved.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.edited",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.edited",
+    "path": "edited_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.edited",
+    "path": "last_reply.author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.edited",
+    "path": "resolution.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.follower_added",
+    "path": "by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.follower_removed",
+    "path": "by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.handed_back",
+    "path": "answer.act",
+    "kind": "act",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.handed_back",
+    "path": "approval.approved.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.handed_back",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.handed_back",
+    "path": "last_reply.author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.handed_back",
+    "path": "resolution.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.opened",
+    "path": "answer.act",
+    "kind": "act",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.opened",
+    "path": "approval.approved.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.opened",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.opened",
+    "path": "last_reply.author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.opened",
+    "path": "resolution.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.resolved",
+    "path": "answer.act",
+    "kind": "act",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.resolved",
+    "path": "approval.approved.by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.resolved",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.resolved",
+    "path": "last_reply.author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "ask.resolved",
+    "path": "resolution.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "block.invalid",
+    "path": "disturbed_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "block.repaired",
+    "path": "disturbed_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.anchor_refreshed",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.anchor_refreshed",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.anchor_refreshed",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.anchor_refreshed",
+    "path": "resolved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.answered",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.answered",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.answered",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.answered",
+    "path": "resolved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.created",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.created",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.created",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.created",
+    "path": "resolved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.deleted",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.deleted",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.deleted",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.deleted",
+    "path": "resolved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.edited",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.edited",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.edited",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.edited",
+    "path": "resolved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.reopened",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.reopened",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.reopened",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.reopened",
+    "path": "resolved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.resolved",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.resolved",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.resolved",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "comment.resolved",
+    "path": "resolved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.claimed",
+    "path": "claim.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.claimed",
+    "path": "previous_claim.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.closed",
+    "path": "claim.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.closed",
+    "path": "created_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.created",
+    "path": "claim.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.created",
+    "path": "created_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.released",
+    "path": "claim.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.released",
+    "path": "previous_claim.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.role_holders_changed",
+    "path": "holders[]",
+    "kind": "role_holder",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.role_holders_changed",
+    "path": "previous_holders[]",
+    "kind": "role_holder",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.updated",
+    "path": "claim.actor",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "issue.updated",
+    "path": "created_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.answered",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.answered",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.answered",
+    "path": "deliveries[].requested_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.answered",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.created",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.created",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.created",
+    "path": "deliveries[].requested_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.created",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.deleted",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.deleted",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.deleted",
+    "path": "deliveries[].requested_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.deleted",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.edited",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.edited",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.edited",
+    "path": "deliveries[].requested_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "message.edited",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "settings.architecture_source.updated",
+    "path": "source.created_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "settings.repo_project.updated",
+    "path": "mapping.created_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "settings.spec_source.updated",
+    "path": "source.created_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "subscription.remove_requested",
+    "path": "by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "subscription.removed",
+    "path": "by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "suggestion.accepted",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "suggestion.accepted",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "suggestion.accepted",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "suggestion.accepted",
+    "path": "resolved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "suggestion.rejected",
+    "path": "author",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "suggestion.rejected",
+    "path": "deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "suggestion.rejected",
+    "path": "reply_block.deleted_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "suggestion.rejected",
+    "path": "resolved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "thread.follower_added",
+    "path": "by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
+    "event": "thread.follower_removed",
+    "path": "by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  }
+]

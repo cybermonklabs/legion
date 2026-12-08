@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -67,10 +68,20 @@ func IsTypedBlock(name string) bool {
 
 // BlockTypeAttributes is the attributes the installed schema declares for the typed block name,
 // in declaration order, and false for a type it does not declare. The schema's `server` flag is
-// what says whose a value is: the caller's or the server's.
+// what says whose a value is: the caller's or the server's. The block index reads a decision's
+// from it to tell a tie its caller writes from one the server derives (refs' DecisionFacts).
 func BlockTypeAttributes(name string) (BlockAttributes, bool) {
 	typ, ok := typedBlock(name)
 	return typ.Attributes, ok
+}
+
+// ServerAttributes is the names of the server attributes the installed schema declares for the
+// typed block name, in declaration order, read off the manifest once when it was compiled; none
+// for a type that declares none or that the schema does not declare. Every caller shares the
+// list, which none writes: settlement reads the decision type's to hold each to the store (docs'
+// decision_blocks.go).
+func ServerAttributes(name string) []string {
+	return active.Load().serverAttributes[name]
 }
 
 // ServerAttributesInMarkdown is the names of the server attributes the installed schema declares
@@ -494,8 +505,8 @@ func stringListWrittenWithGoEscapes(text string) ([]string, bool) {
 	return value, true
 }
 
-func defaultAttributes(typ BlockTypeSchema) Attrs {
-	attrs := make(Attrs, len(typ.Attributes))
+func defaultAttributes(typ BlockTypeSchema) BlockValues {
+	attrs := make(BlockValues, len(typ.Attributes))
 	for _, attr := range typ.Attributes {
 		if value, ok := writtenDefault(typ, attr); ok {
 			attrs[attr.Name] = value
@@ -538,14 +549,14 @@ func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !hasWrittenDefault(typ, attr)
 }
 
-func withWrittenDefaults(typ BlockTypeSchema, attrs Attrs) Attrs {
+func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
 	for _, attr := range typ.Attributes {
 		if _, present := attrs[attr.Name]; present {
 			continue
 		}
 		if value, ok := writtenDefault(typ, attr); ok {
 			if attrs == nil {
-				attrs = make(Attrs, len(typ.Attributes))
+				attrs = make(BlockValues, len(typ.Attributes))
 			}
 			attrs[attr.Name] = value
 		}
@@ -583,7 +594,7 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 		if !definition.InMarkdown() {
 			continue
 		}
-		value, present := n.Attrs[name]
+		value, present := n.Attrs.Block[name]
 		if !present {
 			value, present = writtenDefault(typ, attribute)
 		}
@@ -610,8 +621,8 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 // version write, which lists every typed block's attributes beside the markdown it renders -
 // encodes each value once rather than walking the tree again for them.
 func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []model.BlockAttributeValue, error) {
-	id, ok := n.Attrs[BlockIDAttr].(string)
-	if !ok || id == "" {
+	id := n.ID()
+	if id == "" {
 		return "", nil, fmt.Errorf("%w: typed block %q is missing blockId", ErrSchema, n.Type)
 	}
 	values, err := typedAttributeValues(n, typ)
@@ -621,9 +632,39 @@ func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []model.BlockA
 	parts := make([]string, 0, len(values)+1)
 	parts = append(parts, TypedBlockIDAttribute(id))
 	for _, value := range values {
-		parts = append(parts, value.Name+`="`+escapeDirectiveAttribute(value.Value)+`"`)
+		parts = append(parts, formatDirectiveAttribute(value.Name, value.Value))
 	}
 	return strings.Join(parts, " "), values, nil
+}
+
+// RenderTypedDirectiveAttributes writes an opener's raw attributes (ParseTypedDirectiveOpen)
+// without supplying defaults. Known names are written in manifest order and other names follow
+// in sorted order. The result goes between the opener's braces.
+func RenderTypedDirectiveAttributes(blockType string, attrs BlockValues) string {
+	parts := make([]string, 0, len(attrs))
+	if id, _ := attrs[BlockIDAttr].(string); id != "" {
+		parts = append(parts, TypedBlockIDAttribute(id))
+	}
+	typ, _ := typedBlock(blockType)
+	for _, attribute := range typ.Attributes {
+		if value, ok := attrs[attribute.Name].(string); ok {
+			parts = append(parts, formatDirectiveAttribute(attribute.Name, value))
+		}
+	}
+	if len(parts) != len(attrs) {
+		for _, name := range slices.Sorted(maps.Keys(attrs)) {
+			if name != BlockIDAttr && !typ.Attributes.Has(name) {
+				if value, ok := attrs[name].(string); ok {
+					parts = append(parts, formatDirectiveAttribute(name, value))
+				}
+			}
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func formatDirectiveAttribute(name, value string) string {
+	return name + `="` + escapeDirectiveAttribute(value) + `"`
 }
 
 // encodeTypedAttribute is the text one attribute value is written as, before escaping and

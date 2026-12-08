@@ -1,8 +1,8 @@
 ---
 title: Event outbox
-parent: dispatch-server
-depends_on: [contracts, dispatch-docs, dispatch-duty, dispatch-events, dispatch-model, dispatch-store, dispatch-text]
-paths: [packages/envoy/internal/dispatch/outbox]
+parent: dispatch-platform
+depends_on: [contracts, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-events, dispatch-model, dispatch-store, dispatch-text]
+paths: [packages/envoy/internal/dispatch/outbox, packages/envoy/internal/dispatch/eventmask, packages/envoy/internal/dispatch/deliverymask]
 ---
 The publisher turns each event still owed to Envoy (`published_at IS NULL`) into deliveries: its owner's topic, its route and its author and follower routes. One process publishes at a time, under a hold it renews. It sends each owner's events to each destination in order, retries a failed destination with exponential backoff, and records what a batch came to in one statement. It is the one package of the server that imports the generated Go contracts, because the envelope it publishes is the contract. Each destination it reaches is appended to the event's `published_destinations`, and that record is a contract of its own: besides the retry, which publishes only the destinations not yet recorded, `GET /api/v1/agents/{session_id}/answers` (`sessionanswers.List`) lists a person's event for a session exactly when that session's own topic is recorded there. A destination NATS refuses for good is not recorded there: it goes into `refused_destinations` with its error (Failure classes, below), and the retry skips it too. A change to which routes reach a session, or to what is recorded, changes what every agent is shown on its next model request.
 
@@ -153,6 +153,75 @@ A batch reads this once for all its sends, after it plans them (`maskChains`), a
 With no project private and no limited member every copy is the stored one, and the outbox reads one statement for it and nothing more (`mayHide`): once for each batch, fallback pass and handover whose copies name a session other than their own reader.
 The API masks what a request's viewer reads by the same rule (`api/delivery_sight.go`), and the stored rows, the events and the send keep the true state.
 A frame the API sends itself, a mention's or a message's through the listener and the copy of a message it queues for a session no store of the listener's holds, is masked by the rule of the outbox's copy to the same destination (`api/delivery_frames.go`, `deliverymask.Readers`): the session's own subject, or, for a role route, the role's kept lane.
+Each API try reads its paired global private-project and limited-member facts in its existing claim statement, through the read-only owner-run `dispatch_delivery_frame_limits` function with `search_path` pinned, and seeds only that try's frame reader with them (`deliverymask.NewReadersWithLimits`).
+Retries and queued copies read fresh pairs, so no all-public API frame adds a statement and no failed fact read sends an unjudged copy.
+
+The same `copyMasks` pass reduces session actors, acts and role-holder lists through the API's pure reductions (`deliverymask.ReduceActor`, `MaskPayloadActors`).
+It adds the event actor's session and every nested payload actor's session to the existing batched `Readers.Hidden` read, alongside delivery and mention sessions.
+Each copy uses the same reader for all these reductions.
+A hidden session actor keeps exactly its kind and opaque id; an act of a hidden session keeps only `session`.
+Each holder list leaves out hidden sessions and keeps the surviving entries in their stored order.
+A header-only actor change rewrites the event even when its payload is unchanged.
+Replacements preserve the other event members, including `quiet`, `trees` and fields from a later writer, and the envelope's `SourceSession` keeps the opaque actor id.
+
+On a shared copy, `payload.withheld` lists the top-level payload fields reduced by these masks.
+It names `holders` and `previous_holders`, a direct actor field such as `author`, or the top-level container of a nested actor such as `reply_block`, `artifact`, `version`, `claim`, `answer`, `approval`, `resolution`, `source`, `mapping` or `deliveries`.
+Other direct actor fields are `deleted_by`, `resolved_by`, `edited_by`, `by`, `actor`, `created_by` and `disturbed_by`; `previous_claim`, `previous_answer` and `last_reply` name their nested actors or acts.
+The event's own optional `withheld` names only `actor`.
+Existing issue-reference markers remain in the payload's list.
+Actor reductions on new known-session copies add neither list, and a handover keeps earlier lists because it restores no data.
+With no private project and no limited member, each copy keeps its original bytes and gains no marker.
+Stored events never change.
+
+`rls_session_actor_copies_test.go` exercises real ask-follower copies of session-authored comments, topic holder lists, direct role forwards, kept copies, handover, expiry and retry.
+Role-holder publications are quiet and normally publish only a topic copy.
+The holder tests seed valid fallback queue state separately to exercise generic known-reader copies; they do not invent a notifying producer.
+The contract marker census in `dispatch-api-withheld.test.ts` checks every written payload schema reached by the actor-site fixture.
+Released-reader parity covers masked role-holder and comment payloads and the event framing; the actor schema is unchanged.
+
+## Issue references
+
+Every copy uses the API's issue-payload mask (`eventmask.IssuePayload.Mask` in `internal/dispatch/eventmask`, called by `copyMasks.maskIssues`).
+The shared `eventmask` package belongs to this component and serves both the API and the outbox.
+The stored event remains the owner's read.
+The mask changes only the copy.
+A session's own subject, a direct role forward and a held fallback copy use that session's sight.
+The batch adds referenced projects to `readLookups` and `withholdUnseenHolders`.
+The fallback pass adds them to `fallbackSight`.
+A handover or expiry forward adds them to its holder check's one sight read (`withholdFromUnseenHolder`).
+It reads project ownership from the issue, ask or document row, not from the key's spelling.
+An unread sight sends no unjudged copy.
+A payload whose references cannot be read fails the batch.
+In the fallback pass, a handover or the expiry pass, that error fails only the event's own copies.
+
+An issue or project topic sees the event's own project and every public project, but no other private project.
+A role's kept lane uses the shared reader from `deliverymask.Readers`, including every limited member the event's project lists.
+A kept-lane copy can therefore hide a public project's key that the topic copy keeps.
+Both masks use the same `deliverymask.Reader` for each copy.
+The topic marker changes issue-reference sight, not session sight.
+A topic and kept lane of one project share the session-mask cache (`sessionMaskReader`).
+
+The mask sets a hidden parent to null, ends ancestors before the first hidden issue, and removes hidden blockers and changed references.
+It sets the priority source and resolved priority to null when the source is outside the visible ancestor chain.
+A topic or kept-lane payload lists each shortened or removed field in optional `withheld`.
+A new session copy carries no `withheld`.
+A handover preserves a kept copy's `withheld`, since it cannot restore fields that the earlier mask removed.
+The expiry pass applies the current reader's mask before it forwards or keeps a copy again.
+The same mask reads `advances` by `priority_nodes`' open-viewer rule.
+A session tied to a limited member loses the entries, with no `withheld`.
+A shared reader that includes a listed limited member loses them and lists `advances` in `withheld`.
+An open reader keeps an inherited entry only if its visible chain reached that live priority at the event's stored `created_at`.
+The walk uses the issue read's past-time shadows and advances terms, under that copy's reader's present sight.
+The walk starts at the event's own issue, which the copy's reader already sees, since a session reader's sight list holds only the projects of the issues the payload names.
+A retry after a back-off, a held fallback, a kept-role copy, a handover and an expiry copy use that same event time.
+The pass batches the event cuts that need a walk for each reader in one statement.
+A topic or kept copy lists `advances` in `withheld` when the mask removes or shortens the list.
+A handover masks again and restores no entry.
+
+The batch, fallback and expiry reads also report whether any project is private or any member is limited (`access.AnySightMayWithholdSQL`).
+Each role forward carries that fact to its holder check.
+With neither, issue masking adds no statement and changes no payload bytes.
+A copy whose reader's sight hides nothing it can change is sent as built, its envelope not decoded.
 
 ## Failure classes
 

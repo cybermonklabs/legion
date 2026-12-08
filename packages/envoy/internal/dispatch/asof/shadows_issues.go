@@ -20,13 +20,16 @@ import (
 
 // issueStateTypes are the events whose payload is the whole issue. The predicate of the partial
 // index events_issue_state (migration 20261120004315) names exactly these types, in this order,
-// so that the planner can prove that the index serves the shadow's read, and the predicate of
+// so that the planner can prove that the index serves the shadow's read, and so do the predicates
+// of events_issue_parent and events_issue_blocked_by (20261205233000, 20261205233001), which
+// serve the candidate reads IssuesNamingParent and IssuesNamingBlocker; the predicate of
 // events_issue_activity names every other type as not these (dispatch_issue_changed_at and
 // dispatch_issue_activity_seq_at): a change here needs new indexes and new owner lookups.
 var issueStateTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 
 // IssueStateTypes are the event types the issues shadow reads an issue's state from, in the order
-// of the predicates of events_issue_state and events_issue_activity.
+// of the predicates of events_issue_state, events_issue_parent, events_issue_blocked_by and
+// events_issue_activity.
 func IssueStateTypes() []string { return slices.Clone(issueStateTypes) }
 
 // issueClaimTypes are the events whose payload is the issue's claim alone
@@ -202,16 +205,97 @@ func issuesShadow(cut string) string {
 // payload's own, is the row's, which is the greatest of the same writes. The shadow reads one
 // input more, the primary document's version at the cut, for search and title_lexemes alone; a
 // reader that takes columns of the present row in place of the shadow's takes neither of those
-// (api's searchAsOfRowThen).
+// (api's searchAsOfIssueThen).
 func IssueUnchangedAfter(issue, cut string) string {
 	return `(` + issue + `.updated_at <= ` + cut + `)`
+}
+
+// IssueAtCut tests whether searchAsOfIssueThen gives the issue a row at cut:
+// a whole-issue event exists at or before cut, or the present row is unchanged.
+// Events is unqualified so Bind reads its shadow at cut, under the viewer's row security.
+// The event types imply events_issue_state's predicate; its included created_at answers the cut.
+// The key is computed behind offset 0 before either lookup, keeping both comparisons leakproof
+// even when the caller passes a JSON member of a post window's map entry (plan D6, form F1).
+func IssueAtCut(key, cut string) string {
+	return `(select
+                    exists (select 1 from events state_event
+                            where state_event.issue_key = issue_address.key and state_event.type in ` + IssueStateList() + `)
+                    or exists (select 1 from public.issues present_issue
+                                where present_issue.key = issue_address.key and ` + IssueUnchangedAfter("present_issue", cut) + `)
+                  from (select ` + key + ` as key offset 0) issue_address)`
+}
+
+// IssuesNamingParent is the select of the key of each issue that a whole-issue event at or before
+// the cut names under parent, the payload's parent: one row for each such event, so an issue that
+// several of them name reads once for each. parent is a SQL expression, such as $1 or a column of
+// the statement around it (i.key, s.key), and cut one of the cut, such as a parameter
+// ($2::timestamptz). It reads them through dispatch_issues_naming_parent (migration
+// 20261206113010, plan D6 form F3), which reads events_issue_parent (migration 20261205233000) as
+// the owner, keyed by the parent and by created_at at or before the cut: the payload's ->> is not
+// leakproof, so under row security the request role would read no index for it. The function
+// applies events' own policy to each event and answers keys alone, which the statement reads under
+// row security. It is for a statement at a cut alone: a present read by parent_key keeps the
+// table's own index, issues_parent_key.
+//
+// At a cut parent_key is a value the issues shadow takes from a payload, and PostgreSQL pushes no
+// filter on it into the shadow, a NOT MATERIALIZED member (Shadows), so a read by parent_key
+// builds the state of every issue to keep the few under the parent. A reader takes each candidate
+// key from this select once, through a distinct (api's issueCandidates), and the shadow then
+// builds the state of those issues alone; api's issueChildrenStatementAtCut and
+// issueProgressLateralAtCut read it.
+//
+// The issues it names are a superset of the issues whose state at the cut has that parent. That
+// state is the payload of the issue's newest whole-issue event at or before the cut
+// (issueStateAt), and the shadow's parent_key is the same expression of it, s.payload->>'parent',
+// so that event names the parent here. An issue moved away from the parent before the cut is
+// named too, by its earlier events, so a reader keeps its own filter on parent_key beside this
+// one, and that filter decides the answer.
+func IssuesNamingParent(parent, cut string) string {
+	return `select f.issue_key from public.dispatch_issues_naming_parent(` + parent + `, ` + cut + `) f`
+}
+
+// IssuesNamingBlocker is the select of the key of each issue that a whole-issue event at or before
+// the cut names as blocked by target, an element of the payload's blocked_by array: one row for
+// each such event, so an issue that several of them name reads once for each. target is a SQL
+// expression, such as $1, which the select casts to text, and cut one of the cut, as
+// IssuesNamingParent takes it. It reads them through dispatch_issues_naming_blocker (migration
+// 20261206113010, plan D6 form F3), which reads the GIN index events_issue_blocked_by (migration
+// 20261205233001) as the owner by the containment test, since the payload's -> is not leakproof,
+// applies events' own policy to each event and answers keys alone, which the statement reads
+// under row security. The function's type test is the index's whole predicate, so it tests the
+// payload by containment alone, and a bitmap heap scan's recheck of each match reads the payload
+// once: a test of the payload that the predicate needed repeated there would be rechecked as well,
+// and would read a payload out of its row once more for each match (the index migration's header
+// gives the measurement). A GIN index has no order by time, so that read takes every whole-issue
+// event that names target and drops those after the cut by created_at. It is for a statement at a
+// cut alone: a present read by target_key keeps the table's own index, issue_links_target.
+//
+// At a cut target_key is a value the issue_links shadow takes from a payload, and PostgreSQL
+// pushes no filter on it into the shadow, so a read by target_key builds the state of every
+// issue to keep the few that name the target. A reader takes each candidate key from this select
+// once, through a distinct (api's issueCandidates), and the shadow then builds the state of those
+// issues alone; api's issueBlocksStatementAtCut reads it.
+//
+// The issues it names are a superset of the issues whose links at the cut name target. The
+// shadow's targets are the text elements of the blocked_by array in the payload of the issue's
+// newest whole-issue event at or before the cut (issueLinksShadow), and model.Issue.BlockedBy
+// writes each element as a JSON string, so for each target that array holds the string target,
+// and so contains the one-string array this select tests it with. An issue that dropped target
+// before the cut is named too, by its earlier events, so a reader keeps its own filter on
+// target_key beside this one, and that filter decides the answer.
+func IssuesNamingBlocker(target, cut string) string {
+	return `select f.issue_key from public.dispatch_issues_naming_blocker((` + target + `)::text, ` + cut + `) f`
 }
 
 // issueLinksShadow is each blocked_by link the issue's newest payload at the cut names (the
 // table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
 // inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a
 // present row whose created_at is at or before the cut is the row as it stood, and a link whose
-// row was written again since takes the time of the payload's own event, at which it stood.
+// row was written again since takes the time of the payload's own event, at which it stood. As
+// the table's policy reads a link through both its issues, the shadow reads the target's present
+// row too, under the viewer's row security: a link to an issue the viewer does not see is no
+// link of the shadow, as it is no row of the table. Every target a payload names is an issue,
+// which a write refuses otherwise, so the owner reads every link the payload names.
 func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
@@ -220,6 +304,7 @@ func issueLinksShadow(cut string) string {
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
+	join public.issues target on target.key = b.target_key
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
 		and l.target_key = b.target_key and l.created_at <= ` + cut
 }
@@ -240,11 +325,11 @@ func issueExternalLinksShadow(cut string) string {
 // issueComponentsShadow is the issue's own attachment at the cut, read from the effective
 // attachment its newest payload carries (model.IssueComponents): the issue has a row of its own
 // exactly when that attachment is its own, mode explicit or none with no inherited_from. A write
-// deletes the row and inserts the new one with the write's now() (writeIssueComponents,
-// api/issue_components.go); a present row last written at or before the cut gives its times,
-// and one written again since takes the time of the payload's own event. The members of an
-// explicit attachment are issue_component_members, which no shadow holds: the component split is
-// left out at a cut (reason M).
+// leaves the row stamped with the write's now(), created_at and updated_at both, whether it inserts
+// the row or updates it in place (writeIssueComponents, api/issue_components.go); a present row
+// last written at or before the cut gives its times, and one written again since takes the time
+// of the payload's own event. The members of an explicit attachment are issue_component_members,
+// which no shadow holds: the component split is left out at a cut (reason M).
 func issueComponentsShadow(cut string) string {
 	return `select i.key as issue_key,
 		s.payload->'components'->>'mode' as mode,

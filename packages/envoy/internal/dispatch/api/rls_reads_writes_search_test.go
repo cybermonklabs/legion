@@ -2975,8 +2975,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	// cut is taken first and the keyword index of past text filled after it, so the fill has
 	// reached the cut (textversions.FillToHorizon); then OPEN's and HUSH's issues each take a
 	// remark, so each issue's updated_at passes the cut and each meaning arm at the cut reads the
-	// issue from the viewer's issues shadow (asof.IssueUnchangedAfter), where it reads each item
-	// that did not change from its present row under the viewer's row security (searchAsOfRowThen).
+	// issue from the viewer's issues shadow (searchAsOfIssueThen). Post rows and the keyword
+	// versions they are compared with remain under the viewer's row security too.
 	// A search naming one project runs the meaning statement that walks every project's windows
 	// while the fill of embeddings.project_key runs, and the one that walks that project's windows
 	// alone once it is done (meaningStatementAtACut), so each is run. bob, who does not see HUSH,
@@ -3202,6 +3202,7 @@ func aliceTokenViewer() model.Viewer {
 // viewer rule as the project's results: a run of a repository shared with a hidden project
 // must not disclose that project's key through the read's reason.
 func TestACIResultsRefusalNamesNoProjectTheViewerCannotSee(t *testing.T) {
+	t.Parallel()
 	w := newRLSWorld(t)
 	const repository = "acme/shared-ci"
 	commit := strings.Repeat("d6", 20)
@@ -3244,6 +3245,7 @@ func TestACIResultsRefusalNamesNoProjectTheViewerCannotSee(t *testing.T) {
 // Stored refusals predate the reader's current viewer and repository settings. Every branch of
 // REPOSITORY_NOT_THE_PROJECTS must give a true reason without using those stored words.
 func TestStoredCIResultsRefusalsUseTheReadersProjectVisibility(t *testing.T) {
+	t.Parallel()
 	w := newRLSWorld(t)
 	const repository = "acme/legacy-ci"
 	commit := strings.Repeat("e7", 20)
@@ -3295,6 +3297,7 @@ func TestStoredCIResultsRefusalsUseTheReadersProjectVisibility(t *testing.T) {
 // With no private project and no limited member the results response keeps the stored reasons
 // byte for byte, as a read of the raw rows on the system store spells them.
 func TestAllPublicCIResultsReasonsKeepTheStoredResponseByteForByte(t *testing.T) {
+	t.Parallel()
 	rig := newSpecResultsRig(t)
 	if viewer := personViewer(t, rig.database, brokerTestPerson); !viewer.ReadsEveryRow() {
 		t.Fatal("the control's viewer does not read every row")

@@ -57,7 +57,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 21. Asks whose content breaks the ask's rule.
     `src/lib.ts` installs no `typedBlockRemarkPlugin`: its typed-block step is `remarkLiveTypedBlocks` from `./read-only-directives`, the `'live'` mode of the parse list's typed-block step (59), after the mark plugins.
-    `src/lib.ts` calls `relaxAskContentCheck(schema)` from `./ask-content` before it binds the shared document, and installs `./ask-content-plugin`'s `brokenAskInputGuards` (`view.setProps(brokenAskInputGuards)`) and `keepUnselectedAskBlocks` (`.use(keepUnselectedAskBlocks)`).
+    `src/lib.ts` calls `relaxAskContentCheck(schema)` from `./ask-content` before it binds the shared document, and installs `./ask-content-plugin`'s `keepUnselectedAskBlocks` (`.use(keepUnselectedAskBlocks)`) and its `brokenAskInputGuards` through the view's direct props, composed as kinds 65 and 66 describe.
     `src/lib-headless.ts` builds its schema through `createProofSchema` (`./proof-schema.ts`), which calls `relaxAskContentCheck` after building the schema, and `src/lib-headless.ts`'s `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
     `src/typed-block-commands.ts`'s `retype` and `canRetype` take the body through `retypedBody`, which requires the typed node's content to match it, so a block is never retyped into an ask it cannot be.
@@ -193,6 +193,38 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `portalSlot`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `SlottedBlockView`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
+
+65. The insert menu, the table menu, the table repair and the pending picture.
+    `src/lib.ts` calls `relaxTableContentCheck(schema)` from `./table-repair` after `relaxAskContentCheck` and before binding the shared document, and installs `.use(tableRepairPlugin)`.
+    It installs `.use(tableMenuPlugin)`, `.use(insertMenuPlugin)` and `.use(fileIntakePlugin)`.
+    The direct `handleKeyDown` asks `menuKeyDown` before shared Undo and the ask guard.
+    The handle adds `setInsertHost`, `resolvePendingPicture` (using the editor's `parserCtx`), `removePendingPicture` and `insertPendingPicture`.
+    `src/lib.ts` re-exports `EditorInsertHost`, `FileInsertion`, `PendingPicture` and `RetryPlace`.
+    `src/lib.css` positions and styles the editor menu and its gutter buttons.
+
+66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
+    `CreateProofEditorOptions.undo` defaults to `'local'`; `'shared'` installs `sharedUndoBatchPlugin` and composes the direct `handleKeyDown` and `handleDOMEvents.beforeinput` props to give shared Undo priority over the ask guards.
+    In `adopt`, the editor makes its `EditorUndoManager`, passes it to `yUndoOpts` immediately before connecting, and then moves the collab plugins to the front of the view and `prosePluginsCtx`.
+    The handle's `destroy` releases the manager after disconnecting the collab service.
+
+67. `src/lib.ts` installs `sublistOnMarkerLineSchema` from `./empty-list-paragraph` right after the block-id plugins, and `src/lib-headless.ts` gets it right after the block-id schemas through `createProofSchema` (`./proof-schema.ts`).
+    `sublistOnMarkerLineSchema` keeps block ids and writes a list item that opens with an empty paragraph and holds a sublist next without that paragraph, so the sublist's first line goes on the item's marker line, as the Go renderer writes it.
+    It does so only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
+    It writes a task whose first child is an empty paragraph and whose second child is a bullet list or an ordered list as a plain item, which that rule then takes as any other item: a task's box cannot stand before a line break, no Markdown reads an empty task back as a task, and the Go renderer writes an empty task as a plain empty item and refuses one that holds more.
+    It writes every other task as the preset writes it.
+    Both files also give their markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
+    It writes one blank line after a list item's paragraph that holds text, when the block right after that paragraph is a list that cannot interrupt it: an ordered list starting at a number other than 1, or a list whose first item still opens with an empty paragraph followed by nothing or by a list (an item that `sublistOnMarkerLineSchema` writes on its marker's line reaches remark without that paragraph).
+    The block before the list must be that paragraph itself, not a list or a quote that ends in one, which the Go renderer's `blockEndsInParagraph` also takes.
+    The blank line makes the sublist read back as a list and not as more of the paragraph.
+
+68. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`, passes the host's optional `highlightCode`, and re-exports only the `CodeHighlighter` and `CodeToken` types from `./code-highlighting`.
+    It colours code with view decorations, without changing document nodes.
+    `src/lib.css` replaces the unused Prism token rules with the foreground-only `.proof-code-token` rule.
+    Dispatch owns the language table, Shiki worker, request queue and read-only styles.
+
+69. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
+
+70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
 
 ## The two micromark copies
 

@@ -1,21 +1,16 @@
-/** @stack real Legion's record of the issue and a role mention delivered */
-import { type LegionRole, roleToken } from "@legion/contracts";
-
+/** @stack real the issue's role holders and a role mention delivered */
 import {
-  legionAgentEntry,
-  setLegionAgents,
-  setLegionRegistryState,
-  setLiveSessions,
-  setSessionRecord,
+  collaboratorRowNameSelector,
+  expectCollaboratorsWhileListenerDown,
+  liveTester,
+  newReviewer,
+  oldImplementer,
+  oldReviewer,
+  seedCollaboratorsFixture,
+  setListsState,
 } from "./agents";
-import {
-  createComment,
-  createIssue,
-  createMessage,
-  createProject,
-  listComments,
-  patchIssue,
-} from "./api";
+import { listComments } from "./api";
+import { answerTo } from "./keyed-writes";
 import { openRefPicker, pickerRows } from "./ref-picker";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -25,81 +20,10 @@ import { asUser } from "./users";
 // Collaborators tab lists everyone who worked the issue, running or not, each agent one click from
 // its live conversation, and the mention picker offers the issue's Legion roles nobody live holds
 // under "Not running", addressed to the role rather than to a session that has ended.
-//
-// Fixture: a closed issue assigned to alice, which bob commented on and messaged before the close;
-// one live Legion tester, two reviewer sessions of one role token (the old one started first) and a
-// stopped implementer. Every role token is built from a Legion project token, `e2elegion`, that is
-// not the Dispatch project, so a token built from the wrong segment fails the picker's read-back.
-
-const LEGION_PROJECT = "e2elegion";
-const spec = "The quick brown fox jumps over the lazy dog.";
-
-const liveTester = "e2e-live-tester";
-const oldReviewer = "e2e-old-reviewer";
-const newReviewer = "e2e-new-reviewer";
-const oldImplementer = "e2e-old-implementer";
-
-interface Fixture {
-  readonly issueKey: string;
-  readonly tokens: Readonly<Record<"implementer" | "reviewer" | "tester", string>>;
-}
-
-async function seed(): Promise<Fixture> {
-  await createProject({ key: "E2E", name: "Collaborators" });
-  const issue = await createIssue({ project: "E2E", spec, title: "Asked after it closed" });
-  const issueKey = issue.key;
-  await patchIssue(issueKey, { assignee: "alice" });
-  await createComment(issueKey, { body: "Bob was here before the close" }, { login: "bob" });
-  await createMessage(issueKey, { body: "Bob's question" }, { login: "bob" });
-  await patchIssue(issueKey, { status: "done" }, { login: "bob" });
-
-  const token = (role: LegionRole) => roleToken(LEGION_PROJECT, issueKey, role);
-  const entry = (sessionId: string, role: LegionRole, startedAt: string) =>
-    legionAgentEntry({
-      issue: issueKey,
-      legionProject: LEGION_PROJECT,
-      role,
-      sessionId,
-      startedAt,
-    });
-  await setLiveSessions([
-    {
-      capabilities: ["aside", "btw", "steer"],
-      roles: [token("tester")],
-      session_id: liveTester,
-      title: `Legion tester · ${issueKey}`,
-    },
-    { session_id: oldReviewer, title: `Legion reviewer · ${issueKey}` },
-    { session_id: newReviewer, title: `Legion reviewer · ${issueKey}` },
-    { session_id: oldImplementer, title: `Legion implementer · ${issueKey}` },
-  ]);
-  for (const stopped of [oldReviewer, newReviewer, oldImplementer]) {
-    await setSessionRecord(stopped, "absent");
-  }
-  await setLegionAgents([
-    entry(oldImplementer, "implementer", "2026-10-26T00:00:00Z"),
-    entry(liveTester, "tester", "2026-10-26T01:00:00Z"),
-    entry(oldReviewer, "reviewer", "2026-10-26T02:00:00Z"),
-    entry(newReviewer, "reviewer", "2026-10-26T03:00:00Z"),
-  ]);
-  return {
-    issueKey,
-    tokens: {
-      implementer: token("implementer"),
-      reviewer: token("reviewer"),
-      tester: token("tester"),
-    },
-  };
-}
-
-/** The selector for an agent's own row name: the name `Row` marks `data-collaborator`
- *  (`CollaboratorsTab.tsx`), never one that names it as another row's replacement. */
-const rowNameSelector = (sessionId: string) =>
-  `[data-collaborator] [data-agent-name="${sessionId}"]`;
 
 /** An agent's own row name in the Legion agents section. */
 function agentRowName(legion: Locator, sessionId: string): Locator {
-  return legion.locator(rowNameSelector(sessionId));
+  return legion.locator(collaboratorRowNameSelector(sessionId));
 }
 
 // No `@phone` tag: this row starts at the project's own desktop width and narrows the window
@@ -108,7 +32,7 @@ function agentRowName(legion: Locator, sessionId: string): Locator {
 test("the Collaborators tab lists an issue's people and its Legion agents, running or not @pr", async ({
   browser,
 }) => {
-  const { issueKey } = await seed();
+  const { issueKey } = await seedCollaboratorsFixture();
   const alice = await asUser(browser, "alice");
 
   try {
@@ -146,7 +70,9 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
     // holds the new session's name, in the line that says what replaced it, so a row selected by
     // any name inside it would match both.
     const rowOf = (sessionId: string) =>
-      reviewers.getByRole("listitem").filter({ has: page.locator(rowNameSelector(sessionId)) });
+      reviewers
+        .getByRole("listitem")
+        .filter({ has: page.locator(collaboratorRowNameSelector(sessionId)) });
     await expect(rowOf(oldReviewer).locator(`[data-replaced-by="${newReviewer}"]`)).toContainText(
       `replaced by Legion reviewer · ${issueKey}`
     );
@@ -192,46 +118,32 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
   }
 });
 
-// A registry the listener cannot read is an answer of its own, never a tab that failed: Dispatch
-// answers `legion_registry: "unavailable"` and still names the issue's people and the sessions
-// its own events hold (packages/envoy/internal/dispatch/api/issue_collaborators.go,
-// `issueLegionAgents`). So the tab says the record could not be read, and alice and bob stand
-// where they did - their place in the issue is Dispatch's own record, not Legion's.
-test("the Collaborators tab says so when Legion's record of the issue cannot be read", async ({
+// The tab asks no listener: the issue's Legion agents are Dispatch's own record of its role
+// holders (`issueCollaboratorsOf`, packages/envoy/internal/dispatch/api/issue_collaborators.go).
+// So a listener that answers none of its list reads takes none of them away: the read answers
+// `legion_registry: "ok"` and every pair the daemon published, by role in workflow order and each
+// role's newest first, the old reviewer replaced by the new one at the new one's start; and the
+// tab lists them under their roles, with no notice that Legion's record could not be read. Whether
+// a session runs is the listener's to say, so this row reads no running state.
+test("the Collaborators tab lists the issue's Legion agents while the Envoy listener is unreachable", async ({
   browser,
 }) => {
-  const { issueKey } = await seed();
-  await setLegionRegistryState("unreadable");
+  const { issueKey } = await seedCollaboratorsFixture();
+  await setListsState("down");
   const alice = await asUser(browser, "alice");
 
   try {
     const page = await alice.newPage();
-    const collaborators = page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issueKey}/collaborators`
-    );
+    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
     await page.goto(`/issues/${issueKey}/collaborators`);
-    // What the tab is showing is the server's answer: the read itself succeeded, and it named the
-    // registry unavailable and held no agent, the issue's events naming none of these sessions.
-    const answer = await collaborators;
-    expect(answer.status()).toBe(200);
-    expect(await answer.json()).toMatchObject({ agents: [], legion_registry: "unavailable" });
-
     const tab = page.getByRole("tabpanel", { name: "Collaborators" });
-    await expect(tab.getByRole("status")).toHaveText(
-      "Legion's record of this issue's agents could not be read."
-    );
+    await expectCollaboratorsWhileListenerDown(collaborators, issueKey, tab);
 
-    // The people are Dispatch's own, so the notice takes none of them with it.
     const people = tab.getByRole("region", { name: "People" });
     await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
       "assignee"
     );
     await expect(people.getByRole("listitem").filter({ hasText: "bob" })).toContainText("posted");
-    // And nothing stands in for the agents: an empty section would read as an issue no agent
-    // ever worked, which is the one thing the registry did not say.
-    await expect(tab.getByRole("region", { name: "Legion agents" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -240,7 +152,7 @@ test("the Collaborators tab says so when Legion's record of the issue cannot be 
 test("the mention picker offers the issue's stopped roles and sends one as a role mention", async ({
   browser,
 }) => {
-  const { issueKey, tokens } = await seed();
+  const { issueKey, tokens } = await seedCollaboratorsFixture();
   // On the closed issue itself, which is this issue's whole point: a finished issue's agents are
   // asked from its own page, so the composer is the one a closed issue keeps and the comment is a
   // closed issue's comment.
@@ -296,7 +208,7 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
 test("a stopped role's mention is stored as a link to the role and fails at once, with Retry", async ({
   browser,
 }) => {
-  const { issueKey, tokens } = await seed();
+  const { issueKey, tokens } = await seedCollaboratorsFixture();
   const alice = await asUser(browser, "alice");
 
   try {

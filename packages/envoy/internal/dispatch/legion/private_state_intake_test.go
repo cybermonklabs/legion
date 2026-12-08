@@ -100,7 +100,7 @@ func TestTheLegionStateIntakeReadsThePrivateForm(t *testing.T) {
 
 		// Each project's runner is held on the durable its form names, and each setting is written
 		// again, to a daemon at another URL, which owes each project a starting read.
-		privGate, pubGate := rig.holdRunner(rig.intake.private, "PRIV"), rig.holdRunner(rig.intake.public, "PUB")
+		privGate, pubGate := rig.holdRunnerOf(rig.intake.private, "PRIV"), rig.holdRunnerOf(rig.intake.public, "PUB")
 		for _, project := range []string{"PRIV", "PUB"} {
 			moved := newFakeDaemon(t, daemonState(project, 20, planning(project)))
 			if _, err := PutSettings(t.Context(), rig.database.Pool, project, moved.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
@@ -190,9 +190,9 @@ func makePrivate(t *testing.T, database *store.Store, project string) {
 	}
 }
 
-// holdRunner holds project's runner of durable on until the test closes the gate it answers, or
-// ends.
-func (r *intakeRig) holdRunner(on *formDurable, project string) chan struct{} {
+// holdRunnerOf holds project's runner of durable on until the test closes the gate it answers, or
+// ends. It is the rig's holdRunner for a runner of either durable.
+func (r *intakeRig) holdRunnerOf(on *formDurable, project string) chan struct{} {
 	r.t.Helper()
 	gate := make(chan struct{})
 	held := make(chan struct{})

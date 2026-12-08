@@ -219,7 +219,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		err = plan.conflict
 	}
 	if err == nil && change.dryRun {
-		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
+		s.writeStatusChangeAnswer(w, r, plan.dryRunAnswer())
 		return
 	}
 	var ran []statusChangeEntry
@@ -684,7 +684,7 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		s.writeStatusChangeRefusal(w, r, err, changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
+	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: issue, Changed: changed})
 }
 
 // namedIssue is the answer's issue, the named issue as its own step answered it, as the
@@ -965,13 +965,15 @@ func claimedSessionName(id string) string {
 
 // writeStatusChangeRefusal answers err as every other route answers it (writeAuthenticationError,
 // which answers every error that is not an identity's as writeHandlerError does), with changed
-// beside the refusal: the entries of the steps that committed before it, [] when changed is nil.
+// beside the refusal: the entries of the steps that committed before it, [] when changed is nil,
+// each parent the request's viewer does not see read as null (maskStatusChangeParents).
 // It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
 // layer's gets changed [] (addChangedToRefusals).
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	if changed == nil {
 		changed = []statusChangeEntry{}
 	}
+	changed = maskStatusChangeParents(r.Context(), s.maskPool(), nil, changed)
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.ParentStatusConflict)
@@ -989,6 +991,37 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	}
 	maps.Copy(w.Header(), refused.header)
 	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
+}
+
+// writeStatusChangeAnswer writes answer, the 200 of a status change or of its dry run, with each
+// parent it names that the request's viewer does not see read as null (maskStatusChangeParents).
+func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer statusChangeAnswer) {
+	answer.Changed = maskStatusChangeParents(r.Context(), s.maskPool(), &answer.Issue, answer.Changed)
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+// maskStatusChangeParents is changed with each parent it names, each entry's own and its issue's,
+// and issue's where issue is not nil, set to null where the request's viewer does not see it, in
+// one read through q (maskHiddenIssuesOfAnswer): an entry of an ancestor that include_parent moved
+// can stand right below an issue the cascade left out. A status change answers what its steps
+// committed, which a failed read can no longer refuse. Each entry's issue is a copy, so a recovery
+// point the call resumed keeps what it holds.
+func maskStatusChangeParents(ctx context.Context, q queryer, issue *model.Issue, changed []statusChangeEntry) []statusChangeEntry {
+	masked := slices.Clone(changed)
+	fields := make([]**string, 0, 2*len(masked)+1)
+	if issue != nil {
+		fields = append(fields, &issue.Parent)
+	}
+	for index := range masked {
+		fields = append(fields, &masked[index].Parent)
+		if masked[index].Issue != nil {
+			copied := *masked[index].Issue
+			masked[index].Issue = &copied
+			fields = append(fields, &copied.Parent)
+		}
+	}
+	maskHiddenIssuesOfAnswer(ctx, q, fields...)
+	return masked
 }
 
 // refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides

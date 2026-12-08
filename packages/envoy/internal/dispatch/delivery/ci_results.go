@@ -24,6 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -80,23 +81,32 @@ type CIRunRead struct {
 
 // CIResults reads CI-results runs with Dispatch's own GitHub App and records each one's results
 // once (Read). It holds the pool it records through, the App's client, the rename pairs the boot
-// read, which a project's stored default repository is read under, and the reads of GitHub that
-// do not change, held for the life of the process (specresults.Reads). Its zero value is not
-// usable: NewCIResults makes one.
+// read, which a project's stored default repository is read under, the clock its page reads wait
+// on, and the reads of GitHub that do not change, held for the life of the process
+// (specresults.Reads). Its zero value is not usable: NewCIResults makes one.
 type CIResults struct {
 	pool    *store.Pool
 	github  *githubapp.Client
 	renames refs.Renames
-	reads   specresults.Reads
+	// clock is what every GitHub page read of a Read waits on between its tries (readGitHubPage):
+	// clock.Real, which NewCIResults gives it, or the intake's clock, which newIntake sets.
+	clock pageClock
+	reads specresults.Reads
 	// ignoreCallerShape turns the test of the caller's shape (callerShape) off: the negative
 	// control of the test that holds that rule sets it, and nothing else does.
 	ignoreCallerShape bool
+	// ignoreModelsJobs turns the rule for the report of a job whose checks are all models checks
+	// (modelsOfJob) off, so that every report holds the tests of its job's checks alone
+	// (aChecksTest): the negative control of the test that holds that rule sets it, and nothing
+	// else does.
+	ignoreModelsJobs bool
 }
 
 // NewCIResults is the reader of CI-results runs that records through pool and reads GitHub with
-// github, reading each project's default repository under renames.
+// github, reading each project's default repository under renames, and whose page reads wait
+// between their tries on the real clock.
 func NewCIResults(pool *store.Pool, github *githubapp.Client, renames refs.Renames) *CIResults {
-	return &CIResults{pool: pool, github: github, renames: renames}
+	return &CIResults{pool: pool, github: github, renames: renames, clock: clock.Real()}
 }
 
 // Renames is the rename pairs c was built with (NewCIResults), which it reads each project's
@@ -148,9 +158,12 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 //     (ARTIFACT_EXPIRED), its bytes are its digest (ARTIFACT_NOT_ITS_DIGEST), and it is a zip of
 //     the one file report.jsonl within SpecReportLimit that reads as a go test -json report
 //     (ARTIFACT_SHAPE_REFUSED); every test of the report is the test of a check of the files that
-//     names the job (CHECK_NOT_IN_FILES); and the workflow file the job ran, CIResultsPath at the
-//     commit of condition 3, shows the job's check run to be a run of the job each result's check
-//     names (specresults.Reads.JobOfCheckRun): CHECK_NOT_THIS_JOBS.
+//     names the job, or, where every check that names the job is a models check, a test of a model
+//     one of them names, whatever its property, or a test of a package of no model, which is the
+//     models command's copy of the go test of a model's Go comparison (modelsOfJob):
+//     CHECK_NOT_IN_FILES; and the workflow file the job ran, CIResultsPath at the commit of
+//     condition 3, shows the job's check run to be a run of the job each result's check names
+//     (specresults.Reads.JobOfCheckRun): CHECK_NOT_THIS_JOBS.
 //
 // A run that holds them all has every result of its report written in one transaction with the
 // record of the read (specresults.RecordRead): each outcome specreport.PlanReports gives a check
@@ -182,7 +195,7 @@ func (c *CIResults) Read(ctx context.Context, project string, key specresults.Ru
 	} else if found {
 		return CIRunRead{Outcome: CIRunReadBefore}, nil
 	}
-	run, err := FetchWorkflowRun(ctx, c.github, owner, name, key.RunID)
+	run, err := FetchWorkflowRun(ctx, c.clock, c.github, owner, name, key.RunID)
 	if err != nil {
 		return CIRunRead{}, fmt.Errorf("read CI-results run %d attempt %d: %w", key.RunID, key.Attempt, err)
 	}
@@ -292,7 +305,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 		return nil, refusedAs(apicode.SpecFilesRefused, "%s", files.Refusal(run.Repository, run.HeadSHA)), nil
 	}
 
-	jobs, err := ListWorkflowRunAttemptJobs(ctx, c.github, owner, name, key.RunID, int(key.Attempt))
+	jobs, err := ListWorkflowRunAttemptJobs(ctx, c.clock, c.github, owner, name, key.RunID, int(key.Attempt))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -597,7 +610,7 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 		return nil, refused, err
 	}
 	what := fmt.Sprintf("artifact %d, %s, of run %d", artifact.ID, artifact.Name, r.base.ID)
-	content, err := ReadArtifactFile(ctx, r.ci.github, r.owner, r.name, artifact, specReportFile, SpecReportLimit)
+	content, err := ReadArtifactFile(ctx, r.ci.clock, r.ci.github, r.owner, r.name, artifact, specReportFile, SpecReportLimit)
 	switch {
 	case errors.Is(err, ErrArtifactNotFound):
 		return nil, refusedAs(apicode.ArtifactExpired, "GitHub no longer holds %s, the report of job %q: %v", what, job.Name, err), nil
@@ -613,12 +626,24 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 		return nil, refusedAs(apicode.ArtifactShapeRefused, "%s of %s, the report of job %q, is no go test -json report: %v", specReportFile, what, job.Name, err), nil
 	}
 	planned := specreport.PlanReports(r.tree, id, ran)
+	models, modelsJob := modelsOfJob(r.tree, id)
+	modelsJob = modelsJob && !r.ci.ignoreModelsJobs
 	for _, outcome := range ran {
-		if !aChecksTest(r.tree, id, outcome) {
-			return nil, refusedAs(apicode.CheckNotInFiles,
-				"the report of job %q, %s, holds a run of the test %q of %q, and the spec files of %s at %s hold no check of job %q whose test it is: a job's report holds the tests of the checks that the files at the run's commit hold",
-				job.Name, what, githubapp.ShownBody(outcome.Test), githubapp.ShownBody(outcome.Package), r.base.Repository, r.base.SHA, id), nil
+		if aChecksTest(r.tree, id, outcome) {
+			continue
 		}
+		why := "whose test it is: a job's report holds the tests of the checks that the files at the run's commit hold"
+		if modelsJob {
+			modelID, ofAModel := strings.CutPrefix(outcome.Package, specgraph.ModelsPackagePrefix)
+			if !ofAModel || models[modelID] {
+				continue
+			}
+			why = fmt.Sprintf("of the model %q: the report of a job whose checks are all models checks holds the properties of the models they name and the go tests of those models' Go comparisons",
+				githubapp.ShownBody(modelID))
+		}
+		return nil, refusedAs(apicode.CheckNotInFiles,
+			"the report of job %q, %s, holds a run of the test %q of %q, and the spec files of %s at %s hold no check of job %q %s",
+			job.Name, what, githubapp.ShownBody(outcome.Test), githubapp.ShownBody(outcome.Package), r.base.Repository, r.base.SHA, id, why), nil
 	}
 	var rows []specresults.Row
 	for _, p := range planned {
@@ -656,7 +681,7 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 // upload, as expired (ARTIFACT_EXPIRED). A failed listing is an error.
 func (r *judgedRun) listedReport(ctx context.Context, id string, job FetchedJob) (FetchedArtifact, *ciRunRefusal, error) {
 	report, runID := specReportArtifact(id, r.base.Attempt), r.base.ID
-	listed, err := ListWorkflowRunArtifacts(ctx, r.ci.github, r.owner, r.name, runID, report)
+	listed, err := ListWorkflowRunArtifacts(ctx, r.ci.clock, r.ci.github, r.owner, r.name, runID, report)
 	if err != nil {
 		return FetchedArtifact{}, nil, err
 	}
@@ -689,12 +714,49 @@ func (r *judgedRun) listedReport(ctx context.Context, id string, job FetchedJob)
 // check of tree that names the job: a go check whose selector picks it (specgraph.MatchTests).
 func aChecksTest(tree specgraph.Tree, id string, outcome specgraph.TestOutcome) bool {
 	return slices.ContainsFunc(tree.Checks, func(check specgraph.Check) bool {
-		if check.Procedure != specgraph.ProcedureProgram || check.Test == nil || check.Test.Job != id {
+		if !ofJob(check, id) {
 			return false
 		}
 		matched, err := specgraph.MatchTests(*check.Test, []specgraph.TestOutcome{outcome})
 		return err == nil && len(matched) == 1
 	})
+}
+
+// ofJob reports whether check is a program check whose test part names job id.
+func ofJob(check specgraph.Check, id string) bool {
+	return check.Procedure == specgraph.ProcedureProgram && check.Test != nil && check.Test.Job == id
+}
+
+// modelsOfJob is the models that the program checks of tree naming job id name (a check whose
+// selector specgraph.ParseModelSelector refuses adds none), and whether job id is a models job,
+// one whose every program check has the runner models: nil and false at the first check of the
+// job with another runner, and false where no check names the job. A models job runs the models
+// command (tools/models), whose report holds a package models:<id> for each model it runs, with a
+// test for each property of the model whether or not a check names the property, and then the go
+// test events of each model's Go comparison under their own package and test names. So the read
+// takes a test of a package models:<id> where a check of the job names the model <id>, whatever
+// its property, and a test of any other package as the command's copy of a Go comparison, which
+// no models check reads; neither gets a result where no check's selector picks it
+// (specreport.PlanReports). A test of a model that no check of the job names is not taken: the
+// job runs the models its checks name. A job with a check of another runner, as go-checks with
+// its go checks, is no models job: its report is go test's, which holds the tests of its checks
+// alone (aChecksTest).
+func modelsOfJob(tree specgraph.Tree, id string) (models map[string]bool, modelsJob bool) {
+	for _, check := range tree.Checks {
+		if !ofJob(check, id) {
+			continue
+		}
+		if check.Test.Runner != "models" {
+			return nil, false
+		}
+		if !modelsJob {
+			models, modelsJob = map[string]bool{}, true
+		}
+		if modelID, _, err := specgraph.ParseModelSelector(check.Test.Selector); err == nil {
+			models[modelID] = true
+		}
+	}
+	return models, modelsJob
 }
 
 // valueOf is what s points at, and "" for nil: GitHub's event or branch, which a run read names as

@@ -165,7 +165,7 @@ type sendOutcome struct {
 // sends nothing and records why (frameUnreadFailure), which the next try reads again.
 func (s *server) sendResolvedDelivery(
 	ctx context.Context, target ResolvedMention, route, body, idempotencyKey string, urgency *string,
-	wanted contracts.ExpectsReply, frame outboundFrame, connectedOnly bool, project string,
+	wanted contracts.ExpectsReply, frame outboundFrame, connectedOnly bool, project string, limits deliverymask.Limits,
 ) sendOutcome {
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
@@ -174,7 +174,7 @@ func (s *server) sendResolvedDelivery(
 		return sendOutcome{failure: deliverymask.NoLiveSessionPrefix}
 	}
 	role := routeRole(route)
-	encoded, err := s.encodeFrame(ctx, frame, role, *target.SessionID)
+	encoded, err := s.encodeFrame(ctx, frame, role, *target.SessionID, limits)
 	if err != nil {
 		return sendOutcome{failure: frameUnreadFailure(*target.SessionID, err)}
 	}
@@ -783,28 +783,30 @@ func (s *server) recordCommentDeliveryResolution(
 // which.
 func (s *server) holdCommentDeliveryClaim(
 	ctx context.Context, comment model.Comment, target string, claim attemptClaim,
-) (attemptClaim, bool, error) {
+) (attemptClaim, deliverymask.Limits, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return claim, false, err
+		return claim, deliverymask.Limits{}, false, err
 	}
 	defer tx.Rollback(ctx)
 	renewed := claim
+	var limits deliverymask.Limits
 	err = tx.QueryRow(ctx, `
 		update comment_deliveries set claimed_at = now()
+		from public.dispatch_delivery_frame_limits() limits
 		where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and claimed_at = $4
-		returning claimed_at
-	`, comment.ID, target, claim.attempt, claim.claimedAt).Scan(&renewed.claimedAt)
+		returning claimed_at, limits.any_private, limits.hides, limits.failure
+	`, comment.ID, target, claim.attempt, claim.claimedAt).Scan(&renewed.claimedAt, &limits.Private, &limits.Hides, &limits.Failure)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return claim, false, nil
+		return claim, deliverymask.Limits{}, false, nil
 	}
 	if err != nil {
-		return claim, false, err
+		return claim, deliverymask.Limits{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return claim, false, err
+		return claim, deliverymask.Limits{}, false, err
 	}
-	return renewed, true, nil
+	return renewed, limits, true, nil
 }
 
 // deliverResolvedCommentMention delivers one mention of a comment: it claims an attempt in one
@@ -941,8 +943,13 @@ func (s *server) deliverResolvedCommentMention(
 		// commits meanwhile settles the attempt and moves its claim (queueDeletedPostSettlement),
 		// so the claim is checked again after the rule, and renewed, in one statement scoped to
 		// it: a claim no longer this sender's sends nothing.
-		if held, mine, claimErr = s.holdCommentDeliveryClaim(ctx, stored, target.Target, held); claimErr != nil || !mine {
+		var limits deliverymask.Limits
+		if held, limits, mine, claimErr = s.holdCommentDeliveryClaim(ctx, stored, target.Target, held); claimErr != nil || !mine {
 			return mentionClaimGoneFailure
+		}
+		if limits.Failure != "" {
+			outcome = sendOutcome{failure: frameUnreadFailure(deref(target.SessionID), errors.New(limits.Failure))}
+			return outcome.failure
 		}
 		// A session that does not see the comment's project is sent nothing (withheldFromDelivery):
 		// the attempt settles failed with why, which no later try outlasts. Every try is judged
@@ -953,7 +960,7 @@ func (s *server) deliverResolvedCommentMention(
 		}
 		// A comment mention is never the live view's model and thinking switch, so it asks for no
 		// connected session: a stopped session the listener knows takes it when it runs again.
-		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false, created.Project)
+		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false, created.Project, limits)
 		return outcome.failure
 	}
 	if decided && claimed.pending.SessionID == nil {
@@ -1434,7 +1441,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	// A Retry of a mention of a session the caller does not see reads as one of a session id that
 	// does not exist (maskCommentDeliveryAnswer).
 	answer := model.Comment{Deliveries: []model.CommentDelivery{attempt}}
-	maskCommentDeliveryAnswer(r.Context(), s.deps.Store.Pool, &answer)
+	maskCommentDeliveryAnswer(r.Context(), s.maskPool(), &answer)
 	WriteJSON(w, http.StatusCreated, answer.Deliveries[0])
 }
 
@@ -1510,7 +1517,7 @@ func (s *server) planCommentReply(
 	if err != nil {
 		return plan, err
 	}
-	if plan.stored, err = commentStored(ctx, tx, plan.id, who, plan.createdAt, nil, comment.ArtifactID, replyProject, replyParties); err != nil {
+	if plan.stored, err = commentStored(ctx, tx, plan.id, who, plan.createdAt, graphstore.VisibilityProject, nil, comment.ArtifactID, replyProject, replyParties); err != nil {
 		return plan, err
 	}
 	plan.changes, plan.write, err = s.planPendingItem(ctx, tx, who, refs.ItemComment, plan.id, body, refs.PendingSource{

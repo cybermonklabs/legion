@@ -656,9 +656,9 @@ func TestADrainDuplicateOfItsOwnForwardOfALongKeptCopyStoresNothingMore(t *testi
 	}
 	rig.clock.advance(55 * time.Minute)
 	var lost atomic.Bool
-	rig.afterStoreOf(func(item contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+	rig.afterStoreOf(func(item contracts.Envelope, ack contracts.StoredAck) (contracts.StoredAck, error) {
 		if item.EventID == kept.EventID && item.KeptAt != nil && !ack.Duplicate && lost.CompareAndSwap(false, true) {
-			return bus.StoredAck{}, fmt.Errorf("%w: the row lost the acknowledgement of a forward the stream stored", bus.ErrUnacknowledged)
+			return contracts.StoredAck{}, fmt.Errorf("%w: the row lost the acknowledgement of a forward the stream stored", bus.ErrUnacknowledged)
 		}
 		return ack, nil
 	})
@@ -695,7 +695,7 @@ func TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn(t *testi
 	var heldOnce, releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(gate) }) }
 	t.Cleanup(release)
-	rig.afterStoreOf(func(item contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+	rig.afterStoreOf(func(item contracts.Envelope, ack contracts.StoredAck) (contracts.StoredAck, error) {
 		if item.PayloadSummary == message {
 			heldOnce.Do(func() { close(stored) })
 			<-gate

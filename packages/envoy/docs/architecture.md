@@ -48,7 +48,8 @@ Agent messages  --/       |
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>` and the same entry under `issue.<ISSUE>.<id>` and `role.<role_token>.<id>` (`project.*` is the daemon's own and no listener read reaches it)
 - Each listener serves `envoy_interests` and `envoy_sessions` from an in-memory copy its watcher keeps (`internal/kvwatch`), and the role claims of `envoy_roles` too. A watcher reads its bucket again on a reconnect, a recreated bucket or a failed watch without emptying the copy: every row stays until the new read completes, each delivered record replaces its row as it arrives, and only the completed read removes the rows it did not find. An incomplete read removes nothing, and the listener reads again itself. The role claim watcher also reads its bucket in full one minute after each read that completed, by the same rules, so a claim the copy lost is put back and one the bucket no longer holds is taken out within 2 minutes. No act decides from that copy: each reads the role's claim record from the bucket when it acts.
 
-The JetStream KV bucket `envoy_private_projects` is written by Dispatch and read by each listener, which never creates it (`internal/privatebucket`, `cmd/listener/private_projects.go`): one key for each closing or private Dispatch project, naming its Slack channels and the people who see it, and `limited-members`, naming each limited member with every project the person sees.
+The JetStream KV bucket `envoy_private_projects` is written by Dispatch and read by each listener, which never creates it (`privatebucket`, `cmd/listener/private_projects.go`): one key for each closing or private Dispatch project, naming its Slack channels and the people who see it, and `limited-members`, naming each limited member with every project the person sees.
+Dispatch reaches it only through that public package's operations (`privatebucket.Client`, `Connection`, `Handle`), which its `cmd/dispatch` wraps around its bus client, and which hand out no NATS connection, JetStream context or bus handle.
 A project's value also names `private_since`, the time of the key's first put, from which the project's messages are stored in the private form; Dispatch keeps it in `projects.private_since` and writes it unchanged at each later put of the key.
 A closing or private project's messages, and every copy of them, are stored only in the private form `private.<P>.<S>` (`contracts.PrivateSubject`), and the stream carries the private form of each subject it carries; the role lanes cross core NATS in both forms.
 The consumer of a session this replica admitted filters on a project's private form only where the session's broker token lists the project and, where the token acts for a person, whose person the project's value names; a session this replica has not admitted, as after the replica's restart until the session registers again, filters on every project's private form while any project is closing or private or the view is not current, unless a project its stored record lists answers unknown with no value of its key in the view, when its filter stays as it is.
@@ -351,11 +352,11 @@ repeat the listener recognises costs nothing too: the stream's `duplicate` answe
 topic publish, and a role send's repeat of a kept copy (`keptRoleCopy.repeat`) or of a forward in
 the route's own 10-minute record. So does an echo, a role message from the session that holds the
 role. A `duplicate` that answers the bus's own resend after the connection closed under its first
-send (`bus.StoredAck.Resent`) is no such repeat, since that first send may have stored the copy it
-names, so it costs one. A role send's echo, repeat or `403` costs nothing only while the send has
-made no forward. After an earlier forward of the same send it costs one, as any answer then does,
-since that forward may have stored the message. A repeat that finds the count at 0 is refused as a
-new message is, because the check comes first.
+send (`contracts.StoredAck.Resent`) is no such repeat, since that first send may have stored the
+copy it names, so it costs one. A role send's echo, repeat or `403` costs nothing only while the
+send has made no forward. After an earlier forward of the same send it costs one, as any answer
+then does, since that forward may have stored the message. A repeat that finds the count at 0 is
+refused as a new message is, because the check comes first.
 
 A role-holder read that did not answer, within its cap or the 3.5 s budget, is the bus-unavailable
 503 above with `Retry-After: 1`, naming the call, on the publish route and on

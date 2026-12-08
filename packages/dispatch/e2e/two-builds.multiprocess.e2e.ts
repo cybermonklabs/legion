@@ -2,10 +2,12 @@
  *  and every route's page is opened from one process with its assets fetched from the other */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -26,10 +28,12 @@ import {
   syncArchitectureSource,
   uploadAgentPicture,
 } from "./api";
+import { codeSamples } from "./code-samples";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
+  binaryB,
   type DispatchProcess,
   dispatchProcesses,
   pinnedTo,
@@ -52,7 +56,13 @@ import {
   pairVerdict,
   readDist,
 } from "./two-builds-pair";
-import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
+import {
+  type LazyPiece,
+  lazyPieces,
+  unroutedBy,
+  type WalkRoutePath,
+  walkRoutes,
+} from "./two-builds-routes";
 import { signIn } from "./users";
 
 /**
@@ -70,13 +80,18 @@ import { signIn } from "./users";
  *
  * The walk rows open every route of the app with its page from one process and every `/assets/`
  * request pinned to the other. Each must render, ask for no asset that fails, and between the
- * routes ask for every script and stylesheet its build emitted. The focus rows read the
- * new-version notice while both builds are live and once only A's is. The roll rows open a tab of
- * one build, stop every process of that build (e2e/process-control.ts), and have that tab fetch
- * each of its lazy files from the process left and walk every route in the same document. Where
- * the pair lacks a witness in either direction, the retention rows run the roll again with B
- * serving the newest earlier release that holds witnesses both ways (e2e/tools/retention-pair.ts).
- * A missing asset answers 404 with a JSON body from each process.
+ * routes ask for every script and stylesheet its build emitted. Where the run serves browser RUM
+ * (`startsRum`), the Inbox also checks that Dispatch forwards the real SDK's view to the loopback
+ * intake. The focus rows read the new-version notice while both builds are live and once only
+ * A's is. The roll rows open a tab of one build, stop every process of that build
+ * (e2e/process-control.ts), and have that tab fetch each of its lazy files from the process left
+ * and walk every route in the same document. B is a release, and a route this tree adds is in no
+ * release before it: where a build's router does not hold a walked route, its page draws its
+ * not-found page at that address, which is all a tab of that build can draw there, so each walk
+ * and each roll holds such a visit to that page (`unroutedIn`). A's router holds every walked
+ * route. Where the pair lacks a witness in either direction, the retention rows run the roll again
+ * with B serving the newest earlier release that holds witnesses both ways
+ * (e2e/tools/retention-pair.ts). A missing asset answers 404 with a JSON body from each process.
  */
 
 /** Each process's web dist, as e2e/run-server.sh serves it: from e2e/harness-processes.ts, so this
@@ -104,6 +119,23 @@ function witnessCount(direction: string, witnesses: readonly string[]): string {
  *  a lazy piece the walk opens. */
 const unreachable: readonly { readonly file: RegExp; readonly reason: string }[] = [];
 
+/** The walked routes each dist's router does not hold, by the dist's directory (`unroutedIn`). */
+const unroutedByDir = new Map<string, readonly WalkRoutePath[]>();
+
+/** The routes of e2e/two-builds-routes.ts that the router of the build whose web dist is `dist`
+ *  does not hold, read from the build's own scripts (`unroutedBy`). Read once for each dist. */
+function unroutedIn(dist: Dist): readonly WalkRoutePath[] {
+  const known = unroutedByDir.get(dist.dir);
+  if (known !== undefined) return known;
+  const unrouted = unroutedBy(
+    [...dist.files.keys()]
+      .filter((file) => file.endsWith(".js"))
+      .map((file) => readFileSync(join(dist.dir, file), "utf8"))
+  );
+  unroutedByDir.set(dist.dir, unrouted);
+  return unrouted;
+}
+
 // The pair decides what the rows below can show, so it is read once, before any row, and said in
 // the log and in an annotation every row carries. Equal dists fail nothing here: the walk and the
 // focus rows run them as one build, and the retention rows below show what one build cannot.
@@ -122,6 +154,19 @@ test.beforeAll(() => {
   given = { dists, line, verdict };
   test.info().annotations.push({ description: line, type: "the given pair" });
   console.log(line);
+  // The control of the read of a build's routes: A is this tree, whose router
+  // e2e/__tests__/two-builds-routes.test.ts holds to e2e/two-builds-routes.ts, so the read must
+  // find every walked route in A's scripts. A route it missed would hold A's page to its not-found
+  // page there, where A draws the route's own page.
+  expect(unroutedIn(dists.a), "A's scripts name every route of e2e/two-builds-routes.ts").toEqual(
+    []
+  );
+  const unrouted = unroutedIn(dists.b);
+  if (unrouted.length > 0) {
+    const said = `B's router holds no ${unrouted.join(", ")}: a page of B draws its not-found page there`;
+    test.info().annotations.push({ description: said, type: "the routes B lacks" });
+    console.log(said);
+  }
 });
 
 // The database reset is the `test` this file imports (e2e/test.ts); the round-robin proxy's log
@@ -176,8 +221,8 @@ const shown = {
   spec: "Both builds serve every page.",
 };
 
-/** The list the issue message carries under its diagram, drawn from the tree the server read the
- *  message into: a stored text is parsed nowhere, however long it is
+/** The list the issue message carries under its diagram and its code, drawn from the tree the
+ *  server read the message into: a stored text is parsed nowhere, however long it is
  *  (features/refs/markdown-engine.ts), and the walk's point here is that the whole of it is drawn
  *  from a build's own chunks. It rides the message rather than the comment because the
  *  Conversation draws a message's body whole, where a comment card shows a preview until its
@@ -219,9 +264,10 @@ interface Seeded {
 
 /** What every route needs to show its own content rather than an empty or missing state: a
  *  project with an architecture source, an issue with a spec, a child, a comment, a message
- *  holding a Mermaid diagram and a document artifact, a project document, a live session with a
- *  broadcast, a replayed conversation and a picture, a priority with a description and an issue
- *  in flight that advances it, and the delivery timeline's runs. */
+ *  holding a Mermaid diagram and a block of code in each language Dispatch highlights, a document
+ *  artifact, a project document, a live session with a broadcast, a replayed conversation and a
+ *  picture, a priority with a description and an issue in flight that advances it, and the
+ *  delivery timeline's runs. */
 async function seedEveryRoute(): Promise<Seeded> {
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
@@ -243,7 +289,13 @@ async function seedEveryRoute(): Promise<Seeded> {
   await createComment(issue.key, { body: shown.comment });
   await createMessage(
     issue.key,
-    { body: `\`\`\`mermaid\ngraph TD\n  ${diagram.from} --> ${diagram.to}\n\`\`\`\n\n${longList}` },
+    {
+      body: [
+        `\`\`\`mermaid\ngraph TD\n  ${diagram.from} --> ${diagram.to}\n\`\`\``,
+        ...codeSamples.map(([language, text]) => `\`\`\`${language}\n${text}\n\`\`\``),
+        longList,
+      ].join("\n\n"),
+    },
     messageAuthor
   );
   const issueArtifact = await createIssueArtifact(issue.key, {
@@ -347,9 +399,23 @@ function openDocument(page: Page, text: string): readonly Locator[] {
 /** The timeline fixture's day (`seedDeliveryFixture`). */
 const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
-function visits(seed: Seeded): readonly Visit[] {
+/** The highlighter's Web Worker, as a build's dist names it. */
+const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
+
+/** Whether a page of `dist` colours a fenced block of a known language: whether that build holds
+ *  the highlighter's worker. A build without the highlighter draws every block plain, and the
+ *  walk opens pages of both builds: `walk` those of the process it pins pages to, B in one
+ *  direction, which in CI is the previous release, and `roll` a tab of the outgoing build, which
+ *  can be B or the retention build R. So what shows a block drawn is chosen by the build that
+ *  served the page. */
+function highlightsCode(dist: Dist): boolean {
+  return [...dist.files.keys()].some((file) => highlighterWorker.test(file));
+}
+
+function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
+  const highlights = highlightsCode(dist);
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -455,11 +521,15 @@ function visits(seed: Seeded): readonly Visit[] {
     },
     {
       // The message's diagram is the Mermaid worker's: without it the body shows its source. Its
-      // list is no worker's: a stored message arrives with the tree the server read it into and
-      // is parsed nowhere (`longList`), so what the list proves here is that the whole of a long
+      // code is the highlighter's: a block is coloured only once the highlighter's worker, its
+      // engine, its themes and that block's grammar have run, and every language's grammar comes
+      // from the build that did not serve this page. A build without the highlighter draws the
+      // block plain (`highlightsCode`), so on its page the block itself is the landmark. Its list
+      // is no worker's: a stored message arrives with the tree the server read it into and is
+      // parsed nowhere (`longList`), so what the list proves here is that the whole of a long
       // stored body is drawn from the chunks of the build that did not serve this page, which is
       // the walk's whole point.
-      loads: ["mermaid"],
+      loads: ["code-highlighting", "mermaid"],
       route: "/issues/:key/*",
       shows: (page) => [
         page.locator("#issue-conversation-panel").getByText(shown.comment),
@@ -469,6 +539,10 @@ function visits(seed: Seeded): readonly Visit[] {
           .getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
           .filter({ hasText: diagram.from })
           .filter({ hasText: diagram.to }),
+        ...codeSamples.map(([language]) => {
+          const block = page.locator(`#issue-conversation-panel pre[data-language="${language}"]`);
+          return highlights ? block.locator(".proof-code-token").first() : block;
+        }),
       ],
       url: `${issue}/conversation`,
     },
@@ -616,10 +690,65 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
-/** Every visit of the walk, held to e2e/two-builds-routes.ts: a visit for each route and for each
- *  lazy piece, and the visit that turns the new issue page on last of all. */
-function walkOf(seed: Seeded): readonly Visit[] {
-  const planned = visits(seed);
+const rumForwardPath = "/api/v2/rum/forward";
+
+/** The RUM SDK's own chunk in a build's assets (`rumSDK` in web/vite.config.ts names it). */
+const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
+
+/** Whether a page of `target` starts the real RUM SDK in this run. The harness hands both servers
+ *  the fixture RUM settings only while B runs this tree's server (`rumInputs`,
+ *  e2e/harness-listeners.ts). A's page is this tree's build, which always loads the SDK; B's is a
+ *  release's, which loads it only once that release holds the SDK's chunk. */
+function startsRum(target: DispatchProcess): boolean {
+  if (binaryB !== undefined) return false;
+  return target === "a" || [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
+}
+
+async function expectInboxRum(
+  page: Page,
+  rumReplies: ReadonlyMap<string, number>,
+  pageProcess: DispatchProcess
+): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            (window as Window & { DD_RUM?: DatadogRum }).DD_RUM?.getInternalContext()?.view?.name
+        ),
+      { message: "the real RUM SDK has started the Inbox view" }
+    )
+    .toBe("/");
+  const direct = await page.evaluate(async () => {
+    const response = await fetch("/api/v2/rum", { method: "POST" });
+    return response.status;
+  });
+  expect(direct, "a browser cannot post directly to the fixture intake").toBe(403);
+  // Trigger the SDK's own page-exit flush, keeping the page alive to read the forward's answer.
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide"));
+  });
+  await expect
+    .poll(() => [...rumReplies.values()], {
+      message: "Dispatch's same-origin forward returned the local intake's Inbox view receipt",
+    })
+    .toContain(202);
+  const log = await fetch(new URL("/_proxy/requests", baseUrl));
+  expect(log.status).toBe(200);
+  const forwarded = (await log.json()) as ProxiedRequest[];
+  expect(
+    forwarded.some(
+      ({ method, path, upstream }) =>
+        method === "POST" && upstream === pageProcess && rumReplies.get(path) === 202
+    ),
+    `Dispatch ${pageProcess.toUpperCase()} forwarded the Inbox view`
+  ).toBe(true);
+}
+
+/** Every visit of a walk on pages of `dist`, held to e2e/two-builds-routes.ts: a visit for each
+ *  route and for each lazy piece, and the visit that turns the new issue page on last of all. */
+function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
+  const planned = visits(seed, dist);
   expect(
     walkRoutes.filter((route) => !planned.some((visit) => visit.route === route.path)),
     "every route of e2e/two-builds-routes.ts has a visit"
@@ -637,6 +766,19 @@ function walkOf(seed: Seeded): readonly Visit[] {
   return planned;
 }
 
+/** What `visit` must show on a page of the build whose web dist is `dist`: the route's own
+ *  landmarks where that build's router holds the route, and else that build's not-found page,
+ *  which its router's `*` route draws at the address (`unroutedIn`), with its heading and the line
+ *  under it. */
+function landmarks(visit: Visit, dist: Dist, page: Page): readonly Locator[] {
+  return unroutedIn(dist).includes(visit.route)
+    ? [
+        heading(page, "Page not found"),
+        page.getByText("That link doesn't match a page in Dispatch.", { exact: true }),
+      ]
+    : visit.shows(page);
+}
+
 /** Opens every visit with the page document, API calls and sockets on `pageProcess` (the pin
  *  cookie) and every `/assets/` request on `assetProcess` (the pin header, which wins over the
  *  cookie), and then asks that every script and stylesheet of `pageProcess`'s build was answered
@@ -646,12 +788,23 @@ async function walk(
   pageProcess: DispatchProcess,
   assetProcess: DispatchProcess
 ): Promise<void> {
-  const planned = walkOf(await seedEveryRoute());
+  const dist = given.dists[pageProcess];
+  const planned = walkOf(await seedEveryRoute(), dist);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
+  const offOriginRum = new Set<string>();
+  await context.route(
+    (url) =>
+      url.origin !== dashboardOrigin &&
+      (url.pathname.startsWith("/api/v2/rum") || url.hostname.startsWith("browser-intake-")),
+    (route) => {
+      offOriginRum.add(new URL(route.request().url()).origin);
+      return route.abort();
+    }
+  );
   await context.route(isAsset, (route) =>
     route.continue({ headers: { ...route.request().headers(), [processPinHeader]: assetProcess } })
   );
@@ -659,6 +812,7 @@ async function walk(
 
   /** Every status each asset path was answered with, across the walk. */
   const answers = new Map<string, number[]>();
+  const rumReplies = new Map<string, number>();
   /** Asset requests not yet finished: a visit ends only once none is, so the next navigation
    *  never cancels one and reads as a failed request. Each is keyed to the document that made it
    *  (`documents`, counted at the main-frame commit each `goto` makes): a page being left can
@@ -693,6 +847,13 @@ async function walk(
   });
   page.on("response", (response) => {
     const url = new URL(response.url());
+    if (
+      url.origin === dashboardOrigin &&
+      url.pathname === rumForwardPath &&
+      response.request().method() === "POST"
+    ) {
+      rumReplies.set(`${url.pathname}${url.search}`, response.status());
+    }
     if (!isAsset(url)) return;
     answers.set(url.pathname, [...(answers.get(url.pathname) ?? []), response.status()]);
     if (response.status() >= 400) {
@@ -705,7 +866,7 @@ async function walk(
   try {
     for (const visit of planned) {
       problems = [];
-      const shows = visit.shows(page);
+      const shows = landmarks(visit, dist, page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
@@ -721,6 +882,9 @@ async function walk(
           .toBe(true);
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
+          if (visit.route === "/" && startsRum(pageProcess)) {
+            await expectInboxRum(page, rumReplies, pageProcess);
+          }
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -737,7 +901,7 @@ async function walk(
     await context.close();
   }
 
-  const dist = given.dists[pageProcess];
+  expect.soft([...offOriginRum], "the SDK did not try to send RUM off origin").toEqual([]);
   expect
     .soft(
       failures,
@@ -930,8 +1094,9 @@ interface Fetched {
  * every one from inside its document, uncached, and each must be the outgoing build's own file:
  * the witnesses, the lazy files the survivor's own dist does not hold with those bytes, are the
  * ones only that store can answer. Then the same document walks every visit by in-app navigation,
- * as a reader clicking on does, loading chunks on the way, and never reloads: a reload would load
- * the survivor's page and show nothing of the outgoing one. The caller starts the stopped process
+ * as a reader clicking on does, loading chunks on the way, each visit held to what the outgoing
+ * build's page draws at its address (`landmarks`), and never reloads: a reload would load the
+ * survivor's page and show nothing of the outgoing one. The caller starts the stopped process
  * again.
  */
 async function roll(
@@ -951,7 +1116,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute());
+  const planned = walkOf(await seedEveryRoute(), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
@@ -1074,7 +1239,7 @@ async function roll(
     const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
     for (const visit of planned) {
       const before = { refused: refused.length, uncaught: uncaught.length };
-      const shows = visit.shows(page);
+      const shows = landmarks(visit, from.dist, page);
       const problems: string[] = [];
       try {
         // What `withIssuePage`'s init script sets for a new document, set in this one.

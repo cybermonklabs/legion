@@ -130,11 +130,10 @@ test("an admin can pre-register a limited member but cannot downgrade a project 
   test.setTimeout(240_000);
   test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "needs a local Postgres for its own server");
   const stackDatabase = stackValue(process.env, "DATABASE_URL");
-  // The harness's Unix-socket URL can have no host, which WHATWG URL does not accept.
-  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?(.*)$/.exec(stackDatabase ?? "");
+  const parts = postgresUrlParts(stackDatabase ?? "");
   if (!stackDatabase || !parts) throw new Error("the Playwright stack needs a Postgres URL");
   const name = `project_access_${randomUUID().replaceAll("-", "")}`;
-  const database = `${parts[1]}/${name}${parts[2]}`;
+  const database = `${parts.server}/${name}${parts.tail}`;
   const admin = "access-admin@example.test";
   const owner = "project-owner@example.test";
   await sqlAt(stackDatabase, [`create database ${name}`]);
@@ -197,7 +196,7 @@ test("an admin can pre-register a limited member but cannot downgrade a project 
     await dropDatabase(stackDatabase, name);
     // The optional real broker also uses this row's unique name for its database and file.
     const brokerDatabase = `${name}_broker`;
-    const brokerServer = parts[1].replace(/[^a-zA-Z0-9_.-]/g, "_");
+    const brokerServer = parts.server.replace(/[^a-zA-Z0-9_.-]/g, "_");
     await dropDatabase(stackDatabase, brokerDatabase);
     await rm(
       new URL(
@@ -208,3 +207,30 @@ test("an admin can pre-register a limited member but cannot downgrade a project 
     );
   }
 });
+
+/** The two parts of a libpq URL around its path: `server`, the scheme, `://` and the authority, up
+ *  to the first `/`, `?` or `#` after the `://`, and `tail`, the text from the first `?` or `#`
+ *  after that to the end, or "" where there is none. It answers undefined for a URL that does not
+ *  start with `postgres://` or `postgresql://`. The harness's Unix-socket URL can have no host
+ *  (`postgres://<user>@/<database>?host=<dir>`, `socketUrl` in e2e/harness-postgres.ts), which
+ *  WHATWG's `URL` refuses, so the parts are found with string searches, each of which reads the
+ *  URL once. */
+function postgresUrlParts(url: string): { server: string; tail: string } | undefined {
+  const scheme = url.indexOf("://");
+  if (scheme === -1) return undefined;
+  const name = url.slice(0, scheme);
+  if (name !== "postgres" && name !== "postgresql") return undefined;
+  const path = firstIndexOf(url, ["/", "?", "#"], scheme + "://".length);
+  return { server: url.slice(0, path), tail: url.slice(firstIndexOf(url, ["?", "#"], path)) };
+}
+
+/** The index of the first of `characters` in `text` at or after `from`, or the text's length where
+ *  none is there. */
+function firstIndexOf(text: string, characters: readonly string[], from: number): number {
+  let first = text.length;
+  for (const character of characters) {
+    const at = text.indexOf(character, from);
+    if (at !== -1 && at < first) first = at;
+  }
+  return first;
+}

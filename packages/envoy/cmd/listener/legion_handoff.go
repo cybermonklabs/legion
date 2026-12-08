@@ -80,11 +80,12 @@ type legionHandoff struct {
 	agents          *legionAgentRegistry
 	logger          *logging.Logger
 	privateProjects *privateProjects
+	// clock bounds the hand-off's own reads; the stores' waits take their own options.
+	// A nil clock uses clock.Real, as in production.
+	clock clock.Clock
 }
 
-// newLegionHandoff is the hand-off main.go builds over its stores, its logger and view, the view
-// of envoy_private_projects its delivery configuration holds. A nil view is refused here, where
-// the hand-off is built.
+// newLegionHandoff requires the delivery configuration's private-project view.
 func newLegionHandoff(client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry, agents *legionAgentRegistry, logger *logging.Logger, view *privateProjects) *legionHandoff {
 	if view == nil {
 		panic("listener: a Legion hand-off was built without the view of envoy_private_projects")
@@ -92,19 +93,26 @@ func newLegionHandoff(client *bus.Client, registry *store.Registry, sessions *se
 	return &legionHandoff{client: client, registry: registry, sessions: sessions, agents: agents, logger: logger, privateProjects: view}
 }
 
+func (h *legionHandoff) clk() clock.Clock {
+	if h.clock == nil {
+		return clock.Real()
+	}
+	return h.clock
+}
+
 // legionHandedOff is a hand-off handOffToLegion published: the body, the subject it was published
 // on, and the stream's verdict on it (bus.Client.PublishRetained): whether the stream already held
 // a copy under its MsgId, so it stored nothing new, the sequence of the copy it holds, and whether
 // that verdict answers a resend, which may name this very hand-off's own copy
-// (bus.StoredAck.Resent). A send repeated under one idempotency key, a role publish repeated under
-// one key, and every listener's copy of one bus message after the first all find one. A request
-// a hand-off answers is answered the copy the stream holds (answerHandedOff), and the route that
-// made it marks its sender's charge by the verdict, as a publish's own verdict marks it
+// (contracts.StoredAck.Resent). A send repeated under one idempotency key, a role publish repeated
+// under one key, and every listener's copy of one bus message after the first all find one. A
+// request a hand-off answers is answered the copy the stream holds (answerHandedOff), and the
+// route that made it marks its sender's charge by the verdict, as a publish's own verdict marks it
 // (senderCharge.published).
 type legionHandedOff struct {
 	listenerwire.LegionHandoff
 	subject string
-	ack     bus.StoredAck
+	ack     contracts.StoredAck
 }
 
 // handOffToLegion publishes target to its agent's daemon in place of the answer a message no
@@ -192,7 +200,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	// bucket leader's, as every read that takes something from a session on a miss is
 	// (liveSessionEntry): a copy that has not applied a registration made a moment ago would hand a
 	// live session's message to its daemon.
-	_, _, err = liveSessionEntry(ctx, clock.Real(), h.sessions, agent.SessionID, roleHolderReadTimeout, notGone, h.sessions.RefreshFromLeader)
+	_, _, err = liveSessionEntry(ctx, h.clk(), h.sessions, agent.SessionID, roleHolderReadBound(), notGone, h.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 	case err != nil:
@@ -210,6 +218,8 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Envelope:      target.envelope,
 	}}
 	if target.stampSender {
+		// legionHandoff holds no clock of its own, so this read is bounded on the real clock, as
+		// its session read and its publish are.
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 	}
 	data, err := json.Marshal(handoff.LegionHandoff)
@@ -222,7 +232,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	}
 	subject := answer.form(listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID))
 	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
-	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
+	ack, err := publishPastInProcess(ctx, clock.Real(), func() (contracts.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
 	})
 	if err != nil {
@@ -270,7 +280,7 @@ func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHand
 		return nil, false, nil
 	}
 	if err != nil {
-		record.charge.published(bus.StoredAck{}, err)
+		record.charge.published(contracts.StoredAck{}, err)
 		return nil, false, err
 	}
 	if handed == nil {
@@ -317,8 +327,8 @@ func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage
 //
 // A copy that cannot be read is an error wrapping errStoredCopyUnread, with *item untouched, which
 // each route answers as it answers a hand-off whose publish failed, here the 503 with Retry-After:
-// 1 under storedCopyUnreadablePrefix. After a resend (bus.StoredAck.Resent) the copy may be this
-// request's own, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and the 503 says
+// 1 under storedCopyUnreadablePrefix. After a resend (contracts.StoredAck.Resent) the copy may be
+// this request's own, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and the 503 says
 // maybe_stored. Each route marks the sender's charge for the hand-off by the stream's verdict on
 // its publish, as publishHeld marks a send's own (senderCharge.published).
 func answerHandedOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope) (duplicate bool, err error) {
@@ -402,7 +412,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	if target.roleToken != "" {
 		project, _ := legionagents.RoleTokenParts(target.roleToken)
-		readCtx, cancel := context.WithTimeout(ctx, legionagents.ReadTimeout)
+		readCtx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 		answers, err := legionProjectAnswers(readCtx, agents, project)
 		cancel()
 		if err != nil || !answers {
@@ -411,7 +421,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		if target.confirmMiss != nil && !target.confirmMiss() {
 			return nil, nil
 		}
-		readCtx, cancel = context.WithTimeout(ctx, legionagents.ReadTimeout)
+		readCtx, cancel = clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 		defer cancel()
 		held, err := agents.ByRoleToken(readCtx, target.roleToken)
 		if err != nil || len(held) == 0 {
@@ -426,7 +436,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		}
 		return &held[0].LegionAgentEntry, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, legionagents.ReadTimeout)
+	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()
 	agent, err := agents.Get(ctx, target.session)
 	if errors.Is(err, legionagents.ErrNotFound) || errors.Is(err, legionagents.ErrInvalid) {
@@ -441,13 +451,30 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	return &agent.LegionAgentEntry, nil
 }
 
+// legionRegistryReadBound bounds each read of the Legion agent registry a hand-off makes
+// (answeringAgent): legionagents.ReadTimeout, or storeRequestWait in a test build that set
+// storeRequestWaitBuild (storeRequestWaitOr), the wait that build gives the registry's own reads.
+func legionRegistryReadBound() time.Duration {
+	return storeRequestWaitOr(legionagents.ReadTimeout)
+}
+
 // legionHandoffGiveUpWindow is the bound main.go gives one hand-off the agent-subject delivery's
-// decision makes (listenerDeliveryHandlerConfig.handoffGiveUpWindow): its registry reads and its
-// publish, retries of an id still in process included. A publish takes milliseconds and each send
-// is bounded by the bus's own publish bound, so a window well inside the consumer's ack wait
-// (consumerAckWait) leaves the NAK room to ask for the redelivery before the server would send the
-// message again by itself.
+// decision makes (listenerDeliveryHandlerConfig.handoffGiveUpWindow, legionHandoffWindow): its
+// registry reads and its publish, retries of an id still in process included. A publish takes
+// milliseconds and each send is bounded by the bus's own publish bound, so a window well inside the
+// consumer's ack wait (consumerAckWait) leaves the NAK room to ask for the redelivery before the
+// server would send the message again by itself.
 const legionHandoffGiveUpWindow = 10 * time.Second
+
+// legionHandoffWindow is the hand-off's window this binary runs with: legionHandoffGiveUpWindow,
+// or at least publishAckWait in a test build that set publishAckWaitBuild, whose stored publishes
+// wait that long for their acknowledgement, so the window still covers its publish. The alone rigs
+// set an hour (aloneProcessWindow), past every guard that runs their rows, envoy-go-race's
+// 30-minute -timeout for cmd/listener, and inside their durable's two-hour ack wait
+// (consumerAckWaitBuild), as the window must stay inside the ack wait.
+func legionHandoffWindow() time.Duration {
+	return max(legionHandoffGiveUpWindow, publishAckWait())
+}
 
 // legionHandedOffDeliveryStatus is the delivery_status of a message handed to a stopped Legion
 // agent's daemon instead of delivered: the label the agent subject's hand-off counts under

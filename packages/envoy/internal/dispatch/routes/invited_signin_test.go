@@ -40,8 +40,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // notInvited is what the refusal page says of a verified email outside the Workspace that nothing
@@ -179,7 +179,9 @@ func newInvitedSignInRig(t *testing.T) *invitedSignInRig {
 		putDenied:    putDenied,
 	}
 	rig.bucketClient.Store(writer)
-	rig.bucket = access.NewBucket(func(context.Context) (access.BusClient, error) { return rig.bucketClient.Load(), nil }, 1, database.Pool)
+	rig.bucket = access.NewBucket(func(context.Context) (access.BusClient, error) {
+		return privatebucket.NewClient(rig.bucketClient.Load()), nil
+	}, 1, database.Pool)
 	rig.invitations = &standInInvitations{Invitations: access.NewInvitations(database.Pool, rig.bucket, people)}
 	key := invitedSignInSigningKey(t)
 	rig.issuer.Publish(key)

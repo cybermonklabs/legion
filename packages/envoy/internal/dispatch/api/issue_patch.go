@@ -12,12 +12,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -98,6 +100,9 @@ func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input upda
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The write keeps a parent its writer does not see, and its answer names it as a missing
+	// parent reads: null.
+	maskHiddenIssuesOfAnswer(r.Context(), s.maskPool(), &written.issue.Parent)
 	WriteJSON(w, http.StatusOK, withAdvice(written.issue, written.advice))
 }
 
@@ -454,6 +459,21 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			}
 		}
 	}
+	// A write that sends the parent null leaves a parent its writer does not see where it stands:
+	// the writer reads that parent as null (maskHiddenIssues), so the write does what it does on
+	// an issue with no parent, and changes no parent, no child.removed and no priority below it
+	// (keepsHiddenParent). It is read under the dependency lock above, which every write of a
+	// parent takes first, so no other write moves the parent before this one commits.
+	if parentProvided && parent == nil {
+		kept, err := keepsHiddenParent(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if kept {
+			parentProvided = false
+			p0.namesParent = false
+		}
+	}
 
 	// The issues under this one that take their priority from it (refs.IssueInheritingDescendantRows):
 	// a write of its own priority or of its parent that moves what it passes down to them moves the
@@ -795,8 +815,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		afterRow.labels = *labelsAfter
 	}
 	advice := s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: askIDs(closingAsks.asks),
-		opened:   askIDs(restore.restored),
+		excluded: scopedAskIDs(closingAsks.asks),
+		opened:   scopedAskIDs(restore.restored),
 	})
 	// The external links' owners are read here, before the first write, in one statement: a URL
 	// that is no absolute HTTP(S) URL, one another issue holds, or one the request names twice is
@@ -805,6 +825,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// write gave it the id.
 	if input.ExternalLinks != nil {
 		if err := refuseTakenExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	// The issue as the owner reads it before the write, which the event's changed list is
+	// measured from (ownerIssueRead): read once the refusals above have passed and before the
+	// first write, and only by a write that appends the event.
+	ownerBefore := before
+	if changed || input.ExternalLinks != nil {
+		if _, ownerBefore, err = s.ownerIssueRead(ctx, tx, key, &before); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -923,8 +952,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// took (appendedIssueLastSeq, model.IssueEventPayload.WithOwnerLastSeq) rather than counted
 	// here. A close's closed_at is its first stamp here, the start of its transaction: the stamp
 	// queued before the status event below is the row's final one, which that event's insert and
-	// the response take.
-	after, err := s.loadIssue(ctx, tx, key)
+	// the response take. The event records the issue as the owner reads it before and after the
+	// write, whoever writes, and the answer gives after, the writer's own read: ownerIssueRead
+	// reads the two together, in one round trip of the write's window while a project is private.
+	after, ownerAfter, err := s.ownerIssueRead(ctx, tx, key, nil)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -936,12 +967,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// Inbox rows it can move. A retitle keeps the issue's child_of and blocked_by edges but moves
 	// the excerpt they show, so it names their targets; a blocked_by change moves the count of
 	// each blocker it added or removed, so it names those.
-	changedFields := issueChangedFields(before, after)
-	edgeChanges, err := issueEdgeChanges(ctx, tx, before, after, slices.Contains(changedFields, "title"))
+	changedFields := issueChangedFields(ownerBefore, ownerAfter)
+	edgeChanges, err := issueEdgeChanges(ctx, tx, ownerBefore, ownerAfter, slices.Contains(changedFields, "title"))
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	payload, err := newIssueEventPayload(ctx, tx, after, edgeChanges, changedFields)
+	payload, err := newIssueEventPayload(ctx, tx, ownerAfter, edgeChanges, changedFields)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -974,6 +1005,41 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			logins = events.IssueLoginsOf(key, movedLogins(nil, movedAssignees...)...)
 		} else {
 			payload.ThreadLogins = movedLogins(nil, movedAssignees...)
+		}
+	}
+	// An issue's own field write made for a run (store.WithRun, which withinGoingRun puts on a
+	// request naming its run) names the issue as changed by that run when it changed a field of
+	// it (spec requirement r-interaction), as changedFields, which compares every field
+	// this write core writes, says; a write that sent only values the issue already held appends
+	// its event with nothing changed and names no change. Nothing else it writes reaches the
+	// store but the comment a call leaves (queueIssueComment), which states its own node, so it
+	// writes the issue's node as the create and the backfill write it
+	// (graphstore.IssueNode), made by the issue's creator at its created_at, the two columns of the
+	// issue's row the backfill reads them from (graphcensus/projects_backfill.go's objectKinds),
+	// and names it changed now by its writer (graphstore.PlanChangedForRun, which plans nothing for
+	// no run).
+	// The node write is queued here, after every row and document write the patch queued above,
+	// and what it states right after the issue's own event (graphstore.QueueCaused over
+	// graphstore.LatestEvent), as the create's is.
+	var issueNode graphstore.Uncaused
+	if len(changedFields) > 0 {
+		issueNode, err = graphstore.PlanChangedForRun(ctx, time.Now().UTC(), actor, func() (graphstore.Node, error) {
+			// The backfill decodes created_by into a model.Actor, so a stored JSON null is the
+			// zero actor there, and here.
+			var creator model.Actor
+			if before.CreatedBy != nil {
+				creator = *before.CreatedBy
+			}
+			return graphstore.IssueNode(key, before.Project, creator, before.CreatedAt), nil
+		})
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueNodes(b, issueNode)
+			return nil
+		}); err != nil {
+			return issueWriteResult{}, err
 		}
 	}
 	// A reparent that brings covered documents under a root of The Spec changes the order of the
@@ -1022,6 +1088,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	event, err := s.queueLoggedEvent(ledger, issueOwner(key).event(eventType, actor, payload), logins, "", "")
 	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, issueNode, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
@@ -1310,15 +1382,17 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 // which the write's batch fills in as it runs.
 //
 // The descent reads every such issue, in any project, as the owner
-// (refs.IssueInheritingDescendantRows), and loadIssues reads them under the request's viewer, so
-// an issue it does not answer is one the viewer does not see. Each of those still takes its event
-// (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990): it is read as the owner
-// (store.AsOwner) and its event appended as the owner in the request's own transaction, right
-// after the write phase's batch (docs.Ledger.AfterWrites), as queueParentEvent appends a hidden
-// parent's, since the request role may not append an event of an issue it does not see. Such an
-// event is the hidden issue's bookkeeping of the caller's own write: nothing of it is read back
-// into the request, and it is not among the events answered, so the write neither answers nor
-// publishes it, and its project's viewers read it from the log.
+// (refs.IssueInheritingDescendantRows), and each payload is the issue as the owner reads it, the
+// record of the write (ownerIssueRead says why). Where the request's reads are the owner's
+// (readsAsTheOwner), loadIssues under the request is that read, and the viewer sees each issue.
+// Else loadIssues reads them as the owner (store.AsOwner), and one read under the viewer says
+// which of them it does not see (hiddenReferences). Each of those still takes its event
+// (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990), appended as the owner in
+// the request's own transaction, right after the write phase's batch (docs.Ledger.AfterWrites),
+// as queueParentEvent appends a hidden parent's, since the request role may not append an event of
+// an issue it does not see. Such an event is the hidden issue's bookkeeping of the caller's own
+// write: nothing of it is read back into the request, and it is not among the events answered,
+// so the write neither answers nor publishes it, and its project's viewers read it from the log.
 func (s *server) queueInheritedPriorityEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
 	inheriting []refs.IssueDescendant, changed []string,
@@ -1339,7 +1413,18 @@ func (s *server) queueInheritedPriorityEvents(
 		chains[below.Key] = append(append(chain, below.Parent), above...)
 		keys = append(keys, below.Key)
 	}
-	issues, err := s.loadIssues(ctx, tx, keys)
+	var issues map[string]model.Issue
+	var sight referenceSight
+	var err error
+	if readsAsTheOwner(ctx) {
+		issues, err = s.loadIssues(ctx, tx, keys)
+	} else if sight, err = hiddenReferences(ctx, tx, keys, nil, nil); err == nil {
+		err = store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			var err error
+			issues, err = s.loadIssues(ctx, tx, keys)
+			return err
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1350,11 +1435,14 @@ func (s *server) queueInheritedPriorityEvents(
 		return issueOwner(issue.Key).event("issue.updated", actor, payload)
 	}
 	queued := make([]*model.Event, 0, len(keys))
-	var hidden []string
+	var unseen []model.Event
 	for _, key := range keys {
 		issue, stored := issues[key]
 		if !stored {
-			hidden = append(hidden, key)
+			continue
+		}
+		if sight.hidesIssue(key) {
+			unseen = append(unseen, event(issue))
 			continue
 		}
 		appended, err := s.queueEvent(ledger, event(issue))
@@ -1362,23 +1450,6 @@ func (s *server) queueInheritedPriorityEvents(
 			return nil, err
 		}
 		queued = append(queued, appended)
-	}
-	if len(hidden) == 0 {
-		return queued, nil
-	}
-	var owned map[string]model.Issue
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-		var err error
-		owned, err = s.loadIssues(ctx, tx, hidden)
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	unseen := make([]model.Event, 0, len(hidden))
-	for _, key := range hidden {
-		if issue, stored := owned[key]; stored {
-			unseen = append(unseen, event(issue))
-		}
 	}
 	if len(unseen) == 0 {
 		return queued, nil
@@ -1450,6 +1521,30 @@ func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.L
 		return s.queueEvent(ledger, event)
 	}
 	return nil, s.appendAsOwnerAfterWrites(ctx, tx, ledger, event)
+}
+
+// keepsHiddenParent reports whether the issue key holds a parent the request's viewer does not
+// see, read through tx under that viewer: a parent no row of issues answers, which the writer
+// reads as null (maskHiddenIssues). A write of that viewer that sends the parent null then leaves
+// the parent as it stands. It reads nothing for a context with no viewer (the server's own work,
+// R25's fix) or a viewer that sees every project, and answers false for an issue the viewer does
+// not see, whose write the read under the owner lock answers as a missing issue's.
+func keepsHiddenParent(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.SeesEveryProject() {
+		return false, nil
+	}
+	var kept bool
+	err := tx.QueryRow(ctx, `
+		select i.parent_key is not null and not exists (select 1 from issues seen where seen.key = i.parent_key)
+		from issues i where i.key = $1
+	`, key).Scan(&kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the caller sees the parent of %s: %w", key, err)
+	}
+	return kept, nil
 }
 
 // refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the

@@ -244,12 +244,6 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 	if err != nil || canonical.Hostname() == "" {
 		return fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", set[0])
 	}
-	// taken is an origin whose host no later address may have: whose names it in a refusal, and
-	// why says why.
-	type taken struct {
-		origin     *url.URL
-		whose, why string
-	}
 	const ownHost = "each address of Dispatch's must be on a host name of its own"
 	held := []taken{{canonical, "DISPATCH_SERVER_URL's", ownHost}}
 	// The proof origins after the first, which is serverURL's and held already; each is one
@@ -268,10 +262,8 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 			if former {
 				others = slices.Concat(held, proofs)
 			}
-			for _, other := range others {
-				if weborigin.SameHostName(origin, other.origin) {
-					return fmt.Errorf("%s entry %d of %d: its host name %s is %s; %s", list.name, index+1, len(list.entries), origin.Hostname(), other.whose, other.why)
-				}
+			if err := refuseTakenHost(list.name, index, len(list.entries), origin, others); err != nil {
+				return err
 			}
 			held = append(held, taken{origin, fmt.Sprintf("%s entry %d's", list.name, index+1), ownHost})
 		}
@@ -279,19 +271,40 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 	return nil
 }
 
-// signInRule is who boot's sign-in admits, which main builds once and hands to the request
-// identity (requestIdentityFor), the router (routes.AppContextOptions.SignInRule) and the boot
-// line. One fact chooses it, whether Dispatch runs Google sign-in with a domain
-// (DISPATCH_SIGNIN_ISSUER and DISPATCH_SIGNIN_DOMAIN both set): then the people of that Google
-// Workspace domain by hd, and beside them each verified email outside the Workspace that
-// invitations admits (identity.DomainRule), the Workspace's addresses being those on the domain,
-// on a domain of DISPATCH_SIGNIN_WORKSPACE_DOMAINS, or on a subdomain of either. Under
-// DISPATCH_IDENTITY=iap, which sets the domain and no issuer, Identity-Aware Proxy signs people in
-// to the load balancer in front of Dispatch, and the rule is the Workspace's alone
-// (identity.WorkspaceRule), which admits no invitation. Under a Cognito pool's group it is the
-// group's members (identity.GroupRule). It is nil when boot configures none of them (header
-// identity, dev sign-in, or a cookie server with no DISPATCH_SIGNIN_* setting, which admits nobody
-// at all), matching signInFlow.
+// taken is an address of Dispatch's whose host name an entry of a setting may not have: whose
+// names it in a refusal, and why says why.
+type taken struct {
+	origin     *url.URL
+	whose, why string
+}
+
+// refuseTakenHost refuses origin, entry index (from 0) of the count entries of the setting name,
+// when its host name is that of one of held, compared by name alone at any port
+// (weborigin.SameHostName), naming the address it shares and why that refuses it; nil when none
+// does. checkServedOrigins and checkConversationFrameOrigins both refuse through it, so Dispatch
+// compares its own host names one way.
+func refuseTakenHost(name string, index, count int, origin *url.URL, held []taken) error {
+	for _, other := range held {
+		if weborigin.SameHostName(origin, other.origin) {
+			return fmt.Errorf("%s entry %d of %d: its host name %s is %s; %s", name, index+1, count, origin.Hostname(), other.whose, other.why)
+		}
+	}
+	return nil
+}
+
+// signInRule is who boot's sign-in admits, which the boot's prepareServices stage builds once,
+// keeps in startupState.signInRule and hands to the request identity (requestIdentityFor), the
+// router (routes.AppContextOptions.SignInRule) and the boot line. One fact chooses it, whether
+// Dispatch runs Google sign-in with a domain (DISPATCH_SIGNIN_ISSUER and DISPATCH_SIGNIN_DOMAIN
+// both set): then the people of that Google Workspace domain by hd, and beside them each verified
+// email outside the Workspace that invitations admits (identity.DomainRule), the Workspace's
+// addresses being those on the domain, on a domain of DISPATCH_SIGNIN_WORKSPACE_DOMAINS, or on a
+// subdomain of either. Under DISPATCH_IDENTITY=iap, which sets the domain and no issuer,
+// Identity-Aware Proxy signs people in to the load balancer in front of Dispatch, and the rule is
+// the Workspace's alone (identity.WorkspaceRule), which admits no invitation. Under a Cognito
+// pool's group it is the group's members (identity.GroupRule). It is nil when boot configures none
+// of them (header identity, dev sign-in, or a cookie server with no DISPATCH_SIGNIN_* setting,
+// which admits nobody at all), matching signInFlow.
 func signInRule(boot bootConfig, invitations identity.Invitations) (identity.SignInRule, error) {
 	switch {
 	case boot.SignInIssuer != "" && boot.SignInDomain != "":

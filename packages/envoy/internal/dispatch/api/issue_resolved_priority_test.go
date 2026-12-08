@@ -1149,14 +1149,17 @@ func TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest(t *testing.T) {
 			t.Fatalf("rig: a person types a decision block into %s's spec: %v", seed.name(key), err)
 		}
 		before := rig.readResolvedStates(t, kept...)
-		versions := specVersionCount(t, rig.database, spec)
+		specVersions := func() int64 {
+			return countRows(t, rig.database, `select count(*) from artifact_versions where artifact_id = $1`, spec)
+		}
+		versions := specVersions()
 		askEvents := func() int64 {
 			return countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type like 'ask.%'`, key)
 		}
 		asked := askEvents()
 		requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+key, body))
 		rig.requireResolvedStatesKept(t, seed.issueNames, before)
-		if after := specVersionCount(t, rig.database, spec); after != versions {
+		if after := specVersions(); after != versions {
 			t.Errorf("the refused close left %s's document with %d versions, want the %d it had: it settled the document", seed.name(key), after, versions)
 		}
 		if after := askEvents(); after != asked {

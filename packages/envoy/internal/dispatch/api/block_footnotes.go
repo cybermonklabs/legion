@@ -19,8 +19,8 @@ import (
 // blockTreeSource is what one block's tree is read with beside its markdown, which
 // registerBlockTree takes on its own: the content typedBlocksIn hands over for the block, the one
 // GET /api/v1/reference-targets cuts from the block's stored text (blockTextContent), a
-// decision's section of decisions.md, or a text of a document's block the reference graph's read
-// draws, an edge's excerpt among them. labels is the footnotes that markdown calls that its
+// decision's `decision` block's content, or a text of a document's block the reference graph's
+// read draws, an edge's excerpt among them. labels is the footnotes that markdown calls that its
 // document defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or,
 // for a text no node of the document's parse holds, the ones it writes as a call
 // (footnotesCalledIn).
@@ -296,7 +296,8 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 // a pin names among them, which give the containers of a pin at a version older than the graph
 // store's parent tuples: the document as it stands for version 0 (TextWithToken), and for any
 // other the markdown that version stored (versionsMarkdown), which the block index cut that
-// version's texts of its blocks from. A version the document does not hold is an error.
+// version's texts of its blocks from. A version the document does not hold, or that stores no
+// Markdown, is an error naming the version.
 func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, version int) (string, error) {
 	if version == 0 {
 		markdown, _, err := s.deps.Docs.TextWithToken(ctx, artifactID)
@@ -306,18 +307,21 @@ func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, vers
 	if err != nil {
 		return "", fmt.Errorf("read version %d: %w", version, err)
 	}
-	markdown, held := stored[version]
+	row, held := stored[version]
 	if !held {
 		return "", fmt.Errorf("the document holds no version %d", version)
 	}
-	return markdown, nil
+	if row.markdown == nil {
+		return "", fmt.Errorf("version %d of the document stores no Markdown", version)
+	}
+	return *row.markdown, nil
 }
 
 // drawnText is the text of a document's block that a read draws a tree of, as calledFootnotes and
 // footnotesCalledIn read the footnotes it calls: block, where the block stands, the id of its
 // document and its own block id; text, the text itself, a block's stored text, a decision's
-// section of decisions.md, or a text of a document's block the reference graph's read draws, an
-// edge's excerpt among them; ambiguous, whether text is a block's whole stored text whose bytes
+// `decision` block's content, or a text of a document's block the reference graph's read draws,
+// an edge's excerpt among them; ambiguous, whether text is a block's whole stored text whose bytes
 // stand at two or more starts that container syntax allows in its outermost container's text,
 // where two of those starts write different prefixes; and unplaced, whether text is a block's
 // whole stored text whose prefix its placement leaves to its document's parse with no answer of
@@ -443,7 +447,7 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 			if !pmdoc.IsTypedBlock(node.Type) {
 				return true
 			}
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+			id := node.ID()
 			if _, found := parse.Called[id]; id != "" && !found {
 				parse.Called[id] = pmdoc.CalledFootnoteLabels(node)
 			}
@@ -519,8 +523,9 @@ type footnoteParseKey struct {
 	ranged bool
 }
 
-// footnoteParses is the footnoteParse of each markdown that calledFootnotes or the decisions read
-// (decisionFootnotes) has read, by its SHA-256 and by whether the parse worked out the ranges of
+// footnoteParses is the footnoteParse of each markdown that calledFootnotes has read, for a
+// read of reference targets, of the graph or of the decisions' entries (entryFootnotes), by its
+// SHA-256 and by whether the parse worked out the ranges of
 // its nested blocks (footnoteParseKey). What an entry holds is read from the markdown its key
 // hashes under the block schema installed when it was read: whether the parser refuses the
 // markdown, which of its nodes are typed blocks, and how the renderer writes its blocks back,

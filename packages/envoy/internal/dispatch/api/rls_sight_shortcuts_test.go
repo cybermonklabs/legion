@@ -279,10 +279,11 @@ func TestARestrictedReadersListTakesNoShortcutItsSightCanOutdate(t *testing.T) {
 }
 
 // TestAReaderOfEveryProjectKeepsBothListShortcuts is the control of those rows: with no
-// project private, bob (rlsMember) sees every project, and each list on each version answers
-// him under the route's own validator of metadata, the tag the route's validator function gives
-// for the basis its statement reads, never the layer's hash of the bytes; a second read with no
-// tag is written the kept bytes, the same bytes; and a read holding the tag is answered 304.
+// project private, bob (rlsMember) sees every project, and each list on each version - the issue's
+// feed, the issue's comment list and a project document's comment list - answers him under the
+// route's own validator of metadata, the tag the route's validator function gives for the basis
+// its statement reads, never the layer's hash of the bytes; a second read with no tag is written
+// the kept bytes, the same bytes; and a read holding the tag is answered 304.
 func TestAReaderOfEveryProjectKeepsBothListShortcuts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -293,6 +294,8 @@ func TestAReaderOfEveryProjectKeepsBothListShortcuts(t *testing.T) {
 		"project": rlsOpen, "title": "The " + rlsWord[rlsOpen] + " issue",
 	})).Key
 	createThreadComment(t, w.handler, key, map[string]any{"body": "A remark the lists show."}, rlsOwner)
+	guide := createProjectDocument(t, w.handler, rlsOpen, "guide.md", "# Guide\n\nThe guide the remarks are on.\n")
+	w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/artifacts/"+guide.ID+"/comments", map[string]any{"body": "A remark the document's lists show."}, http.StatusCreated)
 	w.awaitWork(t)
 	bob := rlsMember
 	viewer := personViewer(t, database, bob)
@@ -307,6 +310,10 @@ func TestAReaderOfEveryProjectKeepsBothListShortcuts(t *testing.T) {
 	basis, err := w.served.readCommentListBasis(ctx, issueOwner(key))
 	if err != nil {
 		t.Fatalf("read %s's comment list basis: %v", key, err)
+	}
+	guideBasis, err := w.served.readCommentListBasis(ctx, documentOwner(guide.ID))
+	if err != nil {
+		t.Fatalf("read %s's comment list basis: %v", guide.ID, err)
 	}
 	feedV1 := "/api/v1/issues/" + key + "/events"
 	options, err := parseEventListOptions(httptest.NewRequest(http.MethodGet, feedV1, nil))
@@ -323,6 +330,9 @@ func TestAReaderOfEveryProjectKeepsBothListShortcuts(t *testing.T) {
 		{sightList{"v1", "/api/v1/issues/" + key + "/comments"}, w.served.commentListETag(issueOwner(key), "", basis, false, nil)},
 		{sightList{"v2", "/api/v2/issues/" + key + "/comments?limit=20"},
 			w.served.issueCommentsV2ETag(key, "", basis, pageQuery{Limit: 20}, false)},
+		{sightList{"v1", "/api/v1/artifacts/" + guide.ID + "/comments"}, w.served.commentListETag(documentOwner(guide.ID), "", guideBasis, false, nil)},
+		{sightList{"v2", "/api/v2/artifacts/" + guide.ID + "/comments?limit=20"},
+			w.served.artifactCommentsV2ETag(guide.ID, guideBasis, pageQuery{Limit: 20}, false)},
 	} {
 		first := w.readHolding(t, bob, list.target, "")
 		tag := listETagOf(t, first, "bob's first read of "+list.target)

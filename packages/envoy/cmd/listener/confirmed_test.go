@@ -68,7 +68,7 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 //
 // The delivery configuration a route runs a kept-lane drain on: a config over d's stores with
 // the dedupe cache and the attempt cache the drain judges a forward against (beforeForward),
-// startRoleForward over d's client as the forward, a logger, a delivered counter, the drain's
+// startRoleForward over d's client on the real clock as the forward, a logger, a delivered counter, the drain's
 // kept-expired, dead-letter and undecodable counters, the dead letter's publish as main.go sets
 // it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards) and the
 // listener's clock, time.Now as main.go sets it. POST /v1/roles/set hands this config to the
@@ -163,10 +163,10 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 // gives it role.
 func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.SessionRegistry, sessionID, role string, capabilities []string) {
 	t.Helper()
-	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
+	if err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	if _, err := registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 }
@@ -299,7 +299,7 @@ func exceptionProbe(t *testing.T, client *bus.Client) *natsgo.Subscription {
 		t.Fatalf("subscribe to the exception lanes: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception probe: %v", err)
 	}
 	return probe

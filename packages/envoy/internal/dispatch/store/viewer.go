@@ -208,9 +208,9 @@ func newViewerContext(viewer model.Viewer) *viewerContext {
 // refuses a project key holding a comma, which viewer_sees, a list joined with commas, cannot
 // carry: a project key is [A-Z][A-Z0-9]{1,9}, so no stored key holds one. It refuses a value
 // holding a NUL byte, which no setting holds and no string literal carries (beginWith), so a value
-// the statement cannot carry whole is refused before any SQL. The viewer's credential goes as its
-// JSON object, which only the going rule reads (dispatch_viewer_credential), and a viewer with
-// none sends the empty string, which that reader reads as none.
+// the statement cannot carry whole is refused before any SQL. The viewer's authenticated caller,
+// including verified session proof, goes as JSON for going ownership and the canonical-author
+// rule; a viewer with none sends the empty string, which dispatch_viewer_credential reads as null.
 func settingValues(viewer model.Viewer) ([settingCount]string, error) {
 	for _, key := range viewer.Sees {
 		if strings.Contains(key, ",") {

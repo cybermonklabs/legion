@@ -2417,7 +2417,7 @@ func TestRunRoutesChangedDocumentAskAnswerToFollower(t *testing.T) {
 		Type:       "ask.answered",
 		Actor:      model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.AskAnsweredEventPayload{
-			AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+			AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 			PreviousAnswer:  &previous,
 		},
 	})

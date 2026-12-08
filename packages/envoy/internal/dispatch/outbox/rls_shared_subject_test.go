@@ -6,18 +6,24 @@ package outbox
 // subject, which carries what that session sees.
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/keyordertest"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The sessions and the people of the rows. T-1's project, seedIssue's TT, is public, subjectPriv
@@ -296,7 +302,11 @@ func pinOf(pin *string) string {
 // readers, whether or not a project is private (S4). A session's own copy carries what that session sees: the hidden session as a
 // missing one where a person tied to it does not see the session, a limited member among them
 // (S5), and, for a session tied to nobody, where the session acted in a private project the
-// reader's token does not list, truly where it does (S6).
+// reader's token does not list, truly where it does (S6). One credential list decides which
+// sessions a reader may learn of, whether a person is tied to it or not (plan v120's
+// rd-session-sight-copies, deliverymask.Readers.ownSight), so S5's reader holds a token list
+// that names PRIV in every arm: the credential limit then covers PRIV, and its persons alone
+// decide.
 func TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	t.Run("S1_the_issue_topic_carries_a_missing_session", func(t *testing.T) {
@@ -398,6 +408,10 @@ func TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne(t *testing.T)
 			{"tied to alice and a limited member who does not see PRIV", []string{"alice", subjectLimited}, false},
 		} {
 			w := newSubjectWorld(t, &route)
+			// The reader's one credential list, here its token's with no listener list beside it,
+			// covers PRIV in every arm, so only the persons tied to the reader decide whether it
+			// learns of subjectHidden (v120's one credential rule).
+			recordTokenListExpiring(t, w.database, subjectRouted, time.Now().Add(time.Hour), subjectPriv)
 			w.listLimited(t, "TT")
 			for _, person := range arm.people {
 				withholdExec(t, w.database, `insert into session_owners (session_id, login) values ('`+subjectRouted+`', '`+person+`')`)
@@ -431,4 +445,558 @@ func TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne(t *testing.T)
 			requireMentionPin(t, arm.label, w.scan(t), created, subjectRouted, pin)
 		}
 	})
+}
+
+// busIssueWorld holds the projects and issues used by the issue-copy rows.
+func busIssueWorld(t *testing.T, database *store.Store, private bool) {
+	t.Helper()
+	withholdExec(t, database,
+		`insert into projects (key, name, default_assignee) values
+			('PUBA', 'Public A', 'alice'), ('PUBB', 'Public B', 'alice'),
+			('PRIV', 'Private', 'alice'), ('PRIX', 'Other private', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values
+			('PUBA-1', 'PUBA', 1, 'Public root', '{"kind":"user","id":"alice"}', 'U'),
+			('PUBA-2', 'PUBA', 2, 'Public child', '{"kind":"user","id":"alice"}', 'V'),
+			('PUBA-3', 'PUBA', 3, 'Public blocker', '{"kind":"user","id":"alice"}', 'W'),
+			('PUBB-1', 'PUBB', 1, 'Other public issue', '{"kind":"user","id":"alice"}', 'U'),
+			('PRIV-1', 'PRIV', 1, 'Private parent', '{"kind":"user","id":"alice"}', 'U'),
+			('PRIV-2', 'PRIV', 2, 'Private blocker', '{"kind":"user","id":"alice"}', 'V'),
+			('PRIV-3', 'PRIV', 3, 'Private child', '{"kind":"user","id":"alice"}', 'W'),
+			('PRIX-1', 'PRIX', 1, 'Other private issue', '{"kind":"user","id":"alice"}', 'U')`,
+		`update issues set parent_key = 'PRIV-1' where key = 'PUBA-2'`,
+		`update issues set priority = 1 where key = 'PRIV-1'`,
+	)
+	if private {
+		withholdExec(t, database, `update projects set visibility = 'private' where key in ('PRIV', 'PRIX')`)
+	}
+}
+
+func busIssuePayload() map[string]any {
+	return map[string]any{
+		"key": "PUBA-2", "title": "Public child", "parent": "PRIV-1", "ancestors": []string{"PRIV-1"},
+		"blocked_by": []string{"PRIV-2", "PUBA-3"}, "priority_from": "PRIV-1", "resolved_priority": 1,
+		"changed": []string{"title"},
+	}
+}
+
+func requireBusIssueMask(t *testing.T, payload []byte, hidden string, withheld []string) map[string]json.RawMessage {
+	t.Helper()
+	if hidden != "" && bytes.Contains(payload, []byte(hidden)) {
+		t.Errorf("the copy names %s: %s", hidden, payload)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatalf("decode the copy: %v", err)
+	}
+	var got []string
+	if raw, held := fields["withheld"]; held {
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("decode withheld: %v", err)
+		}
+		if withheld == nil {
+			t.Errorf("a session's copy carries withheld: %s", payload)
+		}
+	}
+	if !slices.Equal(got, withheld) {
+		t.Errorf("withheld = %v, want %v: %s", got, withheld, payload)
+	}
+	return fields
+}
+
+func TestBusCopiesNameOnlyIssuesTheirReaderSees(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	busIssueWorld(t, database, true)
+	const narrow, seeing = "ses_bus_narrow", "ses_bus_seeing"
+	recordTokenList(t, database, narrow, "PUBA")
+	recordTokenList(t, database, seeing, "PUBA", "PRIV")
+	for _, reader := range []string{narrow, seeing} {
+		withholdExec(t, database, `update issues set route = 'session:`+reader+`' where key = 'PUBA-2'`)
+		event := appendEvent(t, database, events.NewBroker(), model.Event{
+			IssueKey: new("PUBA-2"), Type: "issue.updated", Actor: withholdAlice, Payload: busIssuePayload(),
+		})
+		publisher := &recordingPublisher{}
+		scanOnce(t, Deps{Store: database, Publisher: publisher})
+		topic := carried(t, publisher, event, onTheTopic)
+		own := carried(t, publisher, event, onTheSubjectOf(reader))
+		if len(topic) == 0 || len(own) != 1 {
+			t.Fatalf("topic copies %d, session copies %d, want topic copies and one session copy", len(topic), len(own))
+		}
+		for _, payload := range topic {
+			fields := requireBusIssueMask(t, payload, "PRIV-", []string{"ancestors", "blocked_by", "parent", "priority_from", "resolved_priority"})
+			if string(fields["blocked_by"]) != `["PUBA-3"]` {
+				t.Errorf("the topic's blockers = %s, want PUBA-3 alone", fields["blocked_by"])
+			}
+		}
+		if reader == narrow {
+			requireBusIssueMask(t, own[0], "PRIV-", nil)
+		} else {
+			fields := requireBusIssueMask(t, own[0], "", nil)
+			if string(fields["parent"]) != `"PRIV-1"` || string(fields["resolved_priority"]) != "1" ||
+				string(fields["priority_from"]) != `"PRIV-1"` || string(fields["ancestors"]) != `["PRIV-1"]` ||
+				string(fields["blocked_by"]) != `["PRIV-2","PUBA-3"]` {
+				t.Errorf("the seeing session lost an issue field: %s", own[0])
+			}
+		}
+		var stored []byte
+		if err := database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, event.ID).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(stored, []byte("PRIV-1")) || bytes.Contains(stored, []byte("withheld")) {
+			t.Errorf("masking changed the stored payload: %s", stored)
+		}
+	}
+}
+
+func TestAPrivateIssueTopicKeepsPublicReferencesAndWithholdsOtherPrivateReferences(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	busIssueWorld(t, rig.database, true)
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("PRIV-3"), Type: "issue.updated", Actor: withholdAlice,
+		Payload: map[string]any{"key": "PRIV-3", "blocked_by": []string{"PRIX-1", "PUBA-1"}},
+	})
+	scanOnce(t, rig.deps())
+	subject := "notifications.dispatch.issue.PRIV-3.issue.updated"
+	stored := storedOn(t, rig.client, "private.PRIV."+subject)
+	if len(stored) != 1 {
+		t.Fatalf("the private topic holds %d copies, want one", len(stored))
+	}
+	item := envelopeOf(t, stored[0])
+	copied, ok := readEnvelopeEvent(item)
+	if !ok || copied.ID != event.ID {
+		t.Fatalf("the private topic holds no copy of event %d: %+v", event.ID, item)
+	}
+	fields := requireBusIssueMask(t, copied.Payload, "PRIX-", []string{"blocked_by"})
+	if string(fields["blocked_by"]) != `["PUBA-1"]` {
+		t.Errorf("the private topic's blockers = %s, want PUBA-1 alone", fields["blocked_by"])
+	}
+	if plain := storedOn(t, rig.client, subject); len(plain) != 0 {
+		t.Errorf("the plain topic holds %d copies of a private event", len(plain))
+	}
+}
+
+func TestBusCopiesMaskChangedReferencesAndTheVisibleAncestorChain(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	busIssueWorld(t, database, true)
+	const reader = "ses_bus_references"
+	recordTokenList(t, database, reader, "PUBA")
+	withholdExec(t, database, `update issues set route = 'session:`+reader+`' where key = 'PUBA-2'`)
+	payload := busIssuePayload()
+	payload["parent"] = "PUBA-1"
+	payload["ancestors"] = []string{"PUBA-1", "PRIV-1", "PUBB-1"}
+	payload["references_changed"] = []model.ChangedReference{{Kind: "issue", ID: "PRIV-2"}, {Kind: "issue", ID: "PUBA-3"}}
+	event := appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("PUBA-2"), Type: "issue.updated", Actor: withholdAlice, Payload: payload,
+	})
+	publisher := &recordingPublisher{}
+	scanOnce(t, Deps{Store: database, Publisher: publisher})
+	for _, keep := range []func(string) bool{onTheTopic, onTheSubjectOf(reader)} {
+		copies := carried(t, publisher, event, keep)
+		if len(copies) == 0 {
+			t.Fatal("the row produced no copy")
+		}
+		for _, copy := range copies {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(copy, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(copy, []byte("PRIV-")) || string(fields["ancestors"]) != `["PUBA-1"]` ||
+				string(fields["priority_from"]) != "null" || string(fields["resolved_priority"]) != "null" ||
+				string(fields["references_changed"]) != `[{"id":"PUBA-3","kind":"issue"}]` {
+				t.Errorf("the copy did not keep only the visible chain and references: %s", copy)
+			}
+		}
+	}
+}
+
+func TestAllPublicBusCopiesKeepTheirBytesAndStatementCount(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	busIssueWorld(t, database, false)
+	withholdExec(t, database, `update issues set route = 'session:ses_bus_public' where key = 'PUBA-2'`)
+	event := appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("PUBA-2"), Type: "issue.updated", Actor: withholdAlice, Payload: busIssuePayload(),
+	})
+	counter := &storetest.StatementCounter{}
+	traced := storetest.TracedStore(t, database, counter)
+	publisher := &recordingPublisher{}
+	outbox := holding(t, Deps{Store: traced, Publisher: publisher})
+	before := counter.Count()
+	outbox.scan(context.Background(), unfenced{})
+	t.Logf("the all-public scan sent %d statements", counter.Count()-before)
+	if got := counter.Count() - before; got != 5 {
+		t.Errorf("the all-public scan sent %d statements, want the recorded five", got)
+	}
+	var stored []byte
+	if err := database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, event.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	var value any
+	if err := json.Unmarshal(stored, &value); err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event.Payload, event.Project = value, "PUBA"
+	wantEnvelope, err := envelope(event, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range publisher.all() {
+		if item.SourceEventID == fmt.Sprint(event.ID) && item.Payload != wantEnvelope.Payload {
+			t.Errorf("the all-public event envelope changed its bytes:\ngot  %s\nwant %s", item.Payload, wantEnvelope.Payload)
+		}
+	}
+	copies := carried(t, publisher, event, func(string) bool { return true })
+	if len(copies) != 2 {
+		t.Fatalf("the all-public event produced %d copies, want its topic and session copies", len(copies))
+	}
+	for _, copy := range copies {
+		if !bytes.Equal(copy, want) {
+			t.Errorf("the all-public copy changed its bytes:\ngot  %s\nwant %s", copy, want)
+		}
+	}
+}
+
+func TestAKeptRoleCopyHidesIssuesFromEveryPossibleHolderAndKeepsWithheldAtHandover(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	busIssueWorld(t, rig.database, false)
+	const role, holder = "bus-next-holder", "ses_bus_limited_holder"
+	withholdExec(t, rig.database,
+		`insert into people (email, member_kind) values ('limited@bus.example', 'restricted')`,
+		`insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('PUBA', 'person', 'limited@bus.example', '{"kind":"user","id":"alice"}')`,
+		`insert into session_owners (session_id, login) values ('`+holder+`', 'limited@bus.example')`,
+		`update issues set route = 'role:`+role+`' where key = 'PUBA-2'`,
+	)
+	commentID := seedComment(t, rig.database, "PUBA-2", withholdAlice, "@role:"+role+" look", nil)
+	seedDelivery(t, rig.database, commentID, "role:"+role, "", "failed")
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("PUBA-2"), Type: "comment.created", Actor: withholdAlice,
+		Payload: map[string]any{"id": commentID, "body": "@role:" + role + " look",
+			"mentions":           []model.Mention{{Target: "role:" + role, Delivery: "btw"}},
+			"references_changed": []model.ChangedReference{{Kind: "issue", ID: "PUBB-1"}}},
+	})
+	recv := rig.receiver(t, holder)
+	claimed := make(chan error, 1)
+	publisher := claimedUnderTheKeep(rig.client, func() {
+		claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
+	})
+	scanOnce(t, rig.publisherOn(publisher))
+	if err := testwait.Receive(t, "the next holder's role claim", claimed); err != nil {
+		t.Fatal(err)
+	}
+	copies := keptCopies(t, rig.client, role)
+	if len(copies) != 1 {
+		t.Fatalf("the role lane holds %d copies, want one", len(copies))
+	}
+	for _, copy := range []contracts.Envelope{copies[0], handedNow(t, recv, "the kept copy's handover")} {
+		copied, ok := readEnvelopeEvent(copy)
+		if !ok || copied.ID != event.ID {
+			t.Fatalf("no copy of event %d: %+v", event.ID, copy)
+		}
+		requireBusIssueMask(t, copied.Payload, "PUBB-", []string{"references_changed"})
+	}
+	subject := "notifications.dispatch.issue.PUBA-2.comment.created"
+	topic := storedOn(t, rig.client, subject)
+	if len(topic) != 1 {
+		t.Fatalf("the topic holds %d copies, want one", len(topic))
+	}
+	for _, stored := range topic {
+		copied, _ := readEnvelopeEvent(envelopeOf(t, stored))
+		fields := requireBusIssueMask(t, copied.Payload, "", nil)
+		if !bytes.Contains(fields["references_changed"], []byte("PUBB-1")) {
+			t.Errorf("the topic lost the public reference: %s", copied.Payload)
+		}
+	}
+}
+
+func TestSessionCopiesThroughRoleForwardsAndHeldFallbacksMaskIssueReferences(t *testing.T) {
+	t.Parallel()
+	t.Run("a_direct_role_forward_uses_its_known_holder", func(t *testing.T) {
+		t.Parallel()
+		for _, seesPrivate := range []bool{false, true} {
+			t.Run(fmt.Sprint(seesPrivate), func(t *testing.T) {
+				t.Parallel()
+				rig := newRoleRig(t)
+				busIssueWorld(t, rig.database, true)
+				const role, holder = "bus-direct-holder", "ses_bus_direct_holder"
+				projects := []string{"PUBA"}
+				if seesPrivate {
+					projects = append(projects, "PRIV")
+				}
+				recordTokenList(t, rig.database, holder, projects...)
+				rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+				withholdExec(t, rig.database, `update issues set route = 'role:`+role+`' where key = 'PUBA-2'`)
+				event := appendEvent(t, rig.database, rig.broker, model.Event{
+					IssueKey: new("PUBA-2"), Type: "issue.updated", Actor: withholdAlice, Payload: busIssuePayload(),
+				})
+				scanOnce(t, rig.deps())
+				copies := storedOn(t, rig.client, contracts.LegacyAgentSubject(holder))
+				if len(copies) != 1 {
+					t.Fatalf("the role forward stored %d copies, want one", len(copies))
+				}
+				copied, ok := readEnvelopeEvent(envelopeOf(t, copies[0]))
+				if !ok || copied.ID != event.ID {
+					t.Fatalf("the holder got no copy of event %d", event.ID)
+				}
+				hidden := "PRIV-"
+				if seesPrivate {
+					hidden = ""
+				}
+				fields := requireBusIssueMask(t, copied.Payload, hidden, nil)
+				if seesPrivate && string(fields["parent"]) != `"PRIV-1"` {
+					t.Errorf("the seeing holder lost the parent: %s", copied.Payload)
+				}
+			})
+		}
+	})
+	t.Run("a_held_fallback_uses_its_session", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		busIssueWorld(t, database, true)
+		const reader = "ses_bus_fallback"
+		recordTokenList(t, database, reader, "PUBA")
+		commentID := seedComment(t, database, "PUBA-2", withholdAlice, "A held comment.", nil)
+		seedDelivery(t, database, commentID, "session:"+reader, reader, "failed")
+		event := appendEvent(t, database, events.NewBroker(), model.Event{
+			IssueKey: new("PUBA-2"), Type: "comment.created", Actor: withholdAlice,
+			Payload: map[string]any{"id": commentID, "body": "A held comment.",
+				"mentions":           []model.Mention{{Target: "session:" + reader, Delivery: "steer", SessionID: new(reader)}},
+				"references_changed": []model.ChangedReference{{Kind: "issue", ID: "PRIV-2"}, {Kind: "issue", ID: "PUBA-3"}}},
+		})
+		destination := contracts.LegacyAgentSubject(reader)
+		if _, err := database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`, event.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `insert into comment_fallback_copies
+			(comment_id, destination, event_id, session_id) values ($1, $2, $3, $4)`,
+			commentID, destination, event.ID, reader); err != nil {
+			t.Fatal(err)
+		}
+		publisher := &recordingPublisher{}
+		holding(t, Deps{Store: database, Publisher: publisher}).publishFallbackCopies(t.Context(), unfenced{})
+		copies := carried(t, publisher, event, onTheSubjectOf(reader))
+		if len(copies) != 1 {
+			t.Fatalf("the held fallback sent %d copies, want one", len(copies))
+		}
+		fields := requireBusIssueMask(t, copies[0], "PRIV-", nil)
+		if string(fields["references_changed"]) != `[{"id":"PUBA-3","kind":"issue"}]` {
+			t.Errorf("the fallback lost a public reference: %s", copies[0])
+		}
+	})
+	t.Run("a_payload_error_retries_only_its_own_fallback_rows", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		busIssueWorld(t, database, true)
+		const reader = "ses_bus_retry"
+		recordTokenList(t, database, reader, "PUBA")
+		destination := contracts.LegacyAgentSubject(reader)
+		seed := func(references any) (model.Event, string) {
+			t.Helper()
+			comment := seedComment(t, database, "PUBA-2", withholdAlice, "A held comment.", nil)
+			seedDelivery(t, database, comment, "session:"+reader, reader, "failed")
+			event := appendEvent(t, database, events.NewBroker(), model.Event{
+				IssueKey: new("PUBA-2"), Type: "comment.created", Actor: withholdAlice,
+				Payload: map[string]any{"id": comment, "body": "A held comment.", "references_changed": references},
+			})
+			if _, err := database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`, event.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(t.Context(), `insert into comment_fallback_copies
+				(comment_id, destination, event_id, session_id) values ($1, $2, $3, $4)`,
+				comment, destination, event.ID, reader); err != nil {
+				t.Fatal(err)
+			}
+			return event, comment
+		}
+		broken, comment := seed(map[string]any{"kind": "issue", "id": "PRIV-1"})
+		valid, _ := seed([]model.ChangedReference{{Kind: "issue", ID: "PUBA-3"}})
+		publisher := &recordingPublisher{}
+		outbox := holding(t, Deps{Store: database, Publisher: publisher})
+		outbox.publishFallbackCopies(t.Context(), unfenced{})
+		if got := len(carried(t, publisher, valid, onTheSubjectOf(reader))); got != 1 {
+			t.Errorf("the valid fallback sent %d copies, want one", got)
+		}
+		if got := len(carried(t, publisher, broken, onTheSubjectOf(reader))); got != 0 {
+			t.Errorf("the unread fallback sent %d copies, want none", got)
+		}
+		var attempts int
+		var settled, published, backedOff bool
+		if err := database.Pool.QueryRow(t.Context(), `select attempt_count, settled_at is not null,
+			published, next_attempt_at > now() from comment_fallback_copies
+			where comment_id = $1 and destination = $2`, comment, destination).
+			Scan(&attempts, &settled, &published, &backedOff); err != nil {
+			t.Fatal(err)
+		}
+		if attempts != 1 || settled || published || !backedOff {
+			t.Errorf("the unread fallback has attempts %d, settled %t, published %t, backed off %t, want 1, false, false, true",
+				attempts, settled, published, backedOff)
+		}
+		withholdExec(t, database,
+			fmt.Sprintf(`update events set payload = payload || '{"references_changed":[]}' where id = %d`, broken.ID),
+			`update comment_fallback_copies set next_attempt_at = null where comment_id = '`+comment+`'`,
+		)
+		outbox.publishFallbackCopies(t.Context(), unfenced{})
+		if got := len(carried(t, publisher, broken, onTheSubjectOf(reader))); got != 1 {
+			t.Errorf("the repaired fallback sent %d copies, want one", got)
+		}
+		if got := len(carried(t, publisher, valid, onTheSubjectOf(reader))); got != 1 {
+			t.Errorf("the settled fallback sent %d copies, want one", got)
+		}
+	})
+}
+
+func TestBusAdvancesFollowThePriorityNodeReadRule(t *testing.T) {
+	t.Parallel()
+	const advances = `[{"id":"record-goal","inherited":false}]`
+	for _, limited := range []bool{false, true} {
+		t.Run(fmt.Sprintf("known_session_limited_%t", limited), func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			busIssueWorld(t, database, false)
+			kind := "full"
+			if limited {
+				kind = "restricted"
+			}
+			withholdExec(t, database,
+				`insert into people (email, member_kind) values ('reader@priority.example', '`+kind+`')`,
+				`insert into project_access (project_key, principal_kind, principal, added_by)
+					values ('PUBA', 'person', 'reader@priority.example', '{"kind":"user","id":"alice"}')`,
+				`insert into session_owners (session_id, login) values ('ses_priority_reader', 'reader@priority.example')`,
+				`update issues set route = 'session:ses_priority_reader' where key = 'PUBA-2'`,
+			)
+			event := appendEvent(t, database, events.NewBroker(), model.Event{
+				IssueKey: new("PUBA-2"), Type: "issue.updated", Actor: withholdAlice,
+				Payload: map[string]any{"key": "PUBA-2", "advances": json.RawMessage(advances)},
+			})
+			publisher := &recordingPublisher{}
+			scanOnce(t, Deps{Store: database, Publisher: publisher})
+			own := carried(t, publisher, event, onTheSubjectOf("ses_priority_reader"))
+			if len(own) != 1 {
+				t.Fatalf("the session got %d copies, want one", len(own))
+			}
+			fields := requireBusIssueMask(t, own[0], "", nil)
+			want := advances
+			if limited {
+				want = "[]"
+			}
+			if string(fields["advances"]) != want {
+				t.Errorf("the session's advances = %s, want %s", fields["advances"], want)
+			}
+			topic := carried(t, publisher, event, onTheTopic)
+			if len(topic) != 1 {
+				t.Fatalf("the topic got %d copies, want one", len(topic))
+			}
+			fields = requireBusIssueMask(t, topic[0], "", nil)
+			if string(fields["advances"]) != advances {
+				t.Errorf("the open topic reader lost advances: %s", topic[0])
+			}
+		})
+	}
+	t.Run("a_kept_copy_keeps_withheld_at_handover_to_an_open_holder", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleRig(t)
+		busIssueWorld(t, rig.database, false)
+		const role, holder = "priority-next-holder", "ses_priority_open_holder"
+		const limitedSession = "ses_priority_lena"
+		withholdExec(t, rig.database,
+			`insert into people (email, member_kind) values
+				('limited@priority.example', 'restricted'), ('open@priority.example', 'full')`,
+			`insert into project_access (project_key, principal_kind, principal, added_by)
+				values ('PUBA', 'person', 'limited@priority.example', '{"kind":"user","id":"alice"}')`,
+			`insert into session_owners (session_id, login) values
+				('`+holder+`', 'open@priority.example'), ('`+limitedSession+`', 'limited@priority.example')`,
+			`update issues set route = 'session:`+limitedSession+`' where key = 'PUBA-2'`,
+		)
+		event := appendEvent(t, rig.database, rig.broker, model.Event{
+			IssueKey: new("PUBA-2"), Type: "issue.updated", Actor: withholdAlice,
+			Payload: map[string]any{"key": "PUBA-2", "advances": json.RawMessage(advances)},
+		})
+		scanOnce(t, rig.publisherOn(loseSessionAck{Publisher: rig.client, subject: contracts.LegacyAgentSubject(limitedSession)}))
+		if published, backedOff := eventOutcome(t, rig.database, event.ID); published || !backedOff {
+			t.Fatalf("the lost session acknowledgement left the event published %t, backed off %t, want false and true", published, backedOff)
+		}
+		// The stream stored Lena's copy, but its acknowledgement was lost.
+		// A retry reads the current route, so the same unpublished row can reach the role.
+		withholdExec(t, rig.database, `update issues set route = 'role:`+role+`' where key = 'PUBA-2'`)
+		dueNow(t, rig.database, event.ID)
+		recv := rig.receiver(t, holder)
+		claimed := make(chan error, 1)
+		publisher := claimedUnderTheKeep(rig.client, func() {
+			claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
+		})
+		scanOnce(t, rig.publisherOn(publisher))
+		if err := testwait.Receive(t, "the open holder's claim", claimed); err != nil {
+			t.Fatal(err)
+		}
+		kept := keptCopies(t, rig.client, role)
+		if len(kept) != 1 {
+			t.Fatalf("the role lane holds %d copies, want one", len(kept))
+		}
+		for _, copy := range []contracts.Envelope{kept[0], handedNow(t, recv, "the kept advances copy")} {
+			copied, ok := readEnvelopeEvent(copy)
+			if !ok || copied.ID != event.ID {
+				t.Fatalf("no copy of event %d: %+v", event.ID, copy)
+			}
+			fields := requireBusIssueMask(t, copied.Payload, "", []string{"advances"})
+			if string(fields["advances"]) != "[]" {
+				t.Errorf("the shared copy retains priority nodes a limited reader cannot see: %s", copied.Payload)
+			}
+		}
+		// These are copies of this same event, not controls from a different project or route.
+		for _, route := range []struct{ subject, want string }{
+			{contracts.LegacyAgentSubject(limitedSession), "[]"},
+			{"notifications.dispatch.issue.PUBA-2.issue.updated", advances},
+		} {
+			copies := storedOn(t, rig.client, route.subject)
+			if len(copies) != 1 {
+				t.Fatalf("%s holds %d copies, want one", route.subject, len(copies))
+			}
+			copied, ok := readEnvelopeEvent(envelopeOf(t, copies[0]))
+			if !ok || copied.ID != event.ID {
+				t.Fatalf("%s holds no copy of event %d", route.subject, event.ID)
+			}
+			fields := requireBusIssueMask(t, copied.Payload, "", nil)
+			if string(fields["advances"]) != route.want {
+				t.Errorf("%s carries advances %s, want %s", route.subject, fields["advances"], route.want)
+			}
+		}
+	})
+}
+
+// loseSessionAck loses a session publish's answer only after the stream stored that copy.
+type loseSessionAck struct {
+	Publisher
+	subject string
+}
+
+func (p loseSessionAck) WindowUntil(deadline func() time.Time) bus.Sender {
+	return lostSessionAckWindow{Sender: p.Publisher.WindowUntil(deadline), subject: p.subject}
+}
+
+type lostSessionAckWindow struct {
+	bus.Sender
+	subject string
+}
+
+func (w lostSessionAckWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	answer := w.Sender.PublishAsync(item)
+	if item.Topic != w.subject {
+		return answer
+	}
+	relayed := make(chan error, 1)
+	go func() {
+		err := <-answer
+		if err == nil {
+			err = fmt.Errorf("the session copy's acknowledgement was lost: %w", bus.ErrNotAcknowledged)
+		}
+		relayed <- err
+	}()
+	return relayed
 }

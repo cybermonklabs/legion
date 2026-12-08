@@ -1,8 +1,8 @@
 ---
-title: Dispatch identity and GitHub App client
-parent: dispatch-server
+title: Dispatch sign-in
+parent: dispatch-identity
 depends_on: [dispatch-api, dispatch-architecture, dispatch-text]
-paths: [packages/envoy/internal/dispatch/auth, packages/envoy/internal/dispatch/githubapp, packages/envoy/internal/dispatch/githubreads, packages/envoy/internal/dispatch/githubapi, packages/envoy/internal/dispatch/access]
+paths: [packages/envoy/internal/dispatch/auth]
 ---
 Browser session cookies, the sign-in callback's parsing and the people store's interface (`auth`), the GitHub App installation client that posts reviews and comments as Legion's bot identities and mints the installation token the web app's GitHub reads use (`githubapp`), and the read-through GitHub proxy the web app calls, which forwards a pull request, an issue, a commit's check runs or its workflow runs as the App installation and keeps each answer briefly for every reader (`githubapi`).
 The proxy reads a repository only for a person who sees it: its gate (the router's `repositoryGate`) asks `dispatch_repo_visible` under the person's viewer, and the proxy answers any other repository as one the App is not installed on, asking GitHub nothing; while a project is private, or for a limited member, a read is held to its repository (`githubapp.HoldToRepository`), follows no redirect off it, and shares kept answers only with other held reads.
@@ -40,7 +40,9 @@ The setting grants access only to the two answers.
 With no subjects configured, neither route serves any caller.
 
 `internal/dispatch/access` holds who may see a project and its writes: the viewer a request resolves (`Resolve`), the membership answer (`Answer`), the owner, visibility, access list, group, Slack channel and member kind writes, and the closing state a switch to private begins with (`StartClosing`, ended by `SetVisibility`).
-It is also the one writer of the KV bucket `envoy_private_projects` (`private_bucket.go`, `internal/privatebucket`), which every Envoy listener reads to hold a closing or private project's messages to the people who see it.
+It is also the one writer of the KV bucket `envoy_private_projects` (`private_bucket.go`), which every Envoy listener reads to hold a closing or private project's messages to the people who see it.
+It reaches the bucket only through Envoy's public package `privatebucket` (`packages/envoy/privatebucket`), which holds the values' one encoding and the operations Dispatch makes: `cmd/dispatch` wraps its bus client (`privatebucket.NewClient`), whose connection (`Client.Current`) opens a handle on the bucket (`Connection.Ensure`, `Connection.Open`) that reads, puts, deletes and scans keys, and hands out no NATS connection, JetStream context or bus handle.
+The SQL, the lock, the transaction order and every privacy decision stay in `access`; one read of the connection decides whether a kept handle serves, whether a kept refusal stands, and where an open goes.
 A project is closing or private where `ClosedToDeveloperBoxesSQL` holds (`visibility = 'private'` or `closing_since` set), the one rule the membership answer, the outbox and the bucket read.
 The bucket holds one key for each such project, whose value names its Slack channels and its people, and the key `limited-members`, which names each limited member with every project, public or private, the person sees.
 A project's value also carries `private_since`, the time of its key's first put, which Dispatch keeps in `projects.private_since` and writes unchanged at each later put of the key, a put into a recreated bucket among them.
@@ -56,7 +58,7 @@ That check, which `SetSlackChannels` makes too for a closing or private project'
 A write that changes none of these reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket.
 Every write takes `pg_advisory_xact_lock(hashtext('dispatch-envoy-private-bucket'), 0)` after every other lock its access write takes and before `store.RecordReachedProjects`' locks, and computes each value from the tables as its own transaction reads them under that lock, as the owner (`store.AsOwner`), never patched from the bucket, so two writes of one key each read the other's commit and the last one holds both.
 A write that reaches the bucket also replaces a `limited-members` value that is no record, as `privatebucket.Decode` reads it.
-Dispatch creates the bucket before its first key write (`bus.EnsureKeyValue`, `privatebucket.KeyValueConfig`: one value per key, no age, file storage, the stream's replica count), and a listener never creates it.
+Dispatch creates the bucket before its first key write (`privatebucket.Connection.Ensure`, `privatebucket.KeyValueConfig`: one value per key, no age, file storage, the stream's replica count), and a listener never creates it.
 A write that only deletes a key, a project leaving the closing or private state, creates a missing bucket, empty, only once this process has seen the bucket since it started (`Bucket.seen`, set by each open that finds or creates the bucket, read by `Bucket.createsEmpty`), and otherwise has nothing to delete.
 A handle the process kept on a bucket the hub has since deleted fails each call with no responder or no stream; the first call that fails so drops the handle and runs again on one opened anew (`Bucket.onBucket`), which finds the bucket missing or creates it.
 
@@ -73,8 +75,8 @@ A run that fails is logged at ERROR, naming each project and limited member it d
 An open of the bucket that creates nothing and that the hub refused is answered again, without a request, on the same connection.
 Such an open is a reconcile of tables that hold no closing or private project and no limited member, or a write that only deletes a key, of a process that has not seen the bucket; a hub whose grant names no subject of the bucket is asked such an open once for each connection, not at every `ReconcileEvery`.
 An open that would create the bucket asks the hub again at each run.
-A Dispatch that connects by an nkey seed (`BusClient.ConnectsBySeed`, which `*bus.Client` implements) makes no request for the bucket at all, since a hub that stores a client's seed holds no private project: a hub that holds one admits its clients only through its auth service.
-`Bucket.handle` answers `ErrBucketUnavailable` wrapping `bus.ErrPublishDenied` without a request for the bucket (a command still dials its connection first): the start's and 15-second reconciles read the bucket as refused, writing nothing and making no NATS request, and every write that must put or delete a key (the start of a closing state, an access change of a closing or private project, a switch back to public, and a member-kind change) fails as a refused bucket fails (`503 PRIVATE_BUCKET_UNAVAILABLE`).
+A Dispatch that connects by an nkey seed (`BusClient.ConnectsBySeed`, which `*privatebucket.Client` implements from its bus client's) makes no request for the bucket at all, since a hub that stores a client's seed holds no private project: a hub that holds one admits its clients only through its auth service.
+`Bucket.handle` answers `ErrBucketUnavailable` wrapping `privatebucket.ErrSeedClient`, which matches `bus.ErrPublishDenied`, without a request for the bucket (a command still dials its connection first): the start's and 15-second reconciles read the bucket as refused, writing nothing and making no NATS request, and every write that must put or delete a key (the start of a closing state, an access change of a closing or private project, a switch back to public, and a member-kind change) fails as a refused bucket fails (`503 PRIVATE_BUCKET_UNAVAILABLE`).
 A Dispatch that connects with a service token, or with no credential, keeps asking for the bucket as above.
 `NoBucket` is the bucket of a Dispatch that runs with `DISPATCH_NATS_DISABLED=1`, which serves no bus a listener reads: every write through it writes nothing, takes no lock and needs no bus.
 
@@ -101,3 +103,22 @@ Before the edit, `updateAgentTokenScopesFrom` locks the row and refuses `400 TOK
 That refusal names no project from the current list.
 The request check gives an unseen supplied key the same refusal as a nonexistent key and can name only a key from the request.
 A browser skips the current-list check but can supply only keys its person sees.
+
+## Access model
+
+`model.MemberKind` is the kind stored in `people`, `full` or `restricted`, whether or not the person has signed in.
+The admin member API and the browser's `whoami` spell `restricted` as `limited`.
+The service-account access answers use the stored spelling and report `none` when a login has no member row.
+The admin `Member` also carries `signed_in`, so a pre-registered row does not read as a sign-in.
+`model.AccessAnswer.ClosedToDeveloperBoxes` (`closed_to_developer_boxes`) is true while the project is in its closing state or private, and from at most the broker's `projectaccess.CacheTTL` (30 seconds) after the closing state is visible, the secrets broker mints and renews no developer-box token that lists it.
+`model.ProjectAccess.ClosingSince` (`closing_since`) is when that closing state began, and is absent while the project is in none.
+
+`model.Credential.Projects` carries the project keys a personal or broker token lists.
+`model.AgentToken` and `model.ProjectAgentToken` report the visible part of a personal token's list, including for read-only tokens.
+The token owner's browser receives `projects_hidden` in the personal token read when a key was omitted.
+
+`model.Viewer` is what a caller sees, as `access.Resolve` answers it: the projects it sees, its person and session, whether it is open (no limited member's), and whether any project is private.
+The API puts it on each request's context with `store.WithViewer`, and the request pool sends it as each transaction's settings, which row security reads (`dispatch-store`).
+`Viewer.Credential` is the request's own caller as a `model.CallerCredential`, the four fields of `Actor` that `SameCredential` compares (`CallerCredentialOf`).
+Only the API's viewer middleware sets it, and only the going rule reads it, so a question about every project is read back by the credential that asked it alone.
+`Credential.Projects` carries a personal token's list as well as a broker token's.

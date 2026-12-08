@@ -14,8 +14,8 @@ var askStateTypes = []string{
 // the partial index events_ask_state (migration 20261120004316) names exactly these types, in
 // this order, and so do the owner lookups that read it (dispatch_ask_state_at,
 // dispatch_ask_state_after, dispatch_ask_handed_back_at, dispatch_ask_opened_by_session_at,
-// dispatch_ask_events_at, dispatch_ask_unchanged_after, migrations 20261129182417 and
-// 20261203222830), so that the planner can prove that the index serves those reads: a change here
+// dispatch_ask_events_at, migrations 20261129182417 and 20261203222830), so that the planner can
+// prove that the index serves those reads: a change here
 // needs a new index and new lookups. That predicate also holds created_at is not null, so each
 // read of the index compares created_at, as those lookups do.
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
@@ -163,7 +163,7 @@ var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", "dispatch_as
 //     documents, which migration 20261102110100 filled in the row with no event: the field is
 //     absent at such a cut (reason B).
 //   - node_kind and node_address: none. A read of the present takes the answer state of an ask
-//     whose row names its node from that node (api's askNodeAnswerColumn, asks.NodeAnswer), and a
+//     whose row names its node from that node (asks.NodeAnswerColumn, asks.NodeAnswer), and a
 //     read at a cut takes it from this shadow: the node's tuples give no answer state that the
 //     boot step's backfill folded into one fact, and every write of an answer state appends the
 //     ask's state event with the row that the node projects into (asks.Settle). So the shadow
@@ -221,36 +221,6 @@ func asksShadow(cut string) string {
 		null::text as node_address
 	from public.asks a
 	cross join lateral public.dispatch_ask_state_at(a.id::text, ` + cut + `) s`
-}
-
-// AskUnchangedAfter is the SQL test that the newest state event (askStateTypes) of the ask whose
-// present row the alias ask names is the same at the cut cut (a timestamptz literal) as now: the
-// ask has a state event at or before the cut, which the asks shadow requires of an ask at the
-// cut, and none after it. It is false for an ask with no state event, which the shadow holds at no
-// cut. Where it holds, the newest state event at the cut (s) is the ask's newest of all, so each
-// column the shadow takes from a payload is that event's, and each other column the row's own,
-// but handed_back_reply_id, which the shadow reads from the ask's thread as its newest hand-back
-// recorded it.
-//
-// It does not make the whole present row the ask at the cut: the row keeps an answer that the
-// shadow lays aside with the node's state (answer and resolution), the restore of a decided
-// wording writes the question and the options with no event (AsksWordingUnknownStatement), and a
-// migration filled in approvals with no event. A reader that takes columns of the present row in
-// place of the shadow's where this holds says why each column it takes is the newest payload's
-// (api's searchAsOfRowThen).
-//
-// The present row is read under the viewer's row security, and its state events through
-// dispatch_ask_unchanged_after, an owner-run function given the row's id alone (plan D6, form F2),
-// which reads events_ask_state as the owner, one probe of the ask's id, and tests their times with
-// bool_and (CommentUnchangedAfter says why). Its condition holds `e.created_at > '-infinity'`, true
-// of every event: a comparison of created_at in the where clause is what proves the index's
-// predicate `created_at is not null` to the planner (migration 20261120004316). With
-// `created_at is not null` written in its place, PostgreSQL 18.7 dropped that test of a column that
-// is not null and read all of events for each ask; and a probe that compared created_at with the
-// cut itself, for an event after it, was read through events_created_at, every event after the
-// cut for each ask.
-func AskUnchangedAfter(ask, cut string) string {
-	return `coalesce((select u.unchanged from public.dispatch_ask_unchanged_after(` + ask + `.id::text, ` + cut + `) u), false)`
 }
 
 // askFollowersShadow is decision 2's ask_followers: of each ask, the sessions that followed it at

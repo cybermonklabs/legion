@@ -192,6 +192,36 @@ func definer(reason string) functionSecurity { return functionSecurity{definer: 
 // what the caller cannot, or invoker. A function a migration adds fails
 // TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole until it is reviewed here.
 var reviewedFunctionSecurity = map[string]functionSecurity{
+	// A send's claim needs deployment facts, not the sender's or recipient's filtered rows.
+	"dispatch_delivery_frame_limits": definer("each API delivery try reads whether any project is private and any project or limited member can require a frame mask, beside its existing claim statement; the sender's viewer may see neither, so both probes run as the owner, write nothing and return an explicit read failure for the sender's existing retry"),
+
+	// Main's moved-address walk and decisions-document read run under their caller's policies.
+	"moved_to_reach":      invoker,
+	"block_moved_to":      invoker,
+	"decisions_documents": invoker,
+	// The relay reads only the deleted sources; insert triggers owe their transition rows.
+	// Their queues are class N and none needs owner privileges.
+	"refs_decisions_forms_relay":                           invoker,
+	"refs_decisions_forms_owe_inserted_block_refs":         invoker,
+	"refs_decisions_forms_owe_inserted_comment_block_refs": invoker,
+	"refs_decisions_forms_owe_inserted_message_block_refs": invoker,
+	"refs_decisions_forms_owe_inserted_ask_block_refs":     invoker,
+	// main's relay of refs_forms_owed into refs_store_forms_owed (20261206140100) reads only the
+	// deleted sources and writes that class N queue, as the decisions relay does.
+	"refs_store_forms_relay":              invoker,
+	"dispatch_pull_request_heads_in_repo": definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
+	"dispatch_document_version_event":     definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
+	"dispatch_decision_actor_relations":   definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
+	"dispatch_graph_author":               invoker,
+	// Main's mirror of issue_role_holders by session (20261203183106) writes the session set's row
+	// of the row its invoker wrote, under issue_role_session_holders' policy, which is that row's
+	// rule (20261206113005).
+	"role_holders_mirror": invoker,
+	// The owner lookups of main's reads through deploys_repository_deployed, events_issue_parent
+	// and events_issue_blocked_by (20261206113007, 20261206113010).
+	"dispatch_repository_first_deploy": definer("delivery's pullRequestShipColumns: the first deploy of the repository of a deploy its caller read under row security, through deploys_repository_deployed by lower(repo), which the request role cannot read by; every deploy of that repository passes the read deploy's rule, and it writes nothing and answers one time"),
+	"dispatch_issues_naming_parent":    definer("an issue's children at a cut (asof.IssuesNamingParent): reads events_issue_parent by ->> and the cut, which the request role cannot read by, applies events' own policy to each event, and answers issue keys alone, which the statement reads under row security"),
+	"dispatch_issues_naming_blocker":   definer("the issues an issue blocks at a cut (asof.IssuesNamingBlocker): reads events_issue_blocked_by by -> containment and the cut, which the request role cannot read by, applies events' own policy to each event, and answers issue keys alone, which the statement reads under row security"),
 	// Plan D5's owner-run functions: each is called by a policy, or is a trigger function that
 	// reads or writes rows of another scope.
 	"session_clause_visible":                definer("SessionClause, which policies call, asks it: it reads a session's pairs, its listener record and the private projects, which the caller reads under row security, and no policy may recurse"),
@@ -203,7 +233,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"sync_route_roster_session_projects":    definer("route_roster's trigger: it rewrites the projection of every session's listed projects and records reached projects, rows of sessions the writer does not see"),
 	"projects_session_projects_swept":       definer("projects' trigger (projects_session_projects_swept): it sweeps the session_projects pairs of every session for the project, rows of sessions the writer does not see"),
 	"user_threads_record":                   definer("the user_threads bump (0095_user_threads.up.sql:73-77): a reply moves replied_at on every other participant's row of the thread, rows of other logins"),
-	"events_session_title":                  definer("events' constraint trigger, deferred to the commit (20261117100015, replaced by 20261202060310, 20261203094538 and 20261203200909): it upserts the session_titles row of the session the event's actor names, with the title that actor's origin carries, a row no viewer but the session's own passes while a project is private (dispatch_session_visible), so a write of a session that a shared-token request names in its body could not commit; it writes that one row, the session's own record of its own write, reads no other and returns nothing, and session_titles' policy judges every read as before; first it asks store.ClaimedSessionHiddenSQL of the event's actor, reading the fill's marker (session_projects_filled), that session's session_projects pairs and its listener record (route_roster_session_projects), which the caller need not see, and writes nothing for a claimed session that the session rule hides from the request's viewer by a tie to a project that viewer does not see, or while that tie cannot be known, whose title is a row the request may not move (TestTheSessionTitleTriggerIsTheBodyGoRenders)"),
+	"events_session_title":                  definer("events' constraint trigger, deferred to the commit (20261117100015, replaced by 20261202060310, 20261203094538, 20261203200909, 20261206010101 and 20261206010200): it upserts the session_titles row of the session the event's actor names, with the title that actor's origin carries, a row no viewer but the session's own passes while a project is private (dispatch_session_visible), so a write of a session that a shared-token request names in its body could not commit; it writes that one row, the session's own record of its own write, reads no other and returns nothing, and session_titles' policy judges every read as before; first it takes priority_members_lock_shared, as the issue-field triggers take it, so it holds no session's title row while it waits for that lock (store.sessionTitleFunctionBody); then it asks store.ClaimedSessionHiddenSQL of the event's actor, reading the fill's marker (session_projects_filled), that session's session_projects pairs and its listener record (route_roster_session_projects), which the caller need not see, and writes nothing for a claimed session that the session rule hides from the request's viewer by a tie to a project that viewer does not see, or while that tie cannot be known, whose title is a row the request may not move (TestTheSessionTitleTriggerIsTheBodyGoRenders)"),
 	"dispatch_node_visible":                 definer("graph_nodes' policy, and graph_tuples' through dispatch_tuple_end_visible: a node's rule by its kind reads its item's node, a role's held_by tuples and a session's pairs, so no policy reads graph_tuples or graph_nodes under row security and none recurses"),
 	"dispatch_tuple_end_visible":            definer("graph_tuples' policy: it reads the node an end of the tuple names as the owner, then judges it by dispatch_node_visible"),
 	"dispatch_broadcast_visible":            definer("broadcasts' policy: access.BroadcastClause reads the broadcast and every copy of it, and a copy to a session the viewer may not read must refuse the broadcast, not be skipped under row security; a policy of broadcasts may not read broadcasts again"),
@@ -299,7 +329,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// payload's ->> keys of the partial indexes events_ask_state, events_comment_state,
 	// events_message_state, events_ask_follower and events_artifact_renamed are not leakproof, and
 	// a read of events by its owner under row security runs the events rule for each event. Each
-	// answers only what the row's own events say of that row.
+	// event lookup answers only what the row's own events say of that row; the rank setting lookup
+	// reads the visible project's present-row fallback under the setting's project rule.
 	"dispatch_issue_state_at":               definer("the issues shadow and the shadows of an issue's links and attachment: it is given the key of an issue the caller read under row security and a cut, and answers that issue's newest whole-issue event at the cut (events_issue_state)"),
 	"dispatch_issue_claim_at":               definer("the issues shadow's claim: it is given the key of an issue the caller read under row security and a cut, and answers that issue's newest claim event at the cut (events_issue_claim)"),
 	"dispatch_issue_changed_at":             definer("the issues shadow's updated_at: it is given the key of an issue the caller read under row security and a cut, and answers the latest created_at of that issue's events at the cut (events_issue_activity, events_issue_state)"),
@@ -307,7 +338,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_project_issues_created_after": definer("the projects shadow's next_number: it is given the key of a project the caller read under row security and a cut, and answers how many of that project's issues were created after the cut"),
 	"dispatch_project_last_seq_at":          definer("the projects shadow's last_seq: it is given the key of a project the caller read under row security and a cut, and answers the newest seq of that project's own events at the cut"),
 	"dispatch_project_default_assignee_at":  definer("the projects shadow's default assignee: it is given the key of a project the caller read under row security and a cut, and answers that project's newest default assignee at the cut and whether a later one exists (events_project_setting)"),
-	"dispatch_project_settings_at":          definer("the projects shadow's gated steps, default repository and proven sessions: it is given the key of a project the caller read under row security and two times, and answers that project's newest project.created or project.updated payloads at the cut and whether a later one exists (events_project_setting)"),
+	"dispatch_project_settings_at":          definer("the projects shadow's gated steps, default repository and proven sessions, and the project_rank_orders shadow's rows and rank_order: it is given the key of a project the caller read under row security and two times, and answers that project's newest project.created or project.updated payloads at the cut and whether a later one exists (events_project_setting)"),
+	"dispatch_project_rank_order":           definer("the project_rank_orders shadow's present-row fallback: it is given the bare text key of a project the caller read under row security and reads only that project's setting through project_rank_orders_pkey; it applies the setting's own project rule, including the caller-role and all-public fast paths, since projects' own_project policy can pass a newly created project before the viewer lists it; PUBLIC cannot execute it, and dispatch_app needs its direct shadow call"),
 	"dispatch_ask_state_at":                 definer("the asks shadow and the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's newest state event at the cut (events_ask_state)"),
 	"dispatch_ask_state_after":              definer("the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's first state event after the cut (events_ask_state)"),
 	"dispatch_ask_handed_back_at":           definer("the asks shadow's handed_back_reply_id: it is given the id of an ask the caller read under row security and a cut, and answers the id of that ask's newest hand-back at the cut (events_ask_state)"),
@@ -330,6 +362,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_message_delivery_at":          definer("the message_deliveries shadow: it is given the message and attempt of a delivery the caller read under row security, that message's issue and a cut, and answers that attempt's newest receipt at the cut"),
 	"dispatch_artifact_renamed_after":       definer("the artifacts shadow's name: it is given the id of a document the caller read under row security and a cut, and answers the name that document's first rename after the cut replaced (events_artifact_renamed)"),
 	"dispatch_artifact_last_seq_at":         definer("the artifacts shadow's last_seq: it is given the id of a document the caller read under row security and a cut, and answers the newest seq of that document's own events at the cut"),
+	"dispatch_artifact_first_retirement":    definer("the artifacts shadow's role before its first retirement: it is given the id and issue_key of a document the caller read under row security and answers the role recorded by that document's first document.retired event on its owner"),
+	"dispatch_artifact_retirement_at":       definer("the artifact_retirements shadow: it is given the id and issue_key of a document and its retirement the caller read under row security and a cut, and answers the time and payload of that document's newest document.retired event at the cut on its owner"),
 
 	// The search coverage counts' functions (20261124011834, replaced by 20261128230939, plan
 	// departure 16). The refresh and the three that write delta rows run inside a request's write
@@ -514,16 +548,24 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// role including a request write as dispatch_app.
 	"document_search_items_queue": invoker,
 	"issues_search_items_queue":   invoker,
+	// main's 20261203165018 gives this function the owner bump of a message as well: it calls
+	// question_owner_bump with its own row's issue keys alone, which dispatch_app may call
+	// (20261207104634_dispatch_app_role) and which runs as its owner.
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
 
-	// main's stored priority membership (20261203101732, 20261203101733), whose writer
-	// 20261203101735 replaces: priority_members_lock takes an advisory transaction lock alone, and
-	// the two trigger functions only call priority_members_recompute, so each runs as its invoker.
+	// The stored priority membership and fields writers run as the owner (20261206010200).
+	// The lock helpers write no table. The two invoker trigger functions only call the owner-run recompute.
 	"issues_priority_members_recompute":          invoker,
 	"priority_members_lock":                      invoker,
-	"priority_members_recompute":                 definer("the deferred constraint triggers on issues (issues_priority_members_insert, issues_priority_members_parent) and on priority_tuples (priority_tuples_priority_members) call it at the commit of each write, a request's among them, and as its invoker its walk and its climb along issues.parent_key read issues, and its seeds priority_tuples, under row security, so for a writer who does not see an ancestor issue it rewrote the target's rows without the membership that ancestor gives; it reads every issue and tuple as the owner (20261203101735), writes only priority_members and returns nothing"),
+	"priority_members_recompute":                 definer("the deferred issue and priority-tuple triggers call it at commit. It reads every issue and tuple as the owner, including hidden ancestors, so the stored membership stays whole. It writes only priority_members, including each issue's seven fields, and returns nothing (20261206010200)"),
 	"priority_tuples_priority_members_recompute": invoker,
+	"priority_members_mark_exclusive":            invoker, // It only marks the transaction's advisory lock mode with set_config.
+	"priority_members_lock_shared":               invoker, // It only takes the advisory transaction lock, shared or exclusive.
+	"priority_members_trigger_lock":              invoker, // It checks the isolation level and takes the advisory transaction lock.
+	"issues_priority_members_delete":             definer("the deferred issue-delete trigger deletes the old issue's member rows. The fast-path policy can hide those rows from the writer. It writes only that issue's rows and returns nothing (20261206010200)"),
+	"issues_priority_members_fields":             definer("the deferred issue-fields trigger updates the written issue's member rows. The fast-path policy can hide those rows from the writer. It writes only that issue's project, status, close and claim fields and returns nothing (20261206010200)"),
+	"issues_priority_members_pair":               definer("the deferred newest-event trigger updates the written issue's member rows. The fast-path policy can hide those rows from the writer. It writes only that issue's last_seq and newest-event pair and returns nothing (20261206010200)"),
 
 	// The writers of issue_sessions (20261204124951), which 20261204124955 replaces as security
 	// definer. events' constraint triggers on insert, update and delete run three of them, deferred
@@ -537,6 +579,35 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"events_issue_sessions_updated":   definer("events' constraint trigger on an update of issue_key, actor or created_at, deferred to the commit: it calls recompute_issue_session for the old and the new (issue_key, session_id) pair of the updated event row, keyed only by that row's own values, and reads no table itself; it returns nothing"),
 	"events_issue_sessions_deleted":   definer("events' constraint trigger on delete, deferred to the commit: it calls recompute_issue_session for the deleted event row's own (issue_key, session_id) pair, keyed only by that row's own values, and reads no table itself; it returns nothing"),
 	"events_issue_sessions_truncated": definer("events' truncate trigger: it deletes every row of issue_sessions, each derived from the events the truncate removed, and reads no table; dispatch_app holds no TRUNCATE on events, so only the owner fires it, as before; it returns nothing"),
+
+	// main's stored projection of what each issue resolves by its chain (20261205103100,
+	// 20261205103101), whose writer and trigger functions 20261205103150 replaces as security
+	// definer. The deferred constraint triggers on issues and on issue_components run the two
+	// trigger functions at the commit of each write that fires them, a request's among them, and
+	// each calls issue_resolved_recompute, whose walk and climb along issues.parent_key read issues,
+	// and whose owners read issue_components, under the writer's row security as its invoker.
+	"issue_resolved_recompute":        definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update) and on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved) reach it at the commit of each write, a request's among them, and as its invoker its walk down the subtree and its climb along issues.parent_key read issues, and its owners issue_components, under row security, so for a writer who does not see a parent in another project it stored a child's row without the priority and source that parent gives; it reads every issue and attachment as the owner (20261205103150), writes only issue_resolved and returns nothing"),
+	"issues_issue_resolved":           definer("the deferred constraint triggers on issues (issues_issue_resolved_insert, issues_issue_resolved_update), at the commit: it calls issue_resolved_recompute for the inserted or updated issue row's own key, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
+	"issue_components_issue_resolved": definer("the deferred constraint triggers on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved), at the commit: it calls issue_resolved_recompute for the inserted, deleted or moved attachment row's own issue keys, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
+
+	// The question map's kept revisions (20261203165018), whose four bumps and ten trigger
+	// functions 20261206023403 replaces as security definer. A request's write fires the triggers,
+	// and as their invoker each bump read, deleted and inserted the rows of its key under the
+	// writer's row security, and the graph trigger functions read the rows that name the keys a write
+	// moves under it too.
+	"question_document_bump":               definer("the question map's trigger functions call it for each document a write names, a request's write among them, and as its invoker it read no row of a document the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the document it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"question_owner_bump":                  definer("the question map's trigger functions call it for each owner, an issue or a document no issue owns, a write names, a request's write among them, and as its invoker it read no row of an owner the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the owner it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"question_project_bump":                definer("the triggers of projects and project_access call it for each project a write names, a request's write among them, and as its invoker it read no row of a project the writer does not see, such as one whose access list the write takes the writer off, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the project it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"question_version_bump":                definer("the trigger of artifact_versions calls it for each version slot a write leaves or takes, a request's write among them, and as its invoker it read no row of a document the writer does not see, so it summed that key's rows as none and wrote a stamp below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the version it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"artifact_versions_question_revisions": definer("artifact_versions' two triggers (artifact_versions_question_revisions_written, artifact_versions_question_revisions_changed): it calls question_document_bump and question_version_bump with the old and new row's own artifact_id and number, a row the writer was allowed to write, and reads no table itself, so the bumps it calls write as the owner; it returns nothing"),
+	"artifacts_question_revisions":         definer("artifacts' three triggers (artifacts_question_revisions_inserted, artifacts_question_revisions_changed, artifacts_question_revisions_deleted): it calls question_document_bump and question_owner_bump with the old and new row's own id and issue_key, a row the writer was allowed to write, and reads no table itself, so the bumps it calls write as the owner; it returns nothing"),
+	"asks_question_revisions":              definer("asks' two triggers (asks_question_revisions_written, asks_question_revisions_changed): it calls question_document_bump and question_owner_bump with the old and new row's own documents (its block's, its anchor's, its owner's) and issue_key, a row the writer was allowed to write, and reads no table itself, so the bumps it calls write as the owner; it returns nothing"),
+	"comments_question_revisions":          definer("comments' two triggers (comments_question_revisions_changed, comments_question_revisions_deleted): it calls question_owner_bump with the old and new row's own issue_key and artifact_id, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner; it returns nothing"),
+	"document_blocks_question_revisions":   definer("document_blocks' three triggers (document_blocks_question_revisions_inserted, document_blocks_question_revisions_changed, document_blocks_question_revisions_deleted): it calls question_document_bump with the old and new row's own artifact_id, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner; it returns nothing"),
+	"graph_nodes_question_revisions":       definer("graph_nodes' three triggers (graph_nodes_question_revisions_inserted, graph_nodes_question_revisions_changed, graph_nodes_question_revisions_deleted): for each side of the written node it reads, by a key at most one row holds (the node's kind and id, which the writer was allowed to write), the artifact, ask, comment or message the node stands for, which as its invoker it read under the writer's row security, and calls question_document_bump and question_owner_bump with that row's keys; it reads every such row as the owner and returns nothing"),
+	"graph_tuples_question_revisions":      definer("graph_tuples' three triggers (graph_tuples_question_revisions_inserted, graph_tuples_question_revisions_changed, graph_tuples_question_revisions_deleted): it reads the document_blocks rows that hold the copy tuple's from node, the old and new row's own from_kind and from_id, which as its invoker it read under the writer's row security, so a document a raw rename left holding that address in a project the writer does not see kept its revision, and calls question_document_bump for each; it reads those rows as the owner and returns nothing"),
+	"project_access_question_revisions":    definer("project_access' two triggers (project_access_question_revisions_written, project_access_question_revisions_changed): it calls question_project_bump with the old and new row's own project_key, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner whatever the write leaves the writer seeing; it returns nothing"),
+	"projects_question_revisions":          definer("projects' trigger (projects_question_revisions_changed), after a change of a project's owner or visibility: it calls question_project_bump with the old and new row's own key, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner whatever the write leaves the writer seeing; it returns nothing"),
 }
 
 // heldFunction is one function of schema public as the catalog holds it.
@@ -653,6 +724,217 @@ func TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole(t *testing.
 	}
 	if len(absent) > 0 {
 		t.Errorf("the reviewed list names %d functions the migrated database does not hold: %s", len(absent), strings.Join(absent, ", "))
+	}
+}
+
+// readsOnly is the reason a function on reviewedPublicCalls keeps PUBLIC's EXECUTE: it writes no
+// table, and it answers only what answers names, which the read login reads itself.
+func readsOnly(answers string) string {
+	return "it writes no table, and answers " + answers + ", which the read login reads itself"
+}
+
+// reviewedPublicCalls is each function of schema public that runs as its owner (security
+// definer), is no trigger function and that PUBLIC may call (EXECUTE), by name, with its reason
+// (plan rd-function-execute). Postgres gives PUBLIC EXECUTE on each function a migration makes, so
+// every role may call such a function as its owner, the read login among them, which holds SELECT
+// alone. Each function here keeps that grant for two reasons:
+//   - It writes no table. It is not volatile (each is stable), which
+//     TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable holds, so Postgres runs its
+//     statements read-only, and it calls no function that writes.
+//   - It answers nothing the read login cannot read itself. A policy's first arm passes every role
+//     but dispatch_app (dispatch_request_role, 20261128165628_row_security_functions;
+//     dispatch_caller_reads_every_row, 20261129015910_search_candidates), so the read login reads
+//     every row of each table these functions read, and every column but people.refresh_token and
+//     agent_tokens.token_hash, which none of them reads. A table a release makes it reads once the
+//     CronJob that gives its grants runs after the deploy.
+//
+// The rules that the policies call are here, since the read login runs every policy, and so are
+// the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
+// table loses PUBLIC's EXECUTE in 20261207104634_dispatch_app_role instead (ownerRunWriters in
+// request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
+// function that runs as its invoker calls it under the request role.
+var reviewedPublicCalls = map[string]string{
+	"dispatch_delivery_frame_limits": readsOnly("whether any project is private and whether a private project or a limited member can require masking, or an explicit read failure; it reads only projects.visibility and people.member_kind"),
+
+	// The rules of the policies (plan D4, D5): each answers one boolean.
+	"session_clause_visible":             readsOnly("whether the viewer passes access.SessionClause for a session, from the session's pairs, its listener record and the private projects"),
+	"session_content_visible":            readsOnly("whether the viewer passes access.SessionContentClause for a session, from the session's pairs, ties, reached projects and listener record"),
+	"dispatch_sees_project":              readsOnly("whether the viewer sees a project, from that project's key and visibility"),
+	"dispatch_going_request_visible":     readsOnly("whether the viewer passes going_requests' rule for a question about a project, from the projects' keys and the viewer's settings"),
+	"dispatch_going_request_id_visible":  readsOnly("whether the viewer passes going_requests' rule for the request of an id"),
+	"dispatch_repo_visible":              readsOnly("whether the viewer may read a repository, from the issues and projects that resolve to it"),
+	"dispatch_session_visible":           readsOnly("whether the viewer passes a session's rule"),
+	"dispatch_session_content_visible":   readsOnly("whether the viewer passes the rule of a session's content"),
+	"dispatch_party_visible":             readsOnly("whether the viewer passes the rule of a conversation's parties"),
+	"dispatch_role_visible":              readsOnly("whether the viewer passes a role's rule, from its held_by tuples and their holders"),
+	"dispatch_node_visible":              readsOnly("whether the viewer passes a graph node's rule, from the node's item, a role's held_by tuples, a session's pairs and a person's member_kind"),
+	"dispatch_tuple_end_visible":         readsOnly("whether the viewer passes the rule of the node an end of a tuple names"),
+	"dispatch_broadcast_visible":         readsOnly("whether the viewer passes a broadcast's rule, from the broadcast and its copies"),
+	"dispatch_workflow_node_visible":     readsOnly("whether the viewer passes a workflow node's rule, from its part_of tuple and its issue"),
+	"dispatch_workflow_tuple_visible":    readsOnly("whether the viewer passes the rule of the workflow nodes a tuple joins"),
+	"dispatch_message_visible":           readsOnly("whether the viewer is a party of the conversation of a message on no issue, from the message's node and its thread root"),
+	"dispatch_message_row_visible":       readsOnly("whether the viewer passes a message's rule"),
+	"dispatch_message_id_visible":        readsOnly("whether the viewer passes the rule of the message of an id"),
+	"dispatch_issue_visible":             readsOnly("whether the viewer sees an issue, from its project"),
+	"dispatch_artifact_row_visible":      readsOnly("whether the viewer passes a document's rule"),
+	"dispatch_artifact_visible":          readsOnly("whether the viewer passes the rule of the document of an id"),
+	"dispatch_issue_or_document_visible": readsOnly("whether the viewer passes the rule of the issue, else the document, a row belongs to"),
+	"dispatch_issue_or_repo_visible":     readsOnly("whether the viewer passes a pull request's rule, by its issue or its repository"),
+	"dispatch_pull_request_visible":      readsOnly("whether the viewer passes a pull request's rule, from its stored head row or its repository"),
+	"dispatch_comment_visible":           readsOnly("whether the viewer passes the rule of the comment of an id"),
+	"dispatch_ask_visible":               readsOnly("whether the viewer passes the rule of the ask of an id"),
+	"dispatch_event_row_visible":         readsOnly("whether the viewer passes an event's rule"),
+	"dispatch_event_visible":             readsOnly("whether the viewer passes the rule of the event of an id"),
+	"dispatch_check_result_visible":      readsOnly("whether the viewer passes the rule of the check result of an id"),
+	"dispatch_priority_tuple_visible":    readsOnly("whether the viewer passes a priority tuple's rule, from both its ends"),
+	"dispatch_ref_visible":               readsOnly("whether the viewer passes a reference's rule, from both its ends"),
+	"dispatch_embedding_visible":         readsOnly("whether the viewer passes an embedding's rule, from its project or its item"),
+	"dispatch_embedding_window_visible":  readsOnly("whether the viewer passes an embedding window state's rule, from its owner"),
+	"dispatch_search_record_visible":     readsOnly("whether the viewer passes a search record's rule, from the projects its filters name and the projects of the deployment"),
+	"dispatch_search_record_id_visible":  readsOnly("whether the viewer passes the rule of the search record of an id"),
+
+	// Plan D6's candidate functions (form F3): each answers keys of rows its table's policy passes.
+	"dispatch_issue_matches":          readsOnly("the keys of the issues whose words match a query, of the projects the viewer sees"),
+	"dispatch_comment_matches":        readsOnly("the ids of the comments whose words match a query and that comments' policy passes"),
+	"dispatch_ask_matches":            readsOnly("the ids of the asks whose words match a query and that asks' policy passes"),
+	"dispatch_issue_message_matches":  readsOnly("the ids of the messages on an issue whose words match a query and that messages' policy passes"),
+	"dispatch_document_matches":       readsOnly("the ids of the documents whose latest version matches a query and that artifacts' policy passes"),
+	"dispatch_text_version_matches":   readsOnly("the keys of the versions of search_text_versions that match a query, begun by a cut, of the projects the viewer sees"),
+	"dispatch_open_approval_asks":     readsOnly("the ids of the open approval requests that name a document and that asks' policy passes"),
+	"dispatch_person_words_to":        readsOnly("the ids of a session's answers that events' policy passes"),
+	"dispatch_person_words_to_at_cut": readsOnly("the ids of a session's answers at a cut that events' policy passes"),
+
+	// Plan D6's owner lookups by visible keys (form F2): each answers keys of the rows that
+	// belong to the keys it is given.
+	"dispatch_ask_answered_events":        readsOnly("the ids of the ask.answered events of the asks it is given"),
+	"dispatch_ask_edit_events":            readsOnly("the ids of the ask.edited events of an ask"),
+	"dispatch_ask_opened_event_ids":       readsOnly("the id of the opening event of each ask it is given"),
+	"dispatch_block_refs_by_source":       readsOnly("the primary key and kind of each block_refs row from a document to a target"),
+	"dispatch_document_anchored_asks":     readsOnly("the ids of the asks anchored to a document"),
+	"dispatch_document_anchored_comments": readsOnly("the ids of the comments anchored to a document"),
+	"dispatch_pull_request_heads_in_repo": readsOnly("primary keys of open heads of a repository, each passing its head's issue-or-repository rule"),
+	"dispatch_document_version_event":     readsOnly("the id of the event of a visible document version, with its document's policy checked"),
+	"dispatch_decision_actor_relations":   readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),
+	// The lookups of main's reads through deploys_repository_deployed, events_issue_parent and
+	// events_issue_blocked_by (20261206113007, 20261206113010).
+	"dispatch_repository_first_deploy": readsOnly("the first deployed_at of a repository's deploys"),
+	"dispatch_issues_naming_parent":    readsOnly("the keys of the issues whose whole-issue events at or before a cut name a parent, each event passing events' policy"),
+	"dispatch_issues_naming_blocker":   readsOnly("the keys of the issues whose whole-issue events at or before a cut name a target in blocked_by, each event passing events' policy"),
+
+	// The api readers' lookups (plan D6 groups D and E).
+	"dispatch_issue_backlog_move":     readsOnly("the time and actor of an issue's newest move into a parked status, from its events"),
+	"dispatch_document_block_anchors": readsOnly("the kind and id of each comment and ask anchored to a document's blocks"),
+	"dispatch_session_asks":           readsOnly("the ids of the asks of the sessions it is given that the viewer sees"),
+	"dispatch_owner_windows":          readsOnly("the ids of the embedding windows of one kind of a document or an item"),
+	"dispatch_session_last_event":     readsOnly("the id of a session's newest event that events' policy passes"),
+	"dispatch_person_answer_events":   readsOnly("the ids of a person's ask.answered events that events' policy passes"),
+	"dispatch_person_ask_replies":     readsOnly("the ids of a person's replies to asks that comments' policy passes"),
+	"dispatch_person_direct_roots":    readsOnly("the ids of the roots of a person's direct conversations that messages' policy passes"),
+
+	// The results path's lookups (plan D6 group G).
+	"dispatch_pull_request_heads_at_commit":   readsOnly("the repository and number of each stored head at a commit that pull_request_heads' policy passes"),
+	"dispatch_pull_request_head_of":           readsOnly("the repository and number of a pull request's stored head where pull_request_heads' policy passes it"),
+	"dispatch_pull_request_heads_merged_from": readsOnly("the repository and number of each merged head of a branch that pull_request_heads' policy passes"),
+	"dispatch_issue_links_at_url":             readsOnly("the URLs of the external links at the spellings it is given that issue_external_links' policy passes"),
+
+	// The reads at a past time (plan D6): each answers what a row's own events say of that row at
+	// a cut.
+	"dispatch_issue_state_at":               readsOnly("the seq, time and payload of an issue's newest whole-issue event at a cut"),
+	"dispatch_issue_claim_at":               readsOnly("the seq and claim of an issue's newest claim event at a cut"),
+	"dispatch_issue_changed_at":             readsOnly("the latest time of an issue's events at a cut"),
+	"dispatch_issue_activity_seq_at":        readsOnly("the newest seq of an issue's events at a cut"),
+	"dispatch_project_issues_created_after": readsOnly("how many of a project's issues were created after a cut"),
+	"dispatch_project_last_seq_at":          readsOnly("the newest seq of a project's own events at a cut"),
+	"dispatch_project_default_assignee_at":  readsOnly("a project's newest default assignee at a cut, and whether a later one exists"),
+	"dispatch_project_settings_at":          readsOnly("the payloads of a project's newest project.created or project.updated events at a cut, and whether a later one exists"),
+	"dispatch_ask_state_at":                 readsOnly("the id and payload of an ask's newest state event at a cut"),
+	"dispatch_ask_state_after":              readsOnly("the type and payload of an ask's first state event after a cut"),
+	"dispatch_ask_handed_back_at":           readsOnly("the id of an ask's newest hand-back at a cut"),
+	"dispatch_ask_opened_by_session_at":     readsOnly("the session that opened an ask, if a session did, with that event's id and time, at a cut"),
+	"dispatch_ask_follows_at":               readsOnly("an ask's follows and unfollows at a cut"),
+	"dispatch_ask_events_at":                readsOnly("the id, type, time, payload and actor of each of an ask's state events at a cut"),
+	"dispatch_ask_unchanged_after":          readsOnly("whether every state event of an ask began at or before a cut"),
+	"dispatch_comment_created_at":           readsOnly("the id, time and payload of a comment's creating event at a cut"),
+	"dispatch_comment_state_at":             readsOnly("the id and payload of a comment's newest state event at a cut"),
+	"dispatch_comment_state_after":          readsOnly("the type and payload of a comment's first state event after a cut"),
+	"dispatch_comment_rewrite_after":        readsOnly("the id and time of a comment's first edit or delete after a cut"),
+	"dispatch_comment_rewrites_at":          readsOnly("how many of a comment's edits and deletes since a time are at a cut"),
+	"dispatch_comment_unchanged_after":      readsOnly("whether every state event of a comment began at or before a cut"),
+	"dispatch_message_state_at":             readsOnly("the id and payload of a message's newest state event at a cut"),
+	"dispatch_message_rewrite_after":        readsOnly("the id and time of a message's first edit or delete after a cut"),
+	"dispatch_message_rewrites_at":          readsOnly("how many of a message's edits and deletes since a time are at a cut"),
+	"dispatch_message_unchanged_after":      readsOnly("whether every state event of a message began at or before a cut"),
+	"dispatch_text_version_later_at":        readsOnly("the event_seq of a later version of a version's item begun by a cut"),
+	"dispatch_comment_delivery_at":          readsOnly("the id and payload of a comment delivery attempt's newest receipt at a cut"),
+	"dispatch_message_delivery_at":          readsOnly("the id and payload of a message delivery attempt's newest receipt at a cut"),
+	"dispatch_artifact_renamed_after":       readsOnly("the name that a document's first rename after a cut replaced"),
+	"dispatch_artifact_last_seq_at":         readsOnly("the newest seq of a document's own events at a cut"),
+	"dispatch_artifact_first_retirement":    readsOnly("the role recorded by a document's first retirement event on its owner"),
+	"dispatch_artifact_retirement_at":       readsOnly("the time and payload of a document's newest retirement event at a cut on its owner"),
+}
+
+// TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable (plan rd-function-execute): every
+// function of schema public a freshly migrated database holds (pg_proc, no extension's member)
+// that runs as its owner (prosecdef), is no trigger function and that PUBLIC may call
+// (has_function_privilege) is on reviewedPublicCalls and is not volatile, so Postgres runs its
+// statements read-only; and every name on that list is such a function. So a role that holds
+// SELECT alone, as the read login does, writes no table through a function that runs as its
+// owner, and one that writes a table is refused by name until the role migration takes PUBLIC's
+// EXECUTE from it.
+func TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	rows, err := store.Pool.Query(ctx, `
+		select p.proname::text, p.oid::regprocedure::text, p.provolatile = 'v'
+		from pg_proc p
+		where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and p.prosecdef
+			and p.prorettype <> 'trigger'::regtype
+			and has_function_privilege('public', p.oid, 'EXECUTE')
+			and not exists (select from pg_depend d
+				where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+		order by 2`)
+	if err != nil {
+		t.Fatalf("read the owner-run functions of schema public that PUBLIC may call: %v", err)
+	}
+	callable := map[string]bool{}
+	var unreviewed, volatile []string
+	for rows.Next() {
+		var name, signature string
+		var isVolatile bool
+		if err := rows.Scan(&name, &signature, &isVolatile); err != nil {
+			t.Fatalf("read an owner-run function of schema public that PUBLIC may call: %v", err)
+		}
+		callable[name] = true
+		switch _, reviewed := reviewedPublicCalls[name]; {
+		case !reviewed:
+			unreviewed = append(unreviewed, signature)
+		case isVolatile:
+			volatile = append(volatile, signature)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the owner-run functions of schema public that PUBLIC may call: %v", err)
+	}
+	if len(callable) == 0 {
+		t.Fatal("the migrated database holds no owner-run function of schema public that PUBLIC may call, so this test compares nothing")
+	}
+	var stale []string
+	for _, name := range slices.Sorted(maps.Keys(reviewedPublicCalls)) {
+		if !callable[name] {
+			stale = append(stale, name)
+		}
+	}
+	if len(unreviewed) > 0 {
+		t.Errorf("%d functions of schema public run as their owner, are no trigger function, and PUBLIC may call them, but are not on reviewedPublicCalls: a role that holds SELECT alone, as the read login does, calls each as its owner. Where one writes a table, the role migration revokes EXECUTE on it from PUBLIC; else it is reviewed there with what it answers:\n  %s",
+			len(unreviewed), strings.Join(unreviewed, "\n  "))
+	}
+	if len(volatile) > 0 {
+		t.Errorf("%d functions on reviewedPublicCalls are volatile, so Postgres does not run their statements read-only and the review cannot hold that they write no table: make each stable, or revoke EXECUTE on it from PUBLIC in the role migration:\n  %s",
+			len(volatile), strings.Join(volatile, "\n  "))
+	}
+	if len(stale) > 0 {
+		t.Errorf("reviewedPublicCalls names %d functions that the migrated database does not hold as an owner-run function that PUBLIC may call: %s", len(stale), strings.Join(stale, ", "))
 	}
 }
 

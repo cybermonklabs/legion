@@ -209,7 +209,20 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 // pass has covered, and not a record of that document. A removal leaves it where it is, because
 // the boot's fill reads that one row every time and the keyset goes on from an id whether or not
 // a document still has it (dispatch://INFRA-4018).
-var censusExempt = []artifactColumn{{table: "document_search_backfill", column: "artifact_id"}}
+//
+// The three revision tables of the question map hold the document's key as it stood:
+// question_document_revisions and question_version_revisions each carry the document, and
+// question_owner_revisions carries the document that owns the asks and comments of no issue. They
+// carry no foreign key and no row is deleted but by a fold, so a key's revision never falls and a
+// key taken again keeps rising from where it stood. The removal itself moves the document and its
+// versions' stamps, so each leaves a row for it by design, which no reader reads as a record of
+// the document.
+var censusExempt = []artifactColumn{
+	{table: "document_search_backfill", column: "artifact_id"},
+	{table: "question_document_revisions", column: "artifact_id"},
+	{table: "question_owner_revisions", column: "artifact_id"},
+	{table: "question_version_revisions", column: "artifact_id"},
+}
 
 // assertNoRowNamesTheDocument is the census: no row of the catalogue names the removed document.
 // It reads the catalogue twice - every foreign key to artifacts(id), and every uuid column whose
@@ -756,6 +769,25 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	})
 }
 
+// A rolled-back server has no statement for artifact_retirements. The removal's delete of the
+// artifact row must take the retirement row with it, as it takes the other cascading rows.
+func TestAnUntouchedRetiredDocumentIsRemovedWhole(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+	issue := createInteractionIssue(t, handler, "TEST", "An untouched retired document", "# Spec\n")
+	document := emptyDocument(t, handler, issue.Key, "Draft notes")
+	retireTestDocument(t, database, document.ID)
+
+	removedDocument(t, handler, document.ID)
+
+	var held bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select 1 from artifacts where id = $1)`, document.ID).Scan(&held); err != nil || held {
+		t.Fatalf("the removed artifact row exists: %t (%v), want false", held, err)
+	}
+	assertNoRowNamesTheDocument(t, database, document.ID)
+}
+
 // Two document services run against one database, as two Dispatch processes do, and both hold a
 // room of the same untouched document. The removal goes through the first of them, and both
 // rooms close: the removal's own transaction announces it to every process
@@ -981,7 +1013,7 @@ func loggedSince(logs *storetest.LockedLog, from int, substring string) string {
 // one row (migration 20261101182501), whose artifact_id is the keyset cursor: the highest document
 // id the pass has covered, and no row of that document's. A removal that deleted it where the
 // cursor equals the removed id left the table empty, and store.FillDocumentSearch, which the boot
-// runs before the server serves (cmd/dispatch/main.go), then failed its read of the row, so no
+// runs before the server serves (cmd/dispatch/startup_database.go), then failed its read of the row, so no
 // process could start again.
 //
 // The cursor is set rather than reached by a pass, since which document a pass ends on is the

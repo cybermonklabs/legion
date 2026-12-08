@@ -101,7 +101,7 @@
     },
     "/api/v2/_test/agents/{session_id}/stream/publish": {
       "post": {
-        "description": "Test hook: publish one frame to a session's conversation viewers on every process.",
+        "description": "Test hook: publish one frame or seed an earlier page on every process's in-memory agent relay.",
         "operationId": "postApiV2TestAgentsBySessionIdStreamPublish",
         "parameters": [
           {
@@ -120,6 +120,13 @@
             }
           },
           {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -129,7 +136,7 @@
           }
         ],
         "requestBody": {
-          "description": "the frame to publish, read whole and published unparsed; under ?as=responder it is read as {\"responding\": bool} instead",
+          "description": "the frame or history page, read whole without parsing; under ?as=responder it is read as {\"responding\": bool} instead",
           "content": {
             "application/json": {
               "schema": {
@@ -302,6 +309,48 @@
         },
         "x-auth": "any",
         "x-test-hook": true
+      }
+    },
+    "/api/v2/_test/artifacts/{id}/emptied-task": {
+      "post": {
+        "description": "Test hook: append, with no editor, a task item whose first paragraph is empty and that holds a list.",
+        "operationId": "postApiV2TestArtifactsByIdEmptiedTask",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
       }
     },
     "/api/v2/_test/artifacts/{id}/hold-persistence": {
@@ -1191,6 +1240,7 @@
           "CAP_EXCEEDED": 400,
           "DATABASE_UNAVAILABLE": 503,
           "FULL_MEMBER_REQUIRED": 403,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "GROUP_FULL": 409,
           "GROUP_OWNER_REQUIRED": 403,
           "IDENTITY_ERROR": 500,
@@ -1297,6 +1347,7 @@
           "BROKER_UNAVAILABLE": 503,
           "DATABASE_UNAVAILABLE": 503,
           "FULL_MEMBER_REQUIRED": 403,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "GROUP_NOT_FOUND": 404,
           "GROUP_OWNER_REQUIRED": 403,
           "IDENTITY_ERROR": 500,
@@ -1339,6 +1390,7 @@
           {
             "name": "person",
             "in": "query",
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -1943,6 +1995,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "FILE_STORE_UNAVAILABLE": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ARTIFACT": 400,
@@ -1979,7 +2032,7 @@
     },
     "/api/v2/agents/{session_id}/interrupts": {
       "post": {
-        "description": "Stop the turn named by turn_id under the same caller rules as sending the session a message. Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER. On timeout, the turn may still stop. While serving, Dispatch accepts valid late answers for up to one minute after the timeout and records their withdrawals. Shutdown cancels late collection and recording. A relay failure is 503 STREAM_UNAVAILABLE.",
+        "description": "Stop the turn named by turn_id under the same caller rules as sending the session a message. Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause no_responder, timeout or unreadable, respectively. On timeout, the turn may still stop. While serving, Dispatch accepts valid late answers for up to one minute after the timeout and records their withdrawals. Shutdown cancels late collection and recording. A relay failure is 503 STREAM_UNAVAILABLE.",
         "operationId": "postApiV2AgentsBySessionIdInterrupts",
         "parameters": [
           {
@@ -2046,6 +2099,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentInterruptNoAnswerResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -2063,6 +2133,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INTERRUPT_INPUT": 400,
@@ -2310,6 +2381,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -2344,6 +2416,110 @@
           "UNAUTHORIZED": 401
         },
         "x-write-scope": "session"
+      }
+    },
+    "/api/v2/agents/{session_id}/stream/history": {
+      "get": {
+        "description": "Relay one page of earlier conversation frames from the named session, oldest first. Send the opaque before cursor, or before=probe to check for history support without reading turns. A successful probe returns an empty frames array. Dispatch does not store or cache the page. A missing, timed-out or invalid reply is 409 AGENT_HISTORY_NO_ANSWER. A relay failure is 503 STREAM_UNAVAILABLE. Like the live socket, this route does not accept read-only credentials. A session the caller may not read answers exactly as a session that gives no answer, 409 AGENT_HISTORY_NO_ANSWER, and Dispatch sends that session no history request. After the session answers, Dispatch asks again whether the caller may read the session before it sends the page.",
+        "operationId": "getApiV2AgentsBySessionIdStreamHistory",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentStreamHistoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "AGENT_HISTORY_NO_ANSWER": 409,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SESSION_ID_INPUT": 400,
+          "SIGNIN_UNAVAILABLE": 503,
+          "STREAM_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
       }
     },
     "/api/v2/artifacts/{id}": {
@@ -2526,6 +2702,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -2644,6 +2821,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -2789,6 +2967,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -3097,6 +3276,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -3240,7 +3420,7 @@
     },
     "/api/v2/artifacts/{id}/changes": {
       "get": {
-        "description": "What changed between two stored versions of one document, version_from=\u003cn\u003e\u0026version_to=\u003cm\u003e: both versions read from their stored markdown with every ask block cut out, so the block index's deferred pass is never waited for. Exactly one of three holds: decision_only, true when the two stored texts differ and cut to the same text; unchanged, true when the two differ in nothing any section or block holds (the stored texts are the same, or the cut texts name nothing and are not decision-only); or sections and blocks name at least one item. sections and blocks are empty when decision_only or unchanged is true. sections is each top-level unit whose text differs, that moved, or that one version alone holds: a `##` section by heading and occurrence (the heading's text as a heading anchor reads it, without markdown's syntax and with a line break in it as a line feed; 0 for the first section of that heading, so a `##` heading with no words counts from occurrence 1), and a run of the text outside every `##` section (the title and what stands above the first `##`, or what follows a `#` heading up to the next `##`) under heading \"\" and occurrence 0 with its place: place before_first_section, or place after_section with after_heading and after_occurrence naming the `##` section directly before the run, in the later version for a changed, added or moved run and in the earlier for a removed one. A `#` or `##` heading that holds a line break, which is stored in setext form with no `#`, cuts the document as any heading of its level does. blocks is each typed block but an ask whose text or any attribute differs, by id and type. Each unit and block is marked changed, added or removed, and a unit whose text is the same is marked moved when its place among the document's top-level units is another: it stands outside one longest common subsequence of the two versions' orders of the units both hold, and of several that long the one kept holds the later version's earliest units, so of two units that swapped places the later version's second is moved. Both versions hold a run when both hold its text at the same place, and then, among the runs left in each version, the n-th run of one text in each is one run in both, so adding or removing one copy of a repeated run moves no other copy's match; a run the other version does not hold pairs with that version's unpaired run at the same place and is marked changed, and a run left unpaired is added or removed. A block is never marked moved. Each list holds the later version's items in its document order, a moved unit where the later version holds it, then what only the earlier holds, in its order. version_from and version_to are both required, each a version number from 1 to 2147483647 (the largest version number the store holds), and version_from below version_to (400 INVALID_QUERY); a version the document does not have is 404 NOT_FOUND, a file or an image 400 NOT_DOCUMENT, and 404 ARTIFACT_NOT_FOUND.",
+        "description": "What changed between two stored versions of one document, version_from=\u003cn\u003e\u0026version_to=\u003cm\u003e: both versions read from their stored markdown with every ask block cut out, so the block index's deferred pass is never waited for. Exactly one of three holds: decision_only, true when the two stored texts differ and cut to the same text; unchanged, true when the two differ in nothing any section or block holds (the stored texts are the same, or the cut texts name nothing and are not decision-only); or sections and blocks name at least one item. sections and blocks are empty when decision_only or unchanged is true. sections is each top-level unit whose text differs, that moved, or that one version alone holds: a `##` section by heading and occurrence (the heading's text as a heading anchor reads it, without markdown's syntax and with a line break in it as a line feed; 0 for the first section of that heading, so a `##` heading with no words counts from occurrence 1), and a run of the text outside every `##` section (the title and what stands above the first `##`, or what follows a `#` heading up to the next `##`) under heading \"\" and occurrence 0 with its place: place before_first_section, or place after_section with after_heading and after_occurrence naming the `##` section directly before the run, in the later version for a changed, added or moved run and in the earlier for a removed one. A `#` or `##` heading that holds a line break, which is stored in setext form with no `#`, cuts the document as any heading of its level does. blocks is each typed block but an ask whose text or any attribute differs, by id and type. Each unit and block is marked changed, added or removed, and a unit whose text is the same is marked moved when its place among the document's top-level units is another: it stands outside one longest common subsequence of the two versions' orders of the units both hold, and of several that long the one kept holds the later version's earliest units, so of two units that swapped places the later version's second is moved. Both versions hold a run when both hold its text at the same place, and then, among the runs left in each version, the n-th run of one text in each is one run in both, so adding or removing one copy of a repeated run moves no other copy's match; a run the other version does not hold pairs with that version's unpaired run at the same place and is marked changed, and a run left unpaired is added or removed. A block is never marked moved. Each list holds the later version's items in its document order, a moved unit where the later version holds it, then what only the earlier holds, in its order. version_from and version_to are both required, each a version number from 1 to 2147483647 (the largest version number the store holds), and version_from below version_to (400 INVALID_QUERY); a version the document does not have is 404 NOT_FOUND, a file or an image 400 NOT_DOCUMENT, and 404 ARTIFACT_NOT_FOUND. Both version numbers are checked for existence first, version_from before version_to. Then each version, in that order, must store Markdown: recorded empty Markdown is valid; a version that stores a file is 400 NOT_DOCUMENT naming the version, without a file-store read. A version with no Markdown, no bytes and no hash answers as GET of that version does: 500 FILE_MISSING with a file store, or 503 FILE_STORE_UNCONFIGURED when no file store is configured (503 FILE_STORE_UNAVAILABLE on /api/v1). Neither non-Markdown row is compared as empty text.",
         "operationId": "getApiV2ArtifactsByIdChanges",
         "parameters": [
           {
@@ -3331,6 +3511,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "FILE_MISSING": 500,
+          "FILE_STORE_UNCONFIGURED": 503,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -3567,6 +3749,7 @@
           "ARTIFACT_LINKED": 400,
           "ARTIFACT_NOT_FOUND": 404,
           "ASK_ID_INPUT": 400,
+          "AUTHOR_NAMES_NOBODY": 403,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -3580,6 +3763,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -3615,14 +3799,15 @@
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
           "TURN_REQUIRES_ASK": 400,
-          "UNAUTHORIZED": 401
+          "UNAUTHORIZED": 401,
+          "VISIBILITY_NOT_ADMITTED": 400
         },
         "x-write-scope": "project"
       }
     },
     "/api/v2/artifacts/{id}/edits": {
       "post": {
-        "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, an edit of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+        "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, an edit of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
         "operationId": "postApiV2ArtifactsByIdEdits",
         "parameters": [
           {
@@ -3734,8 +3919,11 @@
           "DOC_SERVICE_UNAVAILABLE": 503,
           "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
           "EDIT_QUEUE_FULL": 429,
+          "FIND_CROSSES_SPAN": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
+          "INSERT_DOES_NOT_FIT": 400,
           "INTERNAL": 500,
           "INVALID_ASK_BLOCK": 400,
           "INVALID_CI_CHECK": 400,
@@ -4023,6 +4211,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -4147,6 +4336,7 @@
           "DOCUMENT_LOADS": 409,
           "DOC_NEWER_CONTENT": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -4533,6 +4723,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -4780,6 +4971,7 @@
           "ENVOY_REFILLING": 503,
           "ENVOY_UNAVAILABLE": 503,
           "ENVOY_UNSUBSCRIBE_FAILED": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -5028,6 +5220,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -5063,7 +5256,7 @@
     },
     "/api/v2/artifacts/{id}/versions/{number}": {
       "get": {
-        "description": "One version of a document, a file or an image, of any owner. A document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v\u003cnumber\u003e before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the credential of every write that author made to the version proved it. include=blocks adds to a document version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND.",
+        "description": "One version of a document, a file or an image, of any owner. A document version answers as JSON; a file or an image version answers its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, so no upload runs as a script (a browser may still reuse unasked, for up to a year, a copy it stored under a JavaScript type from an earlier release, but not a download=true copy, which it asks for again), with Content-Disposition: attachment naming the artifact's name, -v\u003cnumber\u003e before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the credential of every write that author made to the version proved it. include=blocks adds to a document version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND.",
         "operationId": "getApiV2ArtifactsByIdVersionsByNumber",
         "parameters": [
           {
@@ -5124,7 +5317,7 @@
             }
           },
           "200": {
-            "description": "a file version answers that file's bytes under its own content type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
+            "description": "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
             "content": {
               "*/*": {},
               "application/json": {
@@ -5638,6 +5831,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -5767,6 +5961,7 @@
           "ENVOY_UNAVAILABLE": 503,
           "FOLLOWER_FORBIDDEN": 403,
           "FOLLOWER_INPUT": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -5883,6 +6078,7 @@
           "FOLLOWER_FORBIDDEN": 403,
           "FOLLOWER_INPUT": 400,
           "FOLLOWER_NOT_FOUND": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -6116,6 +6312,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -6537,6 +6734,7 @@
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -6983,6 +7181,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -7103,6 +7302,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -7357,6 +7557,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "COMMENT_NOT_FOUND": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -7493,6 +7694,7 @@
           "COMMENT_NOT_FOUND": 404,
           "DECISION_BLOCK_IN_BODY": 400,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -7722,6 +7924,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -8112,6 +8315,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CREDENTIAL_GRANT_NOT_FOUND": 404,
           "FEATURE_OFF": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "GRANT_ID_INPUT": 400,
           "GRANT_MOVING": 409,
           "IDENTITY_ERROR": 500,
@@ -8610,6 +8814,7 @@
           "DECIDE_ON_BROKER_PAGE": 403,
           "DISPATCH_SIGNIN_OFF": 400,
           "FEATURE_OFF": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_DECISION": 400,
@@ -8956,7 +9161,7 @@
     },
     "/api/v2/delivery/timeline": {
       "get": {
-        "description": "The delivery timeline within [from, to) (default the last 7 days), the search q (title or PR id) and the given facets (repeatable repo, parent_agent, session, issue, priority (P0-P3, the priority the PR's issue resolves to: its own, else that of the nearest issue above it that has one), component (a parent includes its children), author, rework, deployed; __no_issue__, __no_priority__, __no_component__ and __no_session__ select by cause): merges with each PR's issue title, priority (that resolved priority's label) with priority_from (the key of the issue it comes from, null where it is the issue's own) and effective components, successful production deploys with every window PR they shipped first, pipeline failures with each run's production job and failing step, and merged work waiting to deploy, each PR's deployed_status (deployed, waiting, not_tracked) computed from stored facts; facet_counts (each facet counted with every other facet applied and its own ignored), color_counts (with none applied), the components and issue titles the window names, data freshness, and measures (what GET /api/v1/delivery/measures answers for the same window, search and facets); 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
+        "description": "The delivery timeline within [from, to) (default the last 7 days), the search q (title or PR id) and the given facets (repeatable repo, parent_agent, session, issue, priority (P0-P3, the priority the PR's issue resolves to: its own, else that of the nearest issue above it that has one), component (a parent includes its children), author, rework, deployed; __no_issue__, __no_priority__, __no_component__ and __no_session__ select by cause): merges with each PR's issue title, priority (that resolved priority's label) with priority_from (the key of the issue it comes from, null where it is the issue's own) and effective components, successful production deploys, each with every window PR attributed to its deploy, pipeline failures with each run's production job and failing step, and merged work waiting to deploy, each PR's deployed_status (deployed, waiting, not_tracked) computed from stored facts and lead_timed (whether the measures count its lead times to production: false for a PR merged before its repository's first recorded deploy, which reads deployed all the same, and for one with no deploy; a Dispatch of the release before sends none, which a reader takes as true); facet_counts (each facet counted with every other facet applied and its own ignored), color_counts (with none applied), the components and issue titles the window names, data freshness, and measures (what GET /api/v1/delivery/measures answers for the same window, search and facets); 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
         "operationId": "getApiV2DeliveryTimeline",
         "parameters": [
           {
@@ -9189,7 +9394,7 @@
     },
     "/api/v2/deploys": {
       "get": {
-        "description": "The programs' current deploys in the repository repo= names (owner/repo; any other value, none among them, is 400 DEPLOY_INPUT), ordered by program, each with its source, its writer and its workflow run attempt, known or unknown. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
+        "description": "The programs' current deploys in the repository repo= names (owner/repo; any other value, none among them, is 400 DEPLOY_INPUT), ordered by program, each with its source, its writer, its workflow run attempt, known or unknown, and the generation, image_digest and config_fingerprint its sender gave, each absent where it gave none. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
         "operationId": "getApiV2Deploys",
         "parameters": [
           {
@@ -9303,7 +9508,7 @@
         }
       },
       "post": {
-        "description": "Record a program's deployed build: repo is the owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the 40 lowercase hexadecimal characters of the build, and deployed_at no more than five minutes ahead (the time of the request where the body names none). Answers 201 the new deploy, its writer the credential's own identity, and 200 the program's current deploy where the body names that build again. 400 DEPLOY_INPUT for a value the record does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's current one. A deploy is a deployment-wide fact, so a credential scoped to one project is refused it.",
+        "description": "Record a program's deployed build: repo is the owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the 40 lowercase hexadecimal characters of the build, and deployed_at no more than five minutes ahead (the time of the request where the body names none). generation, image_digest and config_fingerprint are optional: generation an integer of 1 or more, image_digest sha256: and 64 lowercase hexadecimal characters, config_fingerprint 1 to 128 characters. A deploy that names a generation is keyed by its program and its generation: a new generation is a new deploy whatever its commit, so a roll of one build with a new config opens a new observation window, and the same generation again answers 200 the stored deploy. Answers 201 the new deploy, its writer the credential's own identity, and 200 the program's current deploy where a body with no generation names that build again. 400 DEPLOY_INPUT for a value the record does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's current one, a new generation among them, or a generation below the program's newest. A deploy is a deployment-wide fact, so a credential scoped to one project is refused it.",
         "operationId": "postApiV2Deploys",
         "parameters": [
           {
@@ -9387,6 +9592,7 @@
           "DEPLOY_COMMIT_UNKNOWN": 400,
           "DEPLOY_INPUT": 400,
           "DEPLOY_NOT_NEWEST": 409,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -9557,7 +9763,7 @@
     },
     "/api/v2/going-actions": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_project_update and dispatch_spec_source, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_settle, dispatch_state, dispatch_premortem_convert, dispatch_project_update, dispatch_spec_source, dispatch_architecture_source and dispatch_api, and not dispatch_lens, dispatch_finding, dispatch_risk, dispatch_constraint and dispatch_pointer, whose /api/v1 routes have no /api/v2 route yet, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call, dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final, dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), dispatch_architecture_source names which repositories' architecture model a project holds (its architecture sources), dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them, and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
         "operationId": "getApiV2GoingActions",
         "parameters": [
           {
@@ -9737,6 +9943,7 @@
           "CAP_EXCEEDED": 400,
           "GOING_ASKER_NAMES_NOBODY": 403,
           "GOING_INPUT": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -10210,7 +10417,7 @@
         ]
       },
       "post": {
-        "description": "Create an issue, a bearer naming its session in actor: a native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every create names its project, an import included: external with no project, or an empty one, is 400 INVALID_ISSUE, and an external ref already linked to an issue of another project is 400 EXTERNAL_PROJECT_MISMATCH. A credential that names one project creates in another project as a credential that names none may, but a project that does not exist and a private project the credential does not name are alike 404 NOT_FOUND, with nothing created. assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day in the past is taken; any other value is 400 DUE_DATE_INPUT). A title over 1000 characters is 400 CAP_EXCEEDED. An unforced create, not an import, that is a near copy of an issue of the same project that is not done and is not its ancestor is 409 POSSIBLE_DUPLICATE with the candidates; a near-copy read that does not answer in time lets the create in. Answers 201 the issue with advice beside it, and 200 the issue an external ref already imported. After the write commits, a related-item check searches the project by meaning and by its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome found, none or not_made with the reason in missing), how it searched, the three items most like the new issue with each ask item's answer state, words to search with by hand (search_query), and under force the near copies forced past (title_matches). A blocked_by that would make the new issue wait on itself through its parent is 409 ISSUE_CYCLE. When Legion runs the new issue, because it or an issue of its own project above it carries the label legion, and once a role-holder publication has marked the project, a create under a parent by a session that is no person and no architect of the parent or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT, and so, while the project's proven_sessions is on, is one by such an architect on a credential that does not prove its session. A create under a parent of another project is judged as a root of the new issue's own project, which this check does not judge. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential. A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a create that names a priority of 1 to 3 needs no scope; a priority that an issue above the new issue has is none of its own. A new issue with no priority of its own takes its parent's resolved_priority: the parent's own priority if set, or the nearest priority above it in any project otherwise. A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered for the new issue's project uses its own broker credential. The controller's credential must prove the registered session. The parent's architect must be the session in the parent's own architect row of issue_role_holders (PUT /api/v2/issues/{key}/role-holder-set), in whatever project the parent is. If that project requires proven sessions, the architect's credential must prove that session. An architect further above, a holder of another role of the parent and the parent's claim holder do not qualify as the parent's architect. Without the p0 scope or either exception, Dispatch returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 before the near-copy check and writes nothing. A parent that does not exist, or one of a private project that the credential does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported answers that issue and sets no priority.",
+        "description": "Create an issue, a bearer naming its session in actor: a native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every create names its project, an import included: external with no project, or an empty one, is 400 INVALID_ISSUE, and an external ref already linked to an issue of another project is 400 EXTERNAL_PROJECT_MISMATCH. A credential that names one project creates in another project as a credential that names none may, but a project that does not exist and a private project the credential does not name are alike 404 NOT_FOUND, with nothing created. assignee defaults to the creating person, the personal token's owner, the parent's assignee when the parent is of the issue's own project, or the project's default assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day in the past is taken; any other value is 400 DUE_DATE_INPUT). A title over 1000 characters is 400 CAP_EXCEEDED. An unforced create, not an import, that is a near copy of an issue of the same project that is not done and is not its ancestor is 409 POSSIBLE_DUPLICATE with the candidates; a near-copy read that does not answer in time lets the create in. Answers 201 the issue with advice beside it, and 200 the issue an external ref already imported. After the write commits, a related-item check searches the project by meaning and by its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome found, none or not_made with the reason in missing), how it searched, the three items most like the new issue with each ask item's answer state, words to search with by hand (search_query), and under force the near copies forced past (title_matches). A blocked_by that would make the new issue wait on itself through its parent is 409 ISSUE_CYCLE. When Legion runs the new issue, because it or an issue of its own project above it carries the label legion, and once a role-holder publication has marked the project, a create under a parent by a session that is no person and no architect of the parent or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT, and so, while the project's proven_sessions is on, is one by such an architect on a credential that does not prove its session. A create under a parent of another project is judged as a root of the new issue's own project, which this check does not judge. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential. A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a create that names a priority of 1 to 3 needs no scope; a priority that an issue above the new issue has is none of its own. A new issue with no priority of its own takes its parent's resolved_priority: the parent's own priority if set, or the nearest priority above it in any project otherwise. A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered for the new issue's project uses its own broker credential. The controller's credential must prove the registered session. The parent's architect must be a session in one of the parent's own architect rows of issue_role_session_holders (PUT /api/v2/issues/{key}/role-holder-session-set), in whatever project the parent is. If that project requires proven sessions, the architect's credential must prove that session. An architect further above, a holder of another role of the parent and the parent's claim holder do not qualify as the parent's architect. Without the p0 scope or either exception, Dispatch returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 before the near-copy check and writes nothing. A parent that does not exist, or one of a private project that the credential does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported answers that issue and sets no priority.",
         "operationId": "postApiV2Issues",
         "parameters": [
           {
@@ -10322,6 +10529,7 @@
           "DOCUMENT_WRITER_NOT_ARCHITECT": 403,
           "DUE_DATE_INPUT": 400,
           "EXTERNAL_PROJECT_MISMATCH": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ASK_BLOCK": 400,
@@ -10743,6 +10951,7 @@
           "ENVOY_UNAVAILABLE": 503,
           "EXTERNAL_LINK_TAKEN": 409,
           "FOREIGN_CHILD_OPEN": 409,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ISSUE": 400,
@@ -10935,7 +11144,7 @@
         }
       },
       "post": {
-        "description": "Upload an issue document or file. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. To replace a document, precondition {document} names the token GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), which Dispatch checks under the write lock; a replacement naming none is taken for now and counted (envoy_dispatch_document_replacements_unguarded_total on /metrics). To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. An issue's plan, Verification document and decisions document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md, decisions.md; plan-md, verification-md, decisions-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one that does not exist, both decided before the body is stored to disk or parsed; the body is still read and discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. On an issue Legion runs, an upload of its spec or Verification document, a file under the name verification.md among them, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+        "description": "Upload an issue document or file. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. To replace a document, precondition {document} names the token GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), which Dispatch checks under the write lock; a replacement naming none is taken for now and counted (envoy_dispatch_document_replacements_unguarded_total on /metrics). To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. An issue's plan and Verification document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. A new artifact whose name gives the slug of the issue's decisions document is 409 DECISIONS_ARE_NODES: a decision is a `decision` block in the spec. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one that does not exist, both decided before the body is stored to disk or parsed; the body is still read and discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. On an issue Legion runs, an upload of its spec or Verification document, a file under the name verification.md among them, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
         "operationId": "postApiV2IssuesByKeyArtifacts",
         "parameters": [
           {
@@ -11077,6 +11286,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "FILE_STORE_UNAVAILABLE": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ARTIFACT": 400,
@@ -11379,6 +11589,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ANCHOR": 400,
@@ -11646,6 +11857,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CLAIM_CONTENDED": 409,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -11779,6 +11991,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CLAIM_CONTENDED": 409,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -11812,7 +12025,7 @@
     },
     "/api/v2/issues/{key}/collaborators": {
       "get": {
-        "description": "Everyone who worked an issue, running or not, one row each: a person is the assignee or anyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks, newest first; an agent session is such an event's actor that is a session (the Legion daemon's own writer left out), or a session the listener's Legion agent registry records for the issue, which adds legion. The people come first, then the sessions. Each row carries reasons (assignee, claimed, posted, answered) and last_at; no running state. limit 1 to 200 (default 50) and offset; legion_registry unavailable when the listener did not answer, the rest still answered. 404 ISSUE_NOT_FOUND.",
+        "description": "Everyone who worked an issue, running or not, one row each: a person is the assignee or anyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks, newest first; an agent session is such an event's actor that is a session (the Legion daemon's own writer left out), or a session that holds or held a role of the issue, as the issue's role holders record it, which adds legion. The people come first, then the sessions. Each row carries reasons (assignee, claimed, posted, answered) and last_at; no running state. limit 1 to 200 (default 50) and offset; legion_registry ok, since the route asks no listener (a server of an earlier release answers unavailable when its listener did not answer, the rest still answered). 404 ISSUE_NOT_FOUND.",
         "operationId": "getApiV2IssuesByKeyCollaborators",
         "parameters": [
           {
@@ -12145,6 +12358,7 @@
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
           "ASK_ID_INPUT": 400,
+          "AUTHOR_NAMES_NOBODY": 403,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -12158,6 +12372,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ANCHOR": 400,
@@ -12195,7 +12410,8 @@
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
           "TURN_REQUIRES_ASK": 400,
-          "UNAUTHORIZED": 401
+          "UNAUTHORIZED": 401,
+          "VISIBILITY_NOT_ADMITTED": 400
         },
         "x-write-scope": "project"
       }
@@ -12297,7 +12513,7 @@
     },
     "/api/v2/issues/{key}/decisions": {
       "get": {
-        "description": "The issue's decisions: the `##` sections of its decisions.md in document order - a `###` section under `## Replaced` for a replaced one - with its heading block, ref and markdown, its text_sha256, the ask ids its blocks mention (kind person when it has any, agent otherwise), whether a paragraph of it starts `Unsure:`, the version its text last changed in, the keep a person recorded, whether it waits for review, and one entry per link from its blocks to a spec block, each stale when the decision changed after it first linked that block and the block has not changed since. limit 1 to 200 (default 50) and offset; document the dispatch:// address of its decisions.md, null with no decisions where it has none. include=open_questions adds open_questions beside them, its open asks whose block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
+        "description": "The issue's decisions, read from the store as GET /api/v1/issues/{key}/decisions answers its decisions member: each live `decision` block node of any of its documents and each answered ask the issue asked, in the order of that read's entries, with its block, ref and text, its text_sha256 (a decision's own words, none of the readings it closes with), kind agent for a decision and person for an answered ask or a decision a person decided that nobody kept, the asks it came from, its uncertainty, whether it is replaced, the version its words last changed in, the keep a person recorded, whether it waits for review, and one link per spec node it shaped, each stale when the decision's words changed after the tie and the node's text has not changed since. No read answers from the text of a decisions document. limit 1 to 200 (default 50) and offset; document is the dispatch:// address of the issue's decisions document, or null if none stands. A retired document stands again if it has a version newer than its latest retirement, or a content-changing update or checkpoint above its retirement's update mark. include=open_questions adds open_questions beside them, its open asks whose block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
         "operationId": "getApiV2IssuesByKeyDecisions",
         "parameters": [
           {
@@ -12432,7 +12648,7 @@
     },
     "/api/v2/issues/{key}/decisions/{block_id}/state": {
       "put": {
-        "description": "Record that the caller, a person, agrees with a decision as the text they read it at (the person and approve scopes): text_sha256 is the decision's own from GET /api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with nothing written (400 INVALID_KEEP for a body without it). Answers the keep and appends decision.kept, which wakes nobody; a keep of the same text_sha256 by the person who kept it answers the keep as it stands and writes nothing, and anybody else's moves the keep to them. 400 STATE_INVALID for any other state; {block_id} is the heading block of a decision of the issue's decisions.md outside `## Replaced`, and any other block is 404 BLOCK_NOT_FOUND; 404 ISSUE_NOT_FOUND.",
+        "description": "Record that the caller, a person, agrees with a decision as the text they read it at (the person and approve scopes): text_sha256 is the decision's own from GET /api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with nothing written (400 INVALID_KEEP for a body without it). {block_id} is the block of an agent's decision, a decision block of one of the issue's documents (the oldest of them that holds a decision at that block id), on whose node the keep appends a kept_by tuple to the caller and a kept_text_sum value holding the sum, with the decision_keeps row as their projection, as POST /api/v1/artifacts/{id}/blocks/{block_id}/keep does; until the decisions step retires it, it may also be a section heading of the issue's decisions document an earlier release stored, outside `## Replaced`, whose keep is that row alone. Answers the keep and appends decision.kept, which wakes nobody; a keep of the same text_sha256 by the person who kept it answers the keep as it stands and writes nothing, and anybody else's moves the keep to them. 400 STATE_INVALID for any other state; a decision marked replaced, a heading of a retired decisions document and any other block are 404 BLOCK_NOT_FOUND; 404 ISSUE_NOT_FOUND.",
         "operationId": "putApiV2IssuesByKeyDecisionsByBlockIdState",
         "parameters": [
           {
@@ -12557,6 +12773,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -12985,6 +13202,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "HANDOFF_FORBIDDEN": 403,
           "HANDOFF_INPUT": 400,
           "IDENTITY_ERROR": 500,
@@ -13219,6 +13437,7 @@
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -13347,6 +13566,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -13513,7 +13733,7 @@
     },
     "/api/v2/issues/{key}/results": {
       "post": {
-        "description": "Record one result of one check, a bearer naming its session in actor. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK, and a check CI proves 409 CHECK_PROVED_BY_CI. role is optional and never stored: the stored role is the role the recording session holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-set), and the empty string for a session that holds none and for a person. While the project of {key} records proven sessions (PATCH /api/v2/projects/\u003cproject\u003e), a session's role is taken only from a credential that proves that session, and a credential that proves no session, such as the shared token, records with no role whatever session it names. A role the request names is at most 32 characters of a-z and -, verdict pass or fail, commit 40 lowercase hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch stores at the commit decides with no read), or by one in which the issue's external links name an open or merged GitHub pull request (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) and that Dispatch's GitHub App is installed on and can read; a record reads at most 10 linked pull requests. A commit no such repository holds is 400 RESULT_COMMIT_UNKNOWN, naming the commit, each repository asked and each linked pull request Dispatch could not read or set aside. A read of a linked pull request or a linked repository that did not answer (a rate limit, a 5xx, a transport failure), where no repository is shown to hold the commit, is 502 GITHUB_UNREADABLE naming that repository, and records nothing: record the result again, after the Retry-After a rate limit carries. An issue that resolves to no repository takes any commit, and one whose repository, or an attributed pull request's repository, Dispatch cannot read takes it unless such a linked read did not answer. A result at the commit of a linked or an attributed pull request's repository keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. A closed issue takes a result only for an after_merge or default_branch check (409 ISSUE_CLOSED). A pass of a before_merge check states the negative control that would have caught its failure: one whose negative_control is empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, naming the field and the check's block id, asked after the closed-issue refusal; a pass of an after_merge or default_branch check and any fail may leave it empty. A check reworded by a document version at each of the two attempts this write makes is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, line the pull-request body line the result implies, and appends result.recorded on the check's issue; the answer carries role_notice where the request named a role, saying which role Dispatch recorded instead, and where a session's result is stored with no role, saying why (the project's proven-sessions setting where the credential does not prove the session, else that the session is not among the role holders the Legion daemon last published) and when a second record helps; role_not_taken is the named role where it is not the role stored. 404 ISSUE_NOT_FOUND.",
+        "description": "Record one result of one check, a bearer naming its session in actor. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK, and a check CI proves 409 CHECK_PROVED_BY_CI. role is optional and never stored: the stored role is the role the recording session holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and the empty string for a session that holds none and for a person. While the project of {key} records proven sessions (PATCH /api/v2/projects/\u003cproject\u003e), a session's role is taken only from a credential that proves that session, and a credential that proves no session, such as the shared token, records with no role whatever session it names. A role the request names is at most 32 characters of a-z and -, verdict pass or fail, commit 40 lowercase hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch stores at the commit decides with no read), or by one in which the issue's external links name an open or merged GitHub pull request (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) and that Dispatch's GitHub App is installed on and can read; a record reads at most 10 linked pull requests. A commit no such repository holds is 400 RESULT_COMMIT_UNKNOWN, naming the commit, each repository asked and each linked pull request Dispatch could not read or set aside. A read of a linked pull request or a linked repository that did not answer (a rate limit, a 5xx, a transport failure), where no repository is shown to hold the commit, is 502 GITHUB_UNREADABLE naming that repository, and records nothing: record the result again, after the Retry-After a rate limit carries. An issue that resolves to no repository takes any commit, and one whose repository, or an attributed pull request's repository, Dispatch cannot read takes it unless such a linked read did not answer. A result at the commit of a linked or an attributed pull request's repository keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. A closed issue takes a result only for an after_merge or default_branch check (409 ISSUE_CLOSED). A pass of a before_merge check states the negative control that would have caught its failure: one whose negative_control is empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, naming the field and the check's block id, asked after the closed-issue refusal; a pass of an after_merge or default_branch check and any fail may leave it empty. A check reworded by a document version at each of the two attempts this write makes is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, line the pull-request body line the result implies, and appends result.recorded on the check's issue; the answer carries role_notice where the request named a role, saying which role Dispatch recorded instead, and where a session's result is stored with no role, saying why (the project's proven-sessions setting where the credential does not prove the session, else that the session is not among the role holders the Legion daemon last published) and when a second record helps; role_not_taken is the named role where it is not the role stored. 404 ISSUE_NOT_FOUND.",
         "operationId": "postApiV2IssuesByKeyResults",
         "parameters": [
           {
@@ -13602,6 +13822,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "GITHUB_UNREADABLE": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -13728,6 +13949,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "GITHUB_UNREADABLE": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -13763,9 +13985,215 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/issues/{key}/role-holder-session-set": {
+      "get": {
+        "description": "The session that holds each role of this issue by session, as the Legion daemon last published it: holders, Legion's six roles in workflow order and then each role the deployment defines by name, [] when no session holds a role, two sessions of one role among them, each {role, session, claim, works_step, recorded_at}, ordered by role then session. The one-session-per-role fold is at GET /api/v2/issues/{key}/role-holder-set and GET /api/v1/issues/{key}/role-holders. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "operationId": "getApiV2IssuesByKeyRoleHolderSessionSet",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueRoleHolderSet"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "ISSUE_NOT_FOUND": 404,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      },
+      "put": {
+        "description": "Publish the session that holds each role of this issue by session, two sessions of one role among them, a bearer naming its session in actor: role one of architect, planner, implementer, tester, reviewer and merger or a role the deployment defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller), session a session id of at most 256 bytes, claim the Legion claim token of an agent of the issue it holds the role by (named at most once, left out for a holder with none) and works_step whether that claim works the role's step, or [] for an issue where no session holds a role. This is the whole set with each holder's claim; the one-session-per-role /api/v2/issues/{key}/role-holder-set and /api/v1/issues/{key}/role-holders answer the fold of it, the holder whose claim works the role's step, else the newest, with no claim. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. With DISPATCH_LEGION_STATUS_SCOPE on, only a Legion daemon's own broker token publishes: a credential that holds legion-status and proves session legion-daemon:\u003cproject\u003e, or one that holds legion-status, proves session legion-daemon:\u003cP\u003e of another project's daemon and names that project P. Every other credential is 403 ROLE_HOLDER_FORBIDDEN, the shared token whose actor names that session included. With it off, the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. Every write the route takes marks the issue's project, an empty set included, and from then on a write of the spec or the Verification document of an issue of the project that Legion runs needs a person or an architect of the issue or of an issue above it (403 DOCUMENT_WRITER_NOT_ARCHITECT). The body is the issue's whole set by session and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. A write that changes the fold appends one issue event, issue.role_holders_changed, in the fold's one-session-per-role shape; a write that keeps every fold pair appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 the stored set by session, holders, Legion's six roles in workflow order and then each role the deployment defines by name, [] when no session holds a role, each {role, session, claim, works_step, recorded_at} ordered by role then session; a body naming the stored set already, in any order, on a project a write has marked, whose fold already records what this write's credential would record and matches the fold of that set, answers that set and writes nothing. A body without holders, a session that is not a session id or is over 256 bytes, a session or a claim named twice, a claim that is not of the issue, an empty session and works_step with no claim are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "operationId": "putApiV2IssuesByKeyRoleHolderSessionSet",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueRoleHolderSetInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueRoleHolderSet"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_ROLE_HOLDER": 400,
+          "INVALID_UTF8": 400,
+          "ISSUE_NOT_FOUND": 404,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "ROLE_HOLDER_FORBIDDEN": 403,
+          "ROLE_HOLDER_NOT_PROVEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/issues/{key}/role-holder-set": {
       "get": {
-        "description": "The session that holds each role of this issue, as the Legion daemon last published it: holders, Legion's six roles in workflow order and then each role the deployment defines by name, [] when no session holds a role. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "The fold of the set the Legion daemon last published, one session per role: holders, Legion's six roles in workflow order and then each role the deployment defines by name, [] when no session holds a role. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
         "operationId": "getApiV2IssuesByKeyRoleHolderSet",
         "parameters": [
           {
@@ -13854,7 +14282,7 @@
         }
       },
       "put": {
-        "description": "Publish the session that holds each role of this issue, a bearer naming its session in actor: role one of architect, planner, implementer, tester, reviewer and merger or a role the deployment defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. With DISPATCH_LEGION_STATUS_SCOPE on, only a Legion daemon's own broker token publishes: a credential that holds legion-status and proves session legion-daemon:\u003cproject\u003e, or one that holds legion-status, proves session legion-daemon:\u003cP\u003e of another project's daemon and names that project P. Every other credential is 403 ROLE_HOLDER_FORBIDDEN, the shared token whose actor names that session included. With it off, the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. Each stored pair records whether a daemon's own token wrote it, the issue's own daemon's or another project's daemon's, a pair the write keeps unchanged included, and only such a pair names an architect whose write R26 lets through. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. A write that changes the set of pairs appends one issue event, issue.role_holders_changed, whose payload is the set it stored and the set it replaced, each in the order the answer names them, as the write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps every pair appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Each write the route takes marks the issue's project, and from then on a write of the spec or the Verification document of an issue of the project that Legion runs needs a person or an architect of the issue or of an issue above it (403 DOCUMENT_WRITER_NOT_ARCHITECT). Answers 200 the set this write stored, holders, Legion's six roles in workflow order and then each role the deployment defines by name, [] when no session holds a role; a body naming the set already stored, in any order, on a project a write has marked, whose every pair already records what this write's credential would record, answers that set and writes nothing. A body without holders, a session that is not a session id or is over 256 bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "Publish the session that holds each role of this issue, a bearer naming its session in actor: role one of architect, planner, implementer, tester, reviewer and merger or a role the deployment defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. With DISPATCH_LEGION_STATUS_SCOPE on, only a Legion daemon's own broker token publishes: a credential that holds legion-status and proves session legion-daemon:\u003cproject\u003e, or one that holds legion-status, proves session legion-daemon:\u003cP\u003e of another project's daemon and names that project P. Every other credential is 403 ROLE_HOLDER_FORBIDDEN, the shared token whose actor names that session included. With it off, the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. Each stored pair records whether a daemon's own token wrote it, the issue's own daemon's or another project's daemon's, a pair the write keeps unchanged included, and only such a pair names an architect whose write R26 lets through. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is the fold it stored and the fold it replaced, each in the order the answer names them, as the write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Each write the route takes marks the issue's project, and from then on a write of the spec or the Verification document of an issue of the project that Legion runs needs a person or an architect of the issue or of an issue above it (403 DOCUMENT_WRITER_NOT_ARCHITECT). Answers 200 the fold of its stored by-session set, one session per role, holders, Legion's six roles in workflow order and then each role the deployment defines by name, [] when no session holds a role. Its unchanged-set check compares the body, mapped to the by-session entries the write stores (no claim, works_step false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold that drifted during a mixed roll. It writes nothing only when that whole set and its fold match, on a project a write has marked, whose every pair already records what this write's credential would record. A body without holders, a session that is not a session id or is over 256 bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
         "operationId": "putApiV2IssuesByKeyRoleHolderSet",
         "parameters": [
           {
@@ -13935,6 +14363,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -14293,6 +14722,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -14418,6 +14848,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -14543,6 +14974,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -14668,6 +15100,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -14905,6 +15338,7 @@
           "ENVOY_REFILLING": 503,
           "ENVOY_UNAVAILABLE": 503,
           "ENVOY_UNSUBSCRIBE_FAILED": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -15051,6 +15485,89 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/legion/admission-blocks": {
+      "get": {
+        "description": "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A project-scoped credential is refused 403 PROJECT_SCOPE.",
+        "operationId": "getApiV2LegionAdmissionBlocks",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegionAdmissionBlocksResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
@@ -15318,6 +15835,7 @@
           "BROWSER_SIGN_IN_REQUIRED": 403,
           "CODE_REQUIRED": 400,
           "FEATURE_OFF": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -15685,6 +16203,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CREDENTIAL_ID_INPUT": 400,
           "FEATURE_OFF": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -15791,6 +16310,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ASK_BLOCK": 400,
@@ -15895,6 +16415,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ASK_BLOCK": 400,
@@ -15928,7 +16449,7 @@
     },
     "/api/v2/me": {
       "get": {
-        "description": "Who the server takes the caller for. kind is user for a person at a browser and agent for every other credential, a personal token holding the person scope included, since the kind names the credential and not the act. person is the lowercase email of the person the credential acts for: the person at the browser, a personal token's owner, or a broker-issued token's person, null for the shared token, a service-account token and a broker-issued token that names a service. session is the session the credential proved, null for every credential but an access token the secrets broker issued; service is a verified service-account token's Kubernetes subject, or the service a broker-issued token naming no person names: the fleet of a machine nobody has signed in on, a read entry's service, the Kubernetes account an exchange entry lists, or a job's identity as its job entry lists it, null for every other; project is the project key of a single-project named or results token, null otherwise. A person-scoped token returns null for project even if it lists one project. A token that names a project writes other projects' objects as a credential that names none does, a private project it does not name excepted. project_scope is the project scope of an access token the secrets broker issued, null for every other credential: named for a token an operator's or a job's entry mapped to its project, or for an exchange entry's token naming its account and no project. public is for a job's token that names no one project. person is for a person's own token, including a limited member's machine login or Dispatch sign-in, and for a machine's token that names no person. none is for a read entry's token. A token narrowed to reading answers the word it narrows. scopes is the OAuth scopes the credential holds, [] for none: person acts as the person on the routes the dashboard reaches, approve settles what a person settles, and p0 makes work P0: it sets an issue's own priority 0, and it lets a move under a parent, a clear of an issue's own priority and a new issue with no priority make an issue P0 by the priority it takes from an issue above it, though the parent's architect files such a new issue without it (a person at a browser holds all, a personal token holds p0 only where its maker gave it, a Dispatch sign-in's broker-issued token holds it only where its person ticked it, and no other broker-issued token, shared token or service-account token holds it). Read-only credentials list read after those scopes. cut is their past read time in UTC, or null when there is no cut; this route reports the cut rather than reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"]: with DISPATCH_LEGION_STATUS_SCOPE on, legion-status or person lets a credential make the writes of a Legion issue that PATCH /api/v2/issues/{key} refuses to every other credential, but for the owning architect's status write: a broker-issued token whose session the daemon's own token published as the architect of an issue above writes done, backlog, icebox or triage. sign_in_required is true where Dispatch refuses every write of the credential with a 403 until a person signs in on its machine, which is a broker-issued token of a machine nobody has signed in on, and false for every other credential, including a job's token, an exchange entry's token naming its account and every read-only credential.",
+        "description": "Who the server takes the caller for. kind is user for a person at a browser and agent for every other credential, a personal token holding the person scope included, since the kind names the credential and not the act. person is the lowercase email of the person the credential acts for: the person at the browser, a personal token's owner, or a broker-issued token's person, null for the shared token, a service-account token and a broker-issued token that names a service. session is the session the credential proved, null for every credential but an access token the secrets broker issued; service is a verified service-account token's Kubernetes subject, or the service a broker-issued token naming no person names: the fleet of a machine nobody has signed in on, a read entry's service, the Kubernetes account an exchange entry lists, or a job's identity as its job entry lists it, null for every other; project is the project key the credential's token names, null where it names none, a job's token whose entry names public among them, and null for a person-scoped token even where it lists one project; a token that names a project writes other projects' objects as a credential that names none does, a private project it does not name excepted. project_scope is the project scope of an access token the secrets broker issued, null for every other credential: named for a token an operator's or a job's entry mapped to its project, and for an exchange entry's token naming its account and no project, public for a job's token that names no one project, person for a person's own token, a limited member's machine login and Dispatch sign-in among them, and for a machine's token that names no person, and none for a read entry's token; a token narrowed to reading answers the word it narrows. scopes is the OAuth scopes the credential holds, [] for none: person acts as the person on the routes the dashboard reaches, approve settles what a person settles, and p0 makes work P0: it sets an issue's own priority 0, and it lets a move under a parent, a clear of an issue's own priority and a new issue with no priority make an issue P0 by the priority it takes from an issue above it, though the parent's architect files such a new issue without it (a person at a browser holds all, a personal token holds p0 only where its maker gave it, a Dispatch sign-in's broker-issued token holds it only where its person ticked it, and no other broker-issued token, shared token or service-account token holds it). Read-only credentials list read after those scopes. cut is their past read time in UTC, or null when there is no cut; this route reports the cut rather than reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"]: with DISPATCH_LEGION_STATUS_SCOPE on, legion-status or person lets a credential make the writes of a Legion issue that PATCH /api/v2/issues/{key} refuses to every other credential, but for the owning architect's status write: a broker-issued token whose session the daemon's own token published as the architect of an issue above writes done, backlog, icebox or triage. sign_in_required is true where Dispatch refuses every write of the credential with a 403 until a person signs in on its machine, which is a broker-issued token of a machine nobody has signed in on, and false for every other credential, including a job's token, an exchange entry's token naming its account and every read-only credential.",
         "operationId": "getApiV2Me",
         "parameters": [
           {
@@ -16198,6 +16719,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "BROWSER_SIGN_IN_REQUIRED": 403,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -16298,6 +16820,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -16325,7 +16848,7 @@
         "x-write-scope": "session"
       },
       "patch": {
-        "description": "Replace the scopes, project list, or both of one of the caller's personal agent tokens ({scopes?, projects?}). Omit a field to keep its value. With neither field the response is 400 TOKEN_SCOPES_INPUT. A read-only token can change its projects but not its scopes. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any other set for a read-only token once the set's own checks pass. A set naming a scope the caller does not hold, even if the token already holds it, is 403 OAUTH_SCOPE_REQUIRED. Send [] for projects to clear the list. More than 16 distinct project keys or a supplied key the caller cannot see is 400 TOKEN_PROJECTS_INPUT. An unseen supplied key gets the same refusal as a nonexistent key. A personal token cannot edit a token whose current list includes a project the caller cannot see (400 TOKEN_PROJECTS_INPUT). That refusal names no project. Only a key supplied in the request can appear in a project refusal. Answers the token without plaintext. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND if the caller does not hold the token.",
+        "description": "Set the scopes of one of the caller's personal agent tokens: the whole set it is to hold, with the mint's refusals. The update may instead name the token's project list, or name both ({scopes?, projects?}): projects is the whole list it is to hold, with the mint's list refusals, so more than 16 distinct project keys or a supplied key the caller cannot see is 400 TOKEN_PROJECTS_INPUT, and an unseen supplied key gets the same refusal as a nonexistent key. Send [] for projects to clear the list. A field the update leaves out keeps its value, and an update naming neither is 400 TOKEN_SCOPES_INPUT, since scopes is required: it is the whole set the token is to hold, unless the update names projects. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any other set for a read-only token once the set's own checks pass (a scope the caller does not hold is the 403 below first); mint a new token instead, though a read-only token can change its project list. A set that names a scope the caller does not hold itself is 403 OAUTH_SCOPE_REQUIRED: only a credential that holds p0 names p0 in a set, also for a token that holds it already, since the set sent is the whole set. A personal token cannot edit a token whose current list includes a project the caller cannot see (400 TOKEN_PROJECTS_INPUT), and that refusal names no project; only a key supplied in the request can appear in a project refusal. Answers the token, with no plaintext. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
         "operationId": "patchApiV2MeAgentTokensById",
         "parameters": [
           {
@@ -16411,6 +16934,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "BROWSER_SIGN_IN_REQUIRED": 403,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -16787,6 +17311,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -17074,6 +17599,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -17430,6 +17956,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "FEATURE_OFF": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -17856,6 +18383,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DATABASE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -18198,6 +18726,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DELETE_CONTENDED": 409,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -18315,6 +18844,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -18572,6 +19102,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -18736,6 +19267,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DELIVERY_NOT_FOUND": 404,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -18877,6 +19409,7 @@
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
           "ENVOY_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
@@ -19340,6 +19873,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -19446,6 +19980,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -19557,6 +20092,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -19927,6 +20463,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -20060,6 +20597,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -20274,6 +20812,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DATABASE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -20397,6 +20936,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DATABASE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "GROUP_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -20514,6 +21054,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DATABASE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -20634,6 +21175,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DATABASE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -20750,6 +21292,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DATABASE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -20986,6 +21529,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DATABASE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -21326,6 +21870,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -21447,6 +21992,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -21559,6 +22105,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -21889,6 +22436,7 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "FILE_STORE_UNAVAILABLE": 502,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ARTIFACT": 400,
@@ -22098,6 +22646,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -22122,6 +22671,122 @@
           "REQUEST_TOO_LARGE": 413,
           "RESULTS_ONLY_TOKEN": 403,
           "ROLE_HOLDER_FORBIDDEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/projects/{key}/delivery-rank": {
+      "post": {
+        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. An input of a project the caller does not see is absent from the rank, as if it did not exist: it does not affect rank, it is not in read_set, and it does not set hidden_inputs. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
+        "operationId": "postApiV2ProjectsByKeyDeliveryRank",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryRankRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankDecision"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankUnread"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "CAP_EXCEEDED": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_BODY": 400,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "TOKEN_REVOKED": 401,
@@ -22964,6 +23629,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "EXCLUDE_ISSUE_INPUT": 400,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -23618,6 +24284,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -24040,6 +24707,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -24339,6 +25007,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -24447,6 +25116,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -24558,6 +25228,7 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -25667,6 +26338,116 @@
         },
         "type": "object"
       },
+      "Admission": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "blocked": {
+            "items": {
+              "$ref": "#/components/schemas/BlockedIssue"
+            },
+            "type": "array"
+          },
+          "cap": {
+            "type": "integer"
+          },
+          "p0Holders": {
+            "type": "integer"
+          },
+          "rank": {
+            "$ref": "#/components/schemas/AdmissionRank"
+          },
+          "trees": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "waiting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "AdmissionBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "admission": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Admission"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "admission",
+          "observed_at"
+        ],
+        "type": "object"
+      },
+      "AdmissionRank": {
+        "properties": {
+          "order": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "readAt": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "setting": {
+            "enum": [
+              "priority_first",
+              "board_rank_alone"
+            ],
+            "type": "string"
+          },
+          "unread": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RankUnread"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "order",
+          "readAt",
+          "unread"
+        ],
+        "type": "object"
+      },
       "AdviceAsk": {
         "additionalProperties": false,
         "properties": {
@@ -25774,6 +26555,124 @@
         ],
         "type": "object"
       },
+      "AgentConversationMessage": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "body": {
+            "type": "string"
+          },
+          "body_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "broadcast_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "deleted_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/MessageDelivery"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "edited_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "in_reply_to": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "issue_key": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "reply_block": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyBlockWithTrees"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "send_request_key": {
+            "description": "The request key of a direct Send, returned only to its author acting as themselves.",
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "issue_key",
+          "author",
+          "body",
+          "target",
+          "in_reply_to",
+          "broadcast_id",
+          "created_at",
+          "edited_at",
+          "deleted_at",
+          "deleted_by",
+          "deliveries",
+          "reply_block"
+        ],
+        "type": "object"
+      },
       "AgentInterruptInput": {
         "properties": {
           "turn_id": {
@@ -25782,6 +26681,33 @@
         },
         "required": [
           "turn_id"
+        ],
+        "type": "object"
+      },
+      "AgentInterruptNoAnswerResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cause": {
+            "enum": [
+              "no_responder",
+              "timeout",
+              "unreadable"
+            ],
+            "type": "string"
+          },
+          "code": {
+            "enum": [
+              "AGENT_NO_ANSWER"
+            ],
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "error"
         ],
         "type": "object"
       },
@@ -25929,7 +26855,7 @@
           },
           "replies": {
             "items": {
-              "$ref": "#/components/schemas/MessageWithTrees"
+              "$ref": "#/components/schemas/AgentConversationMessage"
             },
             "type": [
               "array",
@@ -25945,6 +26871,10 @@
                 "type": "null"
               }
             ]
+          },
+          "send_request_key": {
+            "description": "The request key of a direct Send, returned only to its author acting as themselves.",
+            "type": "string"
           },
           "target": {
             "type": [
@@ -25972,6 +26902,37 @@
           "reply_block",
           "replies",
           "unread"
+        ],
+        "type": "object"
+      },
+      "AgentStreamHistoryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "earlier": {
+            "type": "string"
+          },
+          "frames": {
+            "items": {},
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "history"
+            ],
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "v": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "kind",
+          "session_id",
+          "frames"
         ],
         "type": "object"
       },
@@ -26186,6 +27147,35 @@
         },
         "required": [
           "installed"
+        ],
+        "type": "object"
+      },
+      "ApprovalGateLine": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactApproval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artifact_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "approval"
         ],
         "type": "object"
       },
@@ -26897,6 +27887,61 @@
           "not_architectural",
           "components_without_work",
           "retired_links"
+        ],
+        "type": "object"
+      },
+      "ArtifactApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "ask_id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "content_sha256": {
+            "type": "string"
+          },
+          "content_sha256_source": {
+            "type": "string"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/AskApprovalDocument"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "latest_version": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "requested_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "waiting_on": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "latest_version"
         ],
         "type": "object"
       },
@@ -28483,6 +29528,9 @@
           "revision": {
             "type": "integer"
           },
+          "scope_artifact_id": {
+            "type": "string"
+          },
           "state": {
             "type": "string"
           },
@@ -28706,6 +29754,9 @@
           },
           "revision": {
             "type": "integer"
+          },
+          "scope_artifact_id": {
+            "type": "string"
           },
           "state": {
             "type": "string"
@@ -28938,6 +29989,9 @@
           "revision": {
             "type": "integer"
           },
+          "scope_artifact_id": {
+            "type": "string"
+          },
           "state": {
             "type": "string"
           },
@@ -28976,6 +30030,40 @@
           "document",
           "priority",
           "last_reply"
+        ],
+        "type": "object"
+      },
+      "BandEntries": {
+        "additionalProperties": false,
+        "properties": {
+          "band": {
+            "enum": [
+              "P0",
+              "P1",
+              "P2",
+              "P3",
+              "none",
+              "all"
+            ],
+            "type": "string"
+          },
+          "returned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "starting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "band",
+          "returned",
+          "starting"
         ],
         "type": "object"
       },
@@ -29288,6 +30376,24 @@
           "id",
           "index",
           "cells"
+        ],
+        "type": "object"
+      },
+      "BlockedIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "blockedBy": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue"
         ],
         "type": "object"
       },
@@ -31682,6 +32788,13 @@
               "null",
               "string"
             ]
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -32441,6 +33554,9 @@
       "DecisionLink": {
         "additionalProperties": false,
         "properties": {
+          "changed_since_tie": {
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -32448,11 +33564,21 @@
           "created_version": {
             "type": "integer"
           },
+          "event": {
+            "type": "integer"
+          },
           "from_block": {
             "type": "string"
           },
           "stale": {
             "type": "boolean"
+          },
+          "text_changed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "text_changed_event": {
+            "type": "integer"
           },
           "to": {
             "$ref": "#/components/schemas/GraphNode"
@@ -32463,7 +33589,8 @@
           "to",
           "created_version",
           "created_at",
-          "stale"
+          "stale",
+          "changed_since_tie"
         ],
         "type": "object"
       },
@@ -33056,6 +34183,9 @@
               "string"
             ]
           },
+          "lead_timed": {
+            "type": "boolean"
+          },
           "merged_at": {
             "format": "date-time",
             "type": [
@@ -33241,6 +34371,114 @@
           "opened_to_merge",
           "targets",
           "freshness"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "bands": {
+            "items": {
+              "$ref": "#/components/schemas/BandEntries"
+            },
+            "type": "array"
+          },
+          "first": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "hidden_inputs": {
+            "type": "boolean"
+          },
+          "holders": {
+            "items": {
+              "$ref": "#/components/schemas/Holder"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": "string"
+          },
+          "rank_order": {
+            "enum": [
+              "priority_first",
+              "board_rank_alone"
+            ],
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "read_set": {
+            "$ref": "#/components/schemas/ReadSet"
+          }
+        },
+        "required": [
+          "project",
+          "rank_order",
+          "bands",
+          "first",
+          "holders",
+          "read_set",
+          "hidden_inputs",
+          "read_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankRequest": {
+        "properties": {
+          "holding": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "returned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "starting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "waiting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "returned",
+          "starting"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankUnread": {
+        "additionalProperties": false,
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "unread": {
+            "$ref": "#/components/schemas/Unread"
+          }
+        },
+        "required": [
+          "project",
+          "unread",
+          "read_at"
         ],
         "type": "object"
       },
@@ -34062,13 +35300,22 @@
           "commit": {
             "type": "string"
           },
+          "config_fingerprint": {
+            "type": "string"
+          },
           "deployed_at": {
             "format": "date-time",
             "type": "string"
           },
+          "generation": {
+            "type": "integer"
+          },
           "id": {
             "format": "int64",
             "type": "integer"
+          },
+          "image_digest": {
+            "type": "string"
           },
           "program": {
             "type": "string"
@@ -34148,8 +35395,26 @@
           "commit": {
             "type": "string"
           },
+          "config_fingerprint": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "deployed_at": {
             "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "generation": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "image_digest": {
             "type": [
               "null",
               "string"
@@ -34410,6 +35675,12 @@
               "null"
             ]
           },
+          "unguarded_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/EditBlockPrecondition"
+            },
+            "type": "array"
+          },
           "version": {
             "anyOf": [
               {
@@ -34474,6 +35745,12 @@
               "array",
               "null"
             ]
+          },
+          "unguarded_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/EditBlockPrecondition"
+            },
+            "type": "array"
           },
           "version": {
             "anyOf": [
@@ -34675,6 +35952,9 @@
             "type": "string"
           },
           "index": {},
+          "into": {
+            "type": "string"
+          },
           "markdown": {
             "type": "string"
           },
@@ -34755,6 +36035,12 @@
               "array",
               "null"
             ]
+          },
+          "unguarded_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/EditBlockPrecondition"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -35208,6 +36494,30 @@
         ],
         "type": "object"
       },
+      "GraphFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": {},
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sequence",
+          "name",
+          "data"
+        ],
+        "type": "object"
+      },
       "GraphNode": {
         "additionalProperties": false,
         "properties": {
@@ -35247,6 +36557,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/GraphFrame"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -35254,6 +36570,28 @@
             "type": "string"
           },
           "kind": {
+            "enum": [
+              "artifact",
+              "ask",
+              "ask_block",
+              "block",
+              "comment",
+              "comment_block",
+              "component",
+              "constraint",
+              "interaction",
+              "issue",
+              "lens",
+              "lens_block",
+              "lens_kind",
+              "message",
+              "message_block",
+              "page",
+              "person",
+              "risk",
+              "role",
+              "session"
+            ],
             "type": "string"
           },
           "made_at": {
@@ -35297,7 +36635,24 @@
           "ref": {
             "type": "string"
           },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
+            "type": "string"
+          },
           "text": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
             "type": "string"
           }
         },
@@ -35371,6 +36726,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/GraphFrame"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -35378,6 +36739,28 @@
             "type": "string"
           },
           "kind": {
+            "enum": [
+              "artifact",
+              "ask",
+              "ask_block",
+              "block",
+              "comment",
+              "comment_block",
+              "component",
+              "constraint",
+              "interaction",
+              "issue",
+              "lens",
+              "lens_block",
+              "lens_kind",
+              "message",
+              "message_block",
+              "page",
+              "person",
+              "risk",
+              "role",
+              "session"
+            ],
             "type": "string"
           },
           "made_at": {
@@ -35421,6 +36804,16 @@
           "ref": {
             "type": "string"
           },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
+            "type": "string"
+          },
           "text": {
             "type": "string"
           },
@@ -35436,6 +36829,13 @@
               "type"
             ],
             "type": "object"
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -35596,6 +36996,22 @@
         },
         "required": [
           "duration"
+        ],
+        "type": "object"
+      },
+      "Holder": {
+        "additionalProperties": false,
+        "properties": {
+          "below_first": {
+            "type": "boolean"
+          },
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue",
+          "below_first"
         ],
         "type": "object"
       },
@@ -36798,6 +38214,107 @@
         ],
         "type": "object"
       },
+      "IssueRoleHolderSet": {
+        "additionalProperties": false,
+        "properties": {
+          "holders": {
+            "items": {
+              "$ref": "#/components/schemas/IssueRoleHolderSetRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue",
+          "holders"
+        ],
+        "type": "object"
+      },
+      "IssueRoleHolderSetEntry": {
+        "properties": {
+          "claim": {
+            "type": "string"
+          },
+          "role": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "works_step": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "role",
+          "session"
+        ],
+        "type": "object"
+      },
+      "IssueRoleHolderSetInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "holders": {
+            "items": {
+              "$ref": "#/components/schemas/IssueRoleHolderSetEntry"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          }
+        },
+        "required": [
+          "holders"
+        ],
+        "type": "object"
+      },
+      "IssueRoleHolderSetRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "claim": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "role": {
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "works_step": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "role",
+          "session",
+          "claim",
+          "works_step",
+          "recorded_at"
+        ],
+        "type": "object"
+      },
       "IssueRoleHolders": {
         "additionalProperties": false,
         "properties": {
@@ -37716,6 +39233,21 @@
           "first_commit_to_production",
           "opened_to_production",
           "opened_to_merge"
+        ],
+        "type": "object"
+      },
+      "LegionAdmissionBlocksResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/AdmissionBlock"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
         ],
         "type": "object"
       },
@@ -40056,6 +41588,12 @@
           "anchor": {
             "$ref": "#/components/schemas/Anchor"
           },
+          "approval_gate": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalGateLine"
+            },
+            "type": "array"
+          },
           "deleted_at": {
             "format": "date-time",
             "type": "string"
@@ -42263,7 +43801,24 @@
               "null"
             ]
           },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
+            "type": "string"
+          },
           "title": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
             "type": "string"
           }
         },
@@ -43207,6 +44762,13 @@
           },
           "proven_sessions": {
             "type": "boolean"
+          },
+          "rank_order": {
+            "enum": [
+              "priority_first",
+              "board_rank_alone"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -43341,6 +44903,47 @@
         },
         "required": [
           "queued"
+        ],
+        "type": "object"
+      },
+      "RankUnread": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "since"
+        ],
+        "type": "object"
+      },
+      "ReadSet": {
+        "additionalProperties": false,
+        "properties": {
+          "issues": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "projects": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "issues",
+          "projects"
         ],
         "type": "object"
       },
@@ -44105,6 +45708,16 @@
             "type": "integer"
           },
           "ref": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
             "type": "string"
           },
           "text": {
@@ -46832,6 +48445,26 @@
         ],
         "type": "object"
       },
+      "Unread": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "RANK_BOUND",
+              "RANK_INPUT_MISSING"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "reason"
+        ],
+        "type": "object"
+      },
       "UpdateAgentTokenScopesInput": {
         "properties": {
           "projects": {
@@ -47095,6 +48728,7 @@
       "ADMIN_REQUIRED": 403,
       "ADVANCES_INPUT": 400,
       "ADVANCES_REVISION": 409,
+      "AGENT_HISTORY_NO_ANSWER": 409,
       "AGENT_NO_ANSWER": 409,
       "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500,
       "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
@@ -47105,6 +48739,7 @@
       "AMBIGUOUS_ISSUE_REF": 400,
       "ANCHOR_MISSING": 409,
       "ANCHOR_ORPHANED": 409,
+      "ANSWERED_ASK_KEPT": 409,
       "ANSWER_NOT_KEPT": "*",
       "APPROVAL_WAITS_ON_HUMAN": 409,
       "APPROVER_ACCOUNT_INPUT": 400,
@@ -47141,6 +48776,7 @@
       "ASSIGNEE_NOT_ALLOWED": 400,
       "AS_OF_NOT_SERVED": 400,
       "AS_OF_TOKEN_NOT_SERVED": 403,
+      "AUTHOR_NAMES_NOBODY": 403,
       "AUTHOR_SESSION_OR_PROJECT_CONFLICT": 400,
       "AUTHOR_SESSION_OR_PROJECT_REQUIRED": 400,
       "BLOCKED_BY_INPUT": 400,
@@ -47170,6 +48806,7 @@
       "CREDENTIAL_REQUEST_NOT_FOUND": 404,
       "DATABASE_UNAVAILABLE": 503,
       "DECIDE_ON_BROKER_PAGE": 403,
+      "DECISIONS_ARE_NODES": 409,
       "DECISION_BLOCK_IN_BODY": 400,
       "DECISION_CHANGED": 409,
       "DELETE_CONTENDED": 409,
@@ -47186,6 +48823,7 @@
       "DISPATCH_SIGNIN_OFF": 400,
       "DOCUMENT_LIVE": 409,
       "DOCUMENT_LOADS": 409,
+      "DOCUMENT_RETIRED": 409,
       "DOCUMENT_UNLOADABLE": 409,
       "DOCUMENT_WRITER_NOT_ARCHITECT": 403,
       "DOC_NEWER_CONTENT": 409,
@@ -47205,6 +48843,7 @@
       "FILE_MISSING": 500,
       "FILE_STORE_UNAVAILABLE": 502,
       "FILE_STORE_UNCONFIGURED": 503,
+      "FIND_CROSSES_SPAN": 400,
       "FOLLOWER_FORBIDDEN": 403,
       "FOLLOWER_INPUT": 400,
       "FOLLOWER_NOT_FOUND": 404,
@@ -47229,6 +48868,7 @@
       "HOST_MISMATCH": 421,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
+      "INSERT_DOES_NOT_FIT": 400,
       "INTERNAL": 500,
       "INTERRUPT_INPUT": 400,
       "INVALID_ADVANCES": 400,
@@ -47239,6 +48879,7 @@
       "INVALID_ASK_BLOCK": 400,
       "INVALID_ASK_STATE": 400,
       "INVALID_ASK_THREAD": 400,
+      "INVALID_ATTRIBUTE_VALUE": 400,
       "INVALID_AUTHOR": 400,
       "INVALID_BODY": 400,
       "INVALID_CI_CHECK": 400,
@@ -47261,6 +48902,7 @@
       "INVALID_NUMBER_PROJECT": 400,
       "INVALID_OFFSET": 400,
       "INVALID_OP": 400,
+      "INVALID_POINTER": 400,
       "INVALID_PRECONDITION": 400,
       "INVALID_PRIORITY": 400,
       "INVALID_PROJECT": 400,
@@ -47347,6 +48989,7 @@
       "PLAN_APPROVED_BY_REVIEW": 409,
       "PLAN_INPUT": 400,
       "PLAN_OTHER_ISSUE": 409,
+      "POINTER_ALREADY_ASSERTED": 409,
       "POSITION_INVALID": 400,
       "POSSIBLE_DUPLICATE": 409,
       "POST_DELETED": 409,
@@ -47444,6 +49087,7 @@
       "STREAM_UNAVAILABLE": 503,
       "SUBSCRIBER_NOT_FOUND": 404,
       "SUMMARY_INPUT": 400,
+      "SUPERTAG_NOT_HELD": 409,
       "TABLE_WIDTH": 400,
       "TARGET_AMBIGUOUS": 409,
       "TARGET_NOT_FOUND": 404,
@@ -47461,6 +49105,8 @@
       "UNAUTHORIZED": 401,
       "UNKNOWN_CHECK": 400,
       "VERSION_NOT_FOUND": 404,
+      "VISIBILITY_NOT_ADMITTED": 400,
+      "VISIBILITY_WIDER_THAN_PARENT": 400,
       "WAIT_INPUT": 400
     }
   }

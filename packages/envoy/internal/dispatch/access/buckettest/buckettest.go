@@ -13,8 +13,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // maxPayload is the hub's max payload: small, so a project that lists a few hundred people has a

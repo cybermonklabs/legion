@@ -16,10 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
-	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // The projects of the rows: PRIV, whose key the bucket holds; PUB, which no key names; NEW, whose
@@ -494,7 +495,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 	t.Run("handoff", func(t *testing.T) {
 		rig.withLegionAgent(t, legionagents.Entry{
 			SessionID: privateFormStopped, LegionProject: "priv", Issue: privateFormStoppedIssue, Role: "implementer",
-			RoleToken: legionagents.RoleToken("priv", privateFormStoppedIssue, "implementer"), Title: "Legion implementer · " + privateFormStoppedIssue,
+			RoleToken: legionclaim.RoleToken("priv", privateFormStoppedIssue, "implementer"), Title: "Legion implementer · " + privateFormStoppedIssue,
 			Harness: "omp", StartedAt: "2026-11-28T03:00:00Z",
 		})
 		public := listenerwire.LegionHandoffSubject("priv", privateFormStopped)

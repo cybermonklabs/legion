@@ -6,8 +6,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // A claim's task value names an issue of the claim's project, so the task relay relays it to the

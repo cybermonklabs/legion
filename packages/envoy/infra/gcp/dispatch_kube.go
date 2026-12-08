@@ -451,7 +451,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// The sign-in client secret is one key of this Secret only where sign-in is on: without the
 	// sign-in inputs signInClientSecret is nil, which refuseDispatchSeedInSecret cannot take, and
 	// the app reads no such variable anyway.
-	dispatchData := pulumi.StringMap{"DATABASE_URL": databaseURL, "DISPATCH_AGENT_TOKEN": database.agentToken.Result, "DISPATCH_SIGNING_KEY": signingKey}
+	dispatchData := pulumi.StringMap{"DATABASE_URL": databaseURL, "DISPATCH_SIGNING_KEY": signingKey}
+	if s.sharedAgentToken {
+		dispatchData["DISPATCH_AGENT_TOKEN"] = database.agentToken
+	}
 	if s.signInOn {
 		dispatchData["DISPATCH_SIGNIN_CLIENT_SECRET"] = refuseDispatchSeedInSecret(args.SignInClientSecret, dispatch, "signInClientSecret")
 	}
@@ -801,16 +804,21 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// door's tailscale container drains the Tailscale Service and logs its node out instead
 	// (tailnetPreStop).
 	appPreStop := sleepPreStop(s.preStopSeconds)
-	// The app's container alone carries the broker relay and the GitHub App: the listener and the
-	// front door take neither.
-	appEnv := corev1.EnvVarArray{
-		valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL"), secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"), secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
+	// The app's container alone carries the broker relay, the GitHub App and the merge-group
+	// cancel's App: the listener and the front door take none of them.
+	appEnv := corev1.EnvVarArray{valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL")}
+	if s.sharedAgentToken {
+		appEnv = append(appEnv, secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"))
 	}
+	appEnv = append(appEnv, secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"))
 	if args.MergeWindowImage != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}
 	if len(args.MergeWindowRepos) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_REPOS", strings.Join(args.MergeWindowRepos, ",")))
+	}
+	if len(args.MergeWindowQueueCaps) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
@@ -824,8 +832,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// address a reader is sent back to, so it is the url output's own derivation (serverURL) and
 	// never a second spelling of it.
 	// DISPATCH_SERVED_ORIGINS and then DISPATCH_FORMER_ORIGINS follow it, each only with a list to
-	// render; then DISPATCH_TRUSTED_PROXY_RANGES, only with trustedProxyRanges, in every mode. So a
-	// deployment that sets none of these inputs renders byte for byte what it always rendered.
+	// render; then DISPATCH_TRUSTED_PROXY_RANGES, only with trustedProxyRanges, in every mode, and
+	// DISPATCH_CONVERSATION_FRAME_ORIGINS, only with conversationFrameOrigins, in every mode that
+	// takes it. So a deployment that sets none of these inputs renders byte for byte what it always
+	// rendered.
 	// DISPATCH_PARENT_STATUS_RULE=on comes next, only with parentStatusRule, in every mode: it is
 	// no sign-in setting, and after the origins it moves none of the variables above it.
 	// DISPATCH_LEGION_STATUS_SCOPE=on comes after it, or in its place without parentStatusRule,
@@ -851,6 +861,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if len(s.trustedProxyRanges) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_TRUSTED_PROXY_RANGES", strings.Join(s.trustedProxyRanges, ",")))
+	}
+	if len(s.conversationFrameOrigins) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_CONVERSATION_FRAME_ORIGINS", strings.Join(s.conversationFrameOrigins, ",")))
 	}
 	if s.parentStatusRule {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PARENT_STATUS_RULE", "on"))
@@ -934,6 +947,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if s.verdictAppID != "" {
 			appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
 		}
+	}
+	if cancel := s.mergeGroupCancel; cancel.appClientID != "" {
+		if len(cancel.workflows) > 0 {
+			appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_GROUP_CANCELS", strings.Join(cancel.workflows, ",")))
+		}
+		// The cancel App's key is one key of another Kubernetes Secret this component never
+		// creates, so the Deployment does not wait on it either.
+		appEnv = append(appEnv, valueEnv("DISPATCH_CANCEL_APP_CLIENT_ID", cancel.appClientID), valueEnv("DISPATCH_CANCEL_APP_ID", cancel.appID),
+			secretEnv("DISPATCH_CANCEL_APP_PEM_B64", cancel.keySecretName, cancel.keySecretKey))
 	}
 	if s.azure.embedder {
 		// Meaning search embeds on Azure AI Foundry. The endpoint, and the deployment when given,

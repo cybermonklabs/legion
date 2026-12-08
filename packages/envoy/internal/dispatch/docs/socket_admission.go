@@ -254,6 +254,12 @@ func socketRoom(r *http.Request) string {
 // the socket is held: the admission reads the count of switches first and again once the socket
 // is held, and a count that moved closes it the same way (refuseSwitchedAdmission).
 //
+// A retired document takes no socket (refuseRetired), which the admission reads twice: first,
+// before it reserves anything, so a browser that keeps coming back to a retired document costs a
+// read and no load of the document; and again once the room is reserved and the socket held, the
+// last step before ygo loads or joins the room, so a retirement that commits while the socket
+// reserves its room and loads the document refuses it too.
+//
 // The room's name has to be the document's id as Dispatch writes it, lower case and hyphenated,
 // and a name uuid.Parse takes in any other spelling - upper case, braced, a dash-free run of hex,
 // urn:uuid:<id> - is refused below rather than rewritten. That is what makes one document one
@@ -290,7 +296,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here "+id.String(), http.StatusNotFound)
 		return
 	}
-	issue, err := s.readAdmittedIssue(r.Context(), actor.ID, room)
+	issue, viewer, err := s.readAdmittedIssue(r.Context(), actor.ID, room)
 	if errors.Is(err, errNoRequestStore) {
 		s.log().Error("dispatch: refused a document socket", "room", room, "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -302,6 +308,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		http.Error(w, "document not found", http.StatusNotFound)
+		return
+	}
+	r = r.WithContext(store.WithViewer(r.Context(), viewer))
+	// A retired document takes no new text (RetireDocument), so no socket opens on it: its
+	// retirement closed every room of it, and a browser that comes back is refused here, before
+	// anything reserves a room for it.
+	if s.refuseRetired(w, r, room) {
 		return
 	}
 	if err := s.awaitRoomRecovery(r.Context(), room); err != nil {
@@ -379,9 +392,29 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.request != nil {
 		go s.recheckOnAccessChange(ctx, socket)
 	}
+	// Read retirement once more after the room is reserved and the socket held.
+	if s.refuseRetired(w, r, room) {
+		return
+	}
 	// The awareness clients the socket's peer may announce are bounded before ygo reads its
 	// frames (awareness_limit.go).
 	s.srv.ServeHTTP(&awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger}, r.WithContext(ctx))
+}
+
+// refuseRetired refuses a socket to room 409 DOCUMENT_RETIRED while the document is retired
+// (RetireDocument, documentRetired), before the upgrade, and answers whether it refused it. A read
+// that fails refuses it 404, as a document the admission cannot read is.
+func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
+	// Reuse the admission's viewer on the request store, never the background queryFrom pool.
+	retired, err := documentRetired(r.Context(), s.request.Pool, room)
+	if err != nil {
+		http.Error(w, "document not found", http.StatusNotFound)
+		return true
+	}
+	if retired {
+		http.Error(w, "DOCUMENT_RETIRED: the document was retired; it takes no new text, and its versions stay readable", http.StatusConflict)
+	}
+	return retired
 }
 
 // ProcessHeader names, on every answer to a document socket's request and on its upgrade above
@@ -630,13 +663,14 @@ var errNoRequestStore = errors.New("docs: a document socket's admission reads it
 // resolved on the system store (access.Resolve), so a document person does not see reads as no
 // row, as a room nobody holds does; a viewer that cannot be read is errViewerUnread. A service
 // with no request store reads nothing and answers errNoRequestStore.
-func (s *Service) readAdmittedIssue(ctx context.Context, person, room string) (issueRead, error) {
+func (s *Service) readAdmittedIssue(ctx context.Context, person, room string) (issueRead, model.Viewer, error) {
 	if s.request == nil {
-		return issueRead{}, errNoRequestStore
+		return issueRead{}, model.Viewer{}, errNoRequestStore
 	}
 	viewer, err := access.Resolve(ctx, s.store.Pool, model.BrowserActor(person))
 	if err != nil {
-		return issueRead{}, fmt.Errorf("%w of %s: %w", errViewerUnread, person, err)
+		return issueRead{}, model.Viewer{}, fmt.Errorf("%w of %s: %w", errViewerUnread, person, err)
 	}
-	return s.readIssue(store.WithViewer(ctx, viewer), s.request.Pool, room)
+	issue, err := s.readIssue(store.WithViewer(ctx, viewer), s.request.Pool, room)
+	return issue, viewer, err
 }

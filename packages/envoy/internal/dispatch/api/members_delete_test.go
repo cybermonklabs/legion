@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // removalRow is a people row as TestAnAdminRemovesARegistration reads it: its kind, and its
@@ -82,7 +83,7 @@ func TestAnAdminRemovesARegistration(t *testing.T) {
 			return model.MemberRestricted
 		},
 		privateBucket: func(system *store.Store) *access.Bucket {
-			return access.NewBucket(func(context.Context) (access.BusClient, error) { return writer, nil }, 1, system.Pool)
+			return access.NewBucket(func(context.Context) (access.BusClient, error) { return privatebucket.NewClient(writer), nil }, 1, system.Pool)
 		},
 	})
 	seedPeople(t, database, admin, colleague)

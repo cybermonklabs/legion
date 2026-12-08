@@ -23,8 +23,7 @@ const searchCoverageProjectCountsVersion = 20261128230939
 func TestTheCoverageMigrationGivesEachStateRowItsIssuesProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, searchCoverageProjectCountsVersion-1)
+	store := openMigratedTestStore(t, searchCoverageProjectCountsVersion-1)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into people (email, member_kind) values ('alice@d.example', 'full');
 		insert into projects (key, name, default_assignee, visibility) values
@@ -40,7 +39,7 @@ func TestTheCoverageMigrationGivesEachStateRowItsIssuesProject(t *testing.T) {
 		t.Fatalf("before the migration search_coverage_issues holds %d state rows of PUB-1 and PRIV-1 (%v), want both", held, err)
 	}
 
-	migrateThrough(t, store, searchCoverageProjectCountsVersion)
+	migrateAbove(t, store, searchCoverageProjectCountsVersion-1, searchCoverageProjectCountsVersion)
 	rows, err := store.Pool.Query(ctx, `select key || ':' || project_key from search_coverage_issues order by key`)
 	if err != nil {
 		t.Fatalf("read the state rows' projects: %v", err)

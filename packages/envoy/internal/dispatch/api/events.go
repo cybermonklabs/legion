@@ -511,8 +511,13 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 		return nil, err
 	}
 	// A reader reads a receipt of a session it does not see as one of a session id that does not
-	// exist (maskDeliveryEvents); a read with no viewer, the relay's page, reads them as stored.
-	masked, _, err := s.maskDeliveryEvents(ctx, pool, events)
+	// exist (maskDeliveryEvents), and an issue it does not see as one that does not exist
+	// (maskIssueEvents); a read with no viewer, the relay's page, reads them as stored.
+	masked, changed, err := s.maskDeliveryEvents(ctx, pool, events)
+	if err != nil {
+		return nil, err
+	}
+	masked, _, err = s.maskIssueEvents(ctx, pool, masked, changed)
 	return masked, err
 }
 

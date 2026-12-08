@@ -387,14 +387,19 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 	return true
 }
 
-// maskRelayedEvents is run as the viewer ctx carries reads it (maskDeliveryEvents): the relay's
-// own encoding of each event it leaves as it is, and an encoding of its own for each it rewrites.
+// maskRelayedEvents is run as the viewer ctx carries reads it (maskDeliveryEvents, then
+// maskIssueEvents): the relay's own encoding of each event it leaves as it is, and an encoding of
+// its own for each it rewrites.
 func (s *server) maskRelayedEvents(ctx context.Context, run []relayedEvent) ([]relayedEvent, error) {
 	events := make([]model.Event, len(run))
 	for index, event := range run {
 		events[index] = event.Event
 	}
-	masked, changed, err := s.maskDeliveryEvents(ctx, s.deps.Store.Pool, events)
+	masked, changed, err := s.maskDeliveryEvents(ctx, s.maskPool(), events)
+	if err != nil {
+		return run, err
+	}
+	masked, changed, err = s.maskIssueEvents(ctx, s.maskPool(), masked, changed)
 	if err != nil || changed == nil {
 		return run, err
 	}

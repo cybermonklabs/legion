@@ -105,6 +105,15 @@ func SightMayWithholdSQL(projectAlias string) string {
 		or exists (select 1 from people limited where limited.member_kind = 'restricted'))`, projectAlias))
 }
 
+// AnySightMayWithholdSQL reports whether a project is private or a member is limited.
+// It returns a boolean even when no project exists.
+// The outbox reads it beside its event rows, so the public issue-mask path adds no statement.
+// deliverymask.Readers.MayHide reads it once per pass too.
+func AnySightMayWithholdSQL() string {
+	return fragment("AnySightMayWithholdSQL", `(exists (select 1 from projects where visibility = 'private')
+		or exists (select 1 from people where member_kind = 'restricted'))`)
+}
+
 // SessionSightSQL is ReadSessionSight's one statement: a row for each pair of a session of $1 and
 // a project row of $2, with whether the session sees the project (SessionSeesProjectClause) beside
 // SightListSQL's two columns for that pair. A key no project row holds pairs with no session.

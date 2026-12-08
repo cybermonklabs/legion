@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,15 +28,19 @@ import (
 // it last changed through events_issue_activity; the asks read each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
-// their renames through events_artifact_renamed; the projects read their settings through
-// events_project_setting. The bound of an event log's page reads the ids at the cut through
+// their renames through events_artifact_renamed, and the role of one retired after the cut and
+// its retirement at the cut from its owner's events, by the owner's key; the projects and their
+// delivery-rank settings (project_rank_orders) read their settings through events_project_setting.
+// An issue's children and the issues it blocks take their candidates at the cut through
+// events_issue_parent and events_issue_blocked_by (asof.IssuesNamingParent,
+// asof.IssuesNamingBlocker). The bound of an event log's page reads the ids at the cut through
 // events_created_at. A partial index applies only when the planner can prove that the read's
 // condition implies the index's predicate. If a shadow's type list or expression drifts from its
 // index, the shadow still answers right, but reads each event of each issue or ask again. On the
-// copy, the issue listing took 1,215 ms without events_issue_state and
-// 33 ms with it, and an issue's asks with their threads 19 s without events_comment_state. A bound
-// written as `order by id desc limit 1` reads each event after the cut. The plan of each read,
-// bound to a cut amid the seeded events, is what this test holds.
+// copy, the issue listing took 1,215 ms without events_issue_state and 33 ms with it, and an
+// issue's asks with their threads 19 s without events_comment_state. A bound written as `order by
+// id desc limit 1` reads each event after the cut. The plan of each read, bound to a cut amid the
+// seeded events, is what this test holds.
 //
 // Each read runs as production runs it, on the request store under a viewer who sees IDX in a
 // deployment that holds a private project, so no policy takes its fast path (plan D6). A shadow
@@ -57,9 +62,9 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	for _, read := range []struct {
 		name, statement string
 		arguments       []any
-		index           string
-		// lookup is the owner-run function the shadow reads the index through, bound in its plan
-		// to lookupArguments; empty for a read of events by the statement itself.
+		// AnyIndex requires each scan to use its own first key, with no whole events scan.
+		index string
+		// lookup names the listed owner lookup, if the shadow reads the index through one.
 		lookup          string
 		lookupArguments []any
 		// whole allows a read to scan its index without an index condition. The project settings
@@ -147,6 +152,13 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			whole: true,
 		},
 		{
+			name:      "the delivery-rank setting of each project",
+			statement: `select r.project_key, r.rank_order from project_rank_orders r order by r.project_key`,
+			index:     "events_project_setting",
+			lookup:    "dispatch_project_settings_at", lookupArguments: []any{"IDX", cut.Time(), cut.Time()},
+			whole: true,
+		},
+		{
 			name:      "the bound of an event log's page",
 			statement: asof.NewestEventIDStatement,
 			index:     "events_created_at",
@@ -193,6 +205,44 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_comment_state",
 			lookup:    "dispatch_comment_rewrite_after", lookupArguments: []any{comment, cut.Time()},
 		},
+		{
+			// The candidates of an issue's children at the cut (api's issueChildrenStatementAtCut
+			// and issueProgressLateralAtCut): the issues whose whole-issue events name the
+			// parent, before the shadow builds their state, through their owner lookup (form F3).
+			name:      "the children of an issue",
+			statement: `select c.key from issues c where c.parent_key = $1 and c.key in (` + asof.IssuesNamingParent("$1", "$2::timestamptz") + `)`,
+			arguments: []any{"IDX-1", cut.Time()},
+			index:     "events_issue_parent",
+			lookup:    "dispatch_issues_naming_parent", lookupArguments: []any{"IDX-1", cut.Time()},
+		},
+		{
+			// The candidates of the issues an issue blocks at the cut (api's
+			// issueBlocksStatementAtCut): the issues whose whole-issue events name the target in
+			// blocked_by, before the shadow builds their state, through their owner lookup (form F3).
+			name:      "the issues an issue blocks",
+			statement: `select l.issue_key from issue_links l where l.target_key = $1 and l.kind = 'blocked_by' and l.issue_key in (` + asof.IssuesNamingBlocker("$1", "$2::timestamptz") + `)`,
+			arguments: []any{"IDX-6", cut.Time()},
+			index:     "events_issue_blocked_by",
+			lookup:    "dispatch_issues_naming_blocker", lookupArguments: []any{"IDX-6", cut.Time()},
+		},
+		{
+			// The role at the cut of a document retired after it: the first document.retired event
+			// its owner holds for it. An issue's document's is read through an index of the issue's
+			// events the planner costs lowest (events_issue_key_seq_key, or events_issue_activity,
+			// whose predicate the type implies), so the case names none.
+			name:      "the role of an issue's document retired after the cut",
+			statement: `select a.id, a.role from artifacts a where a.issue_key = $1`,
+			arguments: []any{"IDX-10"},
+			index:     explaintest.AnyIndex,
+			lookup:    "dispatch_artifact_first_retirement", lookupArguments: []any{md5UUID("notes-10"), "IDX-10"},
+		},
+		{
+			// A project document's is read through events_artifact_id_seq_key.
+			name:      "the role of a project document retired after the cut",
+			statement: `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
+			index:     explaintest.AnyIndex,
+			lookup:    "dispatch_artifact_first_retirement", lookupArguments: []any{md5UUID("handbook-1"), nil},
+		},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			bound, err := asof.Bind(read.statement, cut)
@@ -204,16 +254,152 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			if read.whole {
 				rule = explaintest.CondOptional
 			}
-			if read.lookup == "" {
-				keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut, under the request role", rule)
+			if read.lookup != "" {
+				if !strings.Contains(string(plan), `"Function Name": "`+read.lookup+`"`) {
+					t.Fatalf("%s at a cut, under the request role, calls no %s, the owner lookup that reads %s:\n%s", read.name, read.lookup, read.index, plan)
+				}
+				bodyPlan := lookupBodyPlan(t, w, read.lookup, read.lookupArguments...)
+				keys.RequireIndexKeyed(t, bodyPlan, read.index, read.name+" at a cut, in "+read.lookup, rule)
+				if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, bodyPlan, "events") {
+					t.Errorf("%s at a cut scans events whole in %s:\n%s", read.name, read.lookup, bodyPlan)
+				}
 				return
 			}
-			if !strings.Contains(string(plan), `"Function Name": "`+read.lookup+`"`) {
-				t.Fatalf("%s at a cut, under the request role, calls no %s, the owner lookup that reads %s:\n%s", read.name, read.lookup, read.index, plan)
+			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut, under the request role", rule)
+			if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, plan, "events") {
+				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
 			}
-			keys.RequireIndexKeyed(t, lookupBodyPlan(t, w, read.lookup, read.lookupArguments...), read.index, read.name+" at a cut, in "+read.lookup, rule)
 		})
 	}
+
+	// The retirement at the cut of a document retired before the cut and again after it: the
+	// shadow answers the first retirement's time and version mark, which it reads from that
+	// retirement's document.retired event through its owner lookup, and that read runs, keyed by
+	// the document's owner: an issue's events by issue_key, a project document's by artifact_id.
+	eventIndexes := indexesOf(t, w, "events")
+	retirementAtBody, _ := lookupBody(t, w, "dispatch_artifact_retirement_at")
+	firstRetirementBody, _ := lookupBody(t, w, "dispatch_artifact_first_retirement")
+	ctx := context.Background()
+	ownerTx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the owner lookup plans' transaction: %v", err)
+	}
+	defer ownerTx.Rollback(ctx)
+	for _, retired := range []struct {
+		name, document string
+		// first is the first retirement's time, and owner the first key column of the events
+		// index the read probes.
+		first        time.Time
+		owner        string
+		issueLiteral string
+	}{
+		{"an issue's document", "notes-20", when(t, "2026-11-01T00:40:01Z"), "issue_key", "'IDX-20'"},
+		{"a project document", "handbook-2", when(t, "2026-11-01T00:31:01Z"), "artifact_id", "null"},
+	} {
+		name := "the retirement at the cut of " + retired.name + " retired again after it"
+		t.Run(name, func(t *testing.T) {
+			statement := `select r.last_retired_at, coalesce(r.versions_through::text, 'null') from artifact_retirements r where r.artifact_id = md5($1)::uuid`
+			bound, err := asof.Bind(statement, cut)
+			if err != nil {
+				t.Fatalf("Bind(%q): %v", statement, err)
+			}
+			var last time.Time
+			var mark string
+			if err := request.Pool.QueryRow(viewed, bound, retired.document).Scan(&last, &mark); err != nil {
+				t.Fatalf("read %s at the cut: %v", name, err)
+			}
+			if !last.Equal(retired.first) || mark != "1" {
+				t.Errorf("%s answers last_retired_at %v and versions_through %s, want the first retirement's, %v and 1", name, last, mark, retired.first)
+			}
+			plan, text := explaintest.AnalyzedPlan(t, viewed, request.Pool, bound, retired.document)
+			if !strings.Contains(text, `"Function Name": "dispatch_artifact_retirement_at"`) {
+				t.Fatalf("%s calls no dispatch_artifact_retirement_at under the request role:\n%s", name, text)
+			}
+			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			plan = explaintest.AnalyzedGenericPlan(t, ctx, ownerTx, "retirement_at_body", retirementAtBody,
+				[]string{"uuid", "text", "timestamptz"},
+				[]string{"md5('" + retired.document + "')::uuid", retired.issueLiteral, "'" + cut.Time().Format(time.RFC3339Nano) + "'::timestamptz"},
+				"set local enable_seqscan = off")
+			text = string(plan)
+			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			if explaintest.SeqScansRelation(t, plan, "events") {
+				t.Errorf("%s scans events whole:\n%s", name, text)
+			}
+			if _, probed := ownerEventsRead(t, keys, eventIndexes, plan, retired.owner); !probed {
+				t.Errorf("%s runs no probe of an index of events keyed by %s:\n%s", name, retired.owner, text)
+			}
+		})
+	}
+
+	// The role at the cut of a document retired after it, whose owner holds 500 events after the
+	// retirement (seedLongHistory): the role read takes the owner's first document.retired event
+	// by seq, and stops there, so it reads at most roleReadBound rows of the owner's events: the
+	// owner's first event and the retirement, and none of the 500 after it. The request plan must
+	// call the lookup; its generic body plan runs as the owner, with actual rows counted below.
+	for _, long := range []struct{ name, document, owner, issueLiteral string }{
+		{"an issue's document", "long-notes", "issue_key", "'IDX-401'"},
+		{"a project document", "long-handbook", "artifact_id", "null"},
+	} {
+		name := "the role at the cut of " + long.name + " whose owner holds 500 events after its retirement"
+		t.Run(name, func(t *testing.T) {
+			statement := `select coalesce(a.role, 'null') from artifacts a where a.id = md5($1)::uuid`
+			bound, err := asof.Bind(statement, cut)
+			if err != nil {
+				t.Fatalf("Bind(%q): %v", statement, err)
+			}
+			var role string
+			if err := request.Pool.QueryRow(viewed, bound, long.document).Scan(&role); err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			if role != "plan" {
+				t.Errorf("%s answers %s, want plan, the role its retirement recorded", name, role)
+			}
+			plan, text := explaintest.AnalyzedPlan(t, viewed, request.Pool, bound, long.document)
+			if !strings.Contains(text, `"Function Name": "dispatch_artifact_first_retirement"`) {
+				t.Fatalf("%s calls no dispatch_artifact_first_retirement under the request role:\n%s", name, text)
+			}
+			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			plan = explaintest.AnalyzedGenericPlan(t, ctx, ownerTx, "first_retirement_body", firstRetirementBody,
+				[]string{"uuid", "text"}, []string{"md5('" + long.document + "')::uuid", long.issueLiteral},
+				"set local enable_seqscan = off")
+			text = string(plan)
+			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			if explaintest.SeqScansRelation(t, plan, "events") {
+				t.Errorf("%s scans events whole:\n%s", name, text)
+			}
+			read, probed := ownerEventsRead(t, keys, eventIndexes, plan, long.owner)
+			switch {
+			case !probed:
+				t.Errorf("%s runs no probe of an index of events keyed by %s:\n%s", name, long.owner, text)
+			case read > roleReadBound:
+				t.Errorf("%s reads %v rows of events through indexes keyed by %s, want at most %d: the read stops at the first retirement:\n%s",
+					name, read, long.owner, roleReadBound, text)
+			default:
+				t.Logf("%s reads %v rows of events through indexes keyed by %s, at most %d", name, read, long.owner, roleReadBound)
+			}
+		})
+	}
+}
+
+// roleReadBound is the most rows the role read at a cut takes from the owner's events index for a
+// document whose owner's first events are a creation and the document's retirement: the creation,
+// which its filter removes, and the retirement, where it stops. A read whose order and limit stand
+// above the owner's arms reads every keyed event of the owner instead.
+const roleReadBound = 2
+
+// ownerEventsRead is how many rows plan, an analyzed plan, read through its executed scans of an
+// index of events (eventIndexes) keyed by owner: the rows they answered and the rows their filter
+// removed, over every loop; probed is whether such a scan ran.
+func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map[string]bool, plan json.RawMessage, owner string) (read float64, probed bool) {
+	t.Helper()
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Loops > 0 && eventIndexes[node.Index] && keys.FirstKey(t, node.Index) == owner &&
+			explaintest.CondNamesFirstKey(node.IndexCond, owner) {
+			probed = true
+			read += (node.Rows + node.RowsRemovedByFilter) * node.Loops
+		}
+	}
+	return read, probed
 }
 
 // Each read of one item's events by the item's id goes through the item's own index, keyed by
@@ -580,15 +766,18 @@ var postEditStatistics = []string{`
 }
 
 // Each partial index that a shadow reads names, in its predicate, the event types that its shadow
-// reads, in its order. A migration writes the list by hand, since a migration is SQL that never
-// changes once applied: a type the shadow reads later would leave the index unused, and a type
-// the shadow no longer reads would keep its events in the index for nothing. The activity index
-// names the whole-issue types as `type not in`, which its read names the same way.
+// reads, in its order, and so does each that a candidate read in front of a shadow reads
+// (events_issue_parent and events_issue_blocked_by, asof.IssuesNamingParent and
+// asof.IssuesNamingBlocker), whose read names the same list. A migration writes the list by hand,
+// since a migration is SQL that never changes once applied: a type the shadow reads later would
+// leave the index unused, and a type the shadow no longer reads would keep its events in the index
+// for nothing. The activity index names the whole-issue types as `type not in`, which its read
+// names the same way.
 //
 // A shadow reads those events through owner-run functions (plan D6, form F2), and so does each
-// statement of an item's wording, anchor or body at a cut: each such function names, in its
-// condition, the list of the index it reads, word for word and in its order, so that the planner
-// proves the index's predicate for it.
+// statement of an item's wording, anchor or body at a cut, and each candidate read (form F3): each
+// such function names, in its condition, the list of the index it reads, word for word and in its
+// order, so that the planner proves the index's predicate for it.
 func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 	for _, index := range []struct {
 		name  string
@@ -596,6 +785,8 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 	}{
 		{"events_issue_claim", asof.IssueClaimTypes()},
 		{"events_issue_state", asof.IssueStateTypes()},
+		{"events_issue_parent", asof.IssueStateTypes()},
+		{"events_issue_blocked_by", asof.IssueStateTypes()},
 		{"events_ask_state", asof.AskStateTypes()},
 		{"events_issue_activity", asof.IssueStateTypes()},
 		{"events_project_setting", asof.ProjectSettingTypes()},
@@ -637,6 +828,8 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"dispatch_message_rewrite_after", "type in", asof.MessageStateTypes()},
 		{"dispatch_message_rewrites_at", "type in", asof.MessageStateTypes()},
 		{"dispatch_message_unchanged_after", "type in", asof.MessageStateTypes()},
+		{"dispatch_issues_naming_parent", "type in", asof.IssueStateTypes()},
+		{"dispatch_issues_naming_blocker", "type in", asof.IssueStateTypes()},
 	} {
 		quoted := make([]string, len(lookup.types))
 		for index, eventType := range lookup.types {
@@ -650,14 +843,15 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 }
 
 // ownerLookupBodies are the body of each owner-run function the migrations of the owner lookups
-// make (20261129182417_owner_lookups, and 20261203222830_owner_lookups_item_index, which replaces
-// some of them), by name, each run of white space one space: of a function a later migration
-// replaces, the later body.
+// make (20261129182417_owner_lookups, 20261203222830_owner_lookups_item_index, which replaces
+// some of them, 20261206113010_owner_lookups_issue_candidates and
+// 20261206113020_owner_lookups_document_retirements), by name, each run of white space one space:
+// of a function a later migration replaces, the later body.
 func ownerLookupBodies(t *testing.T) map[string]string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*_owner_lookups*.up.sql"))
-	if err != nil || len(files) != 2 {
-		t.Fatalf("the migrations of the owner lookups: %v, %v; want two files", files, err)
+	if err != nil || len(files) != 4 {
+		t.Fatalf("the migrations of the owner lookups: %v, %v; want four files", files, err)
 	}
 	slices.Sort(files)
 	bodies := map[string]string{}
@@ -708,12 +902,22 @@ func indexedTypes(t *testing.T, index string) []string {
 // message.created, 18 comment.created, an issue.claimed, an issue.updated, an ask.opened, an
 // ask.answered and an ask.follower_added, one a second from n × 30 seconds after
 // 2026-11-01T00:00Z for issue n, then six comment.edited, a comment.deleted and a message.edited.
-// Most of an issue's events do not record its state, as in production. The events run to 03:20,
-// past the test's cut. The edits and deletes fill events_post_text_changes (20261121160853),
-// the index of every post's text change, keyed by event id, as production's holds every edit and
-// delete of every post; no read of a post's edits may take it
-// (TestAReadOfOneItemsEventsGoesThroughItsOwnIndex). The seed vacuums and analyzes the tables, so
-// the planner uses these counts.
+// Most of an issue's events do not record its state, as in production. The issue.updated of
+// every tenth issue names a parent, IDX-1 for issues 10 to 90 and one more for each next hundred,
+// and blocked_by names IDX-6 for those issues and one more for each next hundred, for the
+// candidate reads of events_issue_parent and events_issue_blocked_by. The project holds four
+// documents of its own too. The document of every tenth issue and each of the project's own is
+// retired 3 h 30 min after it was made, with version mark 0 and the document.retired event the
+// retirement appends on its owner: the issue, else the document (docs.RetireDocument). The
+// document of issue 20 and the project's second document were first retired 30 min after they
+// were made, with version mark 1 and an event of their own, so a cut between the two retirements
+// reads the first one's event; their latest retirement has version mark 2. The issues' events run
+// to 03:20 and the retirements to 06:50, past the test's cut. The edits and deletes fill
+// events_post_text_changes (20261121160853), the index of every post's text change, keyed by
+// event id, as production's holds every edit and delete of every post; no read of a post's edits
+// may take it (TestAReadOfOneItemsEventsGoesThroughItsOwnIndex). It also writes
+// seedLongHistory's two documents, whose owners hold 500 events after the retirement. The seed
+// vacuums and analyzes the tables, so the planner uses these counts.
 func seedIndexedReads(t *testing.T, w world) {
 	t.Helper()
 	w.exec(`insert into projects (key, name, default_assignee, created_at) values ('IDX', 'IDX', 'carol', '2026-11-01T00:00:00Z')`)
@@ -755,6 +959,8 @@ func seedIndexedReads(t *testing.T, w world) {
 				when s = 21 then jsonb_build_object('claim', jsonb_build_object('actor', '{"kind":"user","id":"alice"}'::jsonb, 'at', '2026-11-01T00:00:00Z'))
 				when s in (23, 24) then jsonb_build_object('id', md5('ask-' || n)::uuid)
 				when s = 25 then jsonb_build_object('ask_id', md5('ask-' || n)::uuid, 'session_id', 'session-' || n)
+				when s = 22 and n % 10 = 0 then jsonb_build_object('parent', 'IDX-' || (n / 100 + 1),
+					'blocked_by', jsonb_build_array('IDX-' || (n / 100 + 6)))
 				else '{}'::jsonb end,
 			false,
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
@@ -769,8 +975,77 @@ func seedIndexedReads(t *testing.T, w world) {
 			false,
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
 		from generate_series(1, 400) n, generate_series(26, 33) s`)
-	w.exec(`update issues set last_seq = 33`)
-	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts`)
+	w.exec(`
+		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
+		select md5('handbook-' || n)::uuid, 'IDX', 'handbook-' || n, 'handbook-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}',
+			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 1)
+		from generate_series(1, 4) n`)
+	w.exec(`
+		with planned as (
+			select a.id, a.issue_key, a.ref_key, a.name, t.twice,
+				a.created_at + case when t.twice then interval '30 minutes' else interval '3 hours 30 minutes' end as retired_at,
+				a.created_at + interval '3 hours 30 minutes' as last_retired_at,
+				case when t.twice then 2 else 0 end as mark
+			from artifacts a
+			cross join lateral (select a.id in (md5('notes-20')::uuid, md5('handbook-2')::uuid) as twice) t
+			where a.issue_key is null or split_part(a.issue_key, '-', 2)::int % 10 = 0),
+		retired as (
+			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through)
+			select id, retired_at, last_retired_at, mark from planned)
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+		select p.issue_key, case when p.issue_key is null then p.id end,
+			case when p.issue_key is null then 0 else 33 end + retirement.n,
+			'document.retired', '{"kind":"user","id":"alice"}',
+			jsonb_build_object('artifact_id', p.id, 'ref_key', p.ref_key, 'name', p.name, 'role', '', 'reason', 'Folded into the spec.',
+				'versions_through', retirement.mark),
+			false, retirement.at
+		from planned p
+		cross join lateral (
+			select 1 as n, p.retired_at as at, 1 as mark where p.twice
+			union all
+			select case when p.twice then 2 else 1 end, p.last_retired_at, p.mark
+		) retirement`)
+	seedLongHistory(t, w)
+	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
+	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
+	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`)
+}
+
+// seedLongHistory writes two documents whose owner's first events are a creation and the
+// document's one retirement, at 02:00, after the test's cut, followed by 500 events of the owner:
+// the plan of issue IDX-401, made at 00:30 with its issue.created, and 500 comment.created on the
+// issue; and the project's own long-handbook, made at 00:30 with its artifact.created, and 500
+// artifact.version of it. Each retirement records the role the document played, plan.
+func seedLongHistory(t *testing.T, w world) {
+	t.Helper()
+	w.exec(`
+		insert into issues (key, project_key, number, title, rank, created_by, created_at, updated_at)
+		values ('IDX-401', 'IDX', 401, 'A long history', '0401', '{"kind":"user","id":"alice"}',
+			'2026-11-01T00:30:00Z', '2026-11-01T00:30:00Z')`)
+	w.exec(`
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+		values (md5('long-notes')::uuid, 'IDX-401', 'IDX', 'plan', 'plan.md', 'doc', '{"kind":"user","id":"alice"}', '2026-11-01T00:30:00Z'),
+			(md5('long-handbook')::uuid, null, 'IDX', 'long-handbook', 'long-handbook.md', 'doc', '{"kind":"user","id":"alice"}', '2026-11-01T00:30:00Z')`)
+	w.exec(`
+		insert into artifact_retirements (artifact_id, retired_at, last_retired_at)
+		values (md5('long-notes')::uuid, '2026-11-01T02:00:00Z', '2026-11-01T02:00:00Z'),
+			(md5('long-handbook')::uuid, '2026-11-01T02:00:00Z', '2026-11-01T02:00:00Z')`)
+	w.exec(`
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+		select a.issue_key, case when a.issue_key is null then a.id end, s,
+			case when s = 1 then (case when owned.issue then 'issue.created' else 'artifact.created' end)
+				when s = 2 then 'document.retired'
+				when owned.issue then 'comment.created' else 'artifact.version' end,
+			'{"kind":"user","id":"alice"}',
+			case when s = 2 then jsonb_build_object('artifact_id', a.id, 'ref_key', a.ref_key, 'name', a.name, 'role', 'plan',
+					'reason', 'Folded into the spec.', 'versions_through', 0)
+				else jsonb_build_object('artifact_id', a.id) end,
+			false,
+			timestamptz '2026-11-01T00:30:00Z' + case when s = 1 then interval '0' else interval '90 minutes' + make_interval(secs => s - 2) end
+		from artifacts a
+		cross join lateral (select a.issue_key is not null as issue) owned
+		cross join generate_series(1, 502) s
+		where a.id in (md5('long-notes')::uuid, md5('long-handbook')::uuid)`)
 }
 
 // planWithoutSequentialScans is the plan PostgreSQL makes for statement in a transaction of its
@@ -797,6 +1072,17 @@ func planWithoutSequentialScans(t *testing.T, ctx context.Context, q interface {
 	return explaintest.OnePlan(t, raw)
 }
 
+// lookupBody reads the owner lookup's stored body and whether it forces a generic plan.
+func lookupBody(t *testing.T, w world, lookup string) (body string, generic bool) {
+	t.Helper()
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		select p.prosrc, 'plan_cache_mode=force_generic_plan' = any(coalesce(p.proconfig, '{}'))
+		from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, lookup).Scan(&body, &generic); err != nil {
+		t.Fatalf("read the body of %s: %v", lookup, err)
+	}
+	return body, generic
+}
+
 // lookupBodyPlan is the plan of the body of the owner-run function lookup, read from pg_proc, as
 // the function runs it: as its owner, with sequential scans off (planWithoutSequentialScans), and
 // under the plan_cache_mode the function sets (pg_proc.proconfig). A function that sets
@@ -807,13 +1093,7 @@ func planWithoutSequentialScans(t *testing.T, ctx context.Context, q interface {
 func lookupBodyPlan(t *testing.T, w world, lookup string, arguments ...any) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
-	var body string
-	var generic bool
-	if err := w.database.Pool.QueryRow(ctx, `
-		select p.prosrc, 'plan_cache_mode=force_generic_plan' = any(coalesce(p.proconfig, '{}'))
-		from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, lookup).Scan(&body, &generic); err != nil {
-		t.Fatalf("read the body of %s: %v", lookup, err)
-	}
+	body, generic := lookupBody(t, w, lookup)
 	if !generic {
 		return planWithoutSequentialScans(t, ctx, w.database.Pool, body, arguments...)
 	}
@@ -839,4 +1119,23 @@ func md5UUID(text string) string {
 	sum := md5.Sum([]byte(text))
 	digits := hex.EncodeToString(sum[:])
 	return digits[0:8] + "-" + digits[8:12] + "-" + digits[12:16] + "-" + digits[16:20] + "-" + digits[20:32]
+}
+
+// indexesOf is the set of the names of table's indexes, as the catalog holds them.
+func indexesOf(t *testing.T, w world, table string) map[string]bool {
+	t.Helper()
+	rows, err := w.database.Pool.Query(context.Background(),
+		`select indexname from pg_indexes where schemaname = 'public' and tablename = $1`, table)
+	if err != nil {
+		t.Fatalf("read the indexes of %s: %v", table, err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the indexes of %s: %v", table, err)
+	}
+	indexes := make(map[string]bool, len(names))
+	for _, name := range names {
+		indexes[name] = true
+	}
+	return indexes
 }

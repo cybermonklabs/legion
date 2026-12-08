@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -197,6 +198,18 @@ type ExchangeConfig struct {
 	// again (hold.Gate.Decide), built on the Dispatch client Projects is, so the two share one
 	// cache of person answers. Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
+	// Clock is the clock the exchange reads the moment its project check returned, the moment a
+	// lifetime its decision held a token to counts from (StartAccessLifetime). Nil is the real
+	// clock, which every deployment uses; a test sets a fake one.
+	Clock clock.Clock
+}
+
+// lifetimeClock is Clock, or the real clock where Clock is nil.
+func (c *ExchangeConfig) lifetimeClock() clock.Clock {
+	if c.Clock == nil {
+		return clock.Real()
+	}
+	return c.Clock
 }
 
 // validate refuses a configuration the exchange could not serve: a configured type that mints a
@@ -701,7 +714,7 @@ func (p *Provider) storeExchange(input *exchangeStore, session *oauthstore.Excha
 	subjectTokenType := input.subjectTokenType
 	// A lifetime the decision held the token to counts from here, the last answer of Dispatch that
 	// admitted it, and not from the mint, which waits on the transaction below.
-	session.StartAccessLifetime(time.Now())
+	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
@@ -1822,14 +1835,12 @@ const keyBindsReadTokenHint = "A live read token is bound to the key this proof 
 //
 // It runs in the transaction the token is written in, for the reason the machine's credential
 // does: a revoke that commits first refuses this trade, and one that commits after it ends the
-// token this trade minted, so no token outlives the sign-in it was minted under. The revoke
-// needs both of its halves for that. store.RevokePersonSignInTx ends every live access token
-// whose stored session names this person and this box key, but its one statement reads the
-// tokens as they stood when it began, so a token from a trade that commits while the revoke waits
-// on the sign-in row's lock is not among them; enroll.Service.RevokePersonSignIn's next
-// statement ends that one, through the credential the sign-in holds (endCredential, by
-// credential_id). That is why a person's trade may not decline the credential
-// (personDeclinesNothing): a token with none would escape the second half.
+// token this trade minted, so no token outlives the sign-in it was minted under.
+// store.RevokePersonSignInTx ends every live access token whose stored session names this person
+// and this box key, in a statement it runs once it holds the sign-in row's lock, so a token from
+// a trade that commits while the revoke waits on that lock is among them;
+// enroll.Service.RevokePersonSignIn then ends the credential the sign-in holds and every token
+// that names it (endCredential).
 //
 // Every refusal is invalid_grant rather than a server error: the subject token is sound and it is
 // the broker's own record that refuses. Four of them the person fixes by signing in again, with a

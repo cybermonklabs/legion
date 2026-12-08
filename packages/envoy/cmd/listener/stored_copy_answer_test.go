@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -31,7 +32,7 @@ import (
 // resendUnderClose serves one request through serve while the server behind closing stops
 // answering: the request's publish goes out on the frozen connection, the connection is closed
 // under it, and the server answers again, so the bus sends the publish again on the connection it
-// dials in its place (bus.StoredAck.Resent). It answers what the route answered.
+// dials in its place (contracts.StoredAck.Resent). It answers what the route answered.
 func resendUnderClose(t *testing.T, server *testnats.Server, closing *natsgo.Conn, serve func(*httptest.ResponseRecorder)) *httptest.ResponseRecorder {
 	t.Helper()
 	thaw := server.Freeze(t)
@@ -65,10 +66,11 @@ type ownCopyAnswer struct {
 
 // A duplicate verdict on the request's own copy answers that copy with no duplicate, and one on
 // another request's copy answers it with duplicate: publishHeld tells the two apart by the copy's
-// event_id. The first two rows stand in for the stream's answer to a resend (bus.StoredAck.Resent)
-// after the copy the verdict names was really stored, one carrying this request's envelope and one
-// another request's, so each reaches the rule whichever order the server would have taken. The
-// resend's own copy costs its sender one, as any copy the request stored does (senderCharge).
+// event_id. The first two rows stand in for the stream's answer to a resend
+// (contracts.StoredAck.Resent) after the copy the verdict names was really stored, one carrying
+// this request's envelope and one another request's, so each reaches the rule whichever order the
+// server would have taken. The resend's own copy costs its sender one, as any copy the request
+// stored does (senderCharge).
 //
 // The last two rows are the real resend, on the topic publish and on a send to an unresponsive
 // session: the listener's own server stops answering, the publish goes out on the frozen
@@ -90,12 +92,12 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	// storedThen stores stored on topic under key's message id, as the stream holds the first
 	// send's copy, and answers the publish as the stream answers the resend.
 	storedThen := func(stored contracts.Envelope) storedPublish {
-		return func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+		return func(ctx context.Context, subject string, item contracts.Envelope) (contracts.StoredAck, error) {
 			ack, err := client.PublishStoredAck(ctx, subject, stored, bus.ForwardMsgID(item.DedupeKey, subject))
 			if err != nil {
-				return bus.StoredAck{}, err
+				return contracts.StoredAck{}, err
 			}
-			return bus.StoredAck{Sequence: ack.Sequence, Duplicate: true, Resent: true}, nil
+			return contracts.StoredAck{Sequence: ack.Sequence, Duplicate: true, Resent: true}, nil
 		}
 	}
 	envelope := func() contracts.Envelope {
@@ -156,7 +158,11 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 
 	t.Run("case: a send to an unresponsive session sent again after its connection closed under it is counted as stored", func(t *testing.T) {
 		server, uri := testnats.Start(t)
-		d, now := stalledSessionsRigOn(t, uri)
+		// The row freezes the server and closes the connection under the send, so the client's own
+		// bounds, its start's hang guard at the bus's 36 s among them (bus.WithStartHangGuard(0)), its
+		// acknowledgement wait (a stored publish's bound and a publish window's wait for the stream)
+		// and the bus's request wait run on the machine's clock.
+		d, now := stalledSessionsRigOn(t, uri, bus.WithClock(clock.Real()), bus.WithStartHangGuard(0), bus.WithPublishAcknowledgementClock(clock.Real()), bus.WithRequestWait(0))
 		const target = "ses_resent_unresponsive"
 		register(t, d, target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 		now.advance(90 * time.Second)
@@ -212,14 +218,14 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 	rig.limit(60, 10)
 	// roleSend publishes one role message whose forwards the stream answers with verdict, handed
 	// each forward's number from 1, and returns the route's answer and the forwards it made.
-	roleSend := func(t *testing.T, verdict func(n int) (bus.StoredAck, error)) (limitedAnswer, int) {
+	roleSend := func(t *testing.T, verdict func(n int) (contracts.StoredAck, error)) (limitedAnswer, int) {
 		t.Helper()
 		role := "no-copy-" + id.New()
 		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, "ses_no_copy_holder_"+id.New(), role, nil)
 		saved := rig.deps.delivery
 		t.Cleanup(func() { rig.deps.delivery = saved })
-		forwards := rig.interceptForwards(func(n int, _ func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
-			return func() (bus.StoredAck, error) { return verdict(n) }, nil
+		forwards := rig.interceptForwards(func(n int, _ func() (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error) {
+			return func() (contracts.StoredAck, error) { return verdict(n) }, nil
 		})
 		answer := rig.publishFrom(t, "ses_no_copy_sender", contracts.RoleTopicPrefix+role, map[string]any{"idempotency_key": uuid.NewString()})
 		return answer, *forwards
@@ -227,20 +233,20 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 	// always answers every forward with err; unansweredThen answers the first forward with
 	// bus.ErrForwardNotStored, a forward that failed with no refusal, and every later one with
 	// ack and err.
-	always := func(err error) func(int) (bus.StoredAck, error) {
-		return func(int) (bus.StoredAck, error) { return bus.StoredAck{}, err }
+	always := func(err error) func(int) (contracts.StoredAck, error) {
+		return func(int) (contracts.StoredAck, error) { return contracts.StoredAck{}, err }
 	}
-	unansweredThen := func(ack bus.StoredAck, err error) func(int) (bus.StoredAck, error) {
-		return func(n int) (bus.StoredAck, error) {
+	unansweredThen := func(ack contracts.StoredAck, err error) func(int) (contracts.StoredAck, error) {
+		return func(n int) (contracts.StoredAck, error) {
 			if n == 1 {
-				return bus.StoredAck{}, bus.ErrForwardNotStored
+				return contracts.StoredAck{}, bus.ErrForwardNotStored
 			}
 			return ack, err
 		}
 	}
 	noSequence := fmt.Errorf("%w: %w", bus.ErrForwardNotStored, bus.ErrDuplicateWithoutSequence)
 	// unreadable is a duplicate verdict at a sequence the stream holds nothing at.
-	unreadable := bus.StoredAck{Sequence: 1 << 40, Duplicate: true}
+	unreadable := contracts.StoredAck{Sequence: 1 << 40, Duplicate: true}
 	// requireCode fails unless the answer's body carries code, "" for none.
 	requireCode := func(t *testing.T, what string, answer limitedAnswer, code string) {
 		t.Helper()
@@ -261,7 +267,7 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 	})
 
 	t.Run("control: a first role forward acknowledged as a duplicate whose copy cannot be read carries no code", func(t *testing.T) {
-		answer, forwards := roleSend(t, func(int) (bus.StoredAck, error) { return unreadable, nil })
+		answer, forwards := roleSend(t, func(int) (contracts.StoredAck, error) { return unreadable, nil })
 		requireUnread(t, "a first role forward whose duplicate cannot be read", answer.status, answer.retryAfter, answer.raw, answer.line["outcome"])
 		if forwards != 1 {
 			t.Fatalf("the role send made %d forwards, want 1", forwards)
@@ -271,10 +277,10 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 
 	for _, row := range []struct {
 		name string
-		ack  bus.StoredAck
+		ack  contracts.StoredAck
 		err  error
 	}{
-		{"case: a role forward unanswered once and then acknowledged as a duplicate with no sequence says maybe_stored", bus.StoredAck{}, noSequence},
+		{"case: a role forward unanswered once and then acknowledged as a duplicate with no sequence says maybe_stored", contracts.StoredAck{}, noSequence},
 		{"case: a role forward unanswered once and then acknowledged as a duplicate whose copy cannot be read says maybe_stored", unreadable, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {

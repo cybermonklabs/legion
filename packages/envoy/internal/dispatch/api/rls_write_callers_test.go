@@ -432,7 +432,9 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	v2(http.MethodPut, "/issues/{key}/decisions/{block_id}/state", personScope(fromTour("PUT /api/v2/issues/{key}/decisions/{block_id}/state")))
 	v1(http.MethodPost, "/artifacts/{id}/blocks/{block_id}/keep", personScope(onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 		issue := sweep.issue(t)
-		document := sweep.issueDocument(t, issue.Key, "decisions.md", "## Keep the sweep short\n\nThe sweep reads one decision and keeps it.\n")
+		// A decision is a `decision` block of a document, never a decisions.md heading, which an
+		// upload is refused (409 DECISIONS_ARE_NODES).
+		document := sweep.issueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-sweep-short}\nThe sweep reads one decision and keeps it.\n:::\n")
 		read := dispatchRequest(t, sweep.handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())
@@ -540,7 +542,8 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	v2(http.MethodPost, "/markdown-file-round-trips", fromTour("POST /api/v2/markdown-file-round-trips"))
 
 	// The projects: an architecture sync, one source's and every source's, a search for an
-	// issue's related work, a CI job's results, and the settings of a project of its own.
+	// issue's related work, a delivery rank decision, a CI job's results, and the settings of a
+	// project of its own.
 	sync := fromTour("POST /api/v2/projects/{key}/architecture-syncs")
 	v2(http.MethodPost, "/projects/{key}/architecture-syncs", sync)
 	v1(http.MethodPost, "/projects/{key}/architecture-sources/sync", sync)
@@ -558,6 +561,15 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	v2(http.MethodPost, "/projects/{key}/related-searches", fromTour("POST /api/v2/projects/{key}/related-searches"))
 	v1(http.MethodPost, "/projects/{key}/related", onSetup(func(_ *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{path: map[string]string{"key": sweep.project}, body: map[string]any{"title": "Astrolabe calibration", "keywords_only": true}}
+	}))
+	// A rank decision of two issues of the phase's project, one returned holding its slot and one
+	// starting that waits for one, as the route tour's step reads it: a read of the line that names
+	// nothing of its caller's own.
+	both(http.MethodPost, "/projects/{key}/delivery-rank", onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+		returned, starting := sweep.issue(t).Key, sweep.issue(t).Key
+		return actorRequest{path: map[string]string{"key": sweep.project}, body: map[string]any{
+			"returned": []string{returned}, "starting": []string{starting}, "holding": []string{returned}, "waiting": []string{starting},
+		}}
 	}))
 	// Only a CI job's results token writes a spec check's result (spec_results_test.go).
 	results := onNewProject(func() map[string]any {
@@ -714,7 +726,7 @@ func callerRefusals() map[string]map[string]callerRefusal {
 		"PUT /api/v1/issues/{key}/steps/{id}/experiment", "PUT /api/v2/issues/{key}/steps/{id}/experiment",
 		"PUT /api/v1/issues/{key}/steps/{id}/commit-set", "PUT /api/v2/issues/{key}/steps/{id}/commit-set")
 	refuse(person, http.StatusForbidden, "only the project's Legion daemon names an issue's role holders: the route refuses a person 403 ROLE_HOLDER_FORBIDDEN",
-		"PUT /api/v1/issues/{key}/role-holders", "PUT /api/v2/issues/{key}/role-holder-set")
+		"PUT /api/v1/issues/{key}/role-holders", "PUT /api/v2/issues/{key}/role-holder-set", "PUT /api/v2/issues/{key}/role-holder-session-set")
 	refuse(person, http.StatusForbidden, resultsOnlyWhy, "POST /api/v1/projects/{key}/results")
 	refuse(person, http.StatusForbidden, "only a deployment administrator can manage members: requireAdmin refuses callers outside the admin list 403 ADMIN_REQUIRED",
 		"PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}", "DELETE /api/v1/members/{email}", "DELETE /api/v2/members/{email}")

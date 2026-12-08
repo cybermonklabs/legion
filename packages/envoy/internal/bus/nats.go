@@ -28,9 +28,9 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock and WithReconnectWait. Dial's name and
-// environment are its parameters, so WithName and WithEnvironment are not DialOptions, and neither
-// are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
+// name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
+// and neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -46,6 +46,7 @@ type connectOpts struct {
 	streamMaxBytes              int64
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
+	pullClock                   clock.Clock
 	keptBuckets                 []string
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
@@ -57,6 +58,7 @@ type connectOpts struct {
 	beforeRequestWait           func(loss <-chan struct{})
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
+	signalledRecordRead         func(found error)
 	watchWentOn                 func()
 	afterPublishTransport       func(topic string, jetStream bool)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
@@ -64,6 +66,7 @@ type connectOpts struct {
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
+	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
@@ -72,6 +75,11 @@ type connectOpts struct {
 	// one.
 	logger          *slog.Logger
 	keeperStepGuard time.Duration
+	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard.
+	startGuard time.Duration
+	// bucketReadTimeout is WithBucketReadTimeout's bound of a bucket read the bus bounds itself,
+	// zero or less for RequestTimeout.
+	bucketReadTimeout time.Duration
 	// credentialWait, credentialRefused and credentialAdmitted are WithCredentialWait's bound and
 	// reports, startClock the clock that start reads and waits on (WithStartClock; clock.Real by
 	// default), and startCheck WithStartCheck's check.
@@ -95,16 +103,16 @@ type connectOpts struct {
 
 // connectionSettings is what every connection of a client applies after envoy's own options
 // (connectTrying): the NATS credential names (credential, nil for none), the pings of
-// WithSilentCutDetection, the redial waits of WithPromptReconnect, the write deadline of
-// WithWriteDeadline, the inbox prefix of WithInboxPrefix and the reconnect wait of
-// WithReconnectWait, each when the client asked for it.
+// WithSilentCutDetection, the redial waits of WithPromptReconnect (handed to WithRedialWait's
+// take when one is set), the write deadline of WithWriteDeadline, the inbox prefix of
+// WithInboxPrefix and the reconnect wait of WithReconnectWait, each when the client asked for it.
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
 	if o.promptReconnect {
-		settings = append(settings, promptRedial)
+		settings = append(settings, promptRedial(o.redialWait))
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
@@ -341,6 +349,17 @@ func WithPromptReconnect() DialOption {
 	return func(o *connectOpts) { o.promptReconnect = true }
 }
 
+// WithRedialWait gives take each wait drawn by WithPromptReconnect on every connection, along
+// with the pass it was drawn for. The connection waits for the duration take returns instead.
+// Without WithPromptReconnect it changes nothing, and a nil take keeps the drawn waits. The
+// order of the two options does not matter.
+//
+// Like WithReconnectWait, this is exported for tests of programs that dial through this package.
+// No deployment sets it. Tests check the drawn waits handed to take, not how long a redial took.
+func WithRedialWait(take func(pass int, wait time.Duration) time.Duration) DialOption {
+	return func(o *connectOpts) { o.redialWait = take }
+}
+
 // WithWriteDeadline has every connection the client makes, the first and each one it dials to
 // replace a closed one, give each write to its socket at most d (nats.go's FlusherTimeout, which
 // sets the socket's write deadline before each write: timeoutWriter, nats.go v1.55.0). A write
@@ -481,20 +500,29 @@ func WithReconnectWait(d time.Duration) DialOption {
 // client, in place of the bus's ten seconds: the nats.MaxWait of the client's JetStream contexts,
 // the one its constructor opens (install), the one each ensure of an owning client's stream opens
 // after a connection event (ensureStreamOn) and the one a replacement connection opens
-// (ensureConnWithContext), and the MaxWait RequestTimeout gives the stream message reads of a KV
-// handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), all of which
-// take it through jetStreamWait. It also bounds two waits of the bus's own code, in place of their
-// constants: a requestConfirmed whose ctx has no deadline (confirmedWait, storedMessageWait
-// otherwise), and each stream read SessionConsumers shares, which the bus bounds whatever its
-// callers' ctx (sendStreamRead; streamReadWait, sessionStreamReadWait otherwise). RequestCore
-// keeps storedMessageWait. 0, the default, keeps the bus's waits. A deadline the bus arms itself
-// from RequestTimeout is no such wait: it runs on the client's clock (WithClock). A request
-// the test expects to go unanswered may take the short value, and the test waits for its give-up
-// through testwait. A request the test needs answered may share it only when the test sends it
-// again after a wait that ended with no answer, and the resend changes no state the row reads;
-// each answer is judged at once, and no verdict reads how many tries a request took (refusedWait,
-// kv_denied_test.go). No deployment sets it. A test sets it, and so does a test build of the
-// listener whose route budget is above production (cmd/listener's listenerRequestWaitOptions).
+// (ensureConnWithContext), the MaxWait RequestTimeout gives the stream message reads of a KV
+// handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), and the
+// MaxWait of the marker read a KV handle's GetLatest makes on a key Get found none of
+// (newestMarker), all of which take it through jetStreamWait. Outside jetStreamWait it also bounds
+// five waits of the client's own code, in place of their constants: each core flush the client
+// makes for its own subscriptions (flushWithinRequestWait, in place of flushWait; openRoleLane and
+// SessionConsumers.SubscribeReplies), each later read of the deployed stream's subjects
+// (followRead, in place of streamSubjectsRead), each read of them a judgement makes again and how
+// long such a read counts as in flight for a publish's transport (subjectsRereadWait, in place of
+// firstStreamSubjectsRead; startRereadLocked, rereadForTransport), a requestConfirmed whose ctx has
+// no deadline (confirmedWait, storedMessageWait otherwise), and each stream read SessionConsumers
+// shares, which the bus bounds whatever its callers' ctx (sendStreamRead; streamReadWait,
+// sessionStreamReadWait otherwise). RequestCore keeps storedMessageWait. 0, the default, keeps the
+// bus's waits. A deadline the bus arms itself from RequestTimeout is no such wait: it runs on the
+// client's clock (WithClock). A request the test expects to go unanswered may take the short value,
+// and the test waits for its give-up through testwait. A request the test needs answered may share
+// it only when
+// the test sends it again after a wait that ended with no answer, and the resend changes no state
+// the row reads; each answer is judged at once, and no verdict reads how many tries a request took
+// (refusedWait, kv_denied_test.go). A caller outside this package reads it through RequestWait. No
+// deployment sets it. A test sets it, and so does a test build of the listener whose route budget
+// is above production (cmd/listener's listenerRequestWaitOptions) or that set its
+// storeRequestWaitBuild (cmd/listener's natsStart.options).
 func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
@@ -655,6 +683,17 @@ type Client struct {
 	// session of the connection than the one the send began in.
 	beforeCoreSendFlush func()
 	afterCoreSendFlush  func()
+	// signalledRecordRead, when not nil, runs after each read of the record of refused publishes
+	// that a refusal's signal woke in a send waiting on it (refusedByRecord), with what that read
+	// found: the refusal it took, or nil when the refusal was another send's. refusedByRecord holds
+	// no lock of its own when it calls it, but a reconnect hook's watch (watchRefused) calls
+	// refusedByRecord with rewatchMu held (rewatch), so a signalledRecordRead that waits for its
+	// test stops that run of the reconnect hooks.
+	// It is nil outside tests: a test sets it, through the option export_test.go defines for it, to
+	// know a waiting send read the record after a refusal was recorded and what it took there, so
+	// it can tell a send the refusal's signal answered from one answered only once its own wait ran
+	// out, and a refusal the send left alone from one it has not read yet.
+	signalledRecordRead func(found error)
 	// requestExpiry, when not nil, gives each Request the channel its timeout fires on, in place of
 	// a timer at the request's deadline, or nil to keep that timer, and a func the request calls
 	// once it has settled a flush that returned before its timeout fired, or nil (window.request).
@@ -854,12 +893,24 @@ type Client struct {
 	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
-	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for
-	// startHangGuard (keepPass). It is set before the keeper starts and never changed.
+	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for the
+	// client's start's hang guard (ownStartGuard, keepPass). It is set before the keeper starts and
+	// never changed.
 	keeperStepGuard time.Duration
+	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard, read
+	// through ownStartGuard. It is set before the client connects and never changed.
+	startGuard time.Duration
+	// bucketReadTimeout is WithBucketReadTimeout's bound of a bucket read the bus bounds itself,
+	// zero or less for RequestTimeout, read through ownBucketReadTimeout. It is set before the
+	// client connects and never changed.
+	bucketReadTimeout time.Duration
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
+	// pullClock is the clock each session consumer pull of this client marks the server heard on
+	// and times its stall by (WithPullClock; nil is the real clock, SessionConsumers.pullClock). It
+	// is set before the client connects and never changed.
+	pullClock clock.Clock
 	// clock is the clock the client's own timers run on (WithClock; clock.Real by default), read
 	// through ownClock. It is set before the client connects and never changed.
 	clock clock.Clock
@@ -867,10 +918,13 @@ type Client struct {
 	// by default), read through ownDialClock. It is set before the client connects and never
 	// changed.
 	dialClock clock.Clock
-	// requestWait is WithRequestWait's wait of the JetStream requests nats.go runs for the client
-	// (jetStreamWait), of its requestConfirmed whose ctx has no deadline (confirmedWait) and of the
-	// stream read SessionConsumers shares (streamReadWait), zero for the bus's waits. It is set
-	// before the client connects and never changed.
+	// requestWait is WithRequestWait's wait for the JetStream requests nats.go runs for the client
+	// (jetStreamWait), the core flushes the client makes for its own subscriptions
+	// (flushWithinRequestWait, in place of flushWait), each later read of the deployed stream's
+	// subjects (followRead, in place of streamSubjectsRead), each read of them a judgement makes again
+	// (subjectsRereadWait, in place of firstStreamSubjectsRead), its requestConfirmed whose ctx has no
+	// deadline (confirmedWait) and the stream read SessionConsumers shares (streamReadWait), zero
+	// for the bus's own waits. It is set before the client connects and never changed.
 	requestWait time.Duration
 	// connectedVersion is withConnectedVersion's read of the connected server's version, which the
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion
@@ -913,7 +967,7 @@ type Client struct {
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
 // WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock and WithReconnectWait.
+// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -1123,11 +1177,15 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		beforeRequestWait:           opts.beforeRequestWait,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
+		signalledRecordRead:         opts.signalledRecordRead,
 		watchWentOn:                 opts.watchWentOn,
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
+		startGuard:                  opts.startGuard,
+		bucketReadTimeout:           opts.bucketReadTimeout,
 		keepClock:                   opts.keepClock,
+		pullClock:                   opts.pullClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
@@ -1295,15 +1353,17 @@ const streamSubjectsRefresh = 60 * time.Second
 // reached would otherwise fail as unconfirmed, since the report names another subject
 // (confirmPublished, publishDenial); a JetStream publish reads only its own subject's refusal and
 // is not affected. A client that connects in the background (WithConnectInBackground) makes this
-// read in a hook of its first connection, and its publishes do not wait for it. It bounds each
-// read a judgement makes again (startRereadLocked) too, which a fresh judgement waits for
-// (SubjectsAsk.Uncaptured), and how long such a read counts as in flight for a publish's
-// transport, which answers on the subjects the client holds meanwhile rather than wait
-// (PublishTakesJetStream).
+// read in a hook of its first connection, and its publishes do not wait for it. For a client that
+// set no request wait (WithRequestWait) it also bounds each read a judgement makes again
+// (startRereadLocked), which a fresh judgement waits for (SubjectsAsk.Uncaptured), and how long
+// such a read counts as in flight for a publish's transport, which answers on the subjects the
+// client holds meanwhile rather than wait (PublishTakesJetStream); a client that set one bounds
+// both by it (subjectsRereadWait), since the read is a wait for one answer of the NATS server.
 const firstStreamSubjectsRead = 2 * time.Second
 
 // streamSubjectsRead bounds each read of the deployed stream's subjects followDeployedSubjects
-// makes.
+// makes (followRead), for a client that set no request wait (WithRequestWait): one that set it
+// waits that long, since the read is a wait for one answer of the NATS server.
 const streamSubjectsRead = 10 * time.Second
 
 // streamSubjectsRereadGap is the least time from the end of one read of the deployed stream's
@@ -1329,14 +1389,13 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 // defaultsAnUnsetCap is what the connected server is, read from the version it answers
 // (serverDefaultsAnUnsetCap): whether a deployed stream with no consumer cap is one the server
 // caps at a default of its own. ctx ends the ensure's waits on the server, which the start's hang
-// guard bounds too (ensureStreamWithConfig); the guard and the limits of the ensure's reads run on
-// the client's clock (WithClock, withWaitClock). A refused update that only adds this build's
-// private forms (privateFormsRefused) is logged (warnPrivateFormsRefused) and ensures the stream
-// as deployed: the client keeps the deployed subjects, as the list the ensure's read answered,
-// and serves on them.
+// guard bounds too (ensureStreamWithConfig); the guard is the client's (WithStartHangGuard,
+// ownStartGuard), and it and the limits of the ensure's reads run on the client's clock
+// (WithClock), each carried by ctx (withStartGuard, withWaitClock). A refused update that only
+// adds this build's private forms is logged and keeps the deployed subjects.
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	subjects, err := ensureStreamWithConfig(withWaitClock(ctx, c.ownClock()), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
+	subjects, err := ensureStreamWithConfig(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
 	var privateForms *privateFormsRefused
 	if errors.As(err, &privateForms) {
 		c.warnPrivateFormsRefused(privateForms)
@@ -1520,12 +1579,12 @@ func (c *Client) followDeployedSubjects(every time.Duration) {
 	}
 }
 
-// followRead is one read of followDeployedSubjects, within streamSubjectsRead and until the client
-// stops.
+// followRead is one read of followDeployedSubjects, within the client's request wait or
+// streamSubjectsRead, and until the client stops.
 func (c *Client) followRead(conn *nats.Conn) bool {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	return c.readDeployedSubjects(ctx, conn, streamSubjectsRead)
+	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, streamSubjectsRead))
 }
 
 // startKeeperOnce is the reconnect hook of an owning client that connects in the background: it
@@ -1715,6 +1774,42 @@ func (c *Client) jetStreamWait() time.Duration {
 	return cmp.Or(c.requestWait, RequestTimeout)
 }
 
+// flushWait is nats.go's own wait for Flush: nats.Conn.Flush is FlushTimeout(10 * time.Second). It
+// bounds a flush the client makes for its own subscriptions (flushWithinRequestWait) when no
+// WithRequestWait set the client's wait, so every deployed client keeps nats.go's 10 s.
+const flushWait = 10 * time.Second
+
+// flushWithinRequestWait flushes conn, waiting for the server's answer to its PING up to the
+// client's request wait (WithRequestWait), or flushWait for a client that set none, a zero-value
+// Client and a nil one. It is the wait for one answer of the NATS server, as a JetStream request's
+// is (jetStreamWait), so a test client whose requests wait to the shared give-up waits that long
+// for its flush too. what names the flush, and the subject or lane it was for, in the error of one
+// that ran out or failed.
+func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
+	wait := flushWait
+	if c != nil {
+		wait = cmp.Or(c.requestWait, flushWait)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if err := conn.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("bus: flush %s within %s: %w", what, wait, err)
+	}
+	return nil
+}
+
+// RequestWait is the client's own WithRequestWait wait: 0 for a client that set none, a zero-value
+// Client and a nil one. No deployment sets WithRequestWait, so a deployed client answers 0 and its
+// caller keeps a wait of its own. cmd/listener's publish route takes a wait set here, in place of
+// its roleForwardTimeout, as a role forward's wait for the stream's acknowledgement, which is a wait
+// for one answer of the NATS server.
+func (c *Client) RequestWait() time.Duration {
+	if c == nil {
+		return 0
+	}
+	return c.requestWait
+}
+
 // confirmedWait bounds a request of the client's requestConfirmed whose caller set no deadline of
 // its own: WithRequestWait's, or storedMessageWait for a client that set none, a zero-value
 // Client, and a nil one. A test's client built through its connect helper so ends such a request
@@ -1734,6 +1829,26 @@ func (c *Client) streamReadWait() time.Duration {
 		return sessionStreamReadWait
 	}
 	return cmp.Or(c.requestWait, sessionStreamReadWait)
+}
+
+// ownStartGuard is the start's hang guard of the client (WithStartHangGuard): startHangGuard for a
+// client that set none or one of zero or less, a zero-value Client, and a nil one (clientOwning's
+// for a connection no client owns).
+func (c *Client) ownStartGuard() time.Duration {
+	if c == nil || c.startGuard <= 0 {
+		return startHangGuard
+	}
+	return c.startGuard
+}
+
+// ownBucketReadTimeout is the bound of a bucket read the bus bounds itself on the client's
+// connection (WithBucketReadTimeout): RequestTimeout for a client that set none or one of zero or
+// less, a zero-value Client, and a nil one (clientOwning's for a connection no client owns).
+func (c *Client) ownBucketReadTimeout() time.Duration {
+	if c == nil || c.bucketReadTimeout <= 0 {
+		return RequestTimeout
+	}
+	return c.bucketReadTimeout
 }
 
 // Connection is the client's connection now, read under its lock. A KV handle opened outside this
@@ -2684,7 +2799,7 @@ func (c *Client) Close() {
 // stops the client first, so neither the drain's close nor a recovery already under way reconnects
 // or re-subscribes a process that is shutting down. It then
 // drains the delivery subscriptions while the connection still accepts new ones: a handler
-// finishing its delivery may subscribe (a forward's reply inbox, StartRequestStoredTo), which a
+// finishing its delivery may subscribe (a forward's reply inbox, StartRequestStoredWithin), which a
 // draining connection refuses. Next it runs the drain hooks (AddDrainHook), which end the KV
 // watchers with requests of their own while the connection still carries them, even when the
 // deliveries ran out their share of the timeout (drainHookReserve) or failed to drain. Only then
@@ -3211,7 +3326,7 @@ func (c *Client) AskDeployedSubjects() SubjectsAsk {
 // publish of a topic the stream does capture is a message lost, and an accepted one of a topic it
 // does not is a message stored nowhere, which loses nothing a refusal would have kept. ctx bounds
 // the caller's wait and not the read, which other callers may share and which runs on to its own
-// bound, firstStreamSubjectsRead. The one exception is a client whose NATS user may not read the
+// bound (subjectsRereadWait). The one exception is a client whose NATS user may not read the
 // stream (subjectsRefused): no read will ever come, the subjects it holds are all there is, and
 // the answer is theirs. A nil client answers on the subjects this build compiles, for the same
 // reason.
@@ -3286,15 +3401,14 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 }
 
 // startRereadLocked starts a judgement's read of the deployed subjects on conn, within
-// firstStreamSubjectsRead, and returns the channel its end closes and its number, taken here,
-// before its request is sent. The caller holds subjectsRereadMu and has found no such read in
-// flight.
+// subjectsRereadWait, and returns the channel its end closes and its number, taken here, before its
+// request is sent. The caller holds subjectsRereadMu and has found no such read in flight.
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
 	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, time.Now()
 	go func() {
-		c.readDeployedSubjectsAs(context.Background(), conn, firstStreamSubjectsRead, seq)
+		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
 		c.subjectsRereadAt = time.Now()
@@ -3302,6 +3416,14 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 		close(reading)
 	}()
 	return reading, seq
+}
+
+// subjectsRereadWait bounds a judgement's read of the deployed subjects (startRereadLocked), and
+// is how long such a read counts as in flight for a publish's transport (rereadForTransport): the
+// client's request wait (WithRequestWait), or firstStreamSubjectsRead for a client that set none,
+// so every deployed client keeps 2 s.
+func (c *Client) subjectsRereadWait() time.Duration {
+	return cmp.Or(c.requestWait, firstStreamSubjectsRead)
 }
 
 // SubjectsRereadEnded is when the last read of the deployed subjects that a judgement started
@@ -3539,7 +3661,7 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 // True means "the stream already held this MsgId", not "this call published
 // nothing new": the reconnect retry (sendStored) republishes after a failure that
 // may have landed, so the very publish that put the message on the subject can
-// come back a duplicate. PublishAckWithin tells that case apart (StoredAck.Resent).
+// come back a duplicate. PublishAckWithin tells that case apart (contracts.StoredAck.Resent).
 func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error) {
 	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), publishBound)
 	defer cancel()
@@ -3551,8 +3673,8 @@ func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error
 // publishBound, as PublishWithin is. A topic the subjects the client holds leave uncaptured
 // (UsesCoreTransport) is sent over core NATS once a read of them again within ctx agrees, and on
 // those subjects wherever that read is not made (PublishTakesJetStream): inside
-// streamSubjectsRereadGap of the last such read, while one is in flight and younger than
-// firstStreamSubjectsRead, with no connection or no grant to read the stream, and for a role
+// streamSubjectsRereadGap of the last such read, while one is in flight and younger than its own
+// bound (subjectsRereadWait), with no connection or no grant to read the stream, and for a role
 // lane, which reads nothing. During a roll a topic only the
 // newer build's subject captures, added since this client last read them, would otherwise go over
 // core NATS from an older build's publish: the stream stores that copy too, but under no
@@ -3566,25 +3688,6 @@ func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error
 func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contracts.Envelope) (bool, error) {
 	ack, err := c.PublishAckWithin(ctx, item)
 	return ack.Duplicate, err
-}
-
-// StoredAck is the stream's acknowledgement of a stored publish (PublishStoredAck,
-// PublishAckWithin): the stream sequence of the copy the stream holds under the publish's message
-// id, whether an earlier publish stored that copy, and whether the acknowledgement answers a
-// resend. A duplicate's Sequence is that earlier copy's, which nats-server names in its answer, so
-// a caller can read the copy the stream already holds (NextStoredMessage at that sequence).
-//
-// Resent is a publish sent a second time after the connection closed under the first
-// (sendStored). The first may have reached the stream before the close, so a Duplicate that comes
-// with Resent may name the copy this very call stored: a caller that charges nothing for a repeat
-// of an earlier message (cmd/listener's sender limit, and its keep of a role message) reads such a
-// verdict as the call's own copy rather than as a repeat. cmd/listener's publishPastInProcess sets
-// it for the same reason on the answer to a publish it made again after the stream refused, as
-// still in process, a send of the same call that nothing had answered (ErrUnacknowledged).
-type StoredAck struct {
-	Sequence  uint64
-	Duplicate bool
-	Resent    bool
 }
 
 // PublishStoredAck publishes item to the notification stream on subject, under Nats-Msg-Id msgID,
@@ -3614,12 +3717,12 @@ type StoredAck struct {
 // over JetStream, so it must be one the deployed stream captures, or nothing answers the publish. A
 // failure after a send that nothing answered wraps ErrUnacknowledged, since the stream may hold the
 // copy (sendStored).
-func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (contracts.StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
-		return StoredAck{}, subjectNotDeployed(subject)
+		return contracts.StoredAck{}, subjectNotDeployed(subject)
 	}
 	return c.publishStoredEnvelope(ctx, subject, item, msgID)
 }
@@ -3630,15 +3733,15 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 // callers decide the path before it, PublishStoredAck by its own refusal of a subject the deployed
 // stream does not capture (undeployedOnFreshRead), and publishJetStream through its caller,
 // PublishAckOn.
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string) (contracts.StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	options := []nats.PubOpt{nats.Context(ctx)}
 	if msgID != "" {
@@ -3659,9 +3762,10 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 }
 
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
-// stream's acknowledgement (StoredAck). Its one caller, PublishAckOn, has taken item's path from
-// its own caller's judgement (PublishTakesJetStream) and refused a topic this build stores that
-// the deployed stream does not capture (undeployedOnFreshRead), so this reads no verdict again: it
+// stream's acknowledgement (contracts.StoredAck). Its one caller, PublishAckOn, has taken item's
+// path from its own caller's judgement (PublishTakesJetStream) and refused a topic this build
+// stores that the deployed stream does not capture (undeployedOnFreshRead), so this reads no
+// verdict again: it
 // checks the topic (checkSubject) and publishes through publishStoredEnvelope, the body
 // PublishStoredAck runs after its own refusal. The MsgId,
 // where the envelope earns one, is the dedupe key and the topic together, because one upstream
@@ -3697,9 +3801,9 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // the stream may hold while the caller is answered failure; that is the acknowledgement's own
 // ambiguity, which the MsgId's duplicate window absorbs for an envelope that earns one, and which
 // the failure names (ErrUnacknowledged, sendStored).
-func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
+func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope) (contracts.StoredAck, error) {
 	if err := checkSubject(item.Topic); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	return c.publishStoredEnvelope(ctx, item.Topic, item, EnvelopeMsgID(item, item.Topic))
 }
@@ -3751,45 +3855,84 @@ func unacknowledged(err error, mayHold bool) error {
 // ErrStreamFull or ErrDuplicateInProcess it is. It is the one send of the stored path: its callers
 // (publishStoredEnvelope, publishStoredRaw) bound ctx, connected first and pass nats.Context(ctx)
 // among the options, so the acknowledgement wait ends with that bound.
-// Bounded ends the caller's wait at ctx's end even when nats.go still needs its connection lock
-// to remove the request's reply entry.
+//
+// A send the server refuses under the connection's own publish permissions is answered
+// ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and
+// not once the acknowledgement wait has run out: the server reports the refusal on the connection
+// and never in the send's own answer, so each send runs on a goroutine of its own while this waits
+// on its answer and on the refusal signal taken before it went out (refusalSignal), and reads the
+// record when the signal fires (deniedPublish), as a window's send does (window.acknowledged). A
+// refusal of another send leaves this one waiting. The send a refusal answered first ends with ctx,
+// which its options carry and which every caller cancels as it returns, so its goroutine outlives
+// the call only until nats.go reads that end; what it answers then is dropped. A refusal recorded
+// only after the send's own error came back is read then (the record's read after the error). The
+// goroutine costs about a microsecond against the round trip to the server every send makes.
+// The send itself runs through Bounded on the context the options carry (requestContext), so its
+// answer comes at that context's end even when nats.go still needs its connection lock to remove
+// the request's reply entry, and a send whose context ended before it began is not sent.
 //
 // A failure after a send that may have reached the stream wraps ErrUnacknowledged: ctx was live
 // as the send was made, read just before it, and what came back was no answer (sendUnanswered).
 // Once one send of the call is such a send, every failure after it wraps it too, the resend's and
-// that of the reconnect before the resend, since the first send may have stored the message. The
-// resend's acknowledgement is Resent, since its Duplicate may name the copy the first send stored.
-func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (StoredAck, error) {
-	publishCtx := requestContext(options)
-	publish := func() (*nats.PubAck, error) {
-		js := c.JS()
-		ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
-			return js.Publish(subject, data, options...)
-		})
-		return ack, err
+// that of the reconnect before the resend, since the first send may have stored the message. A
+// denied publish never wraps it. The resend's acknowledgement is Resent, since its Duplicate may
+// name the copy the first send stored.
+func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (contracts.StoredAck, error) {
+	type answer struct {
+		ack *nats.PubAck
+		err error
 	}
-	sentAt := time.Now()
+	publishCtx := requestContext(options)
+	// send makes one send and returns the moment it began with the first of its own answer and the
+	// server's refusal of it (deniedPublish), which is an ErrPublishDenied.
+	send := func() (time.Time, *nats.PubAck, error) {
+		js, signal := c.JS(), c.refusalSignal()
+		sentAt := time.Now()
+		answered := make(chan answer, 1)
+		go func() {
+			ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
+				return js.Publish(subject, data, options...)
+			})
+			answered <- answer{ack: ack, err: err}
+		}()
+		for {
+			select {
+			case got := <-answered:
+				return sentAt, got.ack, got.err
+			case <-signal:
+				signal = c.refusalSignal()
+				if denied := c.deniedPublish(subject, sentAt); denied != nil {
+					return sentAt, nil, denied
+				}
+			}
+		}
+	}
 	live := ctx.Err() == nil
-	ack, err := publish()
+	sentAt, ack, err := send()
+	if errors.Is(err, ErrPublishDenied) {
+		return contracts.StoredAck{}, err
+	}
 	mayHold := live && sendUnanswered(err)
 	resent := false
 	if err != nil && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)) {
 		if err := c.ensureConnWithContext(ctx); err != nil {
-			return StoredAck{}, unacknowledged(err, mayHold)
+			return contracts.StoredAck{}, unacknowledged(err, mayHold)
 		}
-		sentAt = time.Now()
 		resent = true
 		live = ctx.Err() == nil
-		ack, err = publish()
+		sentAt, ack, err = send()
+		if errors.Is(err, ErrPublishDenied) {
+			return contracts.StoredAck{}, err
+		}
 		mayHold = mayHold || live && sendUnanswered(err)
 	}
 	if err != nil {
 		if denied := c.deniedPublish(subject, sentAt); denied != nil {
-			return StoredAck{}, denied
+			return contracts.StoredAck{}, denied
 		}
-		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, len(data))), mayHold)
+		return contracts.StoredAck{}, unacknowledged(storedRefusal(c.refused(err, len(data))), mayHold)
 	}
-	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
+	return contracts.StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
 }
 
 // ErrCursorMoved is wrapped by the error of a PublishCursorAt the stream refused because its
@@ -3846,15 +3989,15 @@ func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byt
 // ErrDuplicateInProcess while a clustered stream is still storing an earlier publish under the
 // same id, and ctx's error when ctx ends first; a failure after a send nothing answered wraps
 // ErrUnacknowledged, since the stream may hold the copy.
-func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
+func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (contracts.StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	if !StreamCaptures(subject) {
-		return StoredAck{}, fmt.Errorf("the notification stream does not capture %q", subject)
+		return contracts.StoredAck{}, fmt.Errorf("the notification stream does not capture %q", subject)
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
-		return StoredAck{}, subjectNotDeployed(subject)
+		return contracts.StoredAck{}, subjectNotDeployed(subject)
 	}
 	var id nats.PubOpt
 	if msgID != "" {
@@ -3879,14 +4022,14 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 // extra is one option rather than a variadic list because each caller has exactly one or none:
 // a list would have the caller build a slice and this method append to it, where the two sends
 // below build sendStored's own variadic slice once, exactly as each caller built it before.
-func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, extra nats.PubOpt) (StoredAck, error) {
+func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, extra nats.PubOpt) (contracts.StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
-		return StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	// The caller can reuse data when this call returns, even if nats.go has not returned yet.
 	if ctx.Done() != nil {
@@ -3966,7 +4109,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 // JetStream send stamp an envelope that earns a MsgId with it
 // (publishJetStream, window.sendJetStream), so each topic one upstream event
 // is published on keeps its own copy, and a forward passes it to
-// StartRequestStoredTo as the forward's Nats-Msg-Id. A stream that captures
+// StartRequestStoredWithin as the forward's Nats-Msg-Id. A stream that captures
 // subject stores a forward sent again to the same subject once, within its
 // duplicate window, and one sent to another subject again, as a message of its
 // own there.
@@ -4027,7 +4170,39 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // duplicate, which counts as stored. An error here is the publish's own, before any reply could
 // arrive (a refused, denied or invalid forward, a connection that never came back within
 // timeout); every returned forward must be waited for, which releases its reply subscription.
+//
+// This form, with its window as a duration on the machine's clock, stays for the tests of this
+// package that call it; a caller that holds its own bound gives it to StartRequestStoredWithin.
 func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (*PendingForward, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	forward, err := c.startStoredForward(ctx, subject, item, msgID)
+	if err != nil {
+		return nil, err
+	}
+	forward.deadline, _ = ctx.Deadline()
+	return forward, nil
+}
+
+// StartRequestStoredWithin is StartRequestStoredTo with the forward's window given as ctx, the
+// caller's own bound, rather than as a duration: the publish and its confirmation end when ctx
+// does, and so does Wait's read of the stream's acknowledgement (NextMsgWithContext), on whichever
+// clock made ctx. ctx must report a deadline: the publish's confirmation reads ctx.Deadline() and
+// takes a context that reports none as a window already spent (publishConfirmed, windowSpent),
+// so a context a fake made, which keeps its deadline to itself, is passed shown one
+// (clock.WithShownDeadline). ctx must stay live until Wait returns.
+func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string) (*PendingForward, error) {
+	forward, err := c.startStoredForward(ctx, subject, item, msgID)
+	if err != nil {
+		return nil, err
+	}
+	forward.ctx = ctx
+	return forward, nil
+}
+
+// startStoredForward is the publish both forms make, within ctx: the forward to subject under
+// msgID, with its reply inbox subscribed first.
+func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string) (*PendingForward, error) {
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
@@ -4038,12 +4213,9 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, err
 	}
-	deadline, _ := ctx.Deadline()
 	conn := c.Connection()
 	life := lifeOf(conn).current()
 	inbox := conn.NewInbox()
@@ -4062,26 +4234,47 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, life: life, deadline: deadline, unconfirmed: err}, nil
+	return &PendingForward{replies: replies, life: life, unconfirmed: err}, nil
 }
 
-// PendingForward is a forward StartRequestStoredTo published, whose replies Wait reads.
+// PendingForward is a forward StartRequestStoredTo or StartRequestStoredWithin published, whose
+// replies Wait reads.
 type PendingForward struct {
 	// replies is the forward's reply inbox, which the stream answers on.
 	replies *nats.Subscription
 	// life is the life of the connection replies was subscribed in (connLife), which says where
 	// Wait ends replies (endReplies).
-	life     <-chan struct{}
+	life <-chan struct{}
+	// The forward's window: ctx, the caller's bound (StartRequestStoredWithin), or, where ctx is
+	// nil, deadline on the machine's clock (StartRequestStoredTo).
+	ctx      context.Context
 	deadline time.Time
 	// unconfirmed is publishConfirmed's error for a publish it could not confirm, which the
 	// stream's acknowledgement may still overrule; nil when it confirmed the publish.
 	unconfirmed error
 }
 
+// next reads the forward's next reply within its window. A window that ended is nats.ErrTimeout,
+// as NextMsg reports it.
+func (f *PendingForward) next() (*nats.Msg, error) {
+	if f.ctx != nil {
+		response, err := f.replies.NextMsgWithContext(f.ctx)
+		if err != nil && f.ctx.Err() != nil {
+			return nil, nats.ErrTimeout
+		}
+		return response, err
+	}
+	remaining := time.Until(f.deadline)
+	if remaining <= 0 {
+		return nil, nats.ErrTimeout
+	}
+	return f.replies.NextMsg(remaining)
+}
+
 // Wait reads the forward's replies until the stream has acknowledged storing it or its window
 // ends, releases its reply subscription (endReplies), and returns the stream's acknowledgement:
 // the sequence of the copy it holds under the forward's Nats-Msg-Id, and Duplicate where an
-// earlier forward stored that copy. No acknowledgement by the deadline is ErrForwardNotStored,
+// earlier forward stored that copy. No acknowledgement within the window is ErrForwardNotStored,
 // wrapping, when publishConfirmed could not confirm the publish, the reason for that. The stream's
 // error answer, the server's no-responders answer (nothing captured the subject), and the stream's
 // duplicate acknowledgement that names no sequence are each ErrForwardNotStored wrapping that
@@ -4097,15 +4290,11 @@ type PendingForward struct {
 // still in the life replies was subscribed in. Once nats.go reports the connection lost, a
 // reconnect's handshake can hold nats.go's connection lock, which the unsubscribe waits for. So a
 // reply taken then, also one that was waiting in the inbox, ends the inbox off that goroutine.
-func (f *PendingForward) Wait() (StoredAck, error) {
+func (f *PendingForward) Wait() (contracts.StoredAck, error) {
 	replied := false
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
 	for {
-		remaining := time.Until(f.deadline)
-		if remaining <= 0 {
-			break
-		}
-		response, err := f.replies.NextMsg(remaining)
+		response, err := f.next()
 		if errors.Is(err, nats.ErrTimeout) {
 			break
 		}
@@ -4113,9 +4302,9 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 			// The server's no-responders answer: nothing, not even a stream, took the forward.
 			if errors.Is(err, nats.ErrNoResponders) {
 				replied = true
-				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
+				return contracts.StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
 			}
-			return StoredAck{}, err
+			return contracts.StoredAck{}, err
 		}
 		ack, ok := readPublishAcknowledgement(response.Data)
 		if !ok {
@@ -4126,21 +4315,21 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 			// passed over.
 			if ack.Stream != "" && ack.Duplicate {
 				replied = true
-				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, ErrDuplicateWithoutSequence)
+				return contracts.StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, ErrDuplicateWithoutSequence)
 			}
 			continue
 		}
 		replied = true
 		// The stream's error answer to the forward, which no later reply changes.
 		if ack.Error != nil {
-			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
+			return contracts.StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
 		}
-		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
+		return contracts.StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 	}
 	if f.unconfirmed != nil {
-		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
+		return contracts.StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
 	}
-	return StoredAck{}, ErrForwardNotStored
+	return contracts.StoredAck{}, ErrForwardNotStored
 }
 
 // ErrDuplicateWithoutSequence is wrapped by a forward's Wait when the stream answered it as a

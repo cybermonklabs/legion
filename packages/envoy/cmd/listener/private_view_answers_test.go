@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // The projects, people, sessions and roles of the view's table. PRIV is the project whose key a
@@ -773,7 +773,7 @@ func viewCopies(t *testing.T, rig *privateRig, priv projectState, privEvents map
 		holder: viewLateHolder,
 		form:   projectAnswer{project: viewPriv, state: projectPrivate},
 	}
-	if !send.answeredLateForward(ctx, time.Now().Add(-2*time.Hour), frame, bus.StoredAck{Sequence: ack.Sequence}) {
+	if !send.answeredLateForward(ctx, time.Now().Add(-2*time.Hour), frame, contracts.StoredAck{Sequence: ack.Sequence}) {
 		t.Fatal("answeredLateForward did not withdraw the late frame of PRIV to a role of PUB")
 	}
 

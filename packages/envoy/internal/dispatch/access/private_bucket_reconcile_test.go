@@ -16,8 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // reconcileEvery is the period of the rows' reconcile (ReconcilePrivateBucketEvery): short, so a
@@ -143,7 +143,7 @@ func TestDispatchRecreatesALostBucket(t *testing.T) {
 
 	t.Run("recreated_within_one_period", func(t *testing.T) {
 		r := hub.rig(t)
-		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return hub.writer, nil })
+		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(hub.writer), nil })
 		runReconcile(t, bucket)
 		pool.awaitRunsAfter(t, 0, 2)
 		r.requireValue("after the start's run", "PRIV", priv)
@@ -194,9 +194,9 @@ func TestDispatchRecreatesALostBucket(t *testing.T) {
 		refused.Store(true)
 		bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) {
 			if refused.Load() {
-				return hub.refused, nil
+				return privatebucket.NewClient(hub.refused), nil
 			}
-			return hub.writer, nil
+			return privatebucket.NewClient(hub.writer), nil
 		})
 		const failed, succeeded = "dispatch: reconcile the bucket", "dispatch: the reconcile made the bucket"
 		runReconcile(t, bucket)
@@ -230,7 +230,7 @@ func TestAReconcileReadsAMissingOrRefusedBucketAsHoldingNoKey(t *testing.T) {
 		{natsgo.ErrStreamNotFound, true},
 		{jetstream.ErrStreamNotFound, true},
 		{fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, jetstream.ErrStreamNotFound), true},
-		{fmt.Errorf("%w: %w", ErrBucketUnavailable, seedRefusal{}), true},
+		{fmt.Errorf("%w: %w", ErrBucketUnavailable, privatebucket.ErrSeedClient), true},
 		{fmt.Errorf("%w: NATS is not connected", ErrBucketUnavailable), false},
 		{fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, natsgo.ErrNoResponders), false},
 	} {

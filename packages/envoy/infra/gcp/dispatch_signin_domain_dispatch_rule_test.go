@@ -15,6 +15,7 @@ import (
 // DNS name of two labels or more, each of at most 63 characters, at most 253 in all), so a domain
 // Dispatch would refuse fails the preview, not the pod's boot.
 func TestDispatchRefusesASignInDomainDispatchWouldRefuse(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []struct {
 		name string
 		args func() *gcp.DispatchArgs
@@ -43,6 +44,7 @@ func TestDispatchRefusesASignInDomainDispatchWouldRefuse(t *testing.T) {
 // refuses the boot without one ("Google sign-in needs ... DISPATCH_SIGNIN_CLIENT_ID ... missing"),
 // so the component refuses it, as refuseDispatchSecret refuses a blank signInClientSecret.
 func TestDispatchRefusesABlankSignInClientId(t *testing.T) {
+	t.Parallel()
 	args := dispatchArgs()
 	args.SignInClientId = " "
 	_, err := gcp.ResolveDispatch(args)

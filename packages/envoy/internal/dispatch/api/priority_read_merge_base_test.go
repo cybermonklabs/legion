@@ -588,9 +588,10 @@ func (a *mergeBaseAdvancesScan) resolve() []model.IssueAdvance {
 // On the corpus it compares in each of the three states of the newest-event pairs
 // (mergeBaseCorpusStates), one subtest each, in order: after the fill, every pair null, and after
 // an append of the release before. Before the first, it holds the fill (holdNewestEventFill). In
-// each state, and on the store with no live priority, it compares on both of the read's paths
-// (mergeBaseReadPaths), each against the one answer of the copy: over the stored membership, the
-// fill of priority_members done, and over the walk, the fill not done.
+// each state, and on the store with no live priority, it compares on the three paths of the read
+// (mergeBaseReadPaths), each against the one answer of the copy: over the stored membership and its
+// fields, both fills done; over the stored membership with the fields from issues, the fill of the
+// fields not done; and over the walk, the fill of priority_members not done.
 func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
 	corpus := seedPrioritiesReadCorpus(t)
@@ -629,14 +630,25 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	})
 }
 
-// mergeBaseReadPaths are the two ways readPriorities reads the member issues, which
+// mergeBaseReadPaths are the three ways readPriorities reads the member issues, which
 // TestThePrioritiesReadAnswersAsTheMergeBaseAnswers compares on each store and in each state, each
-// named by what the fill's record reads for the comparison: from priority_members once the fill
-// has recorded itself done (true: priorityReadQuery, prioritySummaryQuery), and by the walk before
-// it has (false: priorityReadWalkQuery, prioritySummaryWalkQuery). compareReadsWithMergeBase opens
-// a server for each in this order, so it writes the record not done last: the walking server, which
-// reads the record again while it reads not done, reads not done for as long as it serves.
-var mergeBaseReadPaths = []bool{true, false}
+// named by what the two fills' records read for the comparison: from priority_members and the
+// fields it stores once both fills have recorded themselves done (priorityReadQuery,
+// prioritySummaryQuery); from priority_members with the fields from issues once the fill of the
+// membership has and the fill of the fields has not (priorityReadIssuesQuery,
+// prioritySummaryIssuesQuery); and by the walk before the fill of the membership has
+// (priorityReadWalkQuery, prioritySummaryWalkQuery), where the fields' record is not read.
+// compareReadsWithMergeBase opens a server for each in this order, so it writes each record not done
+// after every server that reads it done has read it: a server that reads a record not done reads it
+// again while it reads not done, and reads not done for as long as it serves.
+var mergeBaseReadPaths = []struct {
+	name            string
+	members, fields bool
+}{
+	{"over the stored membership and its fields", true, true},
+	{"over the stored membership with the fields from issues", true, false},
+	{"over the walk", false, false},
+}
 
 // mergeBaseCorpusStates are the three states of the corpus's newest-event pairs that
 // TestThePrioritiesReadAnswersAsTheMergeBaseAnswers compares the two reads in, each made by its
@@ -797,16 +809,16 @@ func appendAsTheReleaseBefore(t *testing.T, database *store.Store) {
 	t.Logf("appended an event as the release before does to %d member issues, one for each of the %d live priorities: %v", len(appended), len(ids), appended)
 }
 
-// compareReadsWithMergeBase makes each form of the read with each list of projects of two servers
+// compareReadsWithMergeBase makes each form of the read with each list of projects of three servers
 // over database, one for each of mergeBaseReadPaths, and holds the bytes each writes to those of
 // the frozen copy's answer over the same database, encoded as the route encodes it (WriteJSON).
-// For each path in turn it writes the fill's record to that path's value before the server's first
-// read, opens the server, and holds that the server reads the record so
-// (requirePriorityMembersRead), which picks the statements it sends: the server that reads it done
-// keeps that answer for its life, and nothing writes it done after the walking server reads it not
-// done. The copy reads neither path, so it answers each form and list once for both servers, each
-// line names the path, and check is handed the copy's answer of each, to hold it to what the store
-// was built to hold.
+// For each path in turn it writes the two fills' records to that path's values before the server's
+// first read, opens the server, and holds that the server reads the records so
+// (priorityMembersFilled, requirePriorityMembersFieldsRead), which picks the statements it sends: a
+// server that reads a record done keeps that answer for its life, and nothing writes a record done
+// after a server reads it not done. The copy reads no path, so it answers each form and list once
+// for every server, each line names the path, and check is handed the copy's answer of each, to
+// hold it to what the store was built to hold.
 func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string, projectLists [][]string, check func(prioritiesReadForm, []string, model.Priorities)) {
 	t.Helper()
 	ctx := context.Background()
@@ -815,17 +827,18 @@ func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string,
 		handler http.Handler
 	}
 	paths := make([]path, 0, len(mergeBaseReadPaths))
-	for _, filled := range mergeBaseReadPaths {
-		if _, err := database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, filled); err != nil {
-			t.Fatalf("write the fill of priority_members done = %t over %s: %v", filled, over, err)
+	for _, read := range mergeBaseReadPaths {
+		for _, record := range []struct {
+			table string
+			done  bool
+		}{{"priority_members_fill", read.members}, {"priority_members_fields_fill", read.fields}} {
+			if _, err := database.Pool.Exec(ctx, `update `+record.table+` set done = $1`, record.done); err != nil {
+				t.Fatalf("write %s done = %t over %s: %v", record.table, record.done, over, err)
+			}
 		}
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
-		requirePriorityMembersRead(t, served, filled, over)
-		named := over + ", over the walk"
-		if filled {
-			named = over + ", over the stored membership"
-		}
-		paths = append(paths, path{over: named, handler: handler})
+		requirePriorityMembersRead(t, served, read.members, read.fields, over)
+		paths = append(paths, path{over: over + ", " + read.name, handler: handler})
 	}
 	frozen := directServer(Deps{Store: database})
 	for _, form := range prioritiesReadForms {

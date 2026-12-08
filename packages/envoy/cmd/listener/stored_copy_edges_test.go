@@ -51,8 +51,8 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 	item := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_slow_read", Text: "read slowly"},
 		"notifications.team.slow-read", bus.PublishDedupePrefix+uuid.NewString())
 	sender := requestSender{source: item.Source, session: item.SourceSession}
-	duplicateVerdict := func(context.Context, string, contracts.Envelope) (bus.StoredAck, error) {
-		return bus.StoredAck{Sequence: seq, Duplicate: true}, nil
+	duplicateVerdict := func(context.Context, string, contracts.Envelope) (contracts.StoredAck, error) {
+		return contracts.StoredAck{Sequence: seq, Duplicate: true}, nil
 	}
 
 	t.Run("control: a read that answers the copy at once is the answer", func(t *testing.T) {
