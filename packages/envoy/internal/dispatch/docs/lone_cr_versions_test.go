@@ -2,13 +2,12 @@ package docs
 
 import (
 	"context"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 // A version captured from the live room is written from the room's tree, and a browser peer can
@@ -75,61 +74,15 @@ func TestLiveVersionsDoNotStoreLoneCR(t *testing.T) {
 				if !snapshot.Wrote {
 					t.Fatal("the snapshot wrote no version of the edited document")
 				}
-				requireStoredWithoutLoneCR(t, storedVersionMarkdown(t, service.store, artifactID, snapshot.Version.Number), entry.want)
+				pmdoctest.RequireStoredWithoutLoneCR(t, storedVersionMarkdown(t, service.store, artifactID, snapshot.Version.Number), entry.want)
 			})
 			t.Run("NamedVersion", func(t *testing.T) {
 				named, err := namedVersion(t, service, artifactID, "checkpoint", actor)
 				if err != nil {
 					t.Fatalf("name a version of the live document: %v", err)
 				}
-				requireStoredWithoutLoneCR(t, storedVersionMarkdown(t, service.store, artifactID, named.Version.Number), entry.want)
+				pmdoctest.RequireStoredWithoutLoneCR(t, storedVersionMarkdown(t, service.store, artifactID, named.Version.Number), entry.want)
 			})
 		})
-	}
-}
-
-// storedTextReaders are pmdoc's exported readers of stored text that answer a tree.
-var storedTextReaders = []struct {
-	name string
-	read func(markdown string) (*pmdoc.Node, error)
-}{
-	{"Parse", pmdoc.Parse},
-	{"ParseRendering", pmdoc.ParseRendering},
-	{"ParseRenderingWithBlockIDs", func(markdown string) (*pmdoc.Node, error) {
-		minted := 0
-		return pmdoc.ParseRenderingWithBlockIDs(markdown, func() string {
-			minted++
-			return "minted-" + strconv.Itoa(minted)
-		})
-	}},
-	{"ParseWithSourceStarts", func(markdown string) (*pmdoc.Node, error) {
-		tree, _, err := pmdoc.ParseWithSourceStarts(markdown)
-		return tree, err
-	}},
-}
-
-// requireStoredWithoutLoneCR fails unless stored, the markdown a version stores, holds no carriage
-// return that no line feed follows, and each of storedTextReaders reads it as the tree want reads
-// as, block ids aside.
-func requireStoredWithoutLoneCR(t *testing.T, stored, want string) {
-	t.Helper()
-	if strings.Contains(strings.ReplaceAll(stored, "\r\n", ""), "\r") {
-		t.Errorf("the version stores a raw lone CR: %q", stored)
-	}
-	wanted, err := pmdoc.Parse(want)
-	if err != nil {
-		t.Fatalf("parse the wanted text %q: %v", want, err)
-	}
-	wantedJSON, _ := wanted.JSON()
-	for _, reader := range storedTextReaders {
-		tree, err := reader.read(stored)
-		if err != nil {
-			t.Errorf("%s refuses the stored %q: %v", reader.name, stored, err)
-			continue
-		}
-		if !tree.Equal(wanted) {
-			treeJSON, _ := tree.JSON()
-			t.Errorf("%s reads the stored %q as %s, want %s, the reading of %q", reader.name, stored, treeJSON, wantedJSON, want)
-		}
 	}
 }

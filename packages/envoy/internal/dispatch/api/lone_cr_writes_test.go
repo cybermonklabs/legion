@@ -4,14 +4,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -90,7 +89,7 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 	} {
 		t.Run(entry.name, func(t *testing.T) {
 			artifactID, want := entry.write(t)
-			requireStoredWithoutLoneCR(t, latestText(t, artifactID), want)
+			pmdoctest.RequireStoredWithoutLoneCR(t, latestText(t, artifactID), want)
 		})
 	}
 	t.Run("an ask block's question and option", func(t *testing.T) {
@@ -103,7 +102,7 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 			"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
 		}), "write the ask block")
 		t.Run("the document", func(t *testing.T) {
-			requireStoredWithoutLoneCR(t, latestText(t, artifactID), "Context\n\n"+block)
+			pmdoctest.RequireStoredWithoutLoneCR(t, latestText(t, artifactID), "Context\n\n"+block)
 		})
 		t.Run("the ask's row", func(t *testing.T) {
 			ask := testwait.Until(t, fmt.Sprintf("settlement to write the row of ask block %q", blockID), func() (model.Ask, bool) {
@@ -204,63 +203,6 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 			}), "the session's reply")
 			requireLineFeeds(t, "the reply's body", storedBody(t, `select body from comments where id = $1`, id), body)
 		})
-	}
-}
-
-// storedTextReaders are pmdoc's exported readers of stored text that answer a tree.
-var storedTextReaders = []struct {
-	name string
-	read func(markdown string) (*pmdoc.Node, error)
-}{
-	{"Parse", pmdoc.Parse},
-	{"ParseRendering", pmdoc.ParseRendering},
-	{"ParseRenderingWithBlockIDs", func(markdown string) (*pmdoc.Node, error) {
-		minted := 0
-		return pmdoc.ParseRenderingWithBlockIDs(markdown, func() string {
-			minted++
-			return "minted-" + strconv.Itoa(minted)
-		})
-	}},
-	{"ParseWithSourceStarts", func(markdown string) (*pmdoc.Node, error) {
-		tree, _, err := pmdoc.ParseWithSourceStarts(markdown)
-		return tree, err
-	}},
-}
-
-// requireStoredWithoutLoneCR fails unless stored, the markdown a version stores, holds no carriage
-// return that no line feed follows, and each of storedTextReaders reads it as the tree want reads
-// as, block ids and the server's own attributes of a typed block aside: settlement writes an ask
-// block's state into the version it writes after the write's own.
-func requireStoredWithoutLoneCR(t *testing.T, stored, want string) {
-	t.Helper()
-	if strings.Contains(strings.ReplaceAll(stored, "\r\n", ""), "\r") {
-		t.Errorf("the version stores a raw lone CR: %q", stored)
-	}
-	wanted, err := pmdoc.Parse(want)
-	if err != nil {
-		t.Fatalf("parse the wanted text %q: %v", want, err)
-	}
-	withoutBlockIDs(wanted)
-	wantedJSON, _ := wanted.JSON()
-	for _, reader := range storedTextReaders {
-		tree, err := reader.read(stored)
-		if err != nil {
-			t.Errorf("%s refuses the stored %q: %v", reader.name, stored, err)
-			continue
-		}
-		withoutBlockIDs(tree)
-		if !tree.EqualOutsideServerState(wanted) {
-			treeJSON, _ := tree.JSON()
-			t.Errorf("%s reads the stored %q as %s, want %s, the reading of %q", reader.name, stored, treeJSON, wantedJSON, want)
-		}
-	}
-}
-
-// withoutBlockIDs takes every block id off node and the nodes under it.
-func withoutBlockIDs(node *pmdoc.Node) {
-	node.Attrs.BlockID = pmdoc.Attr[string]{}
-	for _, child := range node.Children {
-		withoutBlockIDs(child)
 	}
 }
 
