@@ -262,7 +262,7 @@ func TestAForgetIsRefusedForAnAgentASuspensionAboveTheAskerTookOver(t *testing.T
 // holds: an agent the controller or the operator suspended stays that holder's, and its resume
 // still lifts it. A released agent is taken over, as every daemon suspension takes it over.
 func TestTheDaemonsSuspensionTakesOverNoSourceThatHolds(t *testing.T) {
-	daemons := RequestSuspend{Claim: testToken, Reason: "LEGION-209's production check waits for its next look", By: SuspendedByDaemon}
+	daemons := RequestSuspend{Claim: testToken, Reason: "the tree lingers", By: SuspendedByDaemon}
 	for _, by := range []SuspendSource{SuspendedByController, SuspendedByOperator} {
 		t.Run(string(by), func(t *testing.T) {
 			h := newHarness(t)

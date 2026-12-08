@@ -126,10 +126,10 @@ func cleanupStarted(t *testing.T, st *Store) bool {
 // retro's agent still holds the pod: the suspension reads no retro, only the claims of the issue,
 // so it waits on the agent's claim for as long as that claim may run, working or idle, and acts
 // once the idle pass released the agent or the retro's end retired its claim, as it acts on any
-// issue whose claims all stand stopped. The tester's claim is retired where the check closed (the
-// row "the check closes first", INFRA-5602's s22), or stands suspended by the daemon (the row "the
-// checker suspended by the daemon", s23): neither holds the pod, and neither changes what the
-// agent's claim decides.
+// issue whose claims all stand stopped. The test seeds two stored states for the tester's claim:
+// retired (the row "the check closes first") or suspended by the daemon (the row "the checker
+// suspended by the daemon"). Neither holds the pod, and neither changes what the agent's claim
+// decides.
 func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
