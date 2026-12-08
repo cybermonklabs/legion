@@ -25,7 +25,6 @@ import {
   shapesFromCensus,
   "production-10x" as tenTimes,
 } from "../shapes";
-import { type Census, validateCensus } from "../shapes/census";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -149,12 +148,11 @@ function censusCount(census: unknown, path: string): number {
 }
 
 /** A copy of `census` whose entry at `path` holds `count`. */
-function withCount(census: unknown, path: string, count: number): Census {
+function withCount(census: unknown, path: string, count: number): unknown {
   const copy: unknown = structuredClone(census);
   const entry = path.split(".").reduce<unknown>((node, name) => member(node, name), copy);
   if (typeof entry !== "object" || entry === null) throw new Error(`census.json holds no ${path}`);
   Reflect.set(entry, "count", count);
-  validateCensus(copy);
   return copy;
 }
 

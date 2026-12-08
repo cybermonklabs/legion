@@ -11,7 +11,7 @@
  *  `e2e/__tests__/local-instance-support.test.ts` drives it without a server. */
 import { type ChildProcess, spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import type { Readable } from "node:stream";
+import type { Readable, Stream, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { shellQuote } from "../scripts/shell-quote";
 import type { Ask, InboxRow } from "../web/src/api/types";
@@ -45,6 +45,17 @@ interface Running {
 /** A process started by `startPiped`: its output is the caller's to read. */
 export interface PipedRunning extends Running {
   readonly child: ChildProcess & { readonly stdout: Readable; readonly stderr: Readable };
+}
+
+/** The caller owns stdin and must end it after every child sharing its write end has exited. */
+export interface InputPipedRunning extends PipedRunning {
+  readonly child: PipedRunning["child"] & { readonly stdin: Writable };
+}
+
+interface PipedOptions {
+  readonly stdin?: "pipe";
+  /** Only these extra descriptors are inherited; every other descriptor stays closed. */
+  readonly extraFiles?: readonly Stream[];
 }
 
 interface Tracked extends Running {
@@ -122,37 +133,46 @@ export class Supervisor {
     name: string,
     argv: readonly string[],
     cwd: string,
-    env: Record<string, string | undefined>
+    env: Record<string, string | undefined>,
+    options: PipedOptions & { readonly stdin: "pipe" }
+  ): InputPipedRunning;
+  startPiped(
+    name: string,
+    argv: readonly string[],
+    cwd: string,
+    env: Record<string, string | undefined>,
+    options?: PipedOptions
+  ): PipedRunning;
+  startPiped(
+    name: string,
+    argv: readonly string[],
+    cwd: string,
+    env: Record<string, string | undefined>,
+    options: PipedOptions = {}
   ): PipedRunning {
-    // `spawn` types `stdout` and `stderr` as nullable, since what they are depends on the stdio
-    // it was given; with "pipe" for both, the process always has the two streams.
-    return this.#spawn(name, argv, cwd, env, "pipe") as PipedRunning;
+    // Both output streams are always piped; stdin is owned only when explicitly requested.
+    return this.#spawn(name, argv, cwd, env, "pipe", options) as PipedRunning;
   }
 
-  /** Spawns `argv` detached, with no stdin and both output streams `output`, and tracks it. The
-   *  spawn is `node:child_process`'s rather than Bun's, because this runs under both runtimes:
-   *  `bun run dispatch:local` and the docs media harness are bun's, and Playwright's own runner,
-   *  which starts the harness from `globalSetup` (`e2e/harness-pool.ts`), is node's. */
+  /** Spawns a tracked process group under Node and Bun, inheriting only explicit descriptors. */
   #spawn<const Output extends "inherit" | "pipe">(
     name: string,
     argv: readonly string[],
     cwd: string,
     env: Record<string, string | undefined>,
-    output: Output
+    output: Output,
+    options: PipedOptions = {}
   ) {
     const [command, ...rest] = argv;
     const child = spawn(command, rest, {
       cwd,
       detached: true,
       env,
-      stdio: ["ignore", output, output],
+      stdio: [options.stdin ?? "ignore", output, output, ...(options.extraFiles ?? [])],
     });
     const ended = Promise.withResolvers<number | null>();
     child.once("exit", (code) => ended.resolve(code));
-    // A command that cannot be started at all - no such binary - never exits, since it never
-    // ran; `error` is where Node says so, and the rejection is the caller's to see wherever it
-    // awaits this process. The handler below keeps that rejection from being reported as
-    // unhandled before then.
+    // A failed spawn never exits. Keep its rejection handled until the caller observes it.
     child.once("error", (error) => ended.reject(error));
     const tracked: Tracked = { child, exited: ended.promise, expectedStop: false, name };
     ended.promise.then(
@@ -188,6 +208,12 @@ export class Supervisor {
    *  reported. */
   firstExit(): Promise<never> {
     return this.#unexpectedExit.promise;
+  }
+
+  /** Marks a caller-owned EOF as expected without signalling or closing any descriptor. */
+  expectExit(child: ChildProcess): void {
+    const tracked = this.#children.find((entry) => entry.child === child);
+    if (tracked !== undefined) tracked.expectedStop = true;
   }
 
   /** Stops one tracked child: marks its exit as expected so `firstExit()` does not report it,

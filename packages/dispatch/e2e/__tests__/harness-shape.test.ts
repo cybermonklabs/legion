@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { pgBinVariable, pgImageVariable, stackPostgres } from "../harness-postgres";
 import { handOffTemplate, shapeVariable, stackDataDirectory } from "../harness-shape";
@@ -73,12 +74,18 @@ test("the clone takes the template the hand-off file names", () => {
     file,
     `${JSON.stringify({
       found: false,
+      holder_pid: 12345,
+      slot_holder_pid: 12345,
       migrated_template: "dispatch_tmpl_0123456789abcdef",
       server: "127.0.0.1:5432",
       template: "dispatch_shape_ci_0123456789abcdef",
     })}\n`
   );
-  expect(handOffTemplate(file)).toBe("dispatch_shape_ci_0123456789abcdef");
+  expect(handOffTemplate(file)).toEqual({
+    template: "dispatch_shape_ci_0123456789abcdef",
+    holderPid: 12345,
+    slotHolderPid: 12345,
+  });
 
   writeFileSync(file, `${JSON.stringify({ found: true, server: "127.0.0.1:5432" })}\n`);
   expect(() => handOffTemplate(file), "a file with no template").toThrow(
@@ -92,6 +99,32 @@ test("the clone takes the template the hand-off file names", () => {
   expect(() => handOffTemplate(file), "a file that is no JSON").toThrow(
     `dispatch-seed's hand-off file ${file} is no JSON, so it names no \`template\``
   );
+  writeFileSync(file, JSON.stringify({ template: "dispatch_shape_ci_0123456789abcdef" }));
+  expect(() => handOffTemplate(file)).toThrow("holds no valid `holder_pid`");
+  for (const slotHolderPid of [undefined, 0, -1, 1.5, "12345"]) {
+    writeFileSync(
+      file,
+      JSON.stringify({
+        template: "dispatch_shape_ci_0123456789abcdef",
+        holder_pid: 12345,
+        slot_holder_pid: slotHolderPid,
+      })
+    );
+    expect(() => handOffTemplate(file)).toThrow("holds no valid `slot_holder_pid`");
+  }
+
+  const fixtures = new URL("./fixtures/shapes-template/", import.meta.url);
+  for (const kind of ["made", "found"]) {
+    const handoff = handOffTemplate(fileURLToPath(new URL(`${kind}.json`, fixtures)));
+    expect(handoff, `${kind}: the real CLI hand-off`).toEqual({
+      template: "dispatch_shape_ci_0123456789abcdef",
+      holderPid: 12345,
+      slotHolderPid: 12345,
+    });
+    expect(readFileSync(new URL(`${kind}.stdout`, fixtures), "utf8")).toBe(
+      `dispatch-seed: holding shape template ${handoff.template} until stdin closes\n`
+    );
+  }
 });
 
 test("the image provider is refused under a shape, naming DISPATCH_E2E_PG_BIN", () => {

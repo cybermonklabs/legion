@@ -53,6 +53,7 @@ import { promisify } from "node:util";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import {
+  type HeldShapeTemplate,
   makeShapeTemplate,
   namedShape,
   type ShapeTemplate,
@@ -415,8 +416,8 @@ function stallOf(env: NodeJS.ProcessEnv): Stall | undefined {
   };
 }
 
-/** The binaries provider's template cluster, stopped: its data directory, and the shape's
- *  template it holds, under a shape. */
+/** The binaries provider's template cluster, stopped and with its holder released. The fresh
+ *  cluster uses only this run's private socket; no other builder can sweep it after restart. */
 interface TemplateCluster {
   readonly data: string;
   readonly shape: ShapeTemplate | undefined;
@@ -462,6 +463,7 @@ function binariesProvider(
     await stall?.built();
     await startCluster(bin, data, templateDir, "the stacks' Postgres template", env, server);
     let shaped: ShapeTemplate | undefined;
+    let holder: HeldShapeTemplate | undefined;
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
       await ready(admin, "the stacks' Postgres template", signal);
@@ -474,13 +476,22 @@ function binariesProvider(
       // The shape's template, made on this cluster while it runs, so the data directory every
       // stack takes holds it, and `dispatch-seed` clones it into each stack's database.
       if (shape !== undefined) {
-        shaped = await makeShapeTemplate(shape, admin, dir, env, signal);
+        holder = await makeShapeTemplate(shape, admin, dir, env, signal);
+        shaped = {
+          seed: holder.seed,
+          shape: holder.shape,
+          subjects: holder.subjects,
+          template: holder.template,
+        };
       }
     } finally {
-      // Whatever happened above: the postmaster is up from `startCluster` on, and a throw that
-      // left it running would leave it serving while the pool removes the data directory under
-      // it.
-      await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+      // Release before pg_ctl: advisory holds cannot survive stopping this private cluster.
+      // A failed release must still stop it before the pool removes or moves its directory.
+      try {
+        await holder?.release();
+      } finally {
+        await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+      }
     }
     return { data, shape: shaped };
   };

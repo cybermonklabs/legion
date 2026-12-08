@@ -57,10 +57,10 @@ import {
 import { isDispatchProcess } from "./harness-processes";
 import {
   cloneShapeTemplate,
+  type HeldShapeTemplate,
   loadShapeRoster,
   makeShapeTemplate,
   namedShape,
-  type ShapeTemplate,
   shapeSubjectsVariable,
   shapeVariable,
 } from "./harness-shape";
@@ -449,6 +449,7 @@ export async function startStacks(
 
 /** The whole of a start, as the one promise `startStacks` holds it by. */
 async function startPool(count: number, options: StackPoolOptions): Promise<readonly Stack[]> {
+  let givenTemplate: HeldShapeTemplate | undefined;
   const env = options.env ?? process.env;
   watchSignals();
   try {
@@ -474,7 +475,6 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     // shape's template on that database's server, where a second run finds it again; a provider
     // makes its own on its template cluster (e2e/harness-postgres.ts). A run with neither has no
     // server to make one on.
-    let givenTemplate: ShapeTemplate | undefined;
     if (shape !== undefined && postgres === undefined) {
       if (given === "") {
         throw new Error(
@@ -523,7 +523,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         // them.
         const shaped = database?.shape ?? givenTemplate;
         if (shaped !== undefined) {
-          await cloneShapeTemplate(shaped, url, env, stopping.signal);
+          await cloneShapeTemplate(shaped, url, env, stopping.signal, givenTemplate);
           own[shapeVariable] = shaped.shape;
           own[shapeSubjectsVariable] = shaped.subjects;
           own.DISPATCH_E2E_FILE_STORE_ENDPOINT = "";
@@ -565,6 +565,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     const started = await Promise.allSettled(
       Array.from({ length: count }, (_, index) => startStack(index))
     );
+    await givenTemplate?.release();
+    givenTemplate = undefined;
     stacks.sort((first, second) => first.index - second.index);
     const failed = started.find((stack) => stack.status === "rejected");
     if (failed !== undefined) throw (failed as PromiseRejectedResult).reason;
@@ -606,7 +608,11 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     unwatchInterrupt();
     return stacks;
   } catch (error) {
-    await stopStacks(true);
+    try {
+      await givenTemplate?.release();
+    } finally {
+      await stopStacks(true);
+    }
     throw error;
   }
 }

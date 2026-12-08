@@ -289,7 +289,7 @@ function resolved(parts: ShapeParts, holdsRate: boolean): ShapeCounts {
 
 /** The four shapes of `census`, a file `validateCensus` allows. A census a shape cannot be
  *  written from is refused, naming the counts. */
-export function shapesFromCensus(census: Census): Readonly<Record<ShapeName, ShapeCounts>> {
+export function shapesFromCensus(census: unknown): Readonly<Record<ShapeName, ShapeCounts>> {
   validateCensus(census);
   const parts = productionParts(census);
   const hundredth = scaled(parts, (count) => Math.max(1, Math.floor(count / 100)));

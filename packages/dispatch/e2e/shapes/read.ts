@@ -245,8 +245,8 @@ export function eventTime(event: unknown): number {
   return time;
 }
 
-/** The artifacts of the issue `key`, each document with its blocks, 20 to a page: documents and
- *  files, any other kind refused, and a document that answers no blocks refused. */
+/** The artifacts of the issue `key`, each document with its blocks, 20 to a page: documents,
+ *  files and images, any other kind refused, and a document that answers no blocks refused. */
 export async function artifactsOf(request: RequestFunction, key: string): Promise<unknown[]> {
   const query = { include: "blocks" };
   const { items } = await pagedItems(request, ROUTES.issueArtifacts, query, ARTIFACT_PAGE, { key });
@@ -263,7 +263,7 @@ export async function artifactsOf(request: RequestFunction, key: string): Promis
 }
 
 /** How many blocks of each type the document holds. */
-export function blockTypes(document: unknown): Map<string, number> {
+function blockTypes(document: unknown): Map<string, number> {
   const types = new Map<string, number>();
   for (const block of listIn(document, "blocks", ROUTES.issueArtifacts)) {
     const type = String(member(block, "type"));
@@ -274,7 +274,7 @@ export function blockTypes(document: unknown): Map<string, number> {
 
 /** How many of `comments` are of each kind: its replies, those with a `reply_to`; its text
  *  comments, those with an `anchor` and no `reply_to`; and its posts, the rest. */
-export function commentKinds(comments: readonly unknown[]): {
+function commentKinds(comments: readonly unknown[]): {
   posts: number;
   replies: number;
   text_comments: number;

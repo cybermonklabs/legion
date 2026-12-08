@@ -1667,8 +1667,13 @@ it writes fixed keys, so a second run over the same rows would fail halfway thro
 `<file>` is the resolved counts of a shape, which `bun run shapes:counts --shape <ci|production|production-10x|empty> --out <file>` writes in `packages/dispatch`.
 The command decodes it strictly, and refuses a field it does not name.
 At `production-10x`, the project count stays fixed and every other count is tenfold, a copy's largest document among them: INFRA-3149's copy's holds 56,000 blocks, more than `pmdoc.MaxDocumentElements` lets a new document weigh.
-The seed grows such a document as browser edits grow a real one (`growLiveDocument`): it makes the document new with as many of its paragraphs as a new document may hold, through the upload's shared `api.CreateIssueDocument` writer for a removable document, adds the rest as an editing room's updates through `docs.PgVersioned.AppendUpdatesWithCredit`, the store call a browser's update takes, each written with `pmdoc.Update` by an editing client whose id the plan sets, and once every update is stored has the service settle them, which mints the ids of the blocks they added.
-No settlement runs while the updates are still being appended: the shared writer arms none, and the seed settles the document itself.
+The seed grows such a document as browser edits grow a real one (`growLiveDocument`).
+It creates the document with as many paragraphs as a new document may hold, through the upload's shared `docs.QueueNewArtifact`, `docs.WriteDocumentText` and `api.QueueArtifactEvent` steps for a removable document.
+The caller commits the ledger before any settlement is scheduled.
+The seed adds the rest as an editing room's updates through `docs.PgVersioned.AppendUpdatesWithCredit`, the store call a browser's update takes.
+Each update is written with `pmdoc.Update` by an editing client whose id the plan sets.
+Once every update is stored, the seed has the service settle them, which mints the ids of the blocks they added.
+No settlement runs while the updates are still being appended: the shared steps schedule none, and the seed settles the document itself.
 It then reads the stored state back, checks its blocks and its rendering against the plan, and prints one `shape-seed-document {json}` line: the shape (`unnamed counts` for a `--counts` file alone), the document, the blocks read back, the blocks it was made new with, its editing-room updates (their client, how many, and the versions the store stored them at), the seconds to grow and settle it, the seed's peak resident memory in those seconds and how that was read, the structs ygo decoded its stored state into, and its rendering's bytes and weight against the new-document limits.
 A seed that cannot write that line fails, naming the document.
 `grow_test.go`'s `TestTheSeedAloneSettlesTheRemovableDocumentItGrows` holds the seed to settling a removable document it grows itself, over the real document service on a fake clock: past the settle delay after the create and the updates, the document still stands at version 1, and the seed's settlement then writes its whole text as version 2.
@@ -1692,8 +1697,12 @@ The INFRA-1196-shaped issue (`largest_issue`) and the three copies (`copies`) ho
 Its spec holds `largest_issue.decisions` as `decision` blocks (`d1`, `d2`, …), not as a separate decisions document.
 Each decision holds its wording in a code block, so the decision adds no paragraph, heading or table and `ci` keeps its paragraph floor of requirements plus questions.
 Each one's spec is written in the transaction of its issue's create, which appends the issue's `issue.created` as A's does.
-Every removable document (an issue's, not primary, with no role, of kind `doc`) instead goes through `api.CreateIssueDocument`, the writer the API upload calls: under the issue's owner lock it queues the artifact and node, text and version 1, the stamped `artifact.created` event and the block index's and node's statements caused by that event, then commits.
-The upload route schedules the document's settlement once that writer returns; the seed schedules none there, and settles each document itself once every update it plans for that document is stored.
+Every removable document (an issue's, not primary, with no role, of kind `doc`) uses the upload's shared `docs.QueueNewArtifact`, `docs.WriteDocumentText` and `api.QueueArtifactEvent` steps.
+The caller holds the issue's owner lock while the first two steps queue the artifact and node, text and version 1.
+`api.QueueArtifactEvent` queues the stamped `artifact.created` event and the block index's and node's statements caused by that event.
+The caller then commits the ledger.
+After commit, the upload route schedules the document's settlement.
+The seed schedules none there, and settles each document itself once every update it plans for that document is stored.
 The plan supplies its fixed document id and the slug in the same field the upload fills; its author is `alice`, not a roster session, so the database-clock create cannot add to `day_events`, even when the seed runs on the census's day.
 A role document (`verification.md`, `plan.md`) and a document no issue owns keep the seed's own path: in a transaction with no owner lock and no event, the document's node and row before the document service's version and block index, whose statements carry the sentinel.
 The default data set is unchanged.
@@ -1790,7 +1799,7 @@ The browser harness runs both for each run on a shape (`packages/dispatch/e2e/RE
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --counts <file> --template-on <server url> --shape <name> [--subjects <file>] [--template-out <file>]
+go run ./cmd/dispatch-seed --counts <file> --template-on <server url> --shape <name> [--subjects <file>] [--template-out <file> [--hold]]
 go run ./cmd/dispatch-seed --clone-from <template> --database-url <url> [--replace]
 ```
 
@@ -1811,6 +1820,13 @@ Only the seed knows the template's name, so the browser harness reads `template`
 A step that made the template then sweeps: it drops each other template of the shape, and each build of one, that its login owns and no process holds, and writes `dispatch-seed: swept <name>, which no running process holds` for each.
 It takes the hold of each without waiting, so it drops no template that a clone copies or a step uses, and it drops each with no `FORCE` (`docs/testing.md`).
 So a server that outlives runs keeps one template of each shape beside those in use.
+`--hold` requires `--template-out` and adds the actual seed process's `holder_pid` and resolved `slot_holder_pid` to that hand-off.
+The slot owner comes from the existing budget's current locks: a valid outer owner remains the owner, while a stale or invalid inherited value gives way to the seed's own reservation.
+After the hand-off and sweep, the process prints `dispatch-seed: holding shape template <name> until stdin closes` and keeps its shared hold, connection and process-slot grant until stdin EOF or caller cancellation.
+Release confirms the shared advisory unlock succeeded; a lost hold or failed unlock exits nonzero and names the template.
+The seed line measures only the seed step, not this held wait; every clone has its own deadline.
+A one-shot call without `--hold` promises no template lifetime after exit.
+The harness keeps the held process until all supplied-server clones have exited, with each clone inheriting the lease pipe's write descriptor and using the existing `DISPATCH_TEST_SLOT_HOLDER` slot-copy mechanism.
 The step exits 0 where it found or made the template, 1 where it failed or passed a bound, and 2 on a shape or a `DISPATCH_SEED_BOUND_SCALE` it cannot take.
 A `--counts` seed, and the default data set, run `CHECKPOINT` after each step (`checkpoint`, `cmd/dispatch-seed/run.go`), so the server may recycle the write-ahead log the step wrote rather than keep it to its own next checkpoint.
 A seed writes about twice its template's bytes of log, and on a server whose checkpoints are an hour or gigabytes apart, as the harness's template cluster is (`checkpoint_timeout=60min`, `max_wal_size=4GB`, `packages/dispatch/e2e/harness-postgres.ts`), that log was most of the data directory at the seed's peak, and stayed in the stopped data directory each stack takes.

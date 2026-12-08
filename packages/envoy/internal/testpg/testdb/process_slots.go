@@ -28,6 +28,7 @@ var processSlotsTaken struct {
 // Discovery, the settings read and the wait use ctx, not testing flags. The slot is kept until
 // process exit; subsequent calls return the first result. A copy uses its live holder's slots
 // instead, as TakeSlots does. All of the process's connections must fit in SlotConnections.
+// HolderPID reports the actual lock owner selected by the same budget's copy detection or take.
 func TakeProcessSlot(ctx context.Context, adminURL, serverID string) (Slots, error) {
 	processSlotsTaken.once.Do(func() {
 		processSlotsTaken.slots, processSlotsTaken.err = takeProcessSlot(ctx, adminURL, serverID)
@@ -76,7 +77,7 @@ func takeProcessSlot(ctx context.Context, adminURL, serverID string) (Slots, err
 	}
 	for _, holder := range holders {
 		if holder.pid == os.Getpid() {
-			return Slots{Of: count, Copy: true, Dir: dir}, nil
+			return Slots{Of: count, Copy: true, Dir: dir, HolderPID: holder.pid}, nil
 		}
 	}
 	return takeSlotsWaiting(dir, address, count, need{}, os.Stderr, processSlotWait(ctx, dir, count, 1))

@@ -1218,7 +1218,7 @@ func ofLiveDocument(column string) func(map[string]any, *shapeReading) bool {
 	return func(row map[string]any, reading *shapeReading) bool { return reading.live[fmt.Sprint(row[column])] }
 }
 
-// uploadedDocument picks the artifacts whose row the upload's shared writer made
+// uploadedDocument picks the artifacts whose row docs.QueueNewArtifact queued
 // (shapeReading.uploaded), not a spec or a role document, whose created_at the seed supplies.
 func uploadedDocument(row map[string]any, reading *shapeReading) bool {
 	return reading.uploaded[fmt.Sprint(row["id"])]
@@ -1231,9 +1231,9 @@ func ofBlockAsk(column string) func(map[string]any, *shapeReading) bool {
 	}
 }
 
-// appendedByTheServer picks the events the server's writers append at their transaction's now():
-// a block ask's ask.opened and a version's artifact.version, which the document service appends,
-// and the artifact.created of the upload's shared writer. The seed writes none of its own.
+// appendedByTheServer picks the events the server's writers append at their transaction's now().
+// The document service appends a block ask's ask.opened and a version's artifact.version.
+// api.QueueArtifactEvent queues the upload's artifact.created. The seed writes none of its own.
 func appendedByTheServer(row map[string]any, _ *shapeReading) bool {
 	payload, _ := row["payload"].(map[string]any)
 	return row["type"] == "artifact.created" || row["type"] == "artifact.version" || (row["type"] == "ask.opened" && payload["block_id"] != nil)
@@ -1247,9 +1247,10 @@ func createdWithItsLiveSpec(row map[string]any, reading *shapeReading) bool {
 	return row["type"] == "issue.created" && reading.liveSpecIssues[fmt.Sprint(row["issue_key"])]
 }
 
-// holdingAServerTime picks the events whose payload holds a time a server's writer chose: an event
-// of a block ask, which carries the ask whole, an artifact.version, and the artifact.created of
-// the upload's shared writer, which carries the new artifact and its version.
+// holdingAServerTime picks the events whose payload holds a time a server's writer chose.
+// A block ask's event carries the ask whole, and an artifact.version carries its version.
+// The upload's artifact.created carries the artifact and version from docs.QueueNewArtifact
+// and docs.WriteDocumentText, whose created_at values use the database clock.
 func holdingAServerTime(row map[string]any, _ *shapeReading) bool {
 	payload, _ := row["payload"].(map[string]any)
 	return row["type"] == "artifact.created" || row["type"] == "artifact.version" || (strings.HasPrefix(fmt.Sprint(row["type"]), "ask.") && payload["block_id"] != nil)
@@ -1284,9 +1285,9 @@ func withoutServerTimes(value any, _ map[string]any) any {
 	return value
 }
 
-// nodeDatedByTheServer picks the nodes whose times a server's writer chose: a removable document's,
-// which the upload's shared writer states, and each block of a document the document service
-// wrote, each block ask and the person who first writes through that service.
+// nodeDatedByTheServer picks the nodes whose times a server's writer chose.
+// docs.QueueNewArtifact queues a removable document's node. The document service dates each block
+// of a document it wrote, each block ask and the person who first writes through that service.
 func nodeDatedByTheServer(row map[string]any, reading *shapeReading) bool {
 	id := fmt.Sprint(row["id"])
 	switch row["kind"] {
@@ -1303,9 +1304,10 @@ func nodeDatedByTheServer(row map[string]any, reading *shapeReading) bool {
 	return false
 }
 
-// tupleDatedByTheServer picks the tuples whose times a server's writer chose: the block index's of
-// every document's blocks, the upload's shared writer's of a removable document's node, and the
-// document service's of a block ask and of the person who first writes through it.
+// tupleDatedByTheServer picks the tuples whose times a server's writer chose.
+// The block index dates every document's block statements. docs.QueueNewArtifact dates a
+// removable document's node statements, which api.QueueArtifactEvent queues under artifact.created.
+// The document service dates statements of a block ask and the person who first writes through it.
 func tupleDatedByTheServer(row map[string]any, reading *shapeReading) bool {
 	from := fmt.Sprint(row["from_id"])
 	switch row["from_kind"] {

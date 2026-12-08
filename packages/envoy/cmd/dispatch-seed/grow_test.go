@@ -150,8 +150,8 @@ func TestCountsGrowsADocumentPastTheNewDocumentLimit(t *testing.T) {
 // (appendEditingRoomUpdates), and moves the fake past the settle delay, which fires every
 // settlement a write armed for then and returns once each has run. The document must still hold
 // its one version and owe its settlement. The seed's settlement must then write version 2, the
-// whole planned text. A shared writer that armed the settlement itself fails the row at the move:
-// that settlement writes version 2 before the seed settles.
+// whole planned text. A shared step that armed the settlement itself fails the row at the move.
+// That settlement writes version 2 before the seed settles.
 func TestTheSeedAloneSettlesTheRemovableDocumentItGrows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

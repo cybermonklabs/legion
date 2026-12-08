@@ -50,7 +50,7 @@
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--scale <f> | --counts <file> [--subjects <file>]] [--no-migrate]
-//	go run ./cmd/dispatch-seed --counts <file> --template-on <server url> --shape <name> [--subjects <file>] [--template-out <file>]
+//	go run ./cmd/dispatch-seed --counts <file> --template-on <server url> --shape <name> [--subjects <file>] [--template-out <file> [--hold]]
 //	go run ./cmd/dispatch-seed --clone-from <template> --database-url <url> [--replace]
 package main
 
@@ -100,6 +100,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	templateOut := flags.String("template-out", "", "path to write the hand-off file that names the shape's template (requires --template-on)")
 	cloneFrom := flags.String("clone-from", "", "a shape's template, which --template-on made, to copy into the database --database-url names")
 	replace := flags.Bool("replace", false, "drop the database --database-url names before the clone (requires --clone-from)")
+	hold := flags.Bool("hold", false, "hold the shape template and process slot until stdin closes (requires --template-on and --template-out)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
@@ -117,7 +118,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 	switch {
 	case *cloneFrom != "":
-		for _, other := range []string{"counts", "subjects", "scale", "no-migrate", "template-on", "shape", "template-out"} {
+		for _, other := range []string{"counts", "subjects", "scale", "no-migrate", "template-on", "shape", "template-out", "hold"} {
 			if visited[other] {
 				fmt.Fprintf(stderr, "dispatch-seed: --clone-from cannot be used with --%s: it takes --database-url and --replace alone\n", other)
 				return 2
@@ -142,15 +143,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if code := refuseServerURL(stderr, "--template-on", *templateOn); code != 0 {
 			return code
 		}
+		if *hold && *templateOut == "" {
+			fmt.Fprintln(stderr, "dispatch-seed: --hold requires --template-out")
+			return 2
+		}
 		executable, err := os.Executable()
 		if err != nil {
 			fmt.Fprintf(stderr, "dispatch-seed: find the seed's executable, whose digest names the shape's template: %v\n", err)
 			return 1
 		}
 		return templateStep{countsPath: *counts, server: *templateOn, shape: *shape, subjectsPath: *subjects,
-			outPath: *templateOut, executable: executable}.run(ctx, stdout, stderr)
-	case *shape != "" || *templateOut != "":
-		fmt.Fprintln(stderr, "dispatch-seed: --shape and --template-out require --template-on")
+			outPath: *templateOut, executable: executable, hold: *hold, input: os.Stdin}.run(ctx, stdout, stderr)
+	case *shape != "" || *templateOut != "" || *hold:
+		fmt.Fprintln(stderr, "dispatch-seed: --shape, --template-out and --hold require --template-on")
 		return 2
 	}
 	if code := refuseDSN(stderr, "--database-url", *databaseURL); code != 0 {

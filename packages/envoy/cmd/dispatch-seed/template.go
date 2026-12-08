@@ -60,7 +60,7 @@ const (
 const sessionPoll = 50 * time.Millisecond
 
 // templateStep is one run of the template step, `dispatch-seed --counts <file> --template-on
-// <server url> --shape <name> [--subjects <file>] [--template-out <file>]`: the shape's template,
+// <server url> --shape <name> [--subjects <file>] [--template-out <file> [--hold]]`: the shape's template,
 // a database of the server that every stack of the shape on that server is cloned from
 // (cloneStep), found or made from the server's one migrated template (storetest.ServerTemplate).
 // executable is the file whose digest enters the template's key: the seed's own
@@ -73,6 +73,8 @@ type templateStep struct {
 	outPath      string
 	executable   string
 	sharedBudget bool
+	hold         bool
+	input        io.Reader
 }
 
 // handOff is the file --template-out names, which the step writes whether it found or made the
@@ -84,6 +86,8 @@ type handOff struct {
 	MigratedTemplate string `json:"migrated_template"`
 	Server           string `json:"server"`
 	Found            bool   `json:"found"`
+	HolderPID        int    `json:"holder_pid,omitempty"`
+	SlotHolderPID    int    `json:"slot_holder_pid,omitempty"`
 }
 
 // shapeTemplate is what a template step did: the shape template's name, the migrated template it
@@ -105,6 +109,7 @@ type shapeTemplate struct {
 // its bound; a step past a bound then names it on stderr and exits 1. Where it made the template
 // it then writes the hand-off file and sweeps the shape's other templates (sweepShapeTemplates);
 // where it found it, the hand-off file alone.
+// With --hold, the caller's lifecycle context bounds the lease after the seed step finishes.
 func (s templateStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 	bound, ok := shapeBounds[s.shape]
 	if !ok {
@@ -140,7 +145,8 @@ func (s templateStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 	bounded, cancel := context.WithDeadline(ctx, step.deadline())
 	defer cancel()
 	var template shapeTemplate
-	s.sharedBudget, err = takeStepSlot(bounded, *server, s.shape, stepSeed)
+	slots, err := takeStepSlot(bounded, *server, s.shape, stepSeed)
+	s.sharedBudget = slots.Of > 0
 	var conn *pgx.Conn
 	if err == nil {
 		conn, err = connectServer(bounded, *server, "--template-on")
@@ -167,12 +173,47 @@ func (s templateStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 	if over || err != nil {
 		return 1
 	}
-	if err := writeJSONFile(s.outPath, "the hand-off file", handOff{Template: template.name, MigratedTemplate: template.migrated, Server: template.server, Found: template.found}); err != nil {
+	handoff := handOff{Template: template.name, MigratedTemplate: template.migrated, Server: template.server, Found: template.found}
+	if s.hold {
+		handoff.HolderPID = os.Getpid()
+		handoff.SlotHolderPID = slots.HolderPID
+		if handoff.SlotHolderPID == 0 {
+			// A private server needs no shared budget; clones can still name this live seed.
+			handoff.SlotHolderPID = handoff.HolderPID
+		}
+	}
+	if err := writeJSONFile(s.outPath, "the hand-off file", handoff); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
 	if template.made {
 		sweepShapeTemplates(ctx, conn, s.shape, template.name, stdout, stderr)
+	}
+	if s.hold {
+		// The seed deadline measures the finished step, not the caller's lease. Keep both the
+		// connection and this process's slot alive until EOF or the caller's cancellation.
+		cancel()
+		fmt.Fprintf(stdout, "dispatch-seed: holding shape template %s until stdin closes\n", template.name)
+		ended := make(chan error, 1)
+		go func() {
+			_, err := io.Copy(io.Discard, s.input)
+			ended <- err
+		}()
+		select {
+		case err = <-ended:
+		case <-ctx.Done():
+			err = context.Cause(ctx)
+		}
+		var unlocked bool
+		unlockErr := conn.QueryRow(context.WithoutCancel(ctx), unlockShared, shapeHoldClass, template.name).Scan(&unlocked)
+		if unlockErr != nil || !unlocked {
+			fmt.Fprintf(stderr, "dispatch-seed: release the shared hold on shape template %s: unlock=%t: %v\n", template.name, unlocked, unlockErr)
+			return 1
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: hold shape template %s until stdin closes: %v\n", template.name, err)
+			return 1
+		}
 	}
 	return 0
 }

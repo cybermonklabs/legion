@@ -1,4 +1,4 @@
-/** Every subjects-file consumer uses the same typed read and stack-variable resolution. */
+/** Every subjects-file consumer uses the same typed read; explicit stacks keep their own file. */
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -36,7 +36,7 @@ test.each([
   expect(() => shapeSubjects({ [shapeSubjectsVariable]: file })).toThrow(reason);
 });
 
-test("the stack and worker resolve the same subjects file from the manifest", () => {
+test("explicit stack subjects win while a worker follows its manifest index", () => {
   const env = {
     TEST_PARALLEL_INDEX: "1",
     [shapeSubjectsVariable]: emptyFile,
@@ -45,7 +45,7 @@ test("the stack and worker resolve the same subjects file from the manifest", ()
       { [shapeSubjectsVariable]: populatedFile },
     ]),
   };
-  expect(stackSubjectsFile({ env, index: 1 })).toBe(populatedFile);
+  expect(stackSubjectsFile({ env, index: 1 })).toBe(emptyFile);
   expect(shapeSubjects(env)).toEqual(readShapeSubjects(populatedFile));
 });
 

@@ -8,17 +8,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -599,4 +604,260 @@ func dropAfter(t *testing.T, server url.URL, names ...string) {
 			}
 		}
 	})
+}
+
+// These rows keep the CLI alive, rather than treating its returned name as a lease.
+func startHeldShape(t *testing.T, binary, raw, counts string, env []string) (*cmdtest.Process, *os.File, handOff) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "template.json")
+	cmd := exec.Command(binary, "--counts", counts, "--template-on", raw, "--shape", "empty", "--template-out", out, "--hold")
+	cmd.Env = env
+	input, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdin = input
+	t.Cleanup(func() { _ = write.Close() })
+	child := cmdtest.Start(t, "the held shape template CLI", cmd)
+	_ = input.Close()
+	child.WaitForOutput(t, "until stdin closes")
+	handoff := readHandOff(t, out)
+	if handoff.HolderPID != child.Cmd.Process.Pid {
+		t.Fatalf("holder_pid=%d, actual seed pid=%d", handoff.HolderPID, child.Cmd.Process.Pid)
+	}
+	return child, write, handoff
+}
+
+func releaseHeldShape(t *testing.T, child *cmdtest.Process, input *os.File) {
+	t.Helper()
+	_ = input.Close()
+	child.WaitExit(t, "stdin EOF releasing the shared hold and process slot")
+	if !child.Cmd.ProcessState.Success() {
+		t.Fatalf("shape template holder did not release successfully, exit=%d:\n%s", child.Cmd.ProcessState.ExitCode(), child.Output.String())
+	}
+}
+
+func TestAHeldShapeTemplateOutlivesAnotherKeysSweep(t *testing.T) {
+	raw, server := templateServer(t)
+	binary := cmdtest.Build(t, "dispatch-seed")
+	holder, input, handoff := startHeldShape(t, binary, raw, emptyCountsPath, os.Environ())
+	dropAfter(t, server, handoff.Template)
+	defer input.Close()
+	admin := adminOn(t, server)
+	sweep := func() {
+		t.Helper()
+		build := newBuild(t)
+		dropAfter(t, server, expectedTemplate(t, emptyCountsPath, build, "empty", migratedTemplate(t, raw).Name))
+		result := runTemplate(t, templateStep{countsPath: emptyCountsPath, server: raw, shape: "empty", executable: build})
+		if result.code != 0 {
+			t.Fatalf("the other key's template step failed:\n%s", result)
+		}
+	}
+	sweep()
+	if !onServer(t, admin, handoff.Template) {
+		t.Fatal("the held template was swept before its clone")
+	}
+	target := newDatabaseName(t)
+	dropAfter(t, server, target)
+	clone := startSeedCLI(t, binary, os.Environ(), "--clone-from", handoff.Template, "--database-url", testdb.DatabaseURL(server, target))
+	clone.WaitExit(t, "a clone after the other key's sweep")
+	if !clone.Cmd.ProcessState.Success() {
+		t.Fatalf("the retained template did not clone:\n%s", clone.Output.String())
+	}
+	releaseHeldShape(t, holder, input)
+	sweep()
+	if onServer(t, admin, handoff.Template) {
+		t.Fatal("the obsolete template survived a sweep after its holder released")
+	}
+}
+
+func TestACloneUnderAHeldTemplateUsesItsSlot(t *testing.T) {
+	raw, server := templateServer(t)
+	binary := cmdtest.Build(t, "dispatch-seed")
+	env := append(seedSlotEnvironment(t.TempDir(), raw), "PGAPPNAME=held-template-slot-row")
+	holder, input, handoff := startHeldShape(t, binary, raw, emptyCountsPath, env)
+	dropAfter(t, server, handoff.Template)
+	defer input.Close()
+	target := newDatabaseName(t)
+	dropAfter(t, server, target)
+	cloneEnv := append(slices.Clone(env), testdb.SlotHolderEnv+"="+strconv.Itoa(handoff.HolderPID),
+		boundScaleEnv+"="+strconv.FormatFloat(3/shapeBounds["empty"].clone.Seconds(), 'g', -1, 64))
+	clone := startSeedCLI(t, binary, cloneEnv, "--clone-from", handoff.Template, "--database-url", testdb.DatabaseURL(server, target))
+	monitor := adminOn(t, server)
+	type observation struct {
+		peak int
+		err  error
+	}
+	observed := make(chan observation, 1)
+	go func() {
+		var peak int
+		tick := time.NewTicker(testwait.Poll)
+		defer tick.Stop()
+		for {
+			var connections int
+			err := monitor.QueryRow(t.Context(), "select count(*) from pg_stat_activity where application_name = any($1)", []string{
+				"held-template-slot-row", "dispatch-seed " + strconv.Itoa(handoff.HolderPID),
+				"dispatch-seed " + strconv.Itoa(clone.Cmd.Process.Pid), "storetest template " + strconv.Itoa(handoff.HolderPID),
+			}).Scan(&connections)
+			peak = max(peak, connections)
+			if err != nil {
+				observed <- observation{peak, err}
+				return
+			}
+			select {
+			case <-clone.Exited:
+				observed <- observation{peak, nil}
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	clone.WaitExit(t, "a clone copying its actual held template's process slot")
+	if !clone.Cmd.ProcessState.Success() || !strings.Contains(clone.Output.String(), "taking none") {
+		t.Fatalf("clone did not use its held template's one process slot:\n%s", clone.Output.String())
+	}
+	peak := testwait.Receive(t, "the holder and clone's connection sample", observed)
+	if peak.err != nil || peak.peak < 2 || peak.peak > testdb.SlotConnections {
+		t.Fatalf("holder and clone connection peak=%d, want 2..%d: %v", peak.peak, testdb.SlotConnections, peak.err)
+	}
+	t.Logf("observed holder plus clone peak connections: %d <= %d; clone:\n%s", peak.peak, testdb.SlotConnections, clone.Output.String())
+	releaseHeldShape(t, holder, input)
+}
+
+func TestAHeldTemplateReleasesOnInputEnd(t *testing.T) {
+	raw, server := templateServer(t)
+	binary := cmdtest.Build(t, "dispatch-seed")
+	env := seedSlotEnvironment(t.TempDir(), raw)
+	holder, input, handoff := startHeldShape(t, binary, raw, emptyCountsPath, env)
+	dropAfter(t, server, handoff.Template)
+	admin := adminOn(t, server)
+	var acquired bool
+	if err := admin.QueryRow(t.Context(), tryLockExclusive, shapeHoldClass, handoff.Template).Scan(&acquired); err != nil || acquired {
+		t.Fatalf("held template has no shared advisory hold: acquired=%t error=%v", acquired, err)
+	}
+	releaseHeldShape(t, holder, input)
+	if err := admin.QueryRow(t.Context(), tryLockExclusive, shapeHoldClass, handoff.Template).Scan(&acquired); err != nil || !acquired {
+		t.Fatalf("stdin EOF did not free the shared advisory hold: acquired=%t error=%v", acquired, err)
+	}
+	_, _ = admin.Exec(t.Context(), unlockExclusive, shapeHoldClass, handoff.Template)
+	next, nextInput := startSeedBudgetHolder(t, env)
+	_ = nextInput.Close()
+	next.WaitExit(t, "the next process taking the released slot")
+}
+
+func TestAHeldTemplateKeepsItsSlotUntilAnOrphanedCloneExits(t *testing.T) {
+	raw, server := templateServer(t)
+	binary := cmdtest.Build(t, "dispatch-seed")
+	dir := t.TempDir()
+	env := seedSlotEnvironment(dir, raw)
+	target := newDatabaseName(t)
+	dropAfter(t, server, target)
+	out := filepath.Join(dir, "template.json")
+	meta := filepath.Join(dir, "children.json")
+	// The harness owns stdin. Only the active clone inherits its write descriptor.
+	// The real clone waits on pg_database's lock while the harness is killed.
+	driver := `
+import json, os, subprocess, sys
+binary, server, counts, out, target, meta = sys.argv[1:]
+log = open(out + ".log", "w")
+holder = subprocess.Popen([binary, "--counts", counts, "--template-on", server, "--shape", "empty", "--template-out", out, "--hold"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, start_new_session=True)
+for line in holder.stdout:
+    log.write(line.decode()); log.flush()
+    if b"until stdin closes" in line:
+        break
+else:
+    raise RuntimeError("holder exited before readiness")
+print("harness: holder ready", flush=True)
+sys.stdin.readline()
+env = dict(os.environ, DISPATCH_TEST_SLOT_HOLDER=str(holder.pid))
+fd = holder.stdin.fileno()
+clone = subprocess.Popen([binary, "--clone-from", json.load(open(out))["template"], "--database-url", target], env=env, pass_fds=(fd,), stdout=log, stderr=log, start_new_session=True)
+json.dump(dict(holder_pid=holder.pid, clone_pid=clone.pid, lease_fd=fd, lease_pipe=os.readlink("/proc/self/fd/" + str(fd))), open(meta, "w"))
+print("harness: clone started", flush=True)
+sys.stdin.read()
+`
+	cmd := exec.Command("python3", "-c", driver, binary, raw, emptyCountsPath, out, testdb.DatabaseURL(server, target), meta)
+	cmd.Env = env
+	gate, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := cmdtest.Start(t, "the harness-side lease owner", cmd)
+	parent.WaitForOutput(t, "harness: holder ready")
+	handoff := readHandOff(t, out)
+	dropAfter(t, server, handoff.Template)
+	admin := adminOn(t, server)
+	tx, err := admin.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(t.Context(), "lock table pg_database in share mode"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(gate, "start clone\n")
+	parent.WaitForOutput(t, "harness: clone started")
+	var children struct {
+		HolderPID int    `json:"holder_pid"`
+		ClonePID  int    `json:"clone_pid"`
+		LeaseFD   int    `json:"lease_fd"`
+		LeasePipe string `json:"lease_pipe"`
+	}
+	data, err := os.ReadFile(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &children); err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range []int{children.HolderPID, children.ClonePID} {
+		t.Cleanup(func() {
+			if process, err := os.FindProcess(pid); err == nil {
+				_ = process.Kill()
+			}
+		})
+	}
+	probe := adminOn(t, server)
+	testwait.Until(t, "the real clone blocked on pg_database", func() (string, bool) {
+		var query string
+		var waiting bool
+		err := probe.QueryRow(t.Context(), "select query, $2::int = any(pg_blocking_pids(pid)) from pg_stat_activity where application_name = $1 and query like $3",
+			"dispatch-seed "+strconv.Itoa(children.ClonePID), int(admin.PgConn().PID()), "create database "+identifier(target)+"%").Scan(&query, &waiting)
+		return fmt.Sprintf("query=%s waiting=%t error=%v", query, waiting, err), err == nil && waiting
+	})
+	_ = parent.Cmd.Process.Kill()
+	parent.WaitExit(t, "the harness crash")
+	pipe, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", children.ClonePID, children.LeaseFD))
+	if err != nil || pipe != children.LeasePipe {
+		t.Fatalf("orphaned clone lost the lease pipe write end; holder's slot can end before the clone: pipe=%q error=%v", pipe, err)
+	}
+	var id string
+	if err := probe.QueryRow(t.Context(), "select system_identifier::text from pg_control_system()").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	slot, err := os.OpenFile(filepath.Join(dir, "dispatch-test-slots", id, "slot-0"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slot.Close()
+	if err := unix.Flock(int(slot.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+		t.Fatalf("holder's slot was released while its orphaned clone still ran: %v", err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	next, nextInput := startSeedBudgetHolder(t, env)
+	_ = nextInput.Close()
+	next.WaitExit(t, "the orphaned clone exiting and releasing the last lease descriptor")
+	log, err := os.ReadFile(out + ".log")
+	if err != nil || !onServer(t, probe, target) || !strings.Contains(string(log), settingsLinePrefix) {
+		t.Fatalf("the orphaned clone did not finish its database and settings line: %v\n%s", err, log)
+	}
+	testwait.Until(t, "the holder's shared hold ending after its orphaned clone", func() (string, bool) {
+		var acquired bool
+		err := probe.QueryRow(t.Context(), tryLockExclusive, shapeHoldClass, handoff.Template).Scan(&acquired)
+		return fmt.Sprint(err), err == nil && acquired
+	})
+	_, _ = probe.Exec(t.Context(), unlockExclusive, shapeHoldClass, handoff.Template)
+	t.Logf("harness killed; clone %d retained holder %d's lease and slot until exit", children.ClonePID, children.HolderPID)
 }

@@ -66,6 +66,7 @@ type Slots struct {
 	Processes int    // the Dispatch processes the binary may run at once after the take
 	Copy      bool   // a copy of a binary that holds slots: it took none
 	Dir       string // the directory of the server's slot files
+	HolderPID int    // actual owner resolved from the current slot locks, including a copy's owner
 }
 
 // slotsTaken is TakeSlots's one answer in this process.
@@ -355,7 +356,7 @@ func takeSlotsWaiting(dir, server string, count int, n need, w io.Writer, wait f
 	}
 	if holder, ok := copyOf(holders); ok {
 		fmt.Fprintf(w, "testdb: a copy of pid %d, which holds slots on %s: taking none\n", holder, server)
-		return Slots{Of: count, Tests: n.tests, Processes: n.processes, Copy: true, Dir: dir}, nil
+		return Slots{Of: count, Tests: n.tests, Processes: n.processes, Copy: true, Dir: dir, HolderPID: holder}, nil
 	}
 	k := min(n.slots(), count)
 	take, err := openTake(dir, count, k)
@@ -403,7 +404,7 @@ func takeSlotsWaiting(dir, server string, count int, n need, w io.Writer, wait f
 	}
 	take.keep()
 	fmt.Fprintln(w, line)
-	return Slots{Took: k, Of: count, Tests: tests, Processes: processes, Dir: dir}, nil
+	return Slots{Took: k, Of: count, Tests: tests, Processes: processes, Dir: dir, HolderPID: os.Getpid()}, nil
 }
 
 // take is one binary's take of slots in progress: dir's gate, whether it holds it, each slot file

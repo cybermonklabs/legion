@@ -158,6 +158,10 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 The runner (`e2e/tools/tab-work.ts`) builds the contracts and the web app, starts its one stack on a clone of the shape's template through `DISPATCH_E2E_SHAPE`, and runs `e2e/tab-work.e2e.ts` in Chromium.
 It migrates no database and runs no seed of its own: the harness makes the shape's template with `dispatch-seed` and clones it into the stack's database (`e2e/README.md`, "The data shapes").
 A shape runs with the binaries provider, `DISPATCH_E2E_PG_BIN`, or, for the runner's one stack, on the server of a `DATABASE_URL` you give it.
+On a supplied `DATABASE_URL`, the harness uses `dispatch-seed --template-on ... --template-out ... --hold` and keeps its live template lease until every clone process has exited.
+Clones inherit the lease pipe's write descriptor and copy the holder's existing process-slot grant, so a harness crash cannot free that grant during a clone.
+The hand-off reports the budget's resolved slot owner, preserving a valid outer holder but not a stale or invalid inherited pid.
+For the binaries provider's private cluster, the harness releases and awaits the holder before stopping, moving or copying, and restarting the run-local cluster, which no other builder can sweep.
 Under `production` and `production-10x` the binaries provider starts the stack's Postgres without `shared_buffers=64MB` and `max_parallel_workers_per_gather=0`, so Postgres's defaults apply to those two, and with `jit=off`, as under every shape; a `DATABASE_URL`'s server keeps its own settings (`e2e/README.md`, "The data shapes").
 Under a shape the image provider, `DISPATCH_E2E_PG_IMAGE`, is refused with a message that names `DISPATCH_E2E_PG_BIN`.
 `bun run shapes:counts -- --shape <name> [--out <file>]` prints the resolved counts of a shape of `e2e/shapes.ts` as JSON, or writes them to `<file>`, the file `dispatch-seed --counts` reads.

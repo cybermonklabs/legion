@@ -17,10 +17,10 @@ import (
 // takeStepSlot reserves the whole step, including ServerTemplate's held connection and the
 // seed's pools, before its database work. Only discovery connects before the reservation.
 // Two differently spelled endpoints can reach the same server; compare its system identifier.
-func takeStepSlot(ctx context.Context, server url.URL, shape, step string) (bool, error) {
+func takeStepSlot(ctx context.Context, server url.URL, shape, step string) (testdb.Slots, error) {
 	tests := os.Getenv(storetest.DatabaseURLEnv)
 	if tests == "" {
-		return false, nil
+		return testdb.Slots{}, nil
 	}
 	identity := func(raw, setting string) (string, error) {
 		if err := pgdsn.Refusal(setting, raw); err != nil {
@@ -51,7 +51,7 @@ func takeStepSlot(ctx context.Context, server url.URL, shape, step string) (bool
 		slots, err = testdb.TakeProcessSlot(ctx, server.String(), testsID)
 	}
 	if err != nil {
-		return false, fmt.Errorf("%s %s connection budget wait: %w", shape, step, err)
+		return testdb.Slots{}, fmt.Errorf("%s %s connection budget wait: %w", shape, step, err)
 	}
-	return slots.Of > 0, nil
+	return slots, nil
 }

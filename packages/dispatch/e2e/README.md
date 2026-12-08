@@ -407,6 +407,11 @@ A name that is no shape is refused before anything starts, and the refusal names
 Every step on the database is `dispatch-seed`'s, which the harness runs as a process (`packages/envoy/cmd/dispatch/README.md`, "A large test database").
 The template step finds or makes the shape's template on a Postgres server.
 The clone step then drops each stack's database and makes it a copy of that template, before the stack's server starts.
+It starts the template command with `--hold`, owns its piped stdin, drains both output streams, and accepts its hand-off only after the held ready line and actual `holder_pid` agree.
+On a supplied `DATABASE_URL`, it retains that live handle until `Promise.allSettled` has observed every clone result, then closes stdin and awaits a successful holder exit.
+Each clone inherits only the explicit lease descriptor, which keeps the holder and its connection budget alive if the harness crashes, and uses the existing holder's process slot.
+The hand-off's `slot_holder_pid` comes from the existing budget's current lock owner, so a valid outer holder is preserved and a stale or invalid inherited association is replaced by the seed's actual slot owner.
+Cancellation stops and awaits clones before releasing their holder; an early holder exit or failed release fails startup by name.
 The harness copies every line the seed writes onto its own stderr, so a run's log holds each `shape-seed {json}` line.
 Among them is the clone step's `shape-seed-settings {json}` line, which names the `shared_buffers`, `jit` and `max_parallel_workers_per_gather` of the stack's database as `SHOW` answers them there through the store's session settings.
 The harness builds `dispatch-seed` once for the run, with `go build` in `packages/envoy` into its run directory, and every step runs that build.
@@ -428,6 +433,12 @@ The rows of `e2e/shapes-restore.e2e.ts` check that no row resets the clone, that
 
 The binaries provider, `DISPATCH_E2E_PG_BIN`, is the way to run a shape.
 It runs the template step on its template cluster, and each stack takes that cluster's data directory: a run's one stack by a rename, each of more by a copy.
+It releases and awaits the holder before stopping that cluster, then moves or copies and restarts it.
+This path is isolated: the fresh cluster listens only on the run-local socket, so no other template builder can sweep its databases while the advisory hold is absent.
+Nested cleanup releases the holder and stops the cluster on a failure too.
+Run the real binaries-provider lease smoke explicitly with `DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bun e2e/tools/check-template-lease.ts` from `packages/dispatch` (the normal `e2e/__tests__` lane starts no PostgreSQL server).
+Its real `pg_ctl` wrapper pauses at the pre-stop boundary while the driver observes the exited holder and still-running original postmaster; after that barrier, the provider stops, moves and restarts the cluster and the real clone command must succeed.
+With `DISPATCH_TEST_DATABASE_URL` naming a test server, add `--slot-owners` to exercise the real hand-off consumer with stale, invalid and live-but-nonholding inherited pids under a one-slot budget, and with a valid outer holder.
 Under a shape the image provider (`DISPATCH_E2E_PG_IMAGE`) is refused, with a message that names `DISPATCH_E2E_PG_BIN`.
 Under `production` and `production-10x` the binaries provider starts its template server and each stack's server without `shared_buffers=64MB` and `max_parallel_workers_per_gather=0`, which suit many small stacks on one runner, so Postgres's defaults apply to those two: such a shape runs one stack, one worker wide, on a database of up to 15.7 GB.
 Its servers start with `jit=off` under every shape, and with all three settings on no shape and under `ci` and `empty` (`serverSettings`, `e2e/harness-postgres.ts`).

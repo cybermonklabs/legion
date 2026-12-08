@@ -7,4 +7,4 @@ body: |-
   The decisions step's catch-up reads the events of its types through a partial index of their ids (`events_catch_up`, migration 20261207024209, built concurrently at boot), so a process's first catch-up, which reads from event 0 on a database a build of this release made, reads no event of another type; before, it read every event.
 time: 2026-12-06T19:47:05Z
 custom:
-    Issue: INFRA-7740
+    Issue: pr7469

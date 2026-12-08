@@ -30,7 +30,7 @@
  * 2; a run that fails exits 1.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -201,7 +201,6 @@ async function main(out: string): Promise<void> {
     const api = await import("../api");
     const { listedSession, setLiveSessions } = await import("../agents");
 
-    const subjectsText = readFileSync(subjectsFile, "utf8");
     const subjects = readShapeSubjects(subjectsFile);
     const roster = subjects.roster_sessions;
     const session = roster[0];
@@ -416,7 +415,7 @@ async function main(out: string): Promise<void> {
     // Written first, since it refuses a capture that misses a frame shape for no named reason.
     const readmeText = readme(log, head);
     writeFileSync(join(out, "frames.json"), `${JSON.stringify(log, null, 2)}\n`);
-    writeFileSync(join(out, "subjects.json"), subjectsText);
+    copyFileSync(subjectsFile, join(out, "subjects.json"));
     writeFileSync(join(out, "README.md"), readmeText);
     // The repository's formatter lays the JSON out as the lint of `e2e/` reads it.
     const format = Bun.spawnSync(

@@ -355,11 +355,11 @@ func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown st
 			Slug: document.Slug, Name: live.Name, Kind: "doc", CreatedBy: live.Actor,
 		})
 		if err != nil {
-			return fmt.Errorf("queue the document through the upload's writer: %w", err)
+			return fmt.Errorf("queue the document's node and row: %w", err)
 		}
 		written, err := docs.WriteDocumentText(documentCtx, r.documents, artifact.ID, markdown, live.Actor, nil, true, nil)
 		if err != nil {
-			return fmt.Errorf("write the document through the upload's writer: %w", err)
+			return fmt.Errorf("seed the document's text and queue its first version: %w", err)
 		}
 		artifact.Versions = []model.Version{written.Version}
 		event := model.Event{IssueKey: issueKey, Type: "artifact.created", Actor: live.Actor,

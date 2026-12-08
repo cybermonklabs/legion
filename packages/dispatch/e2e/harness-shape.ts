@@ -31,6 +31,7 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { Stream, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -66,6 +67,15 @@ export interface ShapeTemplate {
   readonly template: string;
   readonly subjects: string;
   readonly seed: string;
+}
+
+/** A live shared hold, retained until every clone sharing its stdin descriptor has exited. */
+export interface HeldShapeTemplate extends ShapeTemplate {
+  readonly holderPid: number;
+  readonly leaseInput: Writable;
+  readonly slotHolder: string;
+  assertHeld(): void;
+  release(): Promise<void>;
 }
 
 /** The shape `env`'s stack names in `DISPATCH_E2E_SHAPE`, or undefined where it names none. A
@@ -128,18 +138,20 @@ async function runInEnvoy(
   argv: readonly string[],
   env: NodeJS.ProcessEnv,
   what: string,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  extraFiles: readonly Stream[] = []
 ): Promise<void> {
   // A call, so the read after the wait below is not narrowed by the one before it.
   const aborted = (): boolean => signal?.aborted === true;
   if (aborted()) throw new Interrupted();
   const supervisor = new Supervisor();
-  const running = supervisor.startPiped(what, argv, envoyDirectory, env);
+  const running = supervisor.startPiped(what, argv, envoyDirectory, env, { extraFiles });
   const watched = watchOutput(running, undefined, () => {});
   const stop = (): void => {
     void supervisor.stop();
   };
   signal?.addEventListener("abort", stop, { once: true });
+  if (aborted()) stop();
   try {
     const code = await running.exited;
     await watched.drained;
@@ -147,6 +159,7 @@ async function runInEnvoy(
     if (code !== 0) throw startRefusal(watched, `${what} exited ${code}`);
   } finally {
     signal?.removeEventListener("abort", stop);
+    await supervisor.stop();
   }
 }
 
@@ -162,22 +175,23 @@ function countsFile(shape: ShapeName, dir: string, env: NodeJS.ProcessEnv): stri
   return file;
 }
 
-/** The template step on the server `server` names (a `postgres://` URL; the step uses the
- *  server's own `postgres` database, whatever database the URL names): it finds or makes
- *  `shape`'s template there and writes its hand-off file and the shape's subjects file into
- *  `dir`, the run's own directory. */
+/** Finds or makes a template and keeps the seed process's shared hold and slot alive. The caller
+ *  owns release: stop and await all clones before releasing, including on cancellation. */
 export async function makeShapeTemplate(
   shape: ShapeName,
   server: string,
   dir: string,
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal
-): Promise<ShapeTemplate> {
+): Promise<HeldShapeTemplate> {
   const handOff = join(dir, `shape-${shape}.template.json`);
   const subjects = join(dir, `shape-${shape}.subjects.json`);
   const counts = countsFile(shape, dir, env);
   const seed = await seedExecutable(env, dir, signal);
-  await runInEnvoy(
+  if (signal?.aborted) throw new Interrupted();
+  const supervisor = new Supervisor();
+  const running = supervisor.startPiped(
+    "dispatch-seed's held template step",
     [
       seed,
       "--counts",
@@ -190,12 +204,78 @@ export async function makeShapeTemplate(
       handOff,
       "--subjects",
       subjects,
+      "--hold",
     ],
+    envoyDirectory,
     env,
-    "dispatch-seed's template step",
-    signal
+    { stdin: "pipe" }
   );
-  return { seed, shape, subjects, template: handOffTemplate(handOff) };
+  const ready = Promise.withResolvers<string>();
+  const watched = watchOutput(running, undefined, (line) => {
+    const match = /^dispatch-seed: holding shape template (\S+) until stdin closes$/u.exec(line);
+    if (match !== null) ready.resolve(match[1]);
+  });
+  const stop = (): void => {
+    void supervisor.stop();
+  };
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted) stop();
+  const assertHeld = (): void => {
+    if (running.child.exitCode !== null || running.child.signalCode !== null) {
+      throw startRefusal(
+        watched,
+        `shape template holder exited ${running.child.exitCode ?? running.child.signalCode} before release`
+      );
+    }
+  };
+  try {
+    const name = await Promise.race([
+      ready.promise,
+      running.exited.then(async (code) => {
+        await watched.drained;
+        throw startRefusal(watched, `shape template holder exited ${code} before readiness`);
+      }),
+    ]);
+    if (signal?.aborted) throw new Interrupted();
+    const handoff = handOffTemplate(handOff);
+    if (handoff.template !== name || handoff.holderPid !== running.child.pid) {
+      throw startRefusal(
+        watched,
+        "shape template ready line and holder_pid do not match the hand-off"
+      );
+    }
+    assertHeld();
+    let released: Promise<void> | undefined;
+    return {
+      seed,
+      shape,
+      subjects,
+      template: name,
+      holderPid: handoff.holderPid,
+      leaseInput: running.child.stdin,
+      // The seed reports the budget's resolved owner, not an unchecked inherited value.
+      slotHolder: String(handoff.slotHolderPid),
+      assertHeld,
+      release: () => {
+        released ??= (async () => {
+          assertHeld();
+          supervisor.expectExit(running.child);
+          running.child.stdin.end();
+          const code = await running.exited;
+          await watched.drained;
+          if (code !== 0)
+            throw startRefusal(watched, `shape template holder exited ${code} on release`);
+        })().finally(() => supervisor.stop());
+        return released;
+      },
+    };
+  } catch (error) {
+    await supervisor.stop();
+    await watched.drained;
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", stop);
+  }
 }
 
 /** The clone step: drops the database `databaseUrl` names and makes it a copy of `template`'s,
@@ -204,20 +284,26 @@ export async function cloneShapeTemplate(
   template: ShapeTemplate,
   databaseUrl: string,
   env: NodeJS.ProcessEnv,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  lease?: HeldShapeTemplate
 ): Promise<void> {
+  lease?.assertHeld();
   await runInEnvoy(
     [template.seed, "--clone-from", template.template, "--database-url", databaseUrl, "--replace"],
-    env,
+    lease === undefined ? env : { ...env, DISPATCH_TEST_SLOT_HOLDER: lease.slotHolder },
     "dispatch-seed's clone step",
-    signal
+    signal,
+    lease === undefined ? [] : [lease.leaseInput]
   );
 }
 
-/** The shape's template the template step's hand-off file names (`--template-out`), its
- *  `template`, which the clone step copies. A file that is no JSON, or whose `template` is not a
- *  name, is refused, naming the file and the field. */
-export function handOffTemplate(file: string): string {
+/** The held hand-off's template, actual seed pid and resolved budget owner. Invalid fields fail
+ *  startup before the pool starts any clone. A one-shot hand-off grants no lease. */
+export function handOffTemplate(file: string): {
+  readonly template: string;
+  readonly holderPid: number;
+  readonly slotHolderPid: number;
+} {
   const text = readFileSync(file, "utf8");
   let read: unknown;
   try {
@@ -236,7 +322,25 @@ export function handOffTemplate(file: string): string {
         "`template`, the shape's template a stack's database is cloned from."
     );
   }
-  return template;
+  const holderPid = member(read, "holder_pid");
+  if (typeof holderPid !== "number" || !Number.isSafeInteger(holderPid) || holderPid <= 0) {
+    throw new Error(
+      `The Dispatch e2e harness cannot start: dispatch-seed's hand-off file ${file} holds no ` +
+        "valid `holder_pid`"
+    );
+  }
+  const slotHolderPid = member(read, "slot_holder_pid");
+  if (
+    typeof slotHolderPid !== "number" ||
+    !Number.isSafeInteger(slotHolderPid) ||
+    slotHolderPid <= 0
+  ) {
+    throw new Error(
+      `The Dispatch e2e harness cannot start: dispatch-seed's hand-off file ${file} holds no ` +
+        "valid `slot_holder_pid`"
+    );
+  }
+  return { template, holderPid, slotHolderPid };
 }
 
 /** Gives a stack the template cluster's data directory `template` as its own, `stack`: with one
@@ -337,11 +441,9 @@ export function readShapeSubjects(file: string): ShapeSubjects {
   };
 }
 
-/** The subjects file of `env`'s stack, from the worker manifest or the stack's own variables.
- *  A stack that names none is refused. */
-export function shapeSubjectsFile(env: NodeJS.ProcessEnv = process.env): string {
-  const file = stackValue(env, shapeSubjectsVariable) ?? "";
-  if (file === "") {
+/** Refuses a stack that names no subjects file. */
+function requireSubjectsFile(file: string | undefined): string {
+  if (file === undefined || file === "") {
     throw new Error(
       `${shapeSubjectsVariable} names no subjects file: a stack carries it only when it runs on a ` +
         "shape (DISPATCH_E2E_SHAPE, e2e/harness-shape.ts)"
@@ -353,13 +455,13 @@ export function shapeSubjectsFile(env: NodeJS.ProcessEnv = process.env): string 
 /** The subjects of `env`'s stack, read through the one parser after resolving its subjects
  *  file from the worker manifest or the stack's own variables. */
 export function shapeSubjects(env: NodeJS.ProcessEnv = process.env): ShapeSubjects {
-  return readShapeSubjects(shapeSubjectsFile(env));
+  return readShapeSubjects(requireSubjectsFile(stackValue(env, shapeSubjectsVariable)));
 }
 
 /** The subjects file of the shape `stack` runs on, the one its `DISPATCH_E2E_SHAPE_SUBJECTS`
  *  names; a stack that names none is refused. */
 export function stackSubjectsFile(stack: Stack): string {
-  return shapeSubjectsFile(stack.env);
+  return requireSubjectsFile(stack.env[shapeSubjectsVariable]);
 }
 
 /** Loads the shape's roster into `stack`'s fake Envoy listener: one listed session for each id of
