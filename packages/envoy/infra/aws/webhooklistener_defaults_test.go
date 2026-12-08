@@ -113,6 +113,19 @@ func TestWebhookListenerOnNamedSubnetsWaitsForNoEgress(t *testing.T) {
 	require.ElementsMatch(t, inputDependencies(service), service.RPC.GetDependencies())
 }
 
+// The service waits for the rules of a group the component made, on named subnets too: the
+// provider takes the group's own allow-all egress away as it creates the group, so a task that
+// starts before <name>-sg-egress exists reaches no registry and no secret.
+func TestWebhookListenerWaitsForTheRulesOfTheGroupItMade(t *testing.T) {
+	args := exampleListenerArgs()
+	args.SecurityGroupId = nil
+	children, _ := runListenerOK(t, args)
+	deps := children["example-listener-service"].RPC.GetDependencies()
+	for _, rule := range []string{"example-listener-sg-ingress-9020", "example-listener-sg-egress"} {
+		require.Contains(t, deps, "urn:pulumi:s::p::"+webhookListenerType+"$"+ruleType+"::"+rule)
+	}
+}
+
 func TestWebhookListenerRefusesAVpcWithoutItsSubnets(t *testing.T) {
 	args := exampleListenerArgs()
 	args.SubnetIds, args.VpcId = nil, pulumi.String("example-vpc")
@@ -406,11 +419,14 @@ func TestWebhookListenerRefusesAWebhookWithoutATargetGroup(t *testing.T) {
 	require.ErrorContains(t, err, "targetGroupArn is required while webhooks lists one")
 }
 
-// Without natsServiceArn the service is ordered after nothing.
+// Without natsServiceArn the service waits for nothing but the resources its own inputs come from:
+// the ordering is a resource option, which the service's inputs do not carry.
 func TestWebhookListenerWithoutANatsServiceArnOrdersNothing(t *testing.T) {
 	args := exampleListenerArgs()
 	args.NatsServiceArn = nil
 	children, _ := runListenerOK(t, args)
+	service := children["example-listener-service"]
+	require.ElementsMatch(t, inputDependencies(service), service.RPC.GetDependencies())
 	require.Equal(t, exampleListenerChildren(t, true)["example-listener-service"].inputs,
 		inputsOf(t, children, "example-listener-service"))
 }

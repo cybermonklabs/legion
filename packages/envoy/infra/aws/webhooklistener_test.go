@@ -842,7 +842,7 @@ func TestWebhookListenerConstructOutputsAreKnownInAPreviewWithKnownInputs(t *tes
 		"securityGroupId": "example-listener-sg", "clusterArn": "example-cluster-arn",
 		"cloudMapNamespaceId": "example-namespace-id", "cloudMapNamespaceName": "example-namespace.internal.example",
 		"executionRoleArn": "example-execution-role-arn", "taskRoleArn": "example-task-role-arn",
-		"apiTokenSecretArn": listenerSecretArn + "api-token",
+		"apiTokenSecretArn": listenerSecretArn + "api-token", "alarmTopicArn": alarmTopicArn,
 	}
 	for k, v := range exampleListenerOutputs {
 		want[k] = v
