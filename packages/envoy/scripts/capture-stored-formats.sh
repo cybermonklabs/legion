@@ -279,8 +279,7 @@ free_port() {
 }
 port=$(free_port) || fail "found no free loopback port."
 envoy_port=$(free_port "$port") || fail "found no free loopback port."
-# The server refuses to boot without an agent token; no request of the capture uses it, so it is
-# a fresh random value that names nothing outside this run.
+# The fresh agent token identifies this capture's server in the read-only readiness check.
 agent_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 
 environment=(
@@ -349,19 +348,29 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
     fi
     remaining=$((deadline - SECONDS))
     ((remaining > 0)) || break
-    # A socket that took the port may accept connections without answering HTTP.
+    # Every supported release authenticates GET /api/v1/projects with the agent token.
+    # Reject a different bearer first, so a server that answers every request 200 cannot pass.
+    # Each request stays within the deadline even if the socket accepts without answering.
     if [[ "$(curl -s --max-time "$((remaining < 2 ? remaining : 2))" \
-      -o /dev/null -w '%{http_code}' "$base/healthz" || true)" == 200 ]]; then
-      healthy=1
-      break
+      -H "Authorization: Bearer $agent_token-invalid" \
+      -o /dev/null -w '%{http_code}' "$base/api/v1/projects" || true)" == 401 ]]; then
+      remaining=$((deadline - SECONDS))
+      ((remaining > 0)) || break
+      if [[ "$(curl -s --max-time "$((remaining < 2 ? remaining : 2))" \
+        -H "Authorization: Bearer $agent_token" \
+        -o /dev/null -w '%{http_code}' "$base/api/v1/projects" || true)" == 200 ]] &&
+        ((SECONDS < deadline)) && kill -0 "$server_pid" 2>/dev/null; then
+        healthy=1
+        break
+      fi
     fi
     ((SECONDS >= deadline)) || sleep 1
   done
   [[ -z "$healthy" ]] || break
-  [[ -n "$exited" ]] || fail "the server of $tag did not answer /healthz 200 within 600 seconds."
+  [[ -n "$exited" ]] || fail "the server of $tag did not pass the authenticated readiness check within 600 seconds."
   # The suffix also matches releases that bind all interfaces instead of DISPATCH_LISTEN_HOST.
   grep -qF -- ":$port: bind: address already in use" "$server_log" ||
-    fail "the server of $tag exited before it answered /healthz."
+    fail "the server of $tag exited before it passed the authenticated readiness check."
   ((attempt < server_starts)) ||
     fail "the server of $tag lost its port before it bound it, in all $attempt starts."
   stop_server
