@@ -29,6 +29,9 @@
  *   and names in `DISPATCH_E2E_SPEED_SCRATCH`; (b)'s browser fault and (c) are made by this file.
  *   Every other check of a reading still fails such a run, so a control never passes on a
  *   failure it did not plant.
+ *
+ * @stack real the server answers each page the list reads from the seeded database, with its
+ * timing in `Server-Timing`, and its live socket delivers the writer's events to the page
  */
 import { setTimeout as sleep } from "node:timers/promises";
 

@@ -81,6 +81,13 @@ export async function viewAtRest(element: Locator): Promise<string> {
   });
 }
 
+/** Brings `element` to the middle of every scroller around it, and returns the view's offsets
+ *  once it holds still there. */
+export async function centerInView(element: Locator): Promise<string> {
+  await element.evaluate((node) => node.scrollIntoView({ block: "center", inline: "center" }));
+  return viewAtRest(element);
+}
+
 /**
  * Drags with the mouse from the middle of `source` to `target` (a card or a column), or to
  * `yOffset` below the target's top. While the pointer of a carried card is within a fifth of a
@@ -95,8 +102,7 @@ export async function viewAtRest(element: Locator): Promise<string> {
  */
 export async function mouseDrag(page: Page, source: Locator, target: Locator, yOffset?: number) {
   await boardAtRest(page);
-  await source.evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
-  await viewAtRest(source);
+  await centerInView(source);
   // `hover` presses only once the card holds still and is the element under the pointer; a bare
   // `mouse.move` to a measured box would press on whatever is painted there.
   await source.hover();
@@ -107,9 +113,8 @@ export async function mouseDrag(page: Page, source: Locator, target: Locator, yO
   }
   await page.mouse.down();
   await page.mouse.move(sourceBox.x + sourceBox.width / 2 + 10, sourceBox.y + sourceBox.height / 2);
-  await target.evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
   // The offsets are read once the view has held still, and the release compares against them.
-  const aimedAt = await viewAtRest(target);
+  const aimedAt = await centerInView(target);
   await boardAtRest(page);
   // The view and the cards are at rest, so the box read now is where the drop lands.
   const targetBox = await target.boundingBox();

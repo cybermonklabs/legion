@@ -30,6 +30,7 @@ import {
   readList,
   referenceIssues,
   rowKeys,
+  scrollListToTop,
   seedIssuesList,
   watchListReads,
 } from "./issues-list-seed";
@@ -158,8 +159,10 @@ test("R reads each view of /issues to its end a page at a time, and the view all
     );
 
     // Back and forward: out of the list to the issue of its first row, back to the list,
-    // forward to the issue and back to the list again.
+    // forward to the issue and back to the list again. The read above left the list at its end,
+    // where the list draws no first row, so the list goes back to its top before the click.
     const first = rowKeys(expected)[0] as string;
+    await scrollListToTop(page);
     await listRow(page, first).getByRole("link").first().click();
     await expect(page).toHaveURL(new RegExp(`/issues/${first}$`));
     await page.goBack();
@@ -213,6 +216,8 @@ test("the list shows its empty state, its loading state while its read is held 2
     (url) => url.pathname === "/api/v2/issues",
     async (route) => {
       held += 1;
+      // c-list step 3 asks for a read the harness holds for 2 s, so the loading
+      // state must stand that long before the answer; no event can stand in for the hold.
       await sleep(2_000);
       await route.fallback();
     },

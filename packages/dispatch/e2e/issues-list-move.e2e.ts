@@ -10,7 +10,7 @@
  *  refuses neighbours out of order, and each board reads the order the server keeps */
 import { staleBoardMessage } from "../web/src/features/project/board-moves";
 import { listIssues, listIssuesV2, patchIssue } from "./api";
-import { viewAtRest } from "./board-drag";
+import { centerInView, viewAtRest } from "./board-drag";
 import {
   drawnEntries,
   type IssuesListSeed,
@@ -21,6 +21,7 @@ import {
   pickListControl,
   readList,
   rowKeys,
+  scrollListToTop,
   seedIssuesList,
   watchListReads,
 } from "./issues-list-seed";
@@ -68,26 +69,64 @@ async function expectShownWhileHeld(
   expect(held.sent[from]?.held, "the rows were read while the PATCH was held").toBe(true);
 }
 
+/** Each element from `element` up to the document whose computed `overflow-y` or `overflow-x`
+ *  is `auto` or `scroll`, with its tag, `data-control`, box top and bottom, client height, scroll
+ *  height and scroll top: what a drag the view scrolled under says of each scroller. */
+function scrollersAround(element: Locator): Promise<string> {
+  return element.evaluate((start) => {
+    const read: string[] = [];
+    for (let node: Element | null = start; node !== null; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      const overflows = [style.overflowY, style.overflowX];
+      if (!overflows.some((overflow) => overflow === "auto" || overflow === "scroll")) continue;
+      const box = node.getBoundingClientRect();
+      read.push(
+        `${node.tagName.toLowerCase()} data-control=${node.getAttribute("data-control")} ` +
+          `top ${box.top} bottom ${box.bottom} clientHeight ${node.clientHeight} ` +
+          `scrollHeight ${node.scrollHeight} scrollTop ${node.scrollTop}`
+      );
+    }
+    return read.join("; ");
+  });
+}
+
 /**
  * Drags `source` onto `target` with the mouse, as the board's sensors take a drag (`MouseSensor`,
- * distance 8): pressed on the row's age, a `<time>` outside every link, moved 10 px to lift it,
- * then carried until the lifted row's middle is on the target's middle, and released once the
- * view holds still there, so the row lands in the target's place.
+ * distance 8). The target is centred in every scroller around it and the source's age, a `<time>`
+ * outside every link, is hovered before the press, so nothing needs to scroll while the row is
+ * carried. The view is read at rest there; the row is pressed on its age, moved 10 px to lift it,
+ * carried in 24 steps until the lifted row's middle is on the target's middle, and released only
+ * if the view has not scrolled since. A view that did scroll fails the drag with the pointer's
+ * place and each scroller around the target as it stood at the aim and at the release.
  */
 async function dragRow(page: Page, source: Locator, target: Locator): Promise<void> {
   const grip = source.locator("time[datetime]").last();
-  await grip.scrollIntoViewIfNeeded();
-  await viewAtRest(grip);
+  await centerInView(target);
   await grip.hover();
+  // viewAtRest waits until the offsets hold still; the release is compared with these.
+  const aimedAt = await viewAtRest(target);
+  const aimedScrollers = await scrollersAround(target);
+  // Hover already waited for the age to be visible and still.
   const from = await grip.boundingBox();
   if (from === null) throw new Error("the dragged row's age is not drawn");
-  const x = from.x + from.width / 2;
-  await page.mouse.down();
-  await page.mouse.move(x + 10, from.y + from.height / 2);
+  // The view is at rest above, so the target's box read now is where the drop lands.
   const to = await target.boundingBox();
   if (to === null) throw new Error("the row dragged onto is not drawn");
-  await page.mouse.move(x + 10, to.y + to.height / 2, { steps: 24 });
-  await viewAtRest(target);
+  const x = from.x + from.width / 2 + 10;
+  const y = to.y + to.height / 2;
+  await page.mouse.down();
+  await page.mouse.move(x, from.y + from.height / 2);
+  await page.mouse.move(x, y, { steps: 24 });
+  // viewAtRest already waits for stable offsets; compare these with the settled aim.
+  const releasedAt = await viewAtRest(target);
+  if (releasedAt !== aimedAt) {
+    const releasedScrollers = await scrollersAround(target);
+    throw new Error(
+      `the view scrolled under the drop: the pointer moved to ${x},${y}; aimed at ${aimedAt}, ` +
+        `released at ${releasedAt}; scrollers at the aim: ${aimedScrollers}; ` +
+        `scrollers at the release: ${releasedScrollers}`
+    );
+  }
   await page.mouse.up();
 }
 
@@ -299,6 +338,9 @@ test("grouped by status, Shift+J on a group's last row and a drag onto another g
   await listRow(page, lastKey).focus();
   await page.keyboard.press("Shift+J");
   await dragRow(page, listRow(page, lastKey), listRow(page, other.slice(4)));
+  // `entries` was read at the list's top; the drag centred the target, so the list goes back to
+  // its top and the drawn window read now is the same one.
+  await scrollListToTop(page);
   expect(await settledValue("the list's drawn rows", () => drawnEntries(page))).toEqual(entries);
 
   // The witness: a move inside the first group sends, and its PATCH is the first the page sent.

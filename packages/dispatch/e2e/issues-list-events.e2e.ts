@@ -1,4 +1,4 @@
-/** Check c-quiet of the Issues list contract (verification.md v14, plan v22): `/issues`, open in the
+/** Check c-quiet of the Issues list contract (verification.md v15, plan v22): `/issues`, open in the
  *  view all in the one board order as R and scrolled until three pages are loaded, reads the list
  *  only for what an event can change: none in five minutes with no write; the changed page once
  *  for a retitle; none for an event of C, also one that would move an issue into the view triage;
@@ -26,12 +26,21 @@
  *  key on the wire here, since #7269's read-purpose header has not merged). On `/issues` a
  *  closed-list request counts as the shell's up to the same step's count on `/`, each one beyond
  *  it counts as a read of the list, and so does every request of any other query, whatever its
- *  route or parameters. No request is left out of either count.
+ *  route or parameters. One closed-list query runs on a timer: the credential-requests read
+ *  (`credential-pending`) asks again every `CREDENTIAL_POLL_INTERVAL_MS` while its answer holds a
+ *  request, so its count in a step depends on how long the step lasts. On each page, a read of it
+ *  sent at least `CREDENTIAL_POLL_INTERVAL_MS` less 1 s after that page's previous read of it is
+ *  the shell's timer, in any step: it counts on neither side and is attached apart, as the
+ *  timer's. A page's first read of it, and one sent sooner, count by the step rule above. No other
+ *  request is left out of either count.
  *
  *  A write "from another session" is alice's, through the API. A step ends once the page's live
  *  socket has delivered a later `project.updated` event of A (`eventsDelivered`), written on both
- *  pages alike: a socket delivers in order, so every event of the step's writes has reached the
- *  page by then, and the list reads nothing for a project's update (the plan's row E24).
+ *  pages alike, its projects refetch has answered with that barrier's repository while visible,
+ *  and the page has had no request in flight for longer than the scheduler's minimum interval.
+ *  A socket delivers in order, so every event of the step's writes has reached the page by then;
+ *  the list reads nothing for a project's update (the plan's row E24). While hidden, the barrier
+ *  waits for the frame and quiet only: the scheduler holds every refetch until the page is shown.
  *  @stack real the server's live socket delivers each write's event to the page, with what the
  *  list's refresh rule decides by, and the server answers each page the list reads again */
 import { setTimeout as sleep } from "node:timers/promises";
@@ -47,8 +56,12 @@ import {
   userAgentStateQuery,
   whoAmIQuery,
 } from "../web/src/api/queries";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import type { Project } from "../web/src/api/types";
-import { credentialPendingQuery } from "../web/src/features/credentials/pending";
+import {
+  CREDENTIAL_POLL_INTERVAL_MS,
+  credentialPendingQuery,
+} from "../web/src/features/credentials/pending";
 import {
   createComment,
   deleteComment,
@@ -97,6 +110,19 @@ interface ShellQuery {
   readonly sends: (url: URL) => boolean;
 }
 
+/** The shell's credential-requests read, part of the inbox count: the one closed-list query that
+ *  runs on a timer (`CREDENTIAL_POLL_INTERVAL_MS`). */
+const CREDENTIAL_READ: ShellQuery = {
+  key: JSON.stringify(credentialPendingQuery().queryKey),
+  name: "the inbox count: the credential requests",
+  route: "GET /api/v1/credential-requests?approver=me",
+  sends: (url) => url.pathname === "/api/v1/credential-requests" && url.search === "?approver=me",
+};
+
+/** How long after a page's previous credential-requests read a read of it is the shell's timer: a
+ *  second under the timer's interval, so a tick the browser runs a little early is still one. */
+const CREDENTIAL_TIMER_MS = CREDENTIAL_POLL_INTERVAL_MS - 1_000;
+
 /** The shell's closed list of queries, from `features/sidebar/Sidebar.tsx` (the inbox, the
  *  pinned issues, the projects, the priority summary, the inbox count - `useInboxCount`, which
  *  reads the unread threads, the inbox, the signed-in person and the credential requests - the
@@ -137,12 +163,7 @@ const SHELL_QUERIES: readonly ShellQuery[] = [
       url.searchParams.get("kind") === "reply,agent" &&
       url.searchParams.get("limit") === "1",
   },
-  {
-    key: JSON.stringify(credentialPendingQuery().queryKey),
-    name: "the inbox count: the credential requests",
-    route: "GET /api/v1/credential-requests?approver=me",
-    sends: (url) => url.pathname === "/api/v1/credential-requests" && url.search === "?approver=me",
-  },
+  CREDENTIAL_READ,
   {
     key: JSON.stringify(whoAmIQuery().queryKey),
     name: "the inbox count: the signed-in person",
@@ -163,8 +184,8 @@ const SHELL_QUERIES: readonly ShellQuery[] = [
   },
 ];
 
-/** How long the page sends nothing before a step's edge. */
-const EDGE_QUIET_MS = 1_000;
+/** How long the page sends nothing before a step's edge: beyond the scheduler's deferred fetch. */
+const EDGE_QUIET_MS = MIN_REFETCH_INTERVAL_MS * 2;
 
 /** Each quiet observation of step 1: five real minutes. */
 const QUIET_OBSERVATION_MS = 300_000;
@@ -175,13 +196,15 @@ const LABELLED_BY_UPDATE: ListShape = { label: [LIST_LABEL], sort: "-updated" };
 /** Where a step runs: the home page, whose counts are the shell's, or the list. */
 type Surface = "/" | "/issues";
 
-/** One request a page sent, on the surface and in the step it was sent in. */
+/** One request a page sent, on the surface and in the step it was sent in, and whether it is the
+ *  shell's credential-requests timer (`CREDENTIAL_TIMER_MS`). */
 interface Sent {
   readonly at: number;
   readonly surface: Surface;
   readonly step: string;
   readonly method: string;
   readonly url: URL;
+  readonly timer: boolean;
 }
 
 /** This row's record: every request of both surfaces, the steps in order, and how many barrier
@@ -203,6 +226,9 @@ interface StepCount {
     readonly list: number;
     readonly beyond: number;
   }[];
+  /** The credential-requests reads of the shell's timer on each surface, counted apart: they are
+   *  in neither side's count of `shell`. */
+  readonly timer: { readonly key: string; readonly home: number; readonly list: number };
   /** Each request of `/issues` outside the closed list, `METHOD /path?query`. */
   readonly others: readonly string[];
   /** The reads of the list: every request outside the closed list, and each closed-list request
@@ -218,19 +244,27 @@ interface SurfaceRun {
   /** Ends the step running and starts `step`, once the page has gone quiet.
    *  A step is asserted on once the next has started. */
   enter(step: string): Promise<void>;
-  /** Writes an event the page's socket delivers after every event before it, and waits until
-   *  the page has it and has gone quiet. */
+  /** Writes an event the page's socket delivers after every event before it, and waits for
+   *  its projects refetch while visible, then quiet; hidden pages defer every refetch. */
   eventsDelivered(): Promise<void>;
 }
 
 function watchSurface(page: Page, surface: Surface, ledger: Ledger): SurfaceRun {
   let step = "setup";
+  let lastCredentialRead: number | undefined;
   const frames: { at: number; text: string }[] = [];
   const traffic = watchApiRequests(page);
   page.on("request", (request) => {
     if (request.resourceType() !== "fetch" && request.resourceType() !== "xhr") return;
+    const at = Date.now();
+    const method = request.method();
     const url = new URL(request.url());
-    ledger.sent.push({ at: Date.now(), method: request.method(), step, surface, url });
+    let timer = false;
+    if (method === "GET" && CREDENTIAL_READ.sends(url)) {
+      timer = lastCredentialRead !== undefined && at - lastCredentialRead >= CREDENTIAL_TIMER_MS;
+      lastCredentialRead = at;
+    }
+    ledger.sent.push({ at, method, step, surface, timer, url });
   });
   page.on("websocket", (socket) => {
     if (!isLiveSocketUrl(new URL(socket.url()))) return;
@@ -256,8 +290,26 @@ function watchSurface(page: Page, surface: Surface, ledger: Ledger): SurfaceRun 
     },
     eventsDelivered: async () => {
       ledger.barriers += 1;
+      const repository = `acme/list-barrier-${ledger.barriers}`;
+      // Each step awaits its visibility changes before this barrier, never during it.
+      const refetched = (await page.evaluate(() => document.hidden))
+        ? undefined
+        : page.waitForResponse(async (response) => {
+            const url = new URL(response.url());
+            if (
+              response.request().method() !== "GET" ||
+              url.pathname !== "/api/v1/projects" ||
+              url.search !== ""
+            ) {
+              return false;
+            }
+            const projects = (await response.json()) as Project[];
+            return projects.some(
+              (project) => project.key === LIST_PROJECTS.a && project.default_repo === repository
+            );
+          });
       const since = Date.now();
-      await putProjectDefaultRepository(LIST_PROJECTS.a, `acme/list-barrier-${ledger.barriers}`);
+      await putProjectDefaultRepository(LIST_PROJECTS.a, repository);
       await expect
         .poll(
           () =>
@@ -270,6 +322,7 @@ function watchSurface(page: Page, surface: Surface, ledger: Ledger): SurfaceRun 
           { message: `${surface}'s live socket delivered the barrier's project.updated` }
         )
         .toBe(true);
+      await refetched;
       await quiet();
     },
     open: async () => {
@@ -286,8 +339,10 @@ function sentIn(ledger: Ledger, surface: Surface, step: string): Sent[] {
 }
 
 function countStep(ledger: Ledger, step: string): StepCount {
-  const homeSent = sentIn(ledger, "/", step);
-  const listSent = sentIn(ledger, "/issues", step);
+  const home = sentIn(ledger, "/", step);
+  const list = sentIn(ledger, "/issues", step);
+  const homeSent = home.filter((one) => !one.timer);
+  const listSent = list.filter((one) => !one.timer);
   const shell = SHELL_QUERIES.map((query) => {
     const homeCount = homeSent.filter((one) => one.method === "GET" && query.sends(one.url)).length;
     const listCount = listSent.filter((one) => one.method === "GET" && query.sends(one.url)).length;
@@ -308,6 +363,11 @@ function countStep(ledger: Ledger, step: string): StepCount {
     others,
     shell,
     step,
+    timer: {
+      home: home.length - homeSent.length,
+      key: CREDENTIAL_READ.key,
+      list: list.length - listSent.length,
+    },
   };
 }
 
@@ -367,7 +427,7 @@ function expectReadsOf(
 }
 
 /** Attaches each step's counts on both surfaces and the closed list, with each query's key and
- *  route. */
+ *  route, and the credential-requests timer's reads apart. */
 async function attachCounts(ledger: Ledger, testInfo: TestInfo): Promise<void> {
   await testInfo.attach("c-quiet requests by step", {
     body: JSON.stringify(
@@ -583,9 +643,13 @@ async function writeBack(saved: readonly Saved[]): Promise<void> {
 test("c-quiet: /issues reads the list once for each page an event changes and for nothing else, against the same six steps on /, none while hidden or quiet, and keeps both loaded pages of the view by last update equal to the server's", async ({
   browser,
 }, testInfo) => {
-  // Both observations are reserved before either: the measured harness guard stays the budget of
-  // the setup and of every other step.
-  testInfo.setTimeout(testInfo.timeout + 2 * QUIET_OBSERVATION_MS);
+  // The row's limit, from its parts as measured off-pod at 571d9dab, where it ran out at 660 s:
+  // the seed and setup took 9.2 s, the six steps on / 322.8 s and the first four on /issues
+  // 327.8 s, each side's 300 s observation and its 2 s quiet edges included, and the write-back
+  // 0.2 s, so a passing row needs about 680 s. The guard's own timeout keeps the setup's budget,
+  // both observations are reserved, and 240 s more covers every other step, its edges and the
+  // write-back with margin: 900 s in all.
+  testInfo.setTimeout(testInfo.timeout + 2 * QUIET_OBSERVATION_MS + 240_000);
   const seed = await seedIssuesList();
   const targets = fixedTargets(seed);
   const ledger: Ledger = { barriers: 0, sent: [], steps: [] };
@@ -611,6 +675,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
 
         await test.step("baseline step 1: five minutes with no write", async () => {
           await home.enter("1");
+          // The contract measures idle requests over five real minutes, not time to reach a state.
           await sleep(QUIET_OBSERVATION_MS);
           await home.enter("done");
         });
@@ -713,6 +778,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
 
         await test.step("step 1: five minutes with no write", async () => {
           await list.enter("1");
+          // The contract measures idle requests over five real minutes, not time to reach a state.
           await sleep(QUIET_OBSERVATION_MS);
           await list.enter("done");
           expectNoListRead(ledger, "1");

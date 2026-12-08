@@ -21,10 +21,10 @@
  *    `0` to `3` or `none`, the values the server groups by;
  *  - the four view chips are pressed-state buttons named Mine, Triage, Pinned and All;
  *  - every other control is a trigger (`aria-haspopup`) whose accessible name starts with its label
- *    and that opens a list of options named as the declaration names them (`listTrigger`,
- *    `listOf`); one the control row folds into its filter panel or its display menu is reached
- *    through that panel or menu;
- *  - the loading state is a `status` named `Loading…`, the error state an `alert` holding a
+ *    and that opens a list of options (`listTrigger`, `listOf`) or a dialog of radios named as the
+ *    declaration names them; one the control row folds into its filter panel or its display menu
+ *    is reached through that panel or menu;
+ *  - the loading state is a `status` named `Loading issues`, the error state an `alert` holding a
  *    button named `Retry…`, and the empty state a text starting `No issues`;
  *  - a row's age is a `<time>` whose `datetime` is the issue's `created_at`
  *    (`features/refs/Timestamp.tsx`).
@@ -535,9 +535,10 @@ export function viewChip(page: Page, name: "Mine" | "Triage" | "Pinned" | "All")
   return page.getByRole("button", { exact: true, name }).and(page.locator("[aria-pressed]"));
 }
 
-/** The list's loading state. */
+/** The list's own loading state, by its exact name: the shell's `Loading navigation` and
+ *  `Loading Dispatch` are statuses too. */
 export function listLoading(page: Page): Locator {
-  return page.getByRole("status", { name: /^Loading/ });
+  return page.getByRole("status", { exact: true, name: "Loading issues" });
 }
 
 /** The list's error state: an alert that offers the retry. */
@@ -811,15 +812,19 @@ export async function pickListControl(
   label: FilterLabel | DisplayLabel,
   option: string
 ): Promise<void> {
+  const controls = page
+    .getByRole("region", { exact: true, name: "Issues" })
+    .getByRole("group", { exact: true, name: "View" })
+    .locator("..");
   const triggerIn = (scope: Locator | Page) =>
     listTrigger(scope, label).and(page.locator("[aria-haspopup]"));
   const display = label === "Group by" || label === "Sort by";
   const folded = control(controlRow(page), display ? CONTROL.displayMenu : CONTROL.panelTrigger);
   const where = await settledState(`the ${label} control`, [
-    ["drawn", triggerIn(page)],
+    ["drawn", triggerIn(controls)],
     ["folded", folded],
   ]);
-  let scope: Locator | Page = page;
+  let scope: Locator | Page = controls;
   if (where === "folded" && display) {
     if ((await expandedState("the display menu", folded)) === "shut") await folded.click();
     scope = openPanels(page);
@@ -838,7 +843,15 @@ export async function pickListControl(
   }
   const trigger = triggerIn(scope);
   if ((await expandedState(`the ${label} control`, trigger)) === "shut") await trigger.click();
-  await listOf(trigger).getByRole("option", { exact: true, name: option }).click();
+  // The visible trigger's popup role is fixed, not a loading state.
+  if ((await trigger.getAttribute("aria-haspopup")) === "dialog") {
+    await page
+      .getByRole("dialog", { exact: true, name: label })
+      .getByRole("radio", { exact: true, name: option })
+      .click();
+  } else {
+    await listOf(trigger).getByRole("option", { exact: true, name: option }).click();
+  }
   await shutListControls(page);
 }
 
