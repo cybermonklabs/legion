@@ -582,6 +582,76 @@ func TestWriteReceiptExplicitStopSettlesRecoveryAndCancelsItsDeadline(t *testing
 	}
 }
 
+// TestWriteReceiptLateNativeEvidenceKeepsTheExpiryOfAWithdrawnSend: a Stop that withdraws a Send
+// Dispatch already expired settles it, so native evidence arriving after both records the write
+// and corrects nothing: the attempt stays failed with the expiry's notice. The expiry fact stays
+// beside that failure on the live row, the late receipt's answer and the receipt it appends, which
+// a past-time read projects; without it the failure reads as the session's own refusal.
+func TestWriteReceiptLateNativeEvidenceKeepsTheExpiryOfAWithdrawnSend(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	world := &writeReceiptWorld{}
+	world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{
+		agentStream: stream, envoyURL: withdrawalListenerURL(t),
+	})
+	world.message = sendWithdrawalMessage(t, world.handler, "", interruptTestSession)
+	world.accept(t, "required")
+	if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
+		t.Fatal(err)
+	}
+	expired := world.read(t)
+	if expired.State != model.DeliveryStateFailed || deref(expired.Error) != unconfirmedWriteError || expired.WriteReceiptExpiredAt == nil {
+		t.Fatalf("Dispatch's expiry = %+v", expired)
+	}
+	setStopped(t, stream, interruptTestSession, world.message.ID)
+	expectInterrupt(t, postInterrupt(t, world.handler, "stop-expired"), "stop-expired",
+		agentstream.Stopped, []string{world.message.ID}, "")
+	if withdrawn := world.read(t); withdrawn.WithdrawnAt == nil || withdrawn.WriteReceiptExpiredAt == nil ||
+		!withdrawn.WriteReceiptExpiredAt.Equal(*expired.WriteReceiptExpiredAt) {
+		t.Fatalf("the Stop of the expired Send = %+v, want it withdrawn with its expiry fact", withdrawn)
+	}
+	keeps := func(what string, got model.MessageDelivery) {
+		t.Helper()
+		if got.WithdrawnAt == nil || got.State != model.DeliveryStateFailed || deref(got.Error) != unconfirmedWriteError ||
+			deref(got.WriteReceipt) != model.WriteReceiptWritten || got.WrittenAt == nil ||
+			got.WriteReceiptExpiredAt == nil || !got.WriteReceiptExpiredAt.Equal(*expired.WriteReceiptExpiredAt) {
+			t.Fatalf("%s = %+v, want the withdrawn expiry with native evidence and its expiry fact %v",
+				what, got, expired.WriteReceiptExpiredAt)
+		}
+	}
+	written := world.accept(t, "written")
+	if !written.Answered {
+		t.Fatalf("late native evidence reopened the withdrawn Send: %+v", written)
+	}
+	keeps("the late receipt's answer", written.MessageDelivery)
+	keeps("the stored attempt", world.read(t))
+	keeps("the consumer read", readWithdrawnMessage(t, world.handler, world.message.ID).Deliveries[0])
+	after := databaseClock(t, world.database)
+	keeps("a read at a cut after the late receipt",
+		readWithdrawnMessage(t, world.handler, world.message.ID+"?as_of="+after.UTC().Format(time.RFC3339Nano)).Deliveries[0])
+}
+
+// TestWriteReceiptExpiryKeepsTheReachedSessionInTheStoreCensus: the listener took the Send, so
+// its settle recorded the session it reached (graphstore.QueueReached). Dispatch's later expiry
+// of the native write fails the attempt, and the session was reached all the same: a node is
+// history, so the store census still holds that session to the node the settle wrote, whose
+// receipt the log keeps.
+func TestWriteReceiptExpiryKeepsTheReachedSessionInTheStoreCensus(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	if accepted := world.accept(t, "required"); accepted.State != model.DeliveryStateSent {
+		t.Fatalf("the accepted Send = %+v, want the attempt the listener took", accepted)
+	}
+	requireStoreCensusZero(t, world.database, "after the listener took the Send")
+	if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got := world.read(t); got.State != model.DeliveryStateFailed || got.WriteReceiptExpiredAt == nil {
+		t.Fatalf("Dispatch's expiry = %+v", got)
+	}
+	requireStoreCensusZero(t, world.database, "after Dispatch expired the Send's native write")
+}
+
 func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t *testing.T) {
 	t.Parallel()
 	for _, cancelPass := range []bool{false, true} {
@@ -946,6 +1016,9 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
 			if outcome != "expired" {
 				requireNoSessionNode(t, world.database, "s1", "native evidence leaves the pending send's graph write to settle")
 			}
+			// A cut between the native write and the sender's settle, which is stamped after it.
+			between := databaseClock(t, world.database)
+			awaitDatabasePast(t, world.database, between)
 			releaseSend()
 			response := testwait.Receive(t, "the original sender to settle its listener answer", finished)
 			if response.Code != http.StatusCreated {
@@ -965,6 +1038,14 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
 					receipts[0] != (deliveryReceipt{Attempt: 1, State: "sent"}) {
 					t.Fatalf("pending native confirmation emitted a nonsettled or extra receipt: %+v", receipts)
 				}
+			}
+			// A read at that cut answers the receipt the row held then: written, beside its
+			// written_at, as the live row never held a pending receipt with a write time.
+			atCut := readWithdrawnMessage(t, world.handler, id+"?as_of="+between.UTC().Format(time.RFC3339Nano)).Deliveries
+			if len(atCut) != 1 || deref(atCut[0].WriteReceipt) != model.WriteReceiptWritten || atCut[0].WrittenAt == nil ||
+				!atCut[0].WrittenAt.Equal(*written.WrittenAt) {
+				t.Fatalf("the attempt at a cut between the native write and the settle = %+v, want the receipt written beside written_at %v",
+					atCut, written.WrittenAt)
 			}
 			var cause int64
 			var receipt, writtenAt string

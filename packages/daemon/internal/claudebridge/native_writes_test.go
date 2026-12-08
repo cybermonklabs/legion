@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const dispatchUUID = "33333333-3333-4333-8333-333333333333"
@@ -165,4 +167,187 @@ func TestDispatchSendNativeLifecycleRunsTheNextQueuedDelivery(t *testing.T) {
 	}
 	rig.expect("agent_end", nil)
 	rig.quiet()
+}
+
+// nativeRow is one complete native user row of uuid, as Claude Code appends it to the transcript.
+func nativeRow(uuid string) string {
+	return `{"type":"user","uuid":"` + uuid + `","message":{"role":"user"}}` + "\n"
+}
+
+// Claude Code's own transcript lookup follows a project directory that is a link
+// (packages/claude-envoy's findClaudeTranscript), so a Send whose row a transcript there holds is
+// written: the bridge must find that UUID and not give the Send to Claude Code again after a
+// restart. A regular file in the projects directory, and a link to one, are no project
+// directory: the read passes over both, and a Send no transcript records still arrives.
+func TestDispatchSendReconcilesATranscriptInALinkedProjectDirectory(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	projects := filepath.Join(filepath.Dir(r.record), "projects")
+	elsewhere := t.TempDir()
+	project, file := filepath.Join(elsewhere, "project"), filepath.Join(elsewhere, "file")
+	for _, directory := range []string{projects, project} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(project, sessionID+".jsonl"), nativeRow(dispatchUUID))
+	// Neither file is a transcript: a read that took either for one would fail on its line.
+	writeFile(file, "{not a native row\n")
+	writeFile(filepath.Join(projects, sessionID+".jsonl"), "{not a native row\n")
+	for link, target := range map[string]string{"linked-project": project, "linked-file": file} {
+		if err := os.Symlink(target, filepath.Join(projects, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "written", UUID: dispatchUUID, Message: "dispatch-written", Content: "say written in a linked project"})
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "written", OK: true}) {
+		t.Fatalf("the Send its linked transcript records was answered %+v, want it acknowledged", answer)
+	}
+	if strings.Contains(r.recorded(), "say written in a linked project") || r.state("written") {
+		t.Fatalf("Claude Code was given a Send its linked transcript records as written:\n%s", r.recorded())
+	}
+	inbox.writeLine(InboxDelivery{ID: "unwritten", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-unwritten", Content: "say not yet written"})
+	r.expect("agent_start", nil)
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "unwritten", OK: true}) {
+		t.Fatalf("the Send no transcript records was answered %+v, want it taken", answer)
+	}
+	r.expect("agent_end", nil)
+	if !strings.Contains(r.recorded(), `"text":"say not yet written"`) {
+		t.Fatalf("Claude Code never read the Send no transcript records:\n%s", r.recorded())
+	}
+}
+
+// holdTranscript makes this session's native transcript, under the rig's CLAUDE_CONFIG_DIR, a
+// named pipe. The bridge's read of it then lasts until the test writes its rows and closes it
+// (finishTranscript): a reconciliation as long as the test chooses, whatever the machine's speed,
+// where a long transcript would be only as long as the machine makes it.
+func (r *rig) holdTranscript() string {
+	r.t.Helper()
+	directory := filepath.Join(filepath.Dir(r.record), "projects", "project")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	path := filepath.Join(directory, sessionID+".jsonl")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	return path
+}
+
+// transcriptRead waits for the bridge to open the held transcript at path and answers its write
+// end, which the test holds open so that the bridge's read waits on it. A write-only open that
+// does not wait succeeds only once a reader holds the pipe, so its success is the bridge's read
+// under way. The cleanup closes the write end, which ends a read still waiting whatever the test's
+// outcome, so the rig's own cleanup can end the bridge.
+func (r *rig) transcriptRead(path string) *os.File {
+	r.t.Helper()
+	var writer *os.File
+	r.waitFor("the bridge to open the native transcript", func() bool {
+		file, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return false
+		}
+		writer = file
+		return true
+	})
+	r.t.Cleanup(func() { _ = writer.Close() })
+	return writer
+}
+
+// finishTranscript writes rows to the held transcript and closes it, which ends the bridge's read.
+func finishTranscript(t *testing.T, transcript *os.File, rows string) {
+	t.Helper()
+	if _, err := transcript.WriteString(rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := transcript.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Send's native UUID is reconciled against the session's transcript, which can be long. While
+// that read is under way the bridge still serves the turn: a Stop reaches Claude Code as its
+// interrupt, and Claude Code's output, the stopped turn's end among it, reaches the daemon. Once
+// the transcript shows the Send written, the Send is acknowledged and never given to Claude Code
+// again, and the Stop names it as no withdrawal: a Stop never names a written Send.
+func TestDispatchSendReconciliationLeavesAStopAndClaudeCodesOutputRunning(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	transcript := r.holdTranscript()
+	turn := r.beginStopPrompt(toolStop)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say written before the restart"})
+	reading := r.transcriptRead(transcript)
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.endPrompt("prompt", true)
+	finishTranscript(t, reading, nativeRow(dispatchUUID))
+	inbox.deliveryAnswer("native", "", "")
+	c.stopAnswer("stop", "stopped")
+	if r.state("after the transcript") || strings.Contains(r.recorded(), "say written before the restart") {
+		t.Fatalf("Claude Code was given a Send its transcript records as written:\n%s", r.recorded())
+	}
+}
+
+// A bridge told to stop while it reads the transcript ends within its own bound on its clock, as
+// it does at any other moment (TestTheBridgeEndsWithAnInboxClientConnected), and answers the Send
+// it could not reconcile with an error: no write of it was proven, so the Send stays owed and
+// Claude Code never read it.
+func TestDispatchSendReconciliationLeavesTheBridgeFreeToEnd(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	transcript := r.holdTranscript()
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say never reconciled"})
+	r.transcriptRead(transcript)
+	clock.raise(Grace + drainTimeout + inboxFlushTimeout + flushTimeout)
+	r.stopped()
+	select {
+	case code := <-r.done:
+		r.done <- code
+	case <-time.After(deadlineWait(t)):
+		t.Fatalf("the bridge told to stop while it read the native transcript did not end, %s before the test binary's deadline; the bridge logged:\n%s", deadlineMargin, r.log)
+	}
+	if answer := inbox.answer(); answer.ID != "native" || answer.OK || answer.Error == "" {
+		t.Fatalf("the Send the bridge ended before reconciling was answered %+v, want an error", answer)
+	}
+	if strings.Contains(r.recorded(), "say never reconciled") {
+		t.Fatalf("Claude Code read a Send whose transcript was never read:\n%s", r.recorded())
+	}
+}
+
+// A Send whose reconciliation is under way keeps its place: a delivery that comes after it waits
+// behind it, starting no turn of its own, while the bridge still answers the daemon. Once the
+// transcript shows the Send unwritten, the Send is Claude Code's next user message and the later
+// delivery the step after it.
+func TestDispatchSendReconciliationKeepsTheDeliveryOrderAndAnswersTheDaemon(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	transcript := r.holdTranscript()
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "first", UUID: dispatchUUID, Message: "dispatch-first", Content: "say the reconciled send"})
+	reading := r.transcriptRead(transcript)
+	inbox.deliver("second", "say the later delivery")
+	r.quiet()
+	if r.state("reconciling") {
+		t.Fatal("a turn started while the first Send was still being reconciled")
+	}
+	finishTranscript(t, reading, nativeRow("another-native-turn"))
+	r.expect("agent_start", nil)
+	for _, id := range []string{"first", "second"} {
+		if answer := inbox.answer(); answer != (InboxAnswer{ID: id, OK: true}) {
+			t.Fatalf("the inbox answered %+v, want %s taken", answer, id)
+		}
+	}
+	r.expect("agent_end", nil)
+	recorded := r.recorded()
+	first := strings.Index(recorded, `"text":"say the reconciled send"`)
+	if second := strings.Index(recorded, `"text":"say the later delivery"`); first < 0 || second < first {
+		t.Fatalf("Claude Code did not read the reconciled Send before the delivery after it:\n%s", recorded)
+	}
 }
