@@ -128,7 +128,7 @@ async function documentByWholeId(
  * `GET /api/v1/issues/{key}/artifacts/{slug}`. A canonical reference is a slug first: one no
  * listed slug matches is asked of that route before a listed id. That route answers a slug, then a
  * filename no other document shares, and only its answer for the slug counts: the listed
- * documents decide a filename as before, a filename two of them share refused in this command's
+ * documents decide a filename, a filename two of them share refused in this command's
  * words. Bare references resolved from the list and canonical references with a listed slug need
  * no extra request. Canonical references that fall back to a listed id or filename first probe
  * the slug route. Whether the document is retired is the routes' answer at the read's cut, never
@@ -195,7 +195,7 @@ function resolvedDocument(
  *  one. `canonical` reads the reference as a slug first, as a dispatch:// reference means.
  *  `retired` is a read command's resolution, which finds a retired document too, by its slug or
  *  its whole id (`issueDocumentToRead`); every other caller, each write among them, resolves among
- *  the documents its owner lists, and a project's slug route, as before. The result is marked
+ *  the documents its owner lists, and a project's slug route. The result is marked
  *  `retired` only where Dispatch's answer of the document said so. */
 export async function resolveArtifact(
   client: DispatchClient,

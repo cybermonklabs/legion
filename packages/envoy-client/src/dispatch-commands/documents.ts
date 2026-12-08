@@ -340,8 +340,6 @@ export async function docReadCommand(
       ? ownerArguments.ref.id
       : undefined);
   const resolved = await resolveDocument(documentOwner(), artifactReference);
-  // A retired document, which a read finds by its slug, its whole id or a version's address, says
-  // so beside whatever is read of it, at the read's cut as Dispatch answered it.
   const retired = resolved.retired === true ? [retiredLine(resolved)] : [];
   const version = optionalNumber(args, "version") ?? ownerArguments.ref?.version;
   if (optionalBoolean(args, "blocks") === true) {

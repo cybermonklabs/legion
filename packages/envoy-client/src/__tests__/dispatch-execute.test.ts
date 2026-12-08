@@ -9241,6 +9241,85 @@ describe("executeDispatchTool", () => {
     }
   );
 
+  // GET /api/v1/artifacts/{id} answers a document of any owner, so a project read counts its
+  // answer only for a document no issue owns whose project is the one named: each half keeps
+  // another owner's document out of the read.
+  test.each([
+    { row: "the project's own", project: "DSP", issueKey: null, reads: true },
+    { row: "another project's", project: "OTHER", issueKey: null, reads: false },
+    { row: "an issue's in the project", project: "DSP", issueKey: "DSP-7", reads: false },
+  ])(
+    "a project read finds a retired document by its whole id only where the project alone owns it: $row",
+    async ({ project, issueKey, reads }) => {
+      const id = "6f1c2a3b-8d4e-4f5a-9b6c-7d8e9f0a1b2c";
+      const requests: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        const request = `${target.pathname}${target.search}`;
+        requests.push(request);
+        if (request === `/api/v1/projects/DSP/artifacts/${id}`) {
+          return response({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, 404);
+        }
+        if (request === "/api/v1/projects/DSP/artifacts?unlinked=true") {
+          return response([
+            { id: "runbook-1", slug: "runbook-md", name: "runbook.md", kind: "doc" },
+          ]);
+        }
+        if (request === `/api/v1/artifacts/${id}`) {
+          const answer = response({
+            id,
+            issue_key: issueKey,
+            project,
+            slug: "old-runbook-md",
+            name: "old-runbook.md",
+            kind: "doc",
+            primary: false,
+            versions: [{ number: 1 }, { number: 2 }],
+          });
+          answer.headers.set(DISPATCH_DOCUMENT_RETIRED_HEADER, DISPATCH_DOCUMENT_RETIRED_VALUE);
+          return answer;
+        }
+        if (reads && request === `/api/v1/artifacts/${id}/text`) {
+          return response({ markdown: "# Old runbook", version: 2, token: "sha256:old-runbook" });
+        }
+        if (reads && request === `/api/v1/artifacts/${id}/asks`) return response([]);
+        if (reads && request === `/api/v1/artifacts/${id}/comments`) return response([]);
+        throw new Error(`unexpected request: ${request}`);
+      };
+
+      const run = executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args: { project: "DSP", artifact: id },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+
+      if (reads) {
+        await expect(run).resolves.toEqual({
+          text:
+            "# Old runbook\n\nDocument token: sha256:old-runbook\n" +
+            "Retired: Dispatch retired this document, so no list of this project's documents " +
+            "names it and it takes no new text; each version it saved stays readable, " +
+            "the latest at dispatch://DSP/artifact/old-runbook-md@v2.",
+          details: { project: "DSP", document: "DSP/old-runbook-md" },
+        });
+      } else {
+        await expect(run).rejects.toThrow(
+          `document "${id}" not found by slug; this project's documents: runbook-md (runbook.md)`
+        );
+        expect(requests).toEqual([
+          `/api/v1/projects/DSP/artifacts/${id}`,
+          "/api/v1/projects/DSP/artifacts?unlinked=true",
+          `/api/v1/artifacts/${id}`,
+        ]);
+      }
+    }
+  );
+
   // The live text holds no ask's state or answer: each answered ask is named in the trailer from
   // the text's asks, its words quoted and its choice beside them. A version read prints the stored
   // bytes, the record a person approved, and names none. A Dispatch of the release before sends no

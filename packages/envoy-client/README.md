@@ -2127,8 +2127,10 @@ call names, so another issue's document is never read under this one; no shorter
 there, since that route reads one as a prefix of any document's id. A slug is asked of
 `GET /api/v1/issues/{key}/artifacts/{slug}`: for a `dispatch://` reference before a listed id, and
 for a bare reference only once nothing listed answers to it, so a listed document's filename still
-wins over a retired document's slug, as it did before the retired document could be read. A
-project's document is read through its slug route as before, and its whole id the same way.
+wins over a retired document's slug. A project's document is read through
+`GET /api/v1/projects/{key}/artifacts/{slug}`, and a whole id that neither that route nor the
+project's list answers is read through `GET /api/v1/artifacts/{id}`, counting only for a document
+no issue owns whose project is the one named.
 
 Dispatch says a document is retired in a response header, `Dispatch-Document-Retired: ?1`
 (`DISPATCH_DOCUMENT_RETIRED_HEADER` in `@legion/contracts`), on its read of that one document at

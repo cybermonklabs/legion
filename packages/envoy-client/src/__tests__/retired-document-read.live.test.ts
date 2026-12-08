@@ -18,11 +18,9 @@ import {
 
 // A retired document read by the real CLI against a real Dispatch: the `dispatch` CLI of this
 // checkout, run as a child process against a Dispatch server of this checkout, on a database of
-// its own. A retired document is in no list of its issue's documents, so a read that resolved a
-// reference among the list alone refused it as a document the issue does not hold, by its slug,
-// by its whole id and by a pinned version's address alike. Dispatch's read of the one document
-// names it retired in its Dispatch-Document-Retired header, read at the read's cut, and the CLI
-// prints that it is retired and that its saved versions stay readable.
+// its own. Dispatch's read of the one document names it retired in its Dispatch-Document-Retired
+// header, read at the read's cut, and the CLI prints that it is retired and that its saved
+// versions stay readable.
 //
 // The document is retired as Dispatch retires one: the pre-mortem conversion
 // (POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert), as the person who owns the
