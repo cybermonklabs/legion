@@ -151,6 +151,9 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"resetCursor": {{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/legion/store.go": {
 		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/mergewindow/cancel/calls.go": {
+		"recordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}},
+		"RecordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}}},
 	"internal/dispatch/outbox/role_expiry.go": {
 		"lockPublisherHold": {{"from duty_holds where name = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/prioritystore/read.go": {

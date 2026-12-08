@@ -43,13 +43,15 @@ type Migration struct {
 	Replaces []Identity
 	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
 	// execution outside a transaction. Load and ExecNonTransactional check that the statement is a
-	// single idempotent, non-unique CREATE INDEX CONCURRENTLY; LoadBuilt reads the marker alone.
-	// Runners without that execution mode must refuse it before applying anything.
+	// single idempotent concurrent index statement, a non-unique CREATE INDEX CONCURRENTLY IF NOT
+	// EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS of one index (concurrentIndex); LoadBuilt
+	// reads the marker alone. Runners without that execution mode must refuse it before applying
+	// anything.
 	NonTransactional bool
 	// StatementTimeout is the statement bound the file declares on a line of its own before its
 	// first statement, -- pgmigrate:statement-timeout <Go duration>, read by Load and LoadBuilt
 	// (statementTimeoutDeclaration): Exec sets it for the migration's own statements alone, and
-	// ExecNonTransactional for the session of its build, in place of IndexBuildStatementTimeout.
+	// ExecNonTransactional for its concurrent index statement's session, in place of IndexBuildStatementTimeout.
 	// Zero where the file declares none: a transactional migration then runs under the
 	// statement_timeout its session starts with, which in Dispatch's database is the default its
 	// role has there (store.RoleStatementTimeout), and in the broker's none.
@@ -77,9 +79,10 @@ type Migration struct {
 //     would apply the first, pass over the rest as already applied, and report success;
 //   - an entry is named any other way: a runner reading only *.up.sql would never see it, while
 //     whoever wrote it believes it runs;
-//   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one
-//     non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS statement (concurrentIndex), or the
-//     marker stands, as a comment of its own, on any other line (misplacedMarker);
+//   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one statement,
+//     a non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
+//     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
+//     own, on any other line (misplacedMarker);
 //   - a -- pgmigrate:statement-timeout declaration before the first statement is not written
 //     alone on its line with one Go duration, its duration is not a positive whole number of
 //     milliseconds Postgres takes as a statement_timeout, or the file declares two
