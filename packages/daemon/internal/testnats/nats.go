@@ -510,24 +510,12 @@ func (c Connection) String() string { return fmt.Sprintf("%d %q", c.CID, c.Name)
 // drain's own bound.
 var monitorClient = &http.Client{Timeout: 5 * time.Second}
 
-// readConnections is the one question this fixture asks a server of its pool — which clients it
-// holds — and every caller inside the package asks it here: the drain, Connections and the leak
-// check's arm and settle. clientConnections, reading the monitoring endpoint's /connz, is its one
-// implementation here. Two rows of this package's own tests replace it with a reader that fails,
-// which is how a failing read is driven without waiting on anything:
-// TestAFailedReadAfterTheCloseKeepsTheRecord, where the read fails only once the leak check has
-// closed the fixture's clients, and TestACheckWhoseEveryReadFailsLeavesNoEarlierTestsName, where
-// every read fails.
-var readConnections = clientConnections
-
-// clientConnections lists s's open client connections (connectionsAt its monitoring endpoint). It
-// is readConnections' one implementation here, and the one function to re-point: a server running
-// inside the test process answers the same question from the server object instead.
-func clientConnections(s *server) ([]Connection, error) { return connectionsAt(s.monitor) }
+// readConnections lists s's open client connections (connectionsAt its monitoring endpoint).
+func readConnections(s *server) ([]Connection, error) { return connectionsAt(s.monitor) }
 
 // connectionsAt lists the open client connections of the server whose monitoring endpoint's base
 // URL is monitor, each by id and name, by reading its /connz: a pooled server's
-// (clientConnections) or a test's own (armServerLeakCheck).
+// (readConnections) or a test's own (armServerLeakCheck).
 func connectionsAt(monitor string) ([]Connection, error) {
 	response, err := monitorClient.Get(monitor + "/connz")
 	if err != nil {

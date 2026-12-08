@@ -4,10 +4,6 @@
 // connection at the start of the next test to take the server, failed that test after a
 // thirty-second wait, and named nobody (dispatch://INFRA-1964).
 //
-// It is a file of its own because what it holds — the arming, the settle and the report — holds
-// whatever answers which clients a server holds, and only clientConnections has to be re-pointed
-// for another kind of server.
-//
 // The check holds each pooled server, and each server a test starts for itself
 // (StartNkeyAuthorized, StartNkeyAuthorizedUsers) as well (armServerLeakCheck): such a server is
 // removed when that test ends, but a client left on it outlives the test all the same. One that
@@ -47,13 +43,6 @@ import (
 // (settled). A test that left nothing reads once and returns. A test's own server
 // (armServerLeakCheck) is waited on the same way.
 const leakPoll = 50 * time.Millisecond
-
-// leakGiveUp is the context each wait of the check ends with, taken as that wait begins:
-// testwait.Context's, whose deadline is the test binary's less testwait's 30 s margin, and which
-// has none under -timeout 0. Only this package's rows of the check replace it, for a wait that a
-// connection they leave open on purpose would otherwise hold until that deadline
-// (leakWaitsEndAtOnce, in nats_test.go).
-var leakGiveUp = testwait.Context
 
 // leakMu guards each server's record (server.fixtureConns, leftOpen and leftOpenBy), which the test
 // holding the server writes and the next test to take it reads.
@@ -201,14 +190,14 @@ func leftByTheLastTest(s *server, found []Connection) (string, bool) {
 
 // settled waits for the server read reads to hold no connection that was absent when the check
 // was armed, asking at leakPoll, and answers what is left with the last read's error. Its one
-// bound is the context leakGiveUp gives t: it ends when that read holds none, or 30 s before the
+// bound is testwait.Context's: it ends when that read holds none, or 30 s before the
 // test binary's deadline, asking once more then, whichever comes first, and under -timeout 0 it
 // ends only when the read holds none. That has the cost testwait's package comment names for a
 // wait with no cap: a test that truly leaves a connection open holds its test binary until 30 s
 // before the deadline and then fails at its leak check, a failure that names the connection, and
 // every later wait in that binary begins with that moment passed.
 func settled(t testing.TB, read func() ([]Connection, error), armed map[uint64]bool) ([]Connection, error) {
-	end := leakGiveUp(t)
+	end := testwait.Context(t)
 	for {
 		left, err := opened(read, armed)
 		if (err == nil && len(left) == 0) || end.Err() != nil {
@@ -243,8 +232,7 @@ func opened(read func() ([]Connection, error), armed map[uint64]bool) ([]Connect
 // server answers and after registering the container's removal, so the check runs before the
 // container is removed and after every cleanup t registered later, its clients' closes among them.
 // The server admits only the test's own nkey users, so the fixture holds no client of it to see,
-// as the shared check sees its reset's; TestAClientLeftOnATestsOwnServerFailsTheCheck is the
-// check's positive control.
+// as the shared check sees its reset's.
 func armServerLeakCheck(t testing.TB, monitor string) {
 	t.Helper()
 	read := func() ([]Connection, error) { return connectionsAt(monitor) }
