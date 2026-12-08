@@ -1735,3 +1735,138 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 		})
 	}
 }
+
+// A queued start waits for its selected task's open run, not the issue's aggregate phase.
+// The same projected fence must drive admission's owed-row repair and the backstop's slot wait.
+func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
+	t.Parallel()
+	const reviewer claim.Token = "legion-legion-legion-208-reviewer-2"
+	for _, tc := range []struct {
+		name string
+		vary string
+		want bool
+	}{
+		{name: "b reviewing beside a implementing", want: true},
+		{name: "a legacy start naming no task", vary: "legacy", want: true},
+		{name: "the queued claim runs a different task", vary: "task"},
+		{name: "another claim of the same role", vary: "claim"},
+		{name: "an earlier generation", vary: "generation"},
+		{name: "another phase", vary: "phase"},
+		{name: "the selected run ended", vary: "ended"},
+		{name: "the selected task is held", vary: "held"},
+		{name: "the selected task is stopped", vary: "stopped"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, st := context.Background(), migratedStore(t)
+			records := record.NewStore()
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				at := time.Now().UTC()
+				version := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+					Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-208-architect", GivenAt: at}
+				tasks := []record.PlanTask{
+					{Issue: rootIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build a.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+					{Issue: rootIssue, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Review b.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Needs: []string{"a"}, Merges: true},
+				}
+				steps := []record.PlanStep{
+					{Issue: rootIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+					{Issue: rootIssue, Generation: 1, Task: "b", Position: 1, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer-2"},
+				}
+				if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+					return err
+				}
+				for _, seed := range []struct {
+					task  string
+					token claim.Token
+				}{{"a", "legion-legion-legion-208-implementer"}, {"b", reviewer}} {
+					place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+					if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, rootIssue, 1, seed.task), place,
+						record.RunStart{Claim: seed.token, StartedAt: at, Record: func(record.StepRef) record.StepRecord {
+							return record.StepRecord{Task: seed.task, Step: 1, Kind: record.PlaceStep, Generation: 1, Agent: string(seed.token), StartedAt: &at}
+						}}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			openRunningTree(t, st)
+			start := record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleReviewer, Claim: reviewer,
+				Generation: 1, Phase: phase.Reviewing, PlanTask: "b", Task: "Review b.", NeedsSlot: true}
+			switch tc.vary {
+			case "legacy":
+				start.PlanTask = ""
+			case "task":
+				start.PlanTask = "a"
+			case "claim":
+				start.Claim = ""
+			case "generation":
+				start.Generation = 0
+			case "phase":
+				start.Phase = phase.Implementing
+			}
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				task := storedTaskID(t, tx, records, rootIssue, 1, "b")
+				switch tc.vary {
+				case "ended":
+					run, found, err := records.LatestRun(ctx, tx, rootIssue, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1})
+					if err != nil || !found {
+						t.Fatalf("read b's run: %v, found %t", err, found)
+					}
+					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+						return err
+					}
+					if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskDone); err != nil {
+						return err
+					}
+				case "held":
+					if err := records.HoldTask(ctx, tx, task, record.HoldEscalated); err != nil {
+						return err
+					}
+				case "stopped":
+					if err := records.StopTask(ctx, tx, task, "the owner stopped b"); err != nil {
+						return err
+					}
+				}
+				row, err := record.NewOutboxRow(rootIssue, start, time.Now())
+				if err != nil {
+					return err
+				}
+				return records.Enqueue(ctx, tx, row)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			podRecords, err := st.PodRecordsOf("LEGION")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := records.Issue(ctx, tx, rootIssue)
+				if err != nil || issue == nil || issue.Phase != phase.Implementing {
+					t.Fatalf("premise: the issue is %+v (%v), want its aggregate phase implementing", issue, err)
+				}
+				waits, err := podRecords.WaitsForItsSlot(ctx, tx, rootIssue)
+				if err != nil {
+					return err
+				}
+				owed, err := records.OwedStarts(ctx, tx, "LEGION")
+				if err != nil {
+					return err
+				}
+				if len(owed) != 1 || owed[0].Stands != tc.want || waits != tc.want {
+					t.Fatalf("the projected owed rows %+v and slot wait %t disagree with b's task/run fence %t", owed, waits, tc.want)
+				}
+				token, err := start.ClaimOf("legion", rootIssue)
+				if err != nil || owed[0].Claim != token || owed[0].WriteMark == 0 {
+					t.Fatalf("the owed row %+v projects claim %s (%v), want the payload's claim and its write mark", owed[0], token, err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

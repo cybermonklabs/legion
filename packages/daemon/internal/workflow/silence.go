@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -53,7 +54,8 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 		return intake.Result{}, err
 	}
 	issue, now := read.scope.issue, e.now()
-	if unpromptedPhaseWorker(issue, read.root, read.gate, fact.Role, read.run) {
+	current := read.scope.workPhase()
+	if unpromptedPhaseWorker(issue, read.root, read.gate, fact.Role, current, read.run) {
 		if ReportExplainsQuiet(read.run.Claim.ActivityBackground, read.run.Claim.ActivityNextReminderAt, now) {
 			return intake.Result{Unspent: true}, nil
 		}
@@ -61,7 +63,7 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 			return intake.Result{Unspent: true}, nil
 		}
 	}
-	if !SilentPhaseWorker(issue, read.root, read.gate, fact.Role, read.run, fact.Bound, now) {
+	if !SilentPhaseWorker(issue, read.root, read.gate, fact.Role, current, read.run, fact.Bound, now) {
 		return intake.Result{}, nil
 	}
 	// A step after the fact's is a turn taken since the sweep read; that silence is over, and a
@@ -70,7 +72,7 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 		return intake.Result{}, nil
 	}
 	if fact.Waiting {
-		return intake.Result{}, e.workerSilentWaiting(ctx, tx, issue, fact, now)
+		return intake.Result{}, e.workerSilentWaiting(ctx, tx, read.scope, fact, now)
 	}
 	return intake.Result{}, e.repairSilence(ctx, tx, read.scope, read.root, read.run, read.entry, fact, now)
 }
@@ -86,16 +88,17 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 //
 // It writes nothing once the mark has cleared: the issue holds a slot again, and the repair fact
 // of the same silence writes the start row and the notice at the next sweep.
-func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.WorkerSilent, now time.Time) error {
+func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.WorkerSilent, now time.Time) error {
+	issue, current := s.issue, s.workPhase()
 	if issue.ReleasedForWaitAt == nil {
 		return nil
 	}
-	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), waitSilence, workerSilentWaitDid)
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	found := workerSilentRecord(issue, fact.Role, current, fact.LastStep, now.Sub(fact.LastStep), waitSilence, workerSilentWaitDid)
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: current, Reason: found}); err != nil {
 		return err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker of an issue waiting on another issue was found silent past the day; its architect is told",
-		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "record", found)
+		"issue", issue.Key, "role", fact.Role, "phase", current, "record", found)
 	return nil
 }
 
@@ -172,7 +175,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, row)
+	owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, scope.workPhase(), row)
 	if err != nil || !owed {
 		return nil, err
 	}
@@ -241,7 +244,7 @@ type phaseWorkerReading struct {
 func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root record.Issue, run record.RoleRun, entry record.Run,
 	fact intake.WorkerSilent, now time.Time,
 ) error {
-	issue := s.issue
+	issue, current := s.issue, s.workPhase()
 	given := run.Claim.GivenEntry
 	behind := OwedEntry(run, root, entry.Entry.Entry)
 	if behind {
@@ -262,12 +265,12 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 	if err := e.holdSentWorker(ctx, tx, issue, s.plan, fact.Role, nil); err != nil {
 		return err
 	}
-	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, entry.Entry.Entry, given))
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	found := workerSilentRecord(issue, fact.Role, current, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, entry.Entry.Entry, given))
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: current, Reason: found}); err != nil {
 		return err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker nothing will prompt was found silent; its architect is told",
-		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "entry", entry.Entry.Entry, "given", given, "behind", behind, "record", found)
+		"issue", issue.Key, "role", fact.Role, "phase", current, "entry", entry.Entry.Entry, "given", given, "behind", behind, "record", found)
 	return nil
 }
 
@@ -300,9 +303,9 @@ var waitSilence = fmt.Sprintf("the daemon gives a phase worker of an issue it re
 
 // workerSilentRecord is the notice's and the log line's text: what the daemon read, the bound the
 // silence passed, then what the daemon did, which workerSilentDid or workerSilentWaitDid composes.
-func workerSilentRecord(issue record.Issue, role claim.Role, lastStep time.Time, silent time.Duration, bound, did string) string {
+func workerSilentRecord(issue record.Issue, role claim.Role, current phase.Phase, lastStep time.Time, silent time.Duration, bound, did string) string {
 	return fmt.Sprintf("%s's %s is a phase worker nothing will prompt: its process is up and between turns, it holds no task of %s, and its agent last stepped at %s, %s ago, past the bound %s, so %s.",
-		issue.Key, role, issue.Phase, lastStep.UTC().Format(time.RFC3339), silent.Round(time.Minute), bound, did)
+		issue.Key, role, current, lastStep.UTC().Format(time.RFC3339), silent.Round(time.Minute), bound, did)
 }
 
 // workerBackgroundStalled applies one intake.WorkerBackgroundStalled, deciding on the record read
@@ -315,7 +318,8 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 		return intake.Result{}, err
 	}
 	issue, now := read.scope.issue, e.now()
-	if !BackgroundStalledWorker(issue, read.root, read.gate, fact.Role, read.run, fact.Bound, now) {
+	current := read.scope.workPhase()
+	if !BackgroundStalledWorker(issue, read.root, read.gate, fact.Role, current, read.run, fact.Bound, now) {
 		return intake.Result{}, nil
 	}
 	// A report of another moment than the fact's is another reading than the one the sweep
@@ -325,23 +329,23 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 	if !read.run.Claim.ActivityAt.Equal(fact.ReportedAt) {
 		return intake.Result{}, nil
 	}
-	found := workerBackgroundRecord(issue, fact.Role, fact.Kinds, fact.ReportedAt, now.Sub(fact.ReportedAt))
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	found := workerBackgroundRecord(issue, fact.Role, current, fact.Kinds, fact.ReportedAt, now.Sub(fact.ReportedAt))
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: fact.Role, Phase: current, Reason: found}); err != nil {
 		return intake.Result{}, err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker is waiting on background work that has stood past the bound; its architect is told",
-		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "record", found)
+		"issue", issue.Key, "role", fact.Role, "phase", current, "record", found)
 	return intake.Result{}, nil
 }
 
 // BackgroundStalledWorker is whether the record shows a claim unpromptedPhaseWorker holds whose
-// session reports background work of its own running, with that report past bound. It is the
-// claim SilentPhaseWorker refuses for that report. The `worker-background-stalled` handler reads
-// it, and so does admission's tick list (admit's silentWorkers), which names such a worker too.
-func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, run record.RoleRun,
+// session reports background work of its own running, with that report past bound. current is the
+// phase of the selected task's step. This is the claim SilentPhaseWorker refuses for that report.
+// The `worker-background-stalled` handler and admission's tick list (admit's silentWorkers) read it.
+func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
 	bound time.Duration, now time.Time,
 ) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, run) {
+	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
 		return false
 	}
 	c := run.Claim
@@ -353,9 +357,9 @@ const workerBackgroundDid = "The daemon sent that worker nothing and will send i
 
 // workerBackgroundRecord is the notice's and the log line's text: what the daemon read, then
 // workerBackgroundDid.
-func workerBackgroundRecord(issue record.Issue, role claim.Role, kinds []string, reported time.Time, stood time.Duration) string {
+func workerBackgroundRecord(issue record.Issue, role claim.Role, current phase.Phase, kinds []string, reported time.Time, stood time.Duration) string {
 	return fmt.Sprintf("%s's %s, the worker of %s, is waiting on background work of its own: its session reported %s at %s, %s ago, and has reported nothing since, which is past the bound this deployment sets for it (worker_background_hours). %s.",
-		issue.Key, role, issue.Phase, workerBackgroundWork(kinds), reported.UTC().Format(time.RFC3339), stood.Round(time.Minute), workerBackgroundDid)
+		issue.Key, role, current, workerBackgroundWork(kinds), reported.UTC().Format(time.RFC3339), stood.Round(time.Minute), workerBackgroundDid)
 }
 
 // workerBackgroundWork names the work: the kinds the session reported, in its order, or a clause

@@ -346,6 +346,12 @@ type OwedStart struct {
 	Phase      phase.Phase
 	Generation uint64
 	LeaseToken string
+
+	// Claim is the actual claim named by the queued payload, resolving an empty claim to the
+	// role's own token. Stands is the shared task/run fence read from that same payload and the
+	// stored open runs (pods.QueuedStartStandsSQL), not the issue's aggregate phase.
+	Claim  claim.Token
+	Stands bool
 }
 
 // OutboxPayload is the sealed vocabulary of payloads a workflow may enqueue.

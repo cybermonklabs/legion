@@ -7,11 +7,14 @@ package pods
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -280,6 +283,81 @@ func StepRoleSQL(key, generation string) string {
 // other, and both import this package.
 func RunRoleSQL(row string) string {
 	return row + `.role`
+}
+
+// RunPhase is the phase of a run's stored kind and role, independent of later plan changes.
+// A run no plan step named has no phase. Both the record's Run.Phase and the shared SQL fence
+// below use this mapping.
+func RunPhase(kind string, role claim.Role) (phase.Phase, bool) {
+	switch kind {
+	case "retro":
+		return phase.Retro, true
+	case "merge":
+		return phase.Merging, true
+	case "step":
+		switch role {
+		case "":
+			return "", false
+		case claim.RoleArchitect:
+			return phase.Accepting, true
+		}
+		return plan.RunsAs(string(role)), true
+	}
+	return "", false
+}
+
+// stepRolePhasesSQL projects RunPhase's step-role mapping into SQL once, from the same built-in
+// role definitions. An unknown, nonempty role runs as step.
+var stepRolePhasesSQL = func() string {
+	roles := plan.BuiltinRoles()
+	names := make([]string, 0, len(roles))
+	for name := range roles {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var cases strings.Builder
+	fmt.Fprintf(&cases, " when '' then null when '%s' then '%s'", claim.RoleArchitect, phase.Accepting)
+	for _, name := range names {
+		at, _ := RunPhase("step", claim.Role(name))
+		fmt.Fprintf(&cases, " when '%s' then '%s'", name, at)
+	}
+	fmt.Fprintf(&cases, " else '%s' end", phase.Step)
+	return cases.String()
+}()
+
+// StepStandsSQL is the shared fence of a start or delivery: the actual claim token runs an open
+// run of issue at generation in current, and its task is neither held nor stopped. Each argument
+// is an SQL expression; task is empty for a reader with no selected task, otherwise the SQL of
+// the queued plan-task name (an empty name keeps legacy starts claim-scoped).
+func StepStandsSQL(issue, generation, token, current, task string) string {
+	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
+		when 'step' then case ` + RunRoleSQL("r") + stepRolePhasesSQL + ` else null end`
+	taskMatches := ""
+	if task != "" {
+		taskMatches = ` and (` + task + ` = '' or r.task = ` + task + `)`
+	}
+	return `exists (select 1 from step_starts r where r.issue = ` + issue + ` and r.generation = ` + generation + `
+		and r.claim = ` + token + ` and r.run = 'open' and (` + runPhase + `) = ` + current + taskMatches + `
+		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
+			and t.task = r.task and t.state in ('held', 'stopped')))`
+}
+
+// QueuedStartClaimSQL is the claim the queued supervise row starts: its explicit claim, else the
+// role's own token under the issue key's project, as record.SuperviseRequest.ClaimOf resolves it.
+func QueuedStartClaimSQL(row string) string {
+	return `coalesce(nullif(` + row + `.payload->>'claim', ''),
+		'legion-' || lower(split_part(` + row + `.issue, '-', 1)) || '-' || lower(` + row + `.issue) || '-' || coalesce(` + row + `.payload->>'role', ''))`
+}
+
+// QueuedStartStandsSQL is StepStandsSQL for the queued row's selected task and actual claim, with
+// its issue's current generation fence. Admission projects the answer beside each owed row;
+// the slot-wait/backstop reader asks the same predicate rather than comparing aggregate phases.
+func QueuedStartStandsSQL(row string) string {
+	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
+	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
+		and current_issue.generation = ` + generation + ` and ` +
+		StepStandsSQL(row+".issue", generation, QueuedStartClaimSQL(row), row+".payload->>'phase'",
+			`coalesce(`+row+`.payload->>'planTask', '')`) + `)`
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,

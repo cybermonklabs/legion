@@ -308,3 +308,57 @@ func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
 		})
 	}
 }
+
+// OwedStarts projects the task/run fence without dropping rows admission must finish.
+// The projection must leave each row's FIFO, write mark and expired lease identity intact.
+func TestOwedStartsProjectsItsRunFenceWithoutLosingStaleRowsOrQueueMetadata(t *testing.T) {
+	t.Parallel()
+	ctx, st, records := context.Background(), migratedStore(t), NewStore()
+	const key = "LEGION-208"
+	const tester claim.Token = "legion-legion-legion-208-tester"
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := seedAt(t, tx, issueFixture(key), phase.Testing)
+		base := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+		var ids, marks []int64
+		var times []time.Time
+		for i, tc := range []struct {
+			name       string
+			claim      claim.Token
+			task       string
+			generation uint64
+			phase      phase.Phase
+			stands     bool
+		}{
+			{"current", tester, "default", issue.Generation, phase.Testing, true},
+			{"stale generation", tester, "default", issue.Generation - 1, phase.Testing, false},
+			{"another task", tester, "missing-task", issue.Generation, phase.Testing, false},
+			{"an ended run", "legion-legion-legion-208-implementer", "default", issue.Generation, phase.Implementing, false},
+		} {
+			row, err := NewOutboxRow(key, SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleTester, Claim: tc.claim,
+				Generation: tc.generation, Phase: tc.phase, PlanTask: tc.task, Task: tc.name, NeedsSlot: true}, base)
+			must(t, err)
+			id, err := records.EnqueueID(ctx, tx, row)
+			must(t, err)
+			// EnqueueID stamps created_at itself, so the row's stored time is read back here.
+			var mark int64
+			var created time.Time
+			must(t, tx.QueryRow(ctx, `update outbox set lease_token = 'expired-lane', lease_until = now() - interval '1 hour'
+				where id = $1 returning write_mark, created_at`, id).Scan(&mark, &created))
+			ids, marks, times = append(ids, id), append(marks, mark), append(times, created)
+			owed, err := records.OwedStarts(ctx, tx, "LEGION")
+			must(t, err)
+			if len(owed) != i+1 {
+				t.Fatalf("OwedStarts dropped a stale row: %+v, want all %d queued rows", owed, i+1)
+			}
+			for j, got := range owed {
+				if got.ID != ids[j] || got.WriteMark != marks[j] || !got.CreatedAt.Equal(times[j]) || got.LeaseToken != "expired-lane" {
+					t.Fatalf("row %d projects %+v, want FIFO id %d, write mark %d, created %s and its expired lease", j, got, ids[j], marks[j], times[j])
+				}
+			}
+			got := owed[i]
+			if got.Claim != tc.claim || got.Stands != tc.stands {
+				t.Fatalf("%s projects claim %s, stands %t; want %s, stands %t", tc.name, got.Claim, got.Stands, tc.claim, tc.stands)
+			}
+		}
+	})
+}

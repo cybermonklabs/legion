@@ -109,14 +109,14 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 	return configured
 }
 
-// SilentPhaseWorker is whether role's claim in run is a phase worker nothing will prompt: a claim
-// unpromptedPhaseWorker holds, whose session's report does not explain its quiet
-// (ReportExplainsQuiet), and whose agent's last recorded step is past the bound issue's worker is
-// judged against (PastBound, SilenceBound): bound, the deployment's `worker_silence_minutes`, or
-// WaitSilenceBound while the daemon records issue as waiting on another issue. A live claim
-// holding no task is owed nothing by the daemon, and the timer that carries a worker through its
-// phase runs in its own process (packages/pi-shared/src/phase-reminder.ts), so it dies with that
-// process.
+// SilentPhaseWorker is whether role's claim in run is a phase worker nothing will prompt, at the
+// phase current of its selected task's step: a claim unpromptedPhaseWorker holds, whose session's
+// report does not explain its quiet (ReportExplainsQuiet), and whose agent's last recorded step is
+// past the bound issue's worker is judged against (PastBound, SilenceBound): bound, the deployment's
+// `worker_silence_minutes`, or WaitSilenceBound while the daemon records issue as waiting on another
+// issue. A live claim holding no task is owed nothing by the daemon, and the timer that carries a
+// worker through its phase runs in its own process (packages/pi-shared/src/phase-reminder.ts), so
+// it dies with that process.
 //
 // The silence handler (workerSilent), admission's tick list (admit's silentWorkers) and its
 // stalled-tree measure (admit's workingTrees) all read this one rule, so a worker of a waiting
@@ -127,10 +127,10 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 //     (supervise.Claim.SuspensionHeld), and the outbox refuses the start while it holds.
 //   - a finished phase or an accepted completion is not a term: this reads no store, so its
 //     callers ask PhaseWorkerOwedTurn as well.
-func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, run record.RoleRun,
+func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
 	bound time.Duration, now time.Time,
 ) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, run) {
+	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
 		return false
 	}
 	c := run.Claim
@@ -150,8 +150,9 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 // owedEntryRoles) can name the same claim when it is behind the entry its phases row names, and
 // both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
 // queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
-// so the two rules agree on which claim they are about.
-func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, run record.RoleRun) bool {
+// so the two rules agree on which claim they are about. current is the phase of the selected
+// task's step, not issue.Phase, which can describe another task's work.
+func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
 	}
@@ -168,23 +169,23 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if c.UpdateRound != "" {
 		return false
 	}
-	if c.Pending != nil && c.Pending.StillWorked(issue.Generation, issue.Phase, c.State) {
+	if c.Pending != nil && c.Pending.StillWorked(issue.Generation, current, c.State) {
 		return false
 	}
 	stop := actingStop(run, root)
-	return stop == 0 && c.Tree == root.Key && !queuedStartActs(run, stop, issue.Phase)
+	return stop == 0 && c.Tree == root.Key && !queuedStartActs(run, stop, current)
 }
 
-// PhaseWorkerOwedTurn is whether the worker of a step of issue, whose row is row (the role's row
-// where the step's task stands, read on the step's scope: phaseRowOn), is still owed a turn, the
-// half of a silence only the store can answer: false for a phase its terminating fact has met
-// (PhaseFinished) and for a role whose completion of this phase entry the workflow accepted (row's
-// CompletedAt, which the next phase's start clears in clearHandoff). So where two tasks each stand
-// at a step of one role, each step's worker is weighed on its own step's row, never on the role's
-// row now across the issue.
-func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, row record.PhaseRow) (bool, error) {
-	finished, err := PhaseFinished(ctx, store, tx, issue)
-	if err != nil || finished {
+// PhaseWorkerOwedTurn is whether the worker of a step of issue, at phase current of its selected
+// task and whose row is row (the role's row where that task stands, read on its scope: phaseRowOn),
+// is still owed a turn, the half of a silence only the store can answer: false for a phase whose
+// terminating fact has arrived (phaseFinishedBy) and for a role whose completion of this phase
+// entry the workflow accepted (row's CompletedAt, which the next phase's start clears in
+// clearHandoff). Both the phase and the row are the selected task's, never another task's standing
+// or the role's row now across the issue.
+func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, current phase.Phase, row record.PhaseRow) (bool, error) {
+	finished, err := phaseFinishedBy(ctx, store, tx, issue.Key, current)
+	if err != nil || finished != nil {
 		return false, err
 	}
 	return row.CompletedAt.IsZero(), nil
