@@ -166,6 +166,10 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.ServedOrigins, boot.FormerOrigins, err = parseAddressLists(env); err != nil {
 		return bootConfig{}, err
 	}
+	// Their hosts beside Dispatch's own addresses are checked with those (checkConversationFrameOrigins).
+	if boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(env.get(conversationFrameSetting)); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.TrustedProxyRanges, err = parseTrustedProxyRanges(env.get("DISPATCH_TRUSTED_PROXY_RANGES")); err != nil {
 		return bootConfig{}, err
 	}

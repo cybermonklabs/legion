@@ -21,7 +21,7 @@ var kindUnsupportedDirective = ast.NewNodeKind("UnsupportedDirective")
 type typedDirective struct {
 	ast.BaseBlock
 	Name   string
-	Attrs  Attrs
+	Attrs  BlockValues
 	Closed bool
 	// closer is where the line of the fence that closed the typed block starts, once Closed.
 	closer int
@@ -172,7 +172,7 @@ func closingColons(n *Node, column int) int {
 			}
 		case "blockquote", "footnote_definition":
 		case "bullet_list", "ordered_list":
-			start := int(num(node.Attrs["order"], 1))
+			start := IntOr(attrsOf[OrderedListAttrs](node.Attrs.Core).Order, 1)
 			for index, item := range node.Children {
 				marker := 2
 				if node.Type == "ordered_list" {
@@ -289,7 +289,7 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // the parser passes it (typedDirectiveParser.Open), and this is the one reader of the grammar:
 // a caller outside the document parser - QuestionBlocks, which scans a stored version's
 // lines for its question blocks - reads a line with it rather than with a grammar of its own.
-func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
+func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 	colons := colonRun([]byte(line))
 	if colons < 3 {
 		return "", nil, false
@@ -321,12 +321,12 @@ var storedOpeningKey = parser.NewContextKey()
 // stored version's own bytes (storedOpeningKey) reads it. Every other line reads as
 // ParseTypedDirectiveOpen reads it, so a bare name the schema does not declare is the malformed
 // directive it is everywhere.
-func parseStoredDirectiveOpen(line string) (string, Attrs, bool) {
+func parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
 	if name, attrs, ok := ParseTypedDirectiveOpen(line); ok {
 		return name, attrs, true
 	}
 	if name, bare := storedBareOpener(line); bare {
-		return name, Attrs{}, true
+		return name, BlockValues{}, true
 	}
 	return "", nil, false
 }
@@ -341,8 +341,8 @@ func storedBareOpener(line string) (string, bool) {
 	return name, colons >= 3 && IsTypedBlock(name)
 }
 
-func parseDirectiveAttributes(value string) (Attrs, error) {
-	attrs := Attrs{}
+func parseDirectiveAttributes(value string) (BlockValues, error) {
+	attrs := BlockValues{}
 	for offset := 0; offset < len(value); {
 		for offset < len(value) && unicode.IsSpace(rune(value[offset])) {
 			offset++
