@@ -33,6 +33,8 @@ Remove the temporary directory when the merge attempt finishes or you stop.
 
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
+A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
+Its first run installs TypeScript from the `bun.lock` embedded in the binary into `legion-carry/` under your user cache directory, with `bun install --frozen-lockfile`, which checks it against the hash the lock records and reads npm's registry once.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
 In a Git checkout, the carry writes and commits with your Git configuration, including signing, hooks and filters.
 In a jj workspace, it uses the name and email from jj for the merge commit. It does not run Git commit hooks or use jj's signing configuration.
@@ -62,10 +64,16 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 - A `file_rename` pairs each source (a file, or a directory and everything under it) with the destination at the same index.
   It moves every tracked path under the source, rewrites Go imports of the moved package and of the packages below it (the import path comes from the nearest `go.mod`), and, where the directory's last element changes, renames the package clause and names the import in each importer, so qualified references still compile.
   It rewrites each relative TypeScript and JavaScript specifier (one that starts with `./` or `../`, or is `.` or `..`) that names a moved file, in the moved files and in the files `reads` selects: `import` and `export … from`, `import()` and `typeof import()`, `require()` and `import x = require()`, `new URL(…, import.meta.url)`, and `mock.module()`.
-  It resolves a specifier to every file Bun or TypeScript (`moduleResolution: "Bundler"`) can choose for it, and writes the path from the file's new directory to the target's new path in the specifier's own form: its quote, its ending or none, `.js` for a `.ts` file, a directory without `/index`, and a `?…` or `#…` suffix.
+  It reads each file with TypeScript's parser (`createSourceFile`, at the version `tools/moves/internal/tsbridge/bun.lock` pins), every file in one Bun process.
+  It resolves a module specifier to the union of what `ts.resolveModuleName`, with the importer's own `tsconfig.json` read with its `extends`, and `Bun.resolveSync` choose for it, with its `?…` or `#…` suffix cut first; it resolves a `new URL(…, import.meta.url)` by WHATWG URL resolution, to the file or directory the URL names where the tree holds it.
+  It writes the path from the file's new directory to the target's new path in the specifier's own form: its quote, its ending or none, `.js` for a `.ts` file, a directory without `/index`, and a `?…` or `#…` suffix.
   Where that form cannot name the target, it writes the nearest form that does (`./lib/entry` for `./lib/widget` when `lib/widget/index.ts` becomes `lib/entry.ts`).
   A bare specifier, a specifier built at run time (a template with a substitution, or an argument that is no literal), and CSS and HTML are left as they are.
-  It refuses `ambiguous-specifier` where a specifier's targets would move apart or the moved tree would make it name another file, `unscanned-module` for a file it cannot read to its end, and `moved-under-source` for a tree on which a moved path lands at or under a source, which a second application would move again.
+  It refuses `ambiguous-specifier` where a specifier's targets would move apart or the moved tree would make it name another file, `moved-under-source` for a tree on which a moved path lands at or under a source, which a second application would move again, and `no-bun` when no `bun` is on `PATH`.
+  It refuses `unscanned-module` for a file TypeScript reports a syntax error in, a file nested too deep for TypeScript's parser, which runs out of stack on it, a specifier whose literal holds a byte that is not valid UTF-8 (the refusal names its line), a file that starts with a UTF-16 byte-order mark (the refusal names the mark), and a TS or JS file whose path is not valid UTF-8, since TypeScript's and Bun's resolvers take a path as text; a file that holds such a byte only outside its literals is carried.
+  It refuses `occupied-destination` where it would put a file on other content the tree already holds, at one of two moments: before the specifier pass, in one refusal that lists every such path, a moved path that a directory needs or that lies under a file, and a path on which files the pass does not read land with another mode or other bytes once the move rewrote them (their Go imports or `non_go_targets` text), since the pass changes none of their bytes, so the clash is certain whatever the pass gives (and where they are `.json` files, the one kind whose content the pass's skeleton holds, the pass would resolve through the file already there); and after the pass, a path on which a file the pass reads lands with another mode or other bytes, on the bytes the rewrite gives it (its specifiers or `non_go_targets` text).
+  Files that land on one path with the same mode and the same bytes are the move already made.
+  `legion-carry specifiers` prints what it reads and resolves ("See what the specifier pass reads", below).
 
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
   `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
@@ -381,31 +389,24 @@ echo "checked $n open pull requests"
 
 The map may go when the last line reads `checked <N> open pull requests` and no `predates the move` line came before it; an `UNKNOWN` line means nothing was checked.
 
-## Check the scanner against TypeScript
+## See what the specifier pass reads
 
-The specifier rewrite of a `file_rename` reads each file with a scanner of its own, not with TypeScript's parser, so a TypeScript move wave checks the scanner before its map merges.
-`specifier-corpus` compares the two: for each file of a list, the relative specifiers the scanner finds, each with its byte range, its form and its text, must equal those a walk of TypeScript's `createSourceFile` tree finds.
-The list holds every tracked TypeScript and JavaScript file of a commit, set (a), and each such file that an open pull request adds or changes under `packages/dispatch`, `packages/proof-editor`, `docs/site/media`, `packages/pi-legion/scripts` or `scripts/e2e`, read at that pull request's head, set (b).
-It needs Bun on `PATH`, and TypeScript at the version `bun.lock` pins:
+`legion-carry specifiers` prints, one JSON object per line, each relative specifier of the TypeScript and JavaScript files of a commit's tree, and where the specifier pass of a `file_rename` resolves it in that tree.
+Before a TypeScript move, run it on the revision the move applies to, with the move's sources and the paths its `reads` selects, to see which files each specifier resolves to:
 
 ```bash
-set -euo pipefail
-run=$(mktemp -d)
-mkdir "$run/ts"
-bun add --cwd "$run/ts" typescript@<the version bun.lock pins>
-gh pr list --repo cybermonklabs/legion --state open --limit 1000 --json number,headRefOid,baseRefOid \
-  --jq '.[] | [.number, .headRefOid, .baseRefOid] | @tsv' > "$run/prs.tsv" ||
-  { echo "UNKNOWN: gh could not list the open pull requests"; exit 1; }
-[ "$(wc -l < "$run/prs.tsv")" -lt 1000 ] || { echo "UNKNOWN: gh listed 1,000 pull requests, so the list may not be whole"; exit 1; }
-cut -f2,3 "$run/prs.tsv" | tr '\t' '\n' | sort -u | xargs -r -n 200 git fetch -q --no-tags origin
-go -C tools run ./moves/cmd/specifier-corpus list -C "$PWD" --head "$(git rev-parse origin/main)" --pull-requests "$run/prs.tsv" > "$run/list.tsv"
-go -C tools run ./moves/cmd/specifier-corpus -C "$PWD" --typescript "$run/ts/node_modules/typescript/lib/typescript.js" --out "$run/corpus" < "$run/list.tsv"
+go -C tools run ./moves/cmd/legion-carry specifiers -C "$PWD" HEAD -- packages/dispatch docs/site/media
 ```
 
-`list` exits 1, naming the pull request, where a head or a base commit is missing or the two have no single merge base, and writes no list.
-The comparison prints `files (a): <n>`, `files (b): <n>` and `specifiers: <n>`, then a `differs:` line, with both lists, for each file whose lists differ, that the scanner refuses, or that TypeScript reads with a parse error.
-A comparison that counts no file or no specifier prints an `UNKNOWN:` line, since it proves nothing.
-It exits 0 only when it counts both and no file differs.
-`specifier-corpus compare <scanner.jsonl> <typescript.jsonl>` compares the two lists a run wrote again; it counts only the files that have a line in either list, so its file counts can be lower than the run's.
-For a file that TypeScript parses with no diagnostic, a difference between the two lists, or a refusal by the scanner, is a scanner defect: fix the scanner before the map merges, since a specifier the scanner misses keeps its old path.
-A file whose `differs:` line names a TypeScript parse diagnostic holds invalid source, which no scanner change fixes: its author fixes it.
+It reads the tree of the revision it is given (default `HEAD`), and the paths after `--` select the files at or under them (every file when none is given), each relative to the repository's root.
+The lines come in file path order, then in source order.
+Each line holds `file`, `form` (`import`, `export`, `import-call`, `import-type`, `import-equals`, `require`, `new-url` or `mock-module`), `start` and `end` (the literal's byte range, quotes included), `text`, `quote` and `value`.
+A module specifier (`"api":"module"`) adds `tsconfig` (the importer's own `tsconfig.json`, `""` for none), `configErrors`, `typescript` and `bun` (what each API resolves it to), and `targets`, their union.
+A `new URL` (`"api":"url"`) adds `url` (the URL it resolves to, relative to the tree's root, `""` for none) and `targets`, the file or directory it names in the tree.
+A line with two targets names files that a move must keep together: a move that takes them apart is refused as `ambiguous-specifier`.
+A file TypeScript cannot parse is one line, `{"file":…,"diagnostics":[…]}`, and a file the pass refuses for another cause (a file TypeScript's parser runs out of stack on, a path or a specifier's literal that is not valid UTF-8, or a UTF-16 byte-order mark) is one line, `{"file":…,"refused":"…"}`, with the refusal's reason.
+The command exits 1 after it prints every line when it prints either, and a carry refuses such a file as `unscanned-module`.
+It needs Bun on `PATH`, as a carry does.
+
+`tools/moves/internal/transform/testdata/specifiers` is its fixture: one importer for each form and each case of the pass, and `expected.jsonl`, what the command prints for it.
+Its `README.md` lists the rows and says how the test checks them.
