@@ -32,9 +32,10 @@ body: |-
     when the wait ends, whatever its tree's design gate shows. A tree that stops stops its
     members' work under the simulator's own rules, and what is left comes back through the line
     with the tree. No pass runs from a daemon process's start to its first decision, which the
-    boot's reconcile line marks, or failing it the readiness line. A child its parent's work files
-    before the record created it keeps the priority, rank and parent it was created with until
-    that moment.
+    boot's reconcile line marks, or failing it the readiness line. A child created early by its
+    parent's work keeps its creation-time priority, rank, parent and blocked_by links until its
+    recorded creation. Initial links hold applicable work from its simulated arrival, without
+    moving later links, link removals or blocker completions.
     Slot-demand measurements exclude work only where its actual rule and known phase, binding,
     ready mark or stopped tree prove an exemption, while released link waiters still count.
     Recorded binding and owed-start state remain unknown and conservatively counted; score,

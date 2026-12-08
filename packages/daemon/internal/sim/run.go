@@ -1302,7 +1302,9 @@ func (r *run) stateOf(iss *issueRun, waiting string) IssueState {
 // of its issues once, and one longer than the chain Dispatch walks (raw.AncestorLevels) lends no
 // further, as no window the record holds carries one. The set is made at the first link the
 // chain goes down, since most issues block none: the issue the chain stands at is on it
-// whether the set holds it or not.
+// whether the set holds it or not. Each link is the waiter's own fact, read as waitingOn reads
+// it (issueRun.factsAt), so a blocker takes the rank of the work its links hold at the run's
+// moment and of no other.
 func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]bool) IssueState {
 	state := r.lineFields(iss)
 	state.Waiting, state.WaitKind = waiting != "", waiting
@@ -1311,7 +1313,7 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 	}
 	for _, link := range r.blocking[iss.key] {
 		waiter, runs := r.issues[link.waiter]
-		if !runs || link.waiter == iss.key || seen[link.waiter] || !standing(link.from, link.to, r.now) {
+		if !runs || link.waiter == iss.key || seen[link.waiter] || !standing(link.from, link.to, waiter.factsAt(r.now)) {
 			continue
 		}
 		if !waiter.exists(r.now) || r.finished(link.waiter) {
@@ -1423,7 +1425,9 @@ func (r *run) due(iss *issueRun) bool {
 // (slotRule.linkWaitHolds); an open child holding the first worker phase of an issue standing at
 // admitted (firstPhaseHold); and an ask of it that stands unanswered. ""
 // is where nothing does. The holds and the gates stand at the moments the record gives them, and
-// the links, the children and the asks are read against the run's own work.
+// the links, the children and the asks are read against the run's own work. The links are the
+// issue's own facts (issueRun.factsAt): a child the run brought into being before the record
+// created it waits on each link it was created with from the run's filing on.
 //
 // The daemon's stop of a started parent leaves alone one its own hold holds, and reads neither
 // its tree's gate nor its links (admit's childrenWaits, record.StartedParents), which is why it
@@ -1489,9 +1493,10 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	// No link holds an issue standing past its review under a rule that binds a slot there
 	// (slotRule.linkWaitHolds).
 	if !r.shaped || r.rule.linkWaitHolds(iss.standsAt()) {
+		facts := iss.factsAt(r.now)
 		for _, link := range iss.in.BlockedBy {
-			if standing(link.From, link.To, r.now) && !r.finished(link.Blocker) {
-				return WaitLink, link.From
+			if standing(link.From, link.To, facts) && !r.finished(link.Blocker) {
+				return WaitLink, iss.factSince(link.From)
 			}
 		}
 	}

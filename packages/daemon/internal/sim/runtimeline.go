@@ -395,19 +395,23 @@ func (r *run) recordWaits() {
 
 // recordWait measures links and children independently of waitingOn's admission judgement.
 // Holds, gates and asks are not waits on another issue (recordWaits). A newly eligible course
-// starts now, including at the window's start for a wait already standing there.
+// starts now, including at the window's start for a wait already standing there. The links are
+// read as waitingOn reads them (issueRun.factsAt), so a link a child the run filed early was
+// created with stands from that filing, while its removal and its blocker's close keep their
+// own moments.
 func (r *run) recordWait(iss *issueRun) {
 	openLinks, removed := false, false
+	facts := iss.factsAt(r.now)
 	for _, key := range iss.linkBlockers {
 		if !slices.ContainsFunc(iss.in.BlockedBy, func(link window.BlockLink) bool {
-			return link.Blocker == key && standing(link.From, link.To, r.now)
+			return link.Blocker == key && standing(link.From, link.To, facts)
 		}) {
 			removed = true
 		}
 	}
 	iss.linkBlockers = iss.linkBlockers[:0]
 	for _, link := range iss.in.BlockedBy {
-		if standing(link.From, link.To, r.now) && !r.blockerDone(link.Blocker) {
+		if standing(link.From, link.To, facts) && !r.blockerDone(link.Blocker) {
 			openLinks = true
 			iss.linkBlockers = append(iss.linkBlockers, link.Blocker)
 		}

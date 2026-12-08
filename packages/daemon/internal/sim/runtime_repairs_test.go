@@ -438,3 +438,141 @@ func TestAChildFiledBeforeItsCreationStandsAsItWasCreated(t *testing.T) {
 		})
 	})
 }
+
+// ACME-1's three hours of planning start at 10:00 instead of the record's 12:00, so its
+// 12:30 filing creates ACME-2 at 10:30 and brings it to the line at 11:00 instead of 13:00.
+// ACME-3's 75 minutes of planning start at 11:30 instead of 13:30 and finish at 12:45,
+// not the record's 14:45. A link ACME-2 was created with must hold it until that finish,
+// or the link's own removal. A link added at 12:40, after creation but before recorded todo,
+// must not hold it earlier. Main stops ACME-1 for its child from 10:30 until the child closes.
+func TestAChildFiledBeforeItsCreationWaitsOnItsInitialBlockers(t *testing.T) {
+	t.Parallel()
+	fixture := func(t *testing.T, linkFrom, linkTo string) window.Window {
+		t.Helper()
+		parent := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "12:00", "15:00"))
+		parent.Children = []window.ChildFiling{{Child: "ACME-2", At: at(t, "12:30")}}
+		parent.Gates = openedGate(t, "09:00")
+		child := fixtureIssue(t, "ACME-2", "13:00", work(t, phase.Implementing, "15:00", "16:00"))
+		child.Status = append([]window.StatusAt{{At: at(t, "12:30"), Status: "backlog"}}, child.Status...)
+		child.Priority = []window.PriorityAt{{At: at(t, "12:30"), Priority: "P1"}}
+		child.Rank = []window.RankAt{{At: at(t, "12:30"), Rank: "b"}}
+		child.Parents = []window.ParentLink{{Parent: parent.Key, From: at(t, "12:30")}}
+		child.BlockedBy = []window.BlockLink{{Blocker: "ACME-3", From: at(t, linkFrom), To: moment(t, linkTo)}}
+		blocker := fixtureIssue(t, "ACME-3", "11:30", work(t, phase.Planning, "13:30", "14:45"))
+		return fixtureWindow(t, 2, parent, child, blocker)
+	}
+	for _, row := range []struct {
+		name, from, to     string
+		child, parent      IssueResult
+		waitMinutes, hours float64
+	}{
+		{
+			name: "an initial link waits for the run's blocker", from: "12:30",
+			child:       ran(t, "12:45", []string{"12:45-13:45"}, "13:45"),
+			parent:      ran(t, "10:00", []string{"10:00-10:30", "13:45-16:15"}, "16:15"),
+			waitMinutes: 105, hours: 3.25,
+		},
+		{
+			name: "an initial link ends at its recorded removal", from: "12:30", to: "12:40",
+			child:       ran(t, "12:40", []string{"12:40-13:40"}, "13:40"),
+			parent:      ran(t, "10:00", []string{"10:00-10:30", "13:40-16:10"}, "16:10"),
+			waitMinutes: 100, hours: 19.0 / 6,
+		},
+		{
+			name: "a link added before recorded todo keeps its own moment", from: "12:40",
+			child:  ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+			parent: ran(t, "10:00", []string{"10:00-10:30", "12:00-14:30"}, "14:30"),
+			hours:  1.5,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got := runFixture(t, fixture(t, row.from, row.to),
+				Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": row.parent,
+				"ACME-2": row.child,
+				"ACME-3": ran(t, "11:30", []string{"11:30-12:45"}, "12:45"),
+			})
+			urgent := got.Scorecard.Urgent["P1"]
+			if urgent.Issues != 1 || urgent.FirstSlot.Cut != 0 || urgent.Done.Cut != 0 ||
+				math.Abs(urgent.FirstSlot.MedianMinutes-row.waitMinutes) > 1e-9 ||
+				math.Abs(urgent.FirstSlot.P90Minutes-row.waitMinutes) > 1e-9 ||
+				math.Abs(urgent.Done.MedianMinutes-row.waitMinutes-60) > 1e-9 ||
+				math.Abs(urgent.Done.P90Minutes-row.waitMinutes-60) > 1e-9 {
+				t.Errorf("P1 wait = %+v; want one child, %.0f minutes to its slot and %.0f to done",
+					urgent, row.waitMinutes, row.waitMinutes+60)
+			}
+			line := got.Scorecard.LineWait
+			if math.Abs(line.FirstStart.P90Minutes-row.waitMinutes) > 1e-9 ||
+				math.Abs(line.Return.MedianMinutes-row.waitMinutes-90) > 1e-9 ||
+				math.Abs(line.Return.P90Minutes-row.waitMinutes-90) > 1e-9 {
+				t.Errorf("line waits = %+v; want first-start p90 %.0f and parent return %.0f minutes",
+					line, row.waitMinutes, row.waitMinutes+90)
+			}
+			wait := got.Scorecard.Waits[EndedByChildrenClosed]
+			if wait.Count != 1 || math.Abs(wait.Hours-row.hours) > 1e-9 {
+				t.Errorf("children-closed wait = %+v; want one wait of %.9g hours from 10:30 to the child's close",
+					wait, row.hours)
+			}
+			for cause, wait := range got.Scorecard.Waits {
+				if cause != EndedByChildrenClosed && (wait.Count != 0 || math.Abs(wait.Hours) > 1e-9) {
+					t.Errorf("waits[%s] = %+v; want none: the child waits before entering flight", cause, wait)
+				}
+			}
+		})
+	}
+	t.Run("the hold and prerequisite rank read the same initial link", func(t *testing.T) {
+		t.Parallel()
+		w := fixture(t, "12:30", "")
+		w.To = at(t, "11:15")
+		r, err := prepare(w, Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		r.loop()
+		kind, since := r.heldOf(r.issues["ACME-2"])
+		if kind != WaitLink || !since.Equal(at(t, "10:30")) || since.After(r.now) {
+			t.Errorf("child held by %q since %s at %s; want a link since the run's filing at 10:30",
+				kind, clock(since), clock(r.now))
+		}
+		state := r.stateOf(r.issues["ACME-3"], "")
+		if len(state.Blocking) != 1 {
+			t.Fatalf("blocker reads %d waiters; want the child alone", len(state.Blocking))
+		}
+		waiter := state.Blocking[0]
+		if waiter.Key != "ACME-2" || waiter.WaitKind != WaitLink || waiter.Priority != "P1" ||
+			waiter.Rank != "b" || waiter.Root != "ACME-1" {
+			t.Errorf("blocker's waiter = %+v; want ACME-2 held by its initial link at its creation-time priority, rank and parent",
+				waiter)
+		}
+	})
+	t.Run("a blocker's status keeps its own moment before recorded creation", func(t *testing.T) {
+		t.Parallel()
+		w := fixture(t, "12:30", "")
+		blocker := waitFactIssue(t, "ACME-3", "10:45")
+		blocker.Status = append(blocker.Status, window.StatusAt{At: at(t, "11:15"), Status: "backlog"},
+			window.StatusAt{At: at(t, "11:45"), Status: "done"})
+		w.Issues[blocker.Key] = blocker
+		tl := runTimeline(t, w, Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
+		child := tl.Issues["ACME-2"]
+		// Under main a link wait gives the running child's slot back (record.MainRule's
+		// LinkWaitGivesBack) and stops no phase: the slot returns when the blocker closes at 11:45,
+		// and the hour of implementing still ends at 12:00.
+		if len(child.Slots) != 2 || !child.Slots[0].Equal(at(t, "11:00")) || !child.Slots[1].Equal(at(t, "11:45")) ||
+			!child.Done.Equal(at(t, "12:00")) {
+			t.Errorf("child slots %v, done %s; want slots taken at 11:00 and again at 11:45, done at 12:00",
+				child.Slots, clock(child.Done))
+		}
+		if len(child.Waits) != 1 {
+			t.Fatalf("child waits = %+v; want one wait from 11:15 to 11:45", child.Waits)
+		}
+		wait := child.Waits[0]
+		if !wait.Start.Equal(at(t, "11:15")) || !wait.End.Equal(at(t, "11:45")) || wait.EndedBy != EndedByBlockerDone {
+			t.Errorf("child wait = %+v; want 11:15-11:45 ended by blocker_done, not link_removed", wait)
+		}
+		requireWaitHours(t, Measure(tl), map[string]WaitHours{
+			EndedByBlockerDone: {Count: 1, Hours: 0.5}, EndedByChildrenClosed: {Count: 1, Hours: 1.5},
+		})
+	})
+}

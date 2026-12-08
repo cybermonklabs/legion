@@ -597,8 +597,12 @@ It comes back at its next daemon entry.
 No pass runs from a process start of the daemon to its first decision, which the boot's reconcile line marks, or failing it the readiness line (assumption 19).
 Work already under way runs on through that span, and a fact that falls inside it waits for the first decision's pass.
 
-A child its parent's work files earlier than the record did stands, until the moment the record shows it created, with the priority, the board rank and the parent it was created with.
-A change the record shows after its creation keeps its own moment.
+A child created early by its parent's work has its creation-time facts until its recorded creation.
+These facts include its priority, board rank, parent and `blocked_by` links.
+An initial link holds applicable work from the child's simulated arrival until its blocker finishes or the recorded link ends.
+Each rule keeps its link-wait policy, including main's past-review exemption.
+Changes after recorded creation keep their own moments, including links added before recorded todo.
+The child's earlier creation does not move a blocker's completion or a link's removal.
 
 ### The merge rules
 

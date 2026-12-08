@@ -879,18 +879,26 @@ func (iss *issueRun) exists(at time.Time) bool {
 	return !first.IsZero() && !at.Before(first)
 }
 
-// factsAt is the moment of the record whose Dispatch facts of the issue stand at the run's moment
-// at: at itself, but for an issue a filing of its parent's work created (born) that the run
-// brought into being before the record did. From the run's filing to the moment the record shows
-// it created, such an issue stands as it was created, with its first priority, board rank and
-// parent link, which no fact of the record gives before its creation (R2); from that moment on
-// each fact of it keeps its own moment, a change made between its creation and its arrival in
-// the line among them. A nil issue, one the window holds no record of, reads at at.
+// factsAt gives the recorded moment to read for the issue's Dispatch facts at the run's moment at.
+// A child created early by its parent's filing has its creation-time facts until its recorded
+// creation (born). These include its priority, board rank, parent and blocked_by links (R2).
+// Later changes keep their own moments, including changes before the child's recorded arrival.
+// Every other issue, including a nil issue missing from the window, reads at at.
 func (iss *issueRun) factsAt(at time.Time) time.Time {
 	if iss == nil || iss.born.IsZero() || iss.filedAt.IsZero() || at.Before(iss.filedAt) || !at.Before(iss.born) {
 		return at
 	}
 	return iss.born
+}
+
+// factSince maps the start of a fact standing at factsAt's moment to the run's clock.
+// A child created early has its creation-time facts from its simulated filing, not a future
+// recorded start. Later facts keep their recorded starts.
+func (iss *issueRun) factSince(from time.Time) time.Time {
+	if iss == nil || iss.born.IsZero() || iss.filedAt.IsZero() || !iss.filedAt.Before(iss.born) || from.After(iss.born) {
+		return from
+	}
+	return iss.filedAt
 }
 
 // takeGapRead takes read out of the reads of the stretches after the issue's pieces that the run
