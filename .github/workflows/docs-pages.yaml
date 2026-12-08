@@ -26,7 +26,6 @@ on:
   push:
     branches: [main]
     paths:
-      - '.github/actions/bun-test-reports-upload/**'
       - '.github/actions/setup-bun/**'
       - 'deploy/kubernetes/**'
       - 'docs/site/**'
@@ -47,8 +46,6 @@ on:
       - 'package.json'
       - '.github/ci-tools.yaml'
       - '.github/ci-gates/docs.py'
-      - '.github/scripts/bun_test_record.py'
-      - '.github/scripts/bun_test_run.py'
       - '.github/scripts/check-private-names.sh'
       - '.github/scripts/ci-tools.sh'
       - '.github/scripts/fetch-depth-if-shallow.sh'

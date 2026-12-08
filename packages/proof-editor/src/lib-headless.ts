@@ -15,12 +15,13 @@
 
 import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
 import { ParserState, SerializerState } from "@milkdown/transformer";
+import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkParse from "remark-parse";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
-import { annotationCodeSpanHandlers } from "./annotation-code-spans.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
+import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
@@ -187,7 +188,10 @@ export async function createHeadlessProof(
   // read.
   const serializeProcessor = applySerializerRemarkPlugins(unified())
     .use(remarkStringify, {
-      handlers: annotationCodeSpanHandlers,
+      handlers: {
+        proofMark: proofMarkHandler,
+        dispatchMark: dispatchMarkHandler,
+      },
       // A blank line goes between an item's paragraph holding text and a sublist right after it
       // that cannot interrupt it (./empty-list-paragraph.ts).
       join: [nonInterruptingSublistJoin],

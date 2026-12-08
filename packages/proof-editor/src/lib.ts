@@ -91,12 +91,12 @@ import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task
 import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
+import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { annotationCodeSpanHandlers } from "./annotation-code-spans";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import {
@@ -118,7 +118,7 @@ import { commentOnSelection, dispatchActionBarPlugin, setAccess } from "./dispat
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { dispatchMarkPlugins } from "./dispatch-marks";
+import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
@@ -891,7 +891,8 @@ async function theConstruction(
         ...prev,
         handlers: {
           ...(prev.handlers ?? {}),
-          ...annotationCodeSpanHandlers,
+          proofMark: proofMarkHandler,
+          dispatchMark: dispatchMarkHandler,
         },
         // A blank line goes between an item's paragraph holding text and a sublist right after it
         // that cannot interrupt it (./empty-list-paragraph.ts).

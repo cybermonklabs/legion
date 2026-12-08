@@ -126,18 +126,6 @@ jobs:
       - name: Typecheck the docs site
         run: bun run typecheck
         working-directory: docs/site
-      # The text Starlight's own restorer writes back for a text directive no plugin claimed, when
-      # its label holds inline code across lines
-      # (docs/site/scripts/starlight-directive-code.test.ts). It needs nothing the steps below
-      # build, so it runs before them.
-      - name: Test the text Starlight restores for a directive's inline code
-        run: ../../.github/scripts/bun_test_run.py starlight-directive-code bun test scripts/starlight-directive-code.test.ts
-        working-directory: docs/site
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
       # The pages' screenshots are made, not committed (docs/site/media/README.md): Dispatch on
       # the e2e harness, seeded with example data, captured in Chromium.
       - name: Build the Dispatch dashboard the screenshots show

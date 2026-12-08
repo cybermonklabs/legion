@@ -24,13 +24,7 @@ type inlineContext struct {
 	heading bool
 }
 
-// inline writes a paragraph's children, or a setext heading's: a run whose code spans hold a line
-// ending has each of those line endings decided where it is written (codeLinesWritten).
 func (r *renderer) inline(nodes []*Node, prefix string) {
-	if holdsCodeLineEnding(nodes) {
-		r.codeLinesWritten(nodes, prefix)
-		return
-	}
 	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
 }
 
@@ -342,12 +336,11 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 }
 
 // writeInlineNodes writes nodes in spelling for writeInlineRun, recording each text `<` it writes
-// as it is (angleOpener) and each line ending in a code span's text it writes as one (codeBreak).
+// as it is (angleOpener).
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
-	r.codeBreaks = r.codeBreaks[:0]
 	for index, n := range nodes {
 		if r.err != nil {
 			return fused
@@ -419,9 +412,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			if containsMark(next, "link") {
 				label = r.labelBrackets
 			}
-			// The next text keeps a code span open only under the very marks this one is under.
-			spanEnds := index+1 == len(nodes) || nodes[index+1].Type != "text" || len(following) != len(next) || sharedMarks(next, following) != len(next)
-			r.writeInlineText(n, index, spanEnds, &position, prefix, escapeContext{
+			r.writeInlineText(n, &position, prefix, escapeContext{
 				footnoteLabels: r.footnoteLabels,
 				tableCell:      escapePipes,
 				schemeColons:   spelling.schemeColons && !hasLink || bareURL,
@@ -525,13 +516,9 @@ func (r *renderer) endLine(continues bool) {
 	r.b.Truncate(candidate.at)
 	r.b.WriteString(escape)
 	r.b.WriteString(tail)
-	// The openers and code line endings after the escaped character are on its line, the last
-	// ones recorded.
+	// The openers after the escaped character are on its line, the last ones recorded.
 	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > candidate.at; index-- {
 		r.openers[index].at += len(escape) - width
-	}
-	for index := len(r.codeBreaks) - 1; index >= 0 && r.codeBreaks[index].at > candidate.at; index-- {
-		r.codeBreaks[index].at += len(escape) - width
 	}
 }
 
@@ -583,8 +570,7 @@ func inlineCodeFence(nodes []*Node, index int) (string, bool) {
 
 // inlineCodePadding reports whether a code span's text is written with a space inside each
 // backtick fence: text that begins or ends with a backtick, and text the parser would take a
-// space or a line ending off each end of (codeSpanPadded), a CR being a line ending, as both
-// readers and the browser editor's writer count it.
+// space or a line ending off each end of (codeSpanPadded).
 func inlineCodePadding(value string) bool {
 	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") {
 		return true
@@ -597,16 +583,10 @@ func inlineCodePadding(value string) bool {
 // their prefix, as it is everywhere else: outermost first, each list item and footnote definition
 // takes its own columns while that whitespace reaches them, until a quote, which the line does not
 // continue, so the rest of the line is the paragraph's, whitespace and all. Where one would, the
-// line is written behind the prefix, which the containers take instead. padded reports whether the
-// span's closing padding space follows rest, the end of the span's text: where rest holds only
-// spaces and tabs, that space stands in the line's whitespace too, one more column the containers
-// would take.
-func (r *renderer) takesCodeLineIndent(rest string, padded bool) bool {
+// line is written behind the prefix, which the containers take instead.
+func (r *renderer) takesCodeLineIndent(rest string) bool {
 	whitespace := len(rest) - len(strings.TrimLeft(rest, " \t"))
 	columns, taken, from := columnOf([]byte(rest[:whitespace])), 0, 0
-	if padded && whitespace == len(rest) {
-		columns++
-	}
 	for _, container := range r.scopes {
 		width := len(container.prefix) - from
 		from = len(container.prefix)
@@ -655,46 +635,29 @@ func (r *renderer) writeText(value string) {
 	r.b.WriteString(value)
 }
 
-// writeInlineText writes node, the run's node index; spanEnds reports whether a code span's text
-// ends with node's, the next node being none written in the same span.
-func (r *renderer) writeInlineText(node *Node, index int, spanEnds bool, position *inlinePosition, prefix string, context escapeContext) {
+func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
 	if HasMark(node, "inlineCode") {
-		// A code span's text is written as it is; a line feed in it still ends a line. Outside a
-		// table cell each of its line endings is recorded where it is written (codeBreak), so the
-		// run can write it again as a space where the line after it changes the paragraph
-		// (codeLinesWritten). In a table cell each pipe is written `\|`, which both parsers read
-		// back as the code's pipe. Code holding an odd run of backslashes before a pipe has no
-		// spelling there, and tableRow takes each such pipe out of the code before it reaches here
-		// (codePipesOutOfCode).
+		// A code span's text is written as it is; a line feed in it still ends a line. In a table
+		// cell each pipe is written `\|`, which both parsers read back as the code's pipe. Code
+		// holding an odd run of backslashes before a pipe has no spelling there, and tableRow takes
+		// each such pipe out of the code before it reaches here (codePipesOutOfCode).
 		value := escapeTablePipes(node.Text, context.tableCell)
-		record := !context.tableCell
 		endsLine := false
-		offset := 0
 		for {
 			lineEnd := strings.IndexByte(value, '\n')
 			if lineEnd < 0 {
 				break
 			}
-			r.writeCodeSpanText(value[:lineEnd], index, offset, true, record)
+			r.writeText(value[:lineEnd])
 			r.endLine(true)
-			at, width := r.b.Len(), 1
-			if lineEnd > 0 && value[lineEnd-1] == '\r' {
-				at, width = at-1, 2
-			}
 			r.writeText(value[lineEnd : lineEnd+1])
 			value = value[lineEnd+1:]
-			form := 0
-			if r.takesCodeLineIndent(value, spanEnds && r.inlineCodePadded) || codeLineOpensHTML(value) {
+			if r.takesCodeLineIndent(value) || codeLineOpensHTML(value) {
 				r.writeSyntax(prefix)
-				form = len(prefix)
 			}
-			if record {
-				r.codeBreaks = append(r.codeBreaks, codeBreak{at: at, width: width, form: form, node: index, offset: offset + lineEnd + 1 - width})
-			}
-			offset += lineEnd + 1
 			endsLine, position.afterLine = value == "", true
 		}
-		r.writeCodeSpanText(value, index, offset, false, record)
+		r.writeText(value)
 		position.atLineStart = endsLine
 		position.atTextStart = position.atLineStart
 		return

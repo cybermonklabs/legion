@@ -317,7 +317,6 @@
     "micromark@4.0.2": "patches/micromark@4.0.2.patch",
     "playwright@1.64.1": "patches/playwright@1.64.1.patch",
     "prosemirror-view@1.42.3": "patches/prosemirror-view@1.42.3.patch",
-    "mdast-util-to-markdown@2.1.2": "patches/mdast-util-to-markdown@2.1.2.patch",
     "nats@2.29.3": "patches/nats@2.29.3.patch",
     "micromark-extension-gfm-footnote@2.1.0": "patches/micromark-extension-gfm-footnote@2.1.0.patch",
     "prosemirror-tables@1.8.5": "patches/prosemirror-tables@1.8.5.patch",

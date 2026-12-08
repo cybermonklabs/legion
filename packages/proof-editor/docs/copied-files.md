@@ -64,10 +64,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
 
-23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside 32 directives, an opener the tokenizer left as text.
-    `rejectUnsupportedDirectiveSyntax` counts the `containerDirective` nodes around each paragraph and passes each source line, before trimming it, to `typedDirectiveNestingReason` from `./typed-directive-nesting`.
-    That helper applies the bound only after spaces and tabs, the tokenizer's indentation, so a typed-looking line led by a no-break space stays text at the bound too.
-    `unsupportedDirectiveReason` keeps the other directive refusals on the trimmed line.
+23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside `maxDirectiveNesting` directives (imported from `./directive-container`), an opener the tokenizer left as text: `rejectUnsupportedDirectiveSyntax` counts the `containerDirective` nodes around each paragraph, and `unsupportedDirectiveReason` takes that count.
 
 24. `src/directive-factories.ts` joins micromark-extension-directive 4.0.0's `lib/factory-name.js`, `lib/factory-label.js` and `lib/factory-attributes.js` into one module, in that order, each after a comment naming its file, under the package's MIT notice, with the three files' imports in one block at the top and each JSDoc `@import` an `import type`.
 
@@ -228,10 +225,6 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 69. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
 70. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`.
-
-71. `src/lib.ts` and `src/lib-headless.ts` register `annotationCodeSpanHandlers` from `./annotation-code-spans` instead of `proofMarkHandler` and `dispatchMarkHandler`.
-    The helper passes code descendants through the standard remark handler and hands the legacy annotation handlers temporary HTML leaves holding that output, so the wrappers and non-code bytes stay theirs.
-    It leaves the input tree unchanged, including when the outer phrasing writer renders it again after a code-span marker collision.
 
 ## The two micromark copies
 

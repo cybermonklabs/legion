@@ -26,10 +26,10 @@
 -import type { DOMOutputSpec, Node as ProseMirrorNode, NodeSpec } from "@milkdown/kit/prose/model";
  
 +import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
++import { maxDirectiveNesting } from "./directive-container.js";
  import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 +import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 +import { markdownSource } from "./typed-block-drawing.js";
-+import { typedDirectiveNestingReason } from "./typed-directive-nesting.js";
  
 -export type BlockAttributeKind = "string" | "bool" | "enum" | "string[]" | "actor" | "timestamp";
 +// The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -313,10 +313,11 @@
 -          : String(value);
 +    if (value === undefined || value === null || definition.markdown === false) continue;
 +    attributes[name] = attributeText(definition, value);
-+  }
-+  return attributes;
-+}
-+
+   }
+   return attributes;
+ }
+ 
+-export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer) {
 +/** The DOM attribute that carries a typed block's attribute `name` through HTML. */
 +function domAttributeName(name: string): string {
 +  return `data-proof-block-attr-${name}`;
@@ -368,12 +369,11 @@
 +      return false;
 +    }
 +    if (!creatableValue(version, definition, attributes[name])) return false;
-   }
++  }
 +  if (otherIssueRefusal(type, attributes, documentRef) !== undefined) return false;
-   return attributes;
- }
- 
--export function blockSchemaPlugins(schema: BlockSchema, renderBlock?: HostBlockRenderer) {
++  return attributes;
++}
++
 +/** What the spec of one typed block reads off the rest of the schema and the open document. */
 +export interface TypedBlockSpecContext {
 +  /** The typed blocks this one admits after its own content (`admittedAfterContent`). */
@@ -536,7 +536,27 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -259,7 +554,7 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -246,10 +541,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+ /** The document service's reason for refusing a paragraph line that opens with `:`
+  *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
+  *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
+- *  parse here as text the server then refuses on settlement. */
+-function unsupportedDirectiveReason(line: string): string | undefined {
++ *  parse here as text the server then refuses on settlement. `directives` is how many container
++ *  directives stand around the line: a `:::name{...}` opener inside `maxDirectiveNesting` of them
++ *  does not open (./directive-container) and is read as text, which the server refuses. */
++function unsupportedDirectiveReason(line: string, directives: number): string | undefined {
+   if (line.startsWith(":::")) {
+-    if (line === ":::" || /^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) return undefined;
++    if (line === ":::") return undefined;
++    if (/^:::[A-Za-z0-9_-]+\{.*\}$/.test(line)) {
++      if (directives < maxDirectiveNesting) return undefined;
++      return `a typed block opens inside ${maxDirectiveNesting} typed blocks; a document nests at most ${maxDirectiveNesting} typed blocks`;
++    }
+     return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
+   }
+   if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
+@@ -259,7 +560,7 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
@@ -545,14 +565,12 @@
      if (node.type === "paragraph") {
        const start = node.position?.start;
        const end = node.position?.end;
-@@ -268,20 +563,23 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
+@@ -268,20 +569,21 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
            .slice(start.offset, end.offset)
            .split("\n")
            .entries()) {
 -          const reason = unsupportedDirectiveReason(line.trimStart());
-+          const reason =
-+            typedDirectiveNestingReason(line, directives) ??
-+            unsupportedDirectiveReason(line.trimStart());
++          const reason = unsupportedDirectiveReason(line.trimStart(), directives);
            if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
          }
        }

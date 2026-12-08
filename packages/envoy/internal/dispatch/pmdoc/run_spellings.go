@@ -86,8 +86,6 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	written := string(r.b.Bytes()[from:])
-	// The line endings of code it wrote go back with its bytes, which are not written again.
-	codeBreaks := slices.Clone(r.codeBreaks)
 	// readsByBytes is how many of those readers, from the first, each writing read back so far
 	// reads back under, by the digest of its bytes.
 	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
@@ -131,7 +129,6 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)
-	r.codeBreaks = append(r.codeBreaks[:0], codeBreaks...)
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a
