@@ -131,7 +131,9 @@ func (b *brokerBuild) namespaceArn(id brokerIDs) string {
 }
 
 // The key-policy actions everyone outside a key's administrators and grantees is denied: every use
-// and every policy, lifecycle, grant, tag and alias change. Metadata reads stay open to IAM.
+// and every policy, lifecycle, grant, tag and alias change. Metadata reads are not denied here, and
+// no IAM policy can grant them: the key policy's root statement admits the administrators alone, so
+// only the principals its own statements name, metadataReaders among them, describe the key.
 var deniedKeyActions = []string{
 	"kms:Decrypt", "kms:Encrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:CreateGrant", "kms:RetireGrant",
 	"kms:RevokeGrant", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:EnableKey",

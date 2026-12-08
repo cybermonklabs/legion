@@ -67,9 +67,21 @@ func percentEncode(s string) string {
 	return out.String()
 }
 
-// rdsHostSuffix is the domain every RDS endpoint is under, which is how the bootstrap knows a host
-// the RDS CA bundle holds a root for.
+// rdsHostSuffix is the domain every RDS endpoint is under.
 const rdsHostSuffix = ".rds.amazonaws.com"
+
+// rdsHostRegion is the region of host when the RDS CA bundle holds a root for its certificate, an
+// RDS instance's or cluster's endpoint, <name>.<id>.<region>.rds.amazonaws.com, and "" for any other
+// host. An RDS Proxy's endpoint (<name>.proxy-<id>.<region>...) serves a certificate from AWS
+// Certificate Manager, whose roots the bundle does not hold, and a host outside RDS has no root the
+// component holds. The region is the host's own, which may differ from the provider's.
+func rdsHostRegion(host string) string {
+	labels := strings.Split(strings.TrimSuffix(host, rdsHostSuffix), ".")
+	if !strings.HasSuffix(host, rdsHostSuffix) || len(labels) < 3 || strings.HasPrefix(labels[len(labels)-2], "proxy-") {
+		return ""
+	}
+	return labels[len(labels)-1]
+}
 
 // dispatchBootstrapTemplate is the bootstrap task's shell, kept in a file of its own: it is
 // production's database bootstrap, not a Go test's database, so the module's textcheck rules for
@@ -184,9 +196,9 @@ func (b *dispatchBuild) newBootstrap() error {
 			// host it verifies the server with that region's roots, which this task's image, a
 			// plain postgres image, does not ship.
 			bundle := ""
-			if strings.HasSuffix(v[0].(string), rdsHostSuffix) {
+			if region := rdsHostRegion(v[0].(string)); region != "" {
 				var err error
-				if bundle, err = regionCABundle(v[5].(string)); err != nil {
+				if bundle, err = regionCABundle(dispatchType, region); err != nil {
 					return "", err
 				}
 			}

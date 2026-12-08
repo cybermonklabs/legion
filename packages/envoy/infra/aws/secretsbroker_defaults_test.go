@@ -2,6 +2,7 @@ package aws_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -284,6 +285,19 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 		{"a tag without roles", "keyUserAccessTag", func(a *envoyaws.SecretsBrokerArgs) {
 			a.KeyUserAccessTag = &envoyaws.SecretsBrokerAccessTagArgs{Key: "k", Value: "v"}
 		}},
+		// Each describes a piece the component would not make, and would be dropped.
+		{"a database group description beside an existing database", "databaseSecurityGroupDescription", func(a *envoyaws.SecretsBrokerArgs) {
+			a.DatabaseSecurityGroupDescription = "the store"
+			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
+				Endpoint: pulumi.String("db"), MasterSecretArn: pulumi.String("arn:s"), MasterUsername: "admin",
+				SecurityGroupId: pulumi.String("sg"), ClusterResourceId: pulumi.String("cluster-x"),
+			}
+		}},
+		{"a boundary description with no boundary", "backupScheduleBoundaryDescription", func(a *envoyaws.SecretsBrokerArgs) {
+			off := false
+			a.ScheduleRoleBoundary, a.BackupScheduleBoundaryDescription = &off, "the boundary"
+		}},
+		{"a metadata statement id with no readers", "kmsMetadataReadsSid", func(a *envoyaws.SecretsBrokerArgs) { a.KmsMetadataReadsSid = "Reads" }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := minimalBrokerArgs()
@@ -293,5 +307,26 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, row.input, refused.Input)
 		})
+	}
+}
+
+// With no namePrefix the dump bucket's name carries the account and the region, so a component
+// name that makes it longer than the 63 characters S3 takes is refused before anything is made:
+// 24 characters fit beside the longest region's suffix, and 25 do not.
+func TestSecretsBrokerRefusesANameTooLongForItsBackupBucket(t *testing.T) {
+	for name, refused := range map[string]bool{strings.Repeat("b", 24): false, strings.Repeat("b", 25): true} {
+		m := newBrokerMocks(t)
+		err := m.Run(func(ctx *pulumi.Context) error {
+			_, err := envoyaws.NewSecretsBroker(ctx, name, minimalBrokerArgs())
+			return err
+		})
+		var input *core.InputError
+		if !refused {
+			require.False(t, errors.As(err, &input) && input.Input == "namePrefix", "%d characters fit: %v", len(name), err)
+			continue
+		}
+		require.ErrorAs(t, err, &input)
+		require.Equal(t, "namePrefix", input.Input)
+		require.ErrorContains(t, err, name+"-pg-backups")
 	}
 }

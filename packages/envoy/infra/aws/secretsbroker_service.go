@@ -646,7 +646,7 @@ func (b *brokerBuild) newBackup() error {
 	volume := dump
 	definitions := pulumi.All(logs.Name, b.db.endpoint, b.backupBucket.Bucket, b.region).ApplyT(func(v []any) (string, error) {
 		group, host, bucket, region := v[0].(string), v[1].(string), v[2].(string), v[3].(string)
-		bundle, err := regionCABundle(region)
+		bundle, err := regionCABundle(secretsBrokerType, region)
 		if err != nil {
 			return "", err
 		}

@@ -11,3 +11,6 @@ func (args *NatsServiceArgs) Validate() error {
 
 // Validate refuses what NewWebhookListener refuses before it requires a provider.
 func (args *WebhookListenerArgs) Validate() error { return args.validate() }
+
+// RdsHostRegion is rdsHostRegion, which decides whether a bootstrap verifies its database server.
+var RdsHostRegion = rdsHostRegion

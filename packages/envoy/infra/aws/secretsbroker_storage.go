@@ -40,8 +40,9 @@ const (
 var rdsGlobalBundle []byte
 
 // regionCABundle is region's RDS root CAs in the global bundle's order, as PEM joined by newlines
-// with no trailing newline, so the tasks verify the server with region's roots alone.
-func regionCABundle(region string) (string, error) {
+// with no trailing newline, so the tasks verify the server with region's roots alone. component is
+// the calling component's type, which a refusal names.
+func regionCABundle(component, region string) (string, error) {
 	var certs []string
 	for rest := rdsGlobalBundle; ; {
 		var block *pem.Block
@@ -58,7 +59,7 @@ func regionCABundle(region string) (string, error) {
 		}
 	}
 	if len(certs) == 0 {
-		return "", fmt.Errorf("%s: the RDS CA bundle holds no root CA of region %s", secretsBrokerType, region)
+		return "", fmt.Errorf("%s: the RDS CA bundle holds no root CA of region %s", component, region)
 	}
 	return strings.Join(certs, "\n"), nil
 }
@@ -314,7 +315,7 @@ func (b *brokerBuild) newBootstrap() error {
 	}
 	container := s.logical("db-bootstrap")
 	definitions := pulumi.All(logs.Name, b.db.endpoint, b.db.masterSecretArn, b.region).ApplyT(func(v []any) (string, error) {
-		bundle, err := regionCABundle(v[3].(string))
+		bundle, err := regionCABundle(secretsBrokerType, v[3].(string))
 		if err != nil {
 			return "", err
 		}

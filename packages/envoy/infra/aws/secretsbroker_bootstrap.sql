@@ -77,15 +77,22 @@ RESET ROLE;
 REVOKE agent_secrets_broker FROM current_user;
 REVOKE agent_secrets_backup FROM current_user;
 GRANT rds_iam TO agent_secrets_broker, agent_secrets_backup;
-DO $$ BEGIN
-  IF EXISTS (
-    WITH RECURSIVE m(role) AS (
-      SELECT a.roleid FROM pg_catalog.pg_auth_members a
-      WHERE a.member OPERATOR(pg_catalog.=)
-        (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user)
-      UNION SELECT a.roleid FROM pg_catalog.pg_auth_members a JOIN m ON a.member OPERATOR(pg_catalog.=) m.role)
-    SELECT 1 FROM m WHERE m.role OPERATOR(pg_catalog.=) 'rds_iam'::pg_catalog.regrole)
-  THEN RAISE EXCEPTION 'the master would reach rds_iam; refusing';
+-- Only a membership the master can use reaches rds_iam: on PostgreSQL 16 and later, one with INHERIT
+-- or SET. There, CREATE ROLE makes its creator a member of each role it creates WITH ADMIN OPTION
+-- alone, which the creator cannot revoke, and a master that may grant rds_iam holds the same kind of
+-- membership in it: each lets the master grant the role and none lets it act as the role. Before 16
+-- a membership has no such options, so every one counts.
+DO $$ DECLARE reaches pg_catalog.bool; BEGIN
+  EXECUTE pg_catalog.format(
+    'WITH RECURSIVE m(role) AS ('
+    '  SELECT a.roleid FROM pg_catalog.pg_auth_members a WHERE a.member OPERATOR(pg_catalog.=) $1 %1$s'
+    '  UNION SELECT a.roleid FROM pg_catalog.pg_auth_members a JOIN m ON a.member OPERATOR(pg_catalog.=) m.role %1$s)'
+    ' SELECT EXISTS (SELECT 1 FROM m WHERE m.role OPERATOR(pg_catalog.=) ''rds_iam''::pg_catalog.regrole)',
+    CASE WHEN pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 160000
+      THEN 'AND (a.inherit_option OR a.set_option)' ELSE '' END)
+  INTO reaches
+  USING (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user);
+  IF reaches THEN RAISE EXCEPTION 'the master would reach rds_iam; refusing';
   END IF;
 END $$;
 -- The run's own outcome, checked before COMMIT: the master owns nothing in public (nor the database

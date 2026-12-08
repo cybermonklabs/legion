@@ -337,7 +337,8 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		for _, in := range []struct {
 			input string
 			set   bool
-		}{{"databaseMaxCapacity", args.DatabaseMaxCapacity != nil}, {"databaseStorageAwsManagedKey", args.DatabaseStorageAwsManagedKey}} {
+		}{{"databaseMaxCapacity", args.DatabaseMaxCapacity != nil}, {"databaseStorageAwsManagedKey", args.DatabaseStorageAwsManagedKey},
+			{"databaseSecurityGroupDescription", args.DatabaseSecurityGroupDescription != ""}} {
 			if in.set {
 				return fail(in.input, "%s configures the database the component makes, which existingDatabase replaces: unset it, or unset existingDatabase", in.input)
 			}
@@ -345,6 +346,13 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		if !identifierRe.MatchString(e.MasterUsername) {
 			return fail("existingDatabase.masterUsername", "existingDatabase.masterUsername %q is not a PostgreSQL role name", e.MasterUsername)
 		}
+	}
+	// Each of these sets a piece only another input makes, so given alone it would be dropped.
+	if args.BackupScheduleBoundaryDescription != "" && args.ScheduleRoleBoundary != nil && !*args.ScheduleRoleBoundary {
+		return fail("backupScheduleBoundaryDescription", "backupScheduleBoundaryDescription describes the boundary the component makes for the backup schedule role, and scheduleRoleBoundary false makes none: unset one of them")
+	}
+	if args.KmsMetadataReadsSid != "" && len(args.MetadataReaders) == 0 {
+		return fail("kmsMetadataReadsSid", "kmsMetadataReadsSid names the keys' statement for metadataReaders, and no metadataReaders are given: give them, or unset kmsMetadataReadsSid")
 	}
 	signIn := []bool{args.SignInClientId != "", args.SignInClientSecretArn != nil, args.SignInDomain != ""}
 	if signIn[0] != signIn[1] || signIn[1] != signIn[2] {
@@ -454,6 +462,12 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		if len(s.physical(part)) > limit {
 			return fail("namePrefix", "%q is longer than the %d characters its name takes: shorten namePrefix or the component's name", s.physical(part), limit)
 		}
+	}
+	// S3 refuses a bucket name over 63 characters in the middle of an apply. With no namePrefix the
+	// dump bucket's name carries the account and the region (uniqueBucketName), as long as
+	// bucketNameSuffixMax at most, which aws:Dispatch bounds the same way.
+	if args.NamePrefix == "" && len(s.physical("pg-backups"))+len(bucketNameSuffixMax) > 63 {
+		return fail("namePrefix", "%q with its account-and-region suffix is longer than the 63 characters a bucket's name takes: shorten the component's name, or set namePrefix", s.physical("pg-backups"))
 	}
 	if args.Tailnet != nil {
 		s.hostname = args.Tailnet.DnsName

@@ -193,6 +193,23 @@ func TestDispatchBootstrapRefusesPlainTextOutsideRDS(t *testing.T) {
 	require.NotContains(t, script, "BEGIN CERTIFICATE", "a host outside RDS gets no RDS root")
 }
 
+// The bootstrap verifies a server only where the RDS CA bundle holds its root, an RDS instance's or
+// cluster's endpoint, with the roots of the host's own region. An RDS Proxy serves a certificate
+// from AWS Certificate Manager, whose roots the bundle lacks, and gets sslmode=require as any other
+// host does.
+func TestDispatchBootstrapVerifiesOnlyWhatTheRDSBundleCovers(t *testing.T) {
+	for host, region := range map[string]string{
+		"exampledb.cluster-abc123.us-west-2.rds.amazonaws.com":    "us-west-2",
+		"exampledb.cluster-ro-abc123.eu-west-1.rds.amazonaws.com": "eu-west-1",
+		"exampledb-1.abc123.ap-southeast-4.rds.amazonaws.com":     "ap-southeast-4",
+		"exampledb.proxy-abc123.us-west-2.rds.amazonaws.com":      "",
+		"db.example.internal": "",
+		"rds.amazonaws.com":   "",
+	} {
+		require.Equal(t, region, envoyaws.RdsHostRegion(host), host)
+	}
+}
+
 // Each child of an adopted component takes over the root-level resource of its own name and type,
 // which is what moves a deployment onto the component with no change in AWS.
 func TestDispatchAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
