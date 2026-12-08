@@ -8,7 +8,11 @@ body: |-
   a no-break space, before a bold word or a code span on the line, or opened a setext heading's
   line, so the server stored a description it then drew read-only as one it cannot read. Go's
   writer, which stores a document, wrote it unescaped after a no-break space. Each writer now
-  escapes that colon, and every line that both readers read back before keeps its bytes.
+  escapes that colon, and every line that both readers read back before keeps its bytes. The
+  renderer version is now 5, so a document rendering stored by an earlier build is rendered
+  again on its next read rather than served with the unescaped line. The browser editor's reader
+  also judges the line under a task item's checkbox that ends its line as the server does, in a
+  quote or a list as well.
 time: 2026-12-08T08:49:20Z
 custom:
     Issue: LINUX-3148
