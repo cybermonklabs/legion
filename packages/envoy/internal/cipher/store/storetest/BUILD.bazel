@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "storetest",
+    srcs = [
+        "replaced_subjects.go",
+        "storetest.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/store/storetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "storetest_test",
+    srcs = [
+        "helpers_test.go",
+        "invalid_template_test.go",
+        "lockwait_test.go",
+        "login_test.go",
+        "main_test.go",
+        "ownserver_linux_test.go",
+        "ownserver_other_test.go",
+        "ownserver_test.go",
+        "storetest_test.go",
+        "url_test.go",
+    ],
+    data = [
+        ":storetest",  # keep
+        "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+    ],
+    embed = [":storetest"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
