@@ -565,6 +565,10 @@
       "needs": "a live multi-repository run on the production cluster: it is the operator's acceptance observer, reads that run's daemon, Dispatch, GitHub and kubectl, and starts nothing of its own"
     },
     {
+      "script": "pending-relay-predicate.sh",
+      "needs": "a file of a Dispatch's request log, exported from the deployment's Cloud Logging or written by a Dispatch run by hand, given as --input, and bun on PATH: it is a predicate over the lines of Dispatch's two pending relays, not a proof of its own, reads nothing but that file, and calls no route; its cases run in the test job's bun test of scripts/e2e/lib, on the fixtures of lib/testdata/pending-relay-predicate"
+    },
+    {
       "script": "plan-pointer-drive.sh",
       "needs": "a host that reaches a model: a real Oh My Pi on a model route (LEGION_OMP_PATH) for one headless session per arm, a loopback PostgreSQL it creates a database of its own on (LEGION_TEST_PG_DSN), and jj, git, go, bun, psql, curl, the dispatch CLI, gh, python3 and openssl, each of which it refuses to start without: jj and git read the control's commit and extract its daemon module, go and bun run the daemon's prompt composer, gh is the one the composer is told, and psql, curl, python3 and openssl make and reach the e2e Dispatch server it starts"
     },

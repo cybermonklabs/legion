@@ -73,6 +73,22 @@ var pendingReaderContracts = []callerRow{
 		why: "reader/contract tests: v1 relays the complete answer and v2 pages over it; both record actual broker traversal on success and failure, and brokerless v1 records zero work beside null",
 	},
 	{
+		files: pendingFiles("scripts/e2e/", `pending-relay-predicate.sh lib/pending-relay-predicate.ts lib/pending-relay-predicate.test.ts`),
+		tests: []namedTest{
+			tsTest("scripts/e2e/lib/pending-relay-predicate.test.ts", "good_v1"),
+			tsTest("scripts/e2e/lib/pending-relay-predicate.test.ts", "legacy_409"),
+		},
+		why: "not a list reader: the saved predicate reads the two relays' request log lines from a file and calls no route; a 409 line fails, and a 200 line passes only with whole pending_rows, at least one pending_pages and pending_continuation_left=false",
+	},
+	{
+		files: pendingFiles("scripts/e2e/lib/testdata/pending-relay-predicate/", `README.md bad-type.jsonl bad-type.txt captured-cloud.jsonl captured-json.jsonl captured-text.txt cloud-json-payload-good-v1.json cloud-json-payload-legacy-409.jsonl cloud-text-payload-good-v1.json cloud-text-payload-legacy-409.jsonl continuation-left.jsonl continuation-left.txt dismiss.jsonl dismiss.txt field-absent.jsonl field-absent.txt fields-absent.jsonl fields-absent.txt legacy-409.jsonl legacy-409.txt no-pages.jsonl no-pages.txt old-fields.jsonl old-fields.txt pages-wrong.jsonl pages-wrong.txt refused.jsonl refused.txt rows-one-short.jsonl rows-one-short.txt v2.jsonl v2.txt`),
+		why:   "test-only log fixtures: redacted real-handler renderings of one v1 relay request line, lines derived from them and Cloud Logging entries holding them, read by the predicate's cases; nothing here calls a route",
+	},
+	{
+		files: []string{"scripts/e2e/README.md"},
+		why:   "predicate documentation: names the two relay routes whose request log lines pending-relay-predicate.sh reads, with no list-reading procedure",
+	},
+	{
 		files: pendingFiles("packages/envoy-client/src/", `dispatch-http.ts dispatch-commands/session.ts __tests__/dispatch-inbox.test.ts`),
 		tests: []namedTest{tsTest("packages/envoy-client/src/__tests__/dispatch-inbox.test.ts", "a complete relayed list retains all 251 credential requests")},
 		why:   "reader: credentialPending and the Inbox side read consume Dispatch's complete relay, including all ids, URLs and brokerless null",
