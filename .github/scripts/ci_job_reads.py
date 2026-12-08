@@ -346,8 +346,11 @@ WORKSPACES = root_workspaces()
 
 def setup_bun(job, workflow=""):
     """.github/actions/setup-bun alone: the Bun a job runs its own file with, where no step of it
-    installs the workspace's dependencies. The one job on this read without bun_job below is
-    sessions-script, whose test and the script it spawns import node: builtins and bun alone."""
+    installs the workspace's dependencies. Three jobs are on this read without bun_job below:
+    sessions-script, whose test and the script it spawns import node: builtins and bun alone;
+    formal-models' legs whose model sets `bun`; and text-checks, for the tools module's tests,
+    where legion-carry's specifier pass installs its own TypeScript from
+    tools/moves/internal/tsbridge/bun.lock."""
     return reads(
         (".github/actions/setup-bun/**", at(job, "./.github/actions/setup-bun", workflow)),
         (".bun-version", "`.github/actions/setup-bun/action.yml#bun-version-file`, `.github/actions/setup-bun/action.yml#bun-already-here` and `.github/actions/setup-bun/action.yml#bun-second-source`: "
@@ -967,8 +970,10 @@ FORCED_ORDER_GO_TEST = (
 # (internal/testnats/hooks.go's missing: its purge takes the lock its update holds, so the order
 # cannot happen there), where it would skip, and a package whose every forced-order test skipped
 # fails forced-order.sh. So that package runs on the linked server and on 2.15.3, not on 2.10.29.
+# internal/dispatch/legion's two rows, the regressions of its rig's quiet and judgedOrWaiting
+# (stream.signal), run on the linked server alone, the one its unit legs link.
 ENVOY_FORCED_ORDER_PKGS = {
-    "": ["./internal/testnats/hooktest/", "./cmd/listener/"],
+    "": ["./internal/testnats/hooktest/", "./cmd/listener/", "./internal/dispatch/legion/"],
     "2.15.3": ["./internal/testnats/hooktest/", "./cmd/listener/"],
     "2.10.29": ["./internal/testnats/hooktest/"],
 }

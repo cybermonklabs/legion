@@ -3,9 +3,9 @@
 // which each batch hands back to its page; the hold it may put between two batches in that
 // hand-back's place; and the focus of a reader in the editor as the build changes its plugins.
 // The rows about the blocks themselves are `progressive-build.test.ts`'s.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { TextSelection } from "@milkdown/kit/prose/state";
+import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment, yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
@@ -1304,6 +1304,128 @@ describe("a focus of the editable while the build runs", () => {
         );
       } finally {
         await handle?.destroy();
+      }
+    });
+  });
+});
+
+// Once the binding has adopted the document, another person's change reaches the editor through
+// it, and `src/caret-through-their-changes.ts` puts the page's selection in the place of the one
+// the binding restores where ProseMirror has not read the page's yet. Right after the editable
+// takes the focus a browser may put the caret at the document's start, and ProseMirror, reading
+// that caret, writes its own selection back over it (`DOMObserver.flush`): there the plugin leaves
+// the binding's selection as it is (`pageSelectionProseMirrorWouldTake` in
+// `src/progressive-build.ts`).
+describe("another person's change right after a focus of the built editor", () => {
+  test("keeps the editor's caret where it was when the browser put the page's at the document's start for the focus", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, update);
+      const { building, letGo, view } = await startTheHeldBuild(window, ydoc, {
+        onBatch: undefined,
+        resumesOn: (released) => released,
+      });
+      await theReaderClicksIn(view);
+      letGo();
+      const handle = await building;
+      try {
+        expect(holds(view, ySyncPluginKey), "the binding never adopted").toBe(true);
+        expect(
+          view.state.selection.head,
+          "the editor's caret is not where the reader clicked"
+        ).toBe(1 + CLICKED_AT);
+        // The reader leaves the editable and comes back to it, the browser puts the caret at the
+        // document's start as the editable takes the focus, and their change arrives before the
+        // browser reports that caret, in a task of its own.
+        reports.holdBack();
+        view.dom.blur();
+        view.dom.focus();
+        const text = firstBlocksText(view);
+        text.ownerDocument.getSelection()?.collapse(text, 0);
+        anotherPersonWritesAtTheStartOfTheFirstBlock(ydoc);
+        // Their words went in ahead of the editor's caret, which moves along with them.
+        const kept = 1 + THEIRS.length + CLICKED_AT;
+        expect(
+          view.state.selection.head,
+          "their change put the editor's caret at the document's start, where the browser put the page's for the focus"
+        ).toBe(kept);
+        reports.letThrough();
+        expect(
+          view.state.selection.head,
+          "once the browser's report arrived, the editor's caret is not where it was"
+        ).toBe(kept);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  // `createSelectionBetween` runs inside the Y.Doc's `beforeTransaction`. A throw from a plugin
+  // there must not prevent their change or leave the transaction open for later changes.
+  test("lets their change in, and warns, where another plugin's createSelectionBetween throws", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, update);
+      const { building, letGo, view } = await startTheHeldBuild(window, ydoc, {
+        onBatch: undefined,
+        resumesOn: (released) => released,
+      });
+      const thrown = new Error("Called contentMatchAt on a node with invalid content");
+      let throwFromSelection = false;
+      view.setProps({
+        plugins: [
+          ...(view.props.plugins ?? []),
+          new Plugin({
+            props: {
+              createSelectionBetween: () => {
+                if (throwFromSelection) throw thrown;
+                return null;
+              },
+            },
+          }),
+        ],
+      });
+      await theReaderClicksIn(view);
+      letGo();
+      const handle = await building;
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        expect(holds(view, ySyncPluginKey), "the binding never adopted").toBe(true);
+        // As in the row above, the page's caret is at the document's start right after a focus.
+        reports.holdBack();
+        view.dom.blur();
+        view.dom.focus();
+        const text = firstBlocksText(view);
+        const words = view.state.doc.firstChild?.textContent ?? "";
+        text.ownerDocument.getSelection()?.collapse(text, 0);
+        throwFromSelection = true;
+        anotherPersonWritesAtTheStartOfTheFirstBlock(ydoc);
+
+        expect(view.state.doc.firstChild?.textContent, "their change is not in the editor").toBe(
+          `${THEIRS}${words}`
+        );
+        expect(
+          view.state.selection.head,
+          "the editor's caret is not the binding's, carried through their change"
+        ).toBe(1 + THEIRS.length + CLICKED_AT);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("caretThroughTheirChangesPlugin"),
+          thrown
+        );
+        // The Y.Doc's transaction closed: a later change of theirs reaches the editor too.
+        anotherPersonWritesAtTheStartOfTheFirstBlock(ydoc);
+        expect(
+          view.state.doc.firstChild?.textContent,
+          "their later change is not in the editor"
+        ).toBe(`${THEIRS}${THEIRS}${words}`);
+      } finally {
+        throwFromSelection = false;
+        warn.mockRestore();
+        await handle.destroy();
       }
     });
   });
