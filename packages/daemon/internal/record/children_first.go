@@ -229,6 +229,8 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 //	| ---------------------------------- | ------------------------------------------------------------ | ----- |
 //	| done                               | any                                                            | no    |
 //	| icebox                             | any                                                            | no    |
+//	| sequenced open status              | committed done, no newer status move in the mirror             | no    |
+//	| a newer different open status      | committed done, move not yet applied to the record             | yes   |
 //	| backlog                            | none                                                           | yes   |
 //	| backlog                            | one whose phase is done or whose status left the workflow      | no    |
 //	| triage                             | none                                                           | yes   |
@@ -244,17 +246,30 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 // it: a parked child holds nothing wherever it was parked, and reading it as open because another
 // tree parked it would hold its parent on work no tree will do.
 //
-// A descendant that has become a tree of its own — handed over, or recorded under its own key as
-// its tree's root — is read by its own record whatever Dispatch shows: its run belongs to that
-// tree now, and it is open exactly while it is in the workflow there.
+// A committed done counts before Dispatch echoes the daemon's close. The record's Status is
+// what the daemon committed, whereas DispatchStatus and LastDispatchSeq describe the last
+// Dispatch observation it applied. A mirror row past that sequence (Issue.Behind) at a different
+// open status holds the parent even before the reopen reaches the record. A higher sequence
+// still showing DispatchStatus can be a message, not a status move. An unsequenced close-read
+// child list cannot establish that an open status is stale, so it keeps the status and tree rules
+// below rather than applying the mirror's sequence judgement.
 //
-// An unknown status is open. The safe reading of a status this daemon does not know is that the
-// child still has work in it; a wait costs a pass, and starting a parent too early costs its
-// children's merges.
+// A descendant that has become a tree of its own — handed over, or recorded under its own key as
+// its tree's root — is otherwise read by its own record whatever Dispatch shows: its run belongs
+// to that tree now, and it is open exactly while it is in the workflow there.
+//
+// An unknown status is otherwise open. The safe reading of a status this daemon does not know is
+// that the child still has work in it; a wait costs a pass, and starting a parent too early costs
+// its children's merges.
 func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	switch child.Status {
 	case "done", "icebox":
 		return false
+	}
+	// A close is already committed while its status write and Dispatch's echo are in flight.
+	// A newer status move is neither that close nor the last status Dispatch already showed.
+	if recorded != nil && recorded.Status == DoneStatus && child.Seq > 0 {
+		return recorded.Behind(child.Seq) && child.Status != recorded.DispatchStatus
 	}
 	// A child whose own close waits in verifying has merged its work, which is on the base already, so
 	// the parent's first phase and its sign-off wait for it no longer (D10). The parent's close is the

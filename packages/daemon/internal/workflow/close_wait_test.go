@@ -526,6 +526,31 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
+// A fresh close read carries no sequence for its child list. A member whose record still says
+// done must hold the parent's close when that read shows it open again; the missing sequence
+// cannot establish that the reopen is older than the committed close.
+func TestAFreshUnsequencedChildReopenHoldsTheParentsClose(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"todo", "testing", "future_status"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			rig.seedChild(waitChild, phase.Done, "done")
+			rig.mergeRoot()
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: status}}, passing("c-after", waitRootMerge)))
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			stored := rig.stored(waitRoot)
+			if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != waitChild || rig.statusWrites(waitRoot, "done") != 0 {
+				t.Fatalf("after a fresh %s child read: wait %+v, done writes %d; want the close held on %s",
+					status, stored, rig.statusWrites(waitRoot, "done"), waitChild)
+			}
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
+			closedOnChecks(t, rig, waitRoot)
+		})
+	}
+}
+
 // A Dispatch child that is a tree of its own is no member of the merged issue's tree, so the issues
 // beneath it (record.OpenBeneath, which reads this tree's members) never count it, and only the
 // open children do. Its record is read from the store whatever tree holds it, so a rule that drops

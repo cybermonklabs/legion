@@ -8,14 +8,21 @@
 # implementer's completion of the ended phase is refused HANDOFF_NOT_CURRENT_PHASE and the root
 # stays where it is; and once the child's pull request has merged and the child is done, the root
 # stands in implementing again, and its implementer gets a start whose task names the child that
-# merged and asks for no merge of the default branch. The whole daemon is booted by the function
-# `legion start` calls, over a real PostgreSQL and a real nats-server, and driven only through
+# merged and asks for no merge of the default branch.
+# A second run seeds the child's unchanged lifecycle at merging, then drives GitHub's merge to
+# verifying and the daemon's checks close while the mirror still shows testing. Repeated real
+# admission passes must keep the parent's phase, phase entry, slot and confirmed worker task,
+# with no retirement or children-wait effect in the durable history before and after the echo.
+# A newer reopen already in the mirror must hold the parent before and after it reaches the
+# child record, and a filed child that was never released must hold it too.
+# The whole daemon is booted by the function
+# `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
-# routes and its worker stream, which the driver speaks as `legion worker-shim`
-# does; every step is read back from GET /legion/v1/state, from what the daemon wrote to the
-# Dispatch stand-in, from what it published to the Envoy listener stand-in and from what it sent
-# the implementer's own connection (packages/daemon/internal/daemon/parent_waits_live_test.go,
-# which this script builds with `-tags e2e`). Each check prints `== <name>`, what it observed and
+# routes and its worker stream, plus real controller ticks through the existing harness hook.
+# The driver speaks the stream as `legion worker-shim` does. It reads the state API, persisted
+# records and durable outbox history, Dispatch's and the listener's stand-ins, and the
+# implementer's connection (packages/daemon/internal/daemon/parent_waits*_live_test.go,
+# built with `-tags e2e`). Each check prints `== <name>`, what it observed and
 # `ok <name>`; the first that fails ends the run non-zero, naming it.
 #
 # Run it from a checkout on a Linux host with go, awk and python3, as
@@ -27,18 +34,64 @@
 # the DSN with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not 127.0.0.1,
 # localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
 # nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
-# into a GOBIN of its own, started with JetStream on a port of the run's own and stopped on any
-# exit. PARENT_WAITS_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when it is
-# unset, kept and printed) keeps the transcript, the nats-server's log, the daemon's own and the
-# driver's output. It needs no kube context, no tmux, no agent and no GitHub, so it runs in a
+# into a GOBIN of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
+# one built driver binary runs both tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh directory
+# under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each test's
+# broker, daemon and driver logs under released-child/ and close-before-echo/. It needs no
+# kube context, no tmux, no agent and no GitHub, so it runs in a
 # Legion pod, in CI and on a devbox alike. With record.ChildOpen made to answer false for every
 # child, the run fails at the driver's second step, since no message reaches the implementer's
-# role topic after the release: that is k14's negative control. The run around the driver is
-# lib/live-daemon-proof.sh's.
+# role topic after the release. Restoring the old ChildOpen fails step 5's delayed-close case;
+# ignoring every recorded done child fails step 6 before the newer mirrored reopen reaches
+# the record. The run around the driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-live_daemon_proof 'parent waits' parent-waits TestParentWaitsLive \
-  "${PARENT_WAITS_EVIDENCE_DIR:-}"
+
+parent_waits_evidence=${PARENT_WAITS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-evidence.XXXXXXXX")}
+parent_waits_work=''
+parent_waits_started=$SECONDS
+mkdir -p "$parent_waits_evidence"
+transcript_to "$parent_waits_evidence/transcript.log"
+
+# Each lib run owns its broker and EXIT trap in a subshell. Only this shell removes the shared
+# driver, and its end mark is independent of both lib runs' marks.
+finish() {
+  local status=$?
+  [ -z "$parent_waits_work" ] || rm -rf "$parent_waits_work"
+  run_verdict "$status" \
+    "parent waits e2e: PASS in $((SECONDS - parent_waits_started))s (evidence: $parent_waits_evidence)" \
+    "parent waits e2e: FAIL at $check after $((SECONDS - parent_waits_started))s (evidence: $parent_waits_evidence)"
+}
+trap finish EXIT
+
+begin prerequisites
+require_test_pg_dsn go awk python3
+parent_waits_work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-driver.XXXXXXXX")
+work=$parent_waits_work
+require_nats_server
+export LEGION_E2E_NATS_BIN=$nats_bin
+pass
+
+begin driver
+parent_waits_driver=$parent_waits_work/parent-waits.test
+build_daemon_driver "$parent_waits_driver" || fail "the driver did not build"
+note "built $parent_waits_driver with -tags e2e; both fresh-broker runs use it"
+pass
+
+begin released-child
+(
+  live_daemon_proof 'parent waits released child' parent-waits TestParentWaitsLive \
+    "$parent_waits_evidence/released-child" '' "$parent_waits_driver"
+)
+pass
+
+begin close-before-echo
+(
+  live_daemon_proof 'parent waits close before echo' parent-waits-close TestParentWaitsCloseEchoLive \
+    "$parent_waits_evidence/close-before-echo" '' "$parent_waits_driver"
+)
+pass
+run_end
