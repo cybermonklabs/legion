@@ -45,13 +45,8 @@ func runTheWaysBackInOrder(t *testing.T, conn *wayBackConn, wayBacks ...releaseW
 // docs/kubernetes.md gives them: the release that marks a release's claims by their tokens
 // (20261203182606_release_suspends_claims), then the release that keys a pod resume by its claim
 // (20261203182604_pod_resume_claim), then the release that marks a claim's step suspension and
-// records a delivery's agent (20261203131223_step_suspension_and_delivery_agent). They reached main
-// after every other release whose way back these tests run but the one that records each launch's
-// role profile and keeps each notice published to the controller, so a rollback past them runs
-// these three after that release's two ways back (runTheLaunchProfileWayBack, then
-// runThePublishedControllerNoticesWayBack) and before every other, whatever their stamps. Each test
-// that runs them runs this after those two, where its store holds them, and before any other way
-// back.
+// records a delivery's agent (20261203131223_step_suspension_and_delivery_agent). A rollback past
+// them runs them before the way back of every older release, whatever their stamps.
 func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBackInOrder(t, conn,
@@ -65,9 +60,9 @@ func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 // back from the tree run's down to the task copies', as a rollback past them runs them
 // (docs/kubernetes.md): tree run, delivery branch, waited starts, step wait, held task, claim
 // session agent, phase step key, outbox kinds, stacked merge record, branch refusals, pull requests
-// by task, then task copies. A rollback runs the launch profile's and the published controller
-// notices' ways back and then the three of runTheClaimTokenWaysBack before all of these, since
-// their releases reached main later, so each caller runs those first, where its store holds them.
+// by task, then task copies. A rollback first runs the launch profile's, the published controller
+// notices' and the sign-off wake's ways back, then the three of runTheClaimTokenWaysBack, where
+// its store holds them, since their releases reached main later.
 // The tree run's way back runs before block B of the done-by-checks way back, which drops
 // issues.tree_generation, a column the functions the tree run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {

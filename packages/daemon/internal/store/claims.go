@@ -76,7 +76,8 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.agent_secrets_enrollment, c.agent_secrets_enrollment_incarnation, c.suspended_by,
 	c.plugin_contract, c.plugin_relaunch_for, c.agent_resume_generation,
 	coalesce(c.review_launch_head, ''), coalesce(c.review_launch_generation, 0), c.delivered_rows,
-	c.last_turn_start, c.last_turn_end, c.message_mark_at,
+	c.last_turn_start, c.last_turn_end, c.message_mark_at, coalesce(c.sign_off_mark_row, 0), c.sign_off_mark_at,
+	coalesce(c.sign_off_mark_entry, 0),
 	c.last_death_cause, c.last_death_at, c.last_death_digest,
 	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready,
 	c.turn_outcomes, c.abandoned_session, c.ended_work, c.session_run,
@@ -101,10 +102,16 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 // writes historical state in migrations and test fixtures. The write and any role-holder
 // publication or state event it queues share one transaction (putClaim).
 //
-// It never writes the claim's message mark (claims.message_mark_at): a machine writes the whole
-// claim it holds in memory, so a mark written here would undo one made since that machine read
-// the claim, and MarkClaimMessageTx alone writes it. The one thing this write does to the mark is
-// clear it as the claim retires, since a retired claim takes none (MarkClaimMessageTx).
+// It never writes the claim's message mark (claims.message_mark_at) or its sign-off mark
+// (claims.sign_off_mark_row, sign_off_mark_at, sign_off_mark_entry): a machine writes the whole
+// claim it holds in memory, so a mark written here would undo one made since that machine read the
+// claim, and MarkClaimMessageTx and MarkClaimSignOff alone write them. It clears the message mark
+// as the claim retires. It ends the sign-off mark, nulling its time and keeping its row, as the
+// claim moves into retired and where the claim ended the mark of the row the store holds
+// (supervise's endSignOffMark), never a newer one. A retired claim takes no message mark
+// (MarkClaimMessageTx), but it takes the sign-off mark of the newer start row that brings it back
+// (MarkClaimSignOff), and that start's admission writes the claim still retired (AdmitClaim), so
+// only the move into retired ends it there.
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -614,6 +621,11 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	}
 	repository, repositoryRound := roundRepositoryColumns(c)
 	working, workingIncarnation := workingRepositoryColumns(c)
+	// The row whose sign-off mark the machine ended, 0 where it ended none.
+	var endedSignOff int64
+	if c.SignOffMarkAt.IsZero() {
+		endedSignOff = c.SignOffMarkRow
+	}
 	_, err = tx.Exec(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
 		select $1::text, $6::bigint, nullif($79::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
 		insert into claims (token, project, tree, issue, role, generation, tree_epoch,
@@ -681,6 +693,11 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			from unnest(claims.delivered_rows || excluded.delivered_rows) as delivered),
 		last_turn_start = excluded.last_turn_start, last_turn_end = excluded.last_turn_end,
 		message_mark_at = case when excluded.state = 'retired' then null else claims.message_mark_at end,
+		-- The row stays as the tombstone of an ended mark, which no retry of that row marks again
+		-- (markClaimSignOffTx). The time ends on the move into retired, and where the machine ended
+		-- the mark of the row the store still holds ($80): never a newer mark it has not read.
+		sign_off_mark_at = case when excluded.state = 'retired' and claims.state <> 'retired'
+			or claims.sign_off_mark_row = nullif($80::bigint, 0) then null else claims.sign_off_mark_at end,
 		last_death_cause = excluded.last_death_cause, last_death_at = excluded.last_death_at,
 		last_death_digest = excluded.last_death_digest,
 		last_start_failure = excluded.last_start_failure, last_start_failure_at = excluded.last_start_failure_at,
@@ -762,7 +779,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		causeDigest(c.LastDeathCause, c.LastDeathAt), causeDigest(c.LastStartFailure, c.LastStartFailureAt), sessionRun,
 		c.ReviewLaunchHead, int64(c.ReviewLaunchGeneration),
 		string(c.Start.Phase), int64(c.Start.Generation), string(c.SessionAgent), c.StepSuspended,
-		launchFailureTimes, readmissions, unreadyStates(), c.LaunchProfile,
+		launchFailureTimes, readmissions, unreadyStates(), c.LaunchProfile, endedSignOff,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1380,7 +1397,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		lastSendFailure             *time.Time
 		lastSendError               *string
 		turnStart, turnEnd          *time.Time
-		messageMark                 *time.Time
+		messageMark, signOffMark    *time.Time
 		lastReady                   *time.Time
 		deathAt, startFailureAt     *time.Time
 		deathDigest, failureDigest  []byte
@@ -1418,7 +1435,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&servingCheckLook, &servingCheckOpened, &servingRetroRun,
 		&enrollmentID, &enrollmentIC, &by,
 		&c.PluginContract, &c.PluginRelaunchFor, &agentResumeGeneration, &c.ReviewLaunchHead, &reviewLaunchGeneration, &c.DeliveredRows,
-		&turnStart, &turnEnd, &messageMark,
+		&turnStart, &turnEnd, &messageMark, &c.SignOffMarkRow, &signOffMark, &c.SignOffMarkEntry,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
 		&outcomes, &abandoned, &endedWork, &sessionRun,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
@@ -1494,7 +1511,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: decode its session's run: %w", token, err)
 	}
 	c.LastTurnStart, c.LastTurnEnd, c.LastReady = orZero(turnStart), orZero(turnEnd), orZero(lastReady)
-	c.MessageMarkAt = orZero(messageMark)
+	c.MessageMarkAt, c.SignOffMarkAt = orZero(messageMark), orZero(signOffMark)
 	// A cause's time is read only beside a cause whose digest is the one stored with the time
 	// (causeTime), and a start failure's time before last_ready is read as none, since this
 	// release drops the start failure with its time at every ready; the migration's header

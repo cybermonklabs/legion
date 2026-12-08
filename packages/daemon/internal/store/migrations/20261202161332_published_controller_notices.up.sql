@@ -29,9 +29,10 @@
 -- The way back below is one transaction, and each of its statements runs again with no error.
 -- Run it with every daemon of the database stopped, in a rollback to a release that does not hold
 -- this migration, after the way back of 20261205230000_launch_profile, which the same release
--- adds, and before the ways back of every earlier release, 20261203182606_release_suspends_claims,
--- 20261203182604_pod_resume_claim and 20261203131223_step_suspension_and_delivery_agent first,
--- since this release reached main after them all and a rollback runs the newest release's ways
+-- adds, and before the ways back of every earlier release, 20261206053940_sign_off_wake, then
+-- 20261203182606_release_suspends_claims, 20261203182604_pod_resume_claim and
+-- 20261203131223_step_suspension_and_delivery_agent first,
+-- since this release is newer than them all and a rollback runs the newest release's ways
 -- back first, whatever their stamps.
 --
 -- begin;

@@ -27,7 +27,9 @@
 -- takes no default. Every daemon on the database moves together, and the way back below drops the
 -- column before that release starts.
 --
--- At a rollback, run 20261203182606_release_suspends_claims first, then this way back,
+-- At a rollback, run 20261205230000_launch_profile, then
+-- 20261202161332_published_controller_notices, then 20261206053940_sign_off_wake, where the rollback
+-- runs them. Next run 20261203182606_release_suspends_claims, then this way back,
 -- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
 -- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
 -- release holds, claim start, cap prompt, then the older releases, in that order.
