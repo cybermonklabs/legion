@@ -33,6 +33,8 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("packages/dispatch/web/src/api/paths.ts", "`packages/dispatch/e2e/api.ts#PathsOf` imports its path types and route helpers from it"),
     ("packages/pi-envoy/src/dispatch-session.ts", "`scripts/e2e/dispatch-broker-clients.ts#sessionDispatchClient` imports it, and "
                                                   f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that driver"),
+    ("packages/pi-envoy/src/stop-withdrawn.ts", "`scripts/e2e/lib/dispatch-live-stop.ts#STOP_WITHDRAWN_ENTRY` imports it, and "
+                                              f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that helper"),
     ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts", "`scripts/e2e/plan-pointer-drive.ts#workerPane` imports it, and "
                                                                   f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} "
                                                                   "compiles that driver"),
