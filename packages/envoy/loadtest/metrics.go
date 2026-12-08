@@ -184,6 +184,78 @@ type histBucket struct {
 	count float64
 }
 
+type lockHoldDelta struct {
+	Count         float64
+	Buckets       []histBucket // cumulative observation counts, sorted by upper bound
+	Sum           float64      // seconds
+	P50, P95, P99 float64      // seconds, the upper bounds (possibly +Inf)
+	// Waits is the count of the lock's waits, WaitsWithinBound those of them at most
+	// lockWaitBound, and WaitShareWithinBound the second over the first.
+	Waits, WaitsWithinBound, WaitShareWithinBound float64
+}
+
+// lockHoldReading measures one registry lock between two scrapes of the same Dispatch process,
+// such as the before and after of a replay's metrics-bracket.json (replayMetricsBracket): its
+// holds with their percentiles, and the share of its waits at most lockWaitBound. It reads the
+// window as the Advisory locks table does (lockHistogramWindows, waitsWithinBound) and refuses a
+// window whose counts do not account for it. A series missing from before is counted from zero:
+// Dispatch starts it at the first observation.
+func lockHoldReading(before, after map[string]float64, lockName string) (lockHoldDelta, error) {
+	h := lockHistogramWindows(before, after)[lockName]
+	if h == nil {
+		h = &lockHistograms{}
+	}
+	if h.badHoldBound != nil {
+		return lockHoldDelta{}, fmt.Errorf("lock %q: invalid hold bucket bound %q", lockName, *h.badHoldBound)
+	}
+	sortBuckets(h.hold)
+	sortBuckets(h.wait)
+	count, sum, err := lockHistogramTotals(before, after, advisoryLockHoldMetric, "hold", lockName, h.hold)
+	if err != nil {
+		return lockHoldDelta{}, err
+	}
+	d := lockHoldDelta{Count: count, Buckets: h.hold, Sum: sum}
+	d.P50, _ = histogramPctSorted(d.Buckets, 50)
+	d.P95, _ = histogramPctSorted(d.Buckets, 95)
+	d.P99, _ = histogramPctSorted(d.Buckets, 99)
+	if h.badWaitBound != nil {
+		return lockHoldDelta{}, fmt.Errorf("lock %q: invalid wait bucket bound %q", lockName, *h.badWaitBound)
+	}
+	waits, _, err := lockHistogramTotals(before, after, advisoryLockWaitMetric, "wait", lockName, h.wait)
+	if err != nil {
+		return lockHoldDelta{}, err
+	}
+	within, share, ok := waitsWithinBound(h.wait)
+	if !ok {
+		return lockHoldDelta{}, fmt.Errorf("lock %q: no wait bucket with the upper bound %g s", lockName, lockWaitBound)
+	}
+	d.Waits, d.WaitsWithinBound, d.WaitShareWithinBound = waits, within, share
+	return d, nil
+}
+
+// lockHistogramTotals checks one histogram of a registry lock, metric, between two scrapes
+// against its window's buckets (lockHistogramWindows): it answers the differences of its count and
+// of its sum in seconds, and refuses a count difference that is not positive, a sum missing from
+// the after scrape, and a window whose +Inf bucket is not that count. what names the histogram in
+// an error.
+func lockHistogramTotals(before, after map[string]float64, metric, what, lockName string, buckets []histBucket) (count, sum float64, err error) {
+	labels := map[string]string{"lock": lockName}
+	countKey := metricKey(metric+"_count", labels)
+	count = after[countKey] - before[countKey]
+	if !finite(count) || count <= 0 {
+		return 0, 0, fmt.Errorf("lock %q: non-positive or invalid %s count difference %g", lockName, what, count)
+	}
+	sumKey := metricKey(metric+"_sum", labels)
+	afterSum, ok := after[sumKey]
+	if !ok {
+		return 0, 0, fmt.Errorf("lock %q: missing %s sum in the after scrape", lockName, what)
+	}
+	if n := len(buckets); n == 0 || !math.IsInf(buckets[n-1].le, 1) || buckets[n-1].count != count {
+		return 0, 0, fmt.Errorf("lock %q: no +Inf %s bucket matching the count difference %g", lockName, what, count)
+	}
+	return count, afterSum - before[sumKey], nil
+}
+
 func sortBuckets(buckets []histBucket) {
 	slices.SortFunc(buckets, func(a, b histBucket) int { return cmp.Compare(a.le, b.le) })
 }

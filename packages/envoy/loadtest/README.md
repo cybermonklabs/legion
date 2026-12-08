@@ -3445,12 +3445,21 @@ The scrapes cannot recover observations between the last scrape and the old proc
 | `lock` | name | The registry row's name, one row per lock, by name. | the key of `advisory_locks` |
 | `waits` | count | The waits observed in the window: the delta of the wait histogram's `+Inf` bucket. | `advisory_locks.<lock>.wait.count` |
 | `wait ms p50 / p99` | ms | The upper bounds of the first wait buckets containing at least ceil(0.50 × n) and ceil(0.99 × n) observations. `>3,600,000` when one is in the `+Inf` bucket. `-` with no wait. | `advisory_locks.<lock>.wait.p50_ms`, `.p99_ms`, `.above_ms` |
+| `waits ≤ 50 ms` | % | The share of waits at most 50 ms: the delta of the wait histogram's `le="0.05"` bucket divided by its `+Inf` bucket delta, displayed as a percentage rounded down to two decimals. `-` when the reading is absent. | `advisory_locks.<lock>.waits_at_most_50ms`, `.wait_share_at_most_50ms`, `.wait.count` |
 | `holds` | count | The holds that ended in the window. | `advisory_locks.<lock>.hold.count` |
 | `hold ms p50 / p99` | ms | The same for the hold buckets. | `advisory_locks.<lock>.hold.p50_ms`, `.p99_ms`, `.above_ms` |
 
 The buckets are 1, 2, 5, 10, 20, 50, 100, 200 and 500 ms, 1, 2, 5, 10, 30 and 60 s, 5, 30 and 60
 minutes, so 20 ms and 50 ms are bounds. A label is a row's name, never a key, so a lock that
 several writes take (a project's owner lock) counts all of them in one row.
+
+`waits_at_most_50ms` is a count. `wait_share_at_most_50ms` is a dimensionless fraction from 0 to 1,
+not a percentage or a time: `0.5` means half the waits took at most 50 ms. The table formats the
+two counts as a percentage without rounding a share up to a threshold it misses. Both fields are
+omitted when there were no waits or the histogram has no 50 ms bucket. An observed count of zero
+with a positive total is a measured share of zero and displays as `0.00%`, not `-`.
+Summaries written without these fields also display `-`; rendering tables does not recover the
+missing reading from old summaries. The existing wait/hold percentile fields remain in milliseconds.
 
 ### Delivery from sending, and live socket frames
 
