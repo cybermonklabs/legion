@@ -33,3 +33,7 @@ paths:
       # The one job is skipped on purpose: the run joins ci.yaml's concurrency group and takes no
       # runner (the file's header says why).
       - 'constant expression "false" in condition'
+  .github/workflows/dispatch-await-proof.yaml:
+    ignore:
+      # GitHub's self-repository action syntax is not in actionlint 1.7.12.
+      - 'specifying action "\$/\.github/actions/(install-pulumi|pull-test-images)" in invalid format'

@@ -11,6 +11,7 @@ on:
         options:
           - '4.34.2'
           - '4.35.0'
+          - '4.35.1'
       app-update-delay-seconds:
         description: Seconds Apply 2 holds the app Deployment's registration while the listener's healthy update starts (0 to 120)
         type: number
@@ -20,8 +21,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   await-proof:
+    name: await-proof
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-await-proof.md#bounds-and-cost
     timeout-minutes: 45
@@ -46,11 +52,19 @@ jobs:
           token: ''
           cache: false
       - name: Install the pinned Pulumi CLI
-        uses: ./.github/actions/install-pulumi
+        uses: $/.github/actions/install-pulumi
       - name: Compile the real-component program and HTTP fixture
         run: bash .github/scripts/dispatch-await-proof.sh prepare
+      - name: Export the upgraded component's production render
+        if: inputs.kubernetes-sdk == '4.35.1'
+        shell: bash
+        working-directory: packages/envoy/infra
+        env:
+          PRODUCTION_RENDER_OUT: ${{ env.PROOF_WORK }}/evidence/production-render.golden
+        run: |
+          go test -count=1 -v -run '^(TestProductionRender|TestProductionRenderHarnessMatchesPulumitest|TestProductionRenderTakesTheHoldInputsThroughConstruct|TestDispatchKubernetesProvidersUpdateConfigMapsInPlace|TestDispatchExistingClusterProviderTakesTheLookedUpCluster|TestDispatchDeploymentsKeepTheirNamesAndSelectors|TestDispatchEachWorkloadRecreatesAtOneReplicaAndRollsAbove|TestClusteredNatsHubBuildsItsOwnKubernetesProvider|TestDispatchReplaceUnderHold|TestClusteredNatsHubListenerReplaceUnderHold|TestTheWriterHoldsUpdateRuleMatchesItsGoldens)$' ./gcp | tee "$PROOF_WORK/evidence/component-tests.log"
       - name: Pull the fixture runtime base
-        uses: ./.github/actions/pull-test-images
+        uses: $/.github/actions/pull-test-images
         with:
           images: ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
       - name: Build the healthy fixture image
@@ -82,10 +96,10 @@ jobs:
           tags: example.invalid/dispatch-await-proof/proxy:local
       - name: Create the isolated cluster and file-backend stack
         run: bash .github/scripts/dispatch-await-proof.sh create
-      - name: Start pod and ReplicaSet history before Apply 1
+      - name: Start Deployment, ReplicaSet and pod history before Apply 1
         continue-on-error: true
         run: bash .github/scripts/dispatch-await-proof.sh start-history-healthy
-      # why: .github/ci-notes/dispatch-await-proof.md#the-two-apply-steps
+      # why: .github/ci-notes/dispatch-await-proof.md#the-three-apply-steps
       - name: Apply 1 - healthy image
         run: bash .github/scripts/dispatch-await-proof.sh apply-healthy
       - name: Stop the Apply 1 observers by exact PID
@@ -96,10 +110,11 @@ jobs:
         continue-on-error: true
         if: always()
         run: bash .github/scripts/dispatch-await-proof.sh observe-healthy
-      - name: Start pod and ReplicaSet history before Apply 2
+      - name: Start Deployment, ReplicaSet and pod history before Apply 2
         continue-on-error: true
         run: bash .github/scripts/dispatch-await-proof.sh start-history-never-ready
       - name: Apply 2 - app pods never Ready after the listener update
+        id: apply2
         run: bash .github/scripts/dispatch-await-proof.sh apply-never-ready
       - name: Stop the Apply 2 observers by exact PID
         continue-on-error: true
@@ -109,6 +124,21 @@ jobs:
         continue-on-error: true
         if: always()
         run: bash .github/scripts/dispatch-await-proof.sh observe-never-ready
+      - name: Start Deployment, ReplicaSet and pod history before Apply 3
+        continue-on-error: true
+        if: ${{ !cancelled() && (steps.apply2.outcome == 'success' || steps.apply2.outcome == 'failure') }}
+        run: bash .github/scripts/dispatch-await-proof.sh start-history-healthy-control
+      - name: Apply 3 - healthy-template update control
+        if: ${{ !cancelled() && (steps.apply2.outcome == 'success' || steps.apply2.outcome == 'failure') }}
+        run: bash .github/scripts/dispatch-await-proof.sh apply-healthy-control
+      - name: Stop the Apply 3 observers by exact PID
+        continue-on-error: true
+        if: always()
+        run: bash .github/scripts/dispatch-await-proof.sh stop-history-healthy-control
+      - name: Observe the healthy-template control without gating readiness
+        continue-on-error: true
+        if: always()
+        run: bash .github/scripts/dispatch-await-proof.sh observe-healthy-control
       - name: Clean up any remaining observer processes
         continue-on-error: true
         if: always()

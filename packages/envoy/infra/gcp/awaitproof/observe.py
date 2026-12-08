@@ -20,6 +20,7 @@ NAMESPACE = "dispatch-await-proof"
 RESOURCES = {
     "pods": (f"/api/v1/namespaces/{NAMESPACE}/pods", "Pod"),
     "replicasets": (f"/apis/apps/v1/namespaces/{NAMESPACE}/replicasets", "ReplicaSet"),
+    "deployments": (f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments", "Deployment"),
 }
 
 
@@ -44,6 +45,7 @@ def object_record(obj, kind=None):
         "namespace": metadata.get("namespace"),
         "uid": metadata.get("uid"),
         "resourceVersion": metadata.get("resourceVersion"),
+        "generation": metadata.get("generation"),
         "creationTimestamp": metadata.get("creationTimestamp"),
         "deletionTimestamp": metadata.get("deletionTimestamp"),
         "terminating": metadata.get("deletionTimestamp") is not None,
@@ -55,7 +57,9 @@ def object_record(obj, kind=None):
         ],
         "phase": status.get("phase"),
         "conditions": status.get("conditions", []),
+        "observedGeneration": status.get("observedGeneration"),
         "replicas": status.get("replicas"),
+        "updatedReplicas": status.get("updatedReplicas"),
         "readyReplicas": status.get("readyReplicas"),
         "availableReplicas": status.get("availableReplicas"),
         "containerStatuses": [

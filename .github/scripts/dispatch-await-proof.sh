@@ -37,8 +37,8 @@ observe_command() {
 
 prepare() {
   case "$SDK_VERSION" in
-    4.34.2|4.35.0) ;;
-    *) printf 'SDK_VERSION must be 4.34.2 or 4.35.0\n' >&2; exit 2 ;;
+    4.34.2|4.35.0|4.35.1) ;;
+    *) printf 'SDK_VERSION must be 4.34.2, 4.35.0 or 4.35.1\n' >&2; exit 2 ;;
   esac
   if [[ ! "$APP_UPDATE_DELAY_SECONDS" =~ ^[0-9][0-9]?[0-9]?$ ]] || (( 10#$APP_UPDATE_DELAY_SECONDS > 120 )); then
     printf 'APP_UPDATE_DELAY_SECONDS must be a whole number from 0 to 120\n' >&2
@@ -236,19 +236,25 @@ case "${1:-}" in
   stop-history-healthy) history_stop apply-1 ;;
   start-history-never-ready) history_start apply-2 ;;
   stop-history-never-ready) history_stop apply-2 ;;
+  start-history-healthy-control) history_start apply-3 ;;
+  stop-history-healthy-control) history_stop apply-3 ;;
   cleanup-observers)
     history_stop apply-1
     history_stop apply-2
+    history_stop apply-3
     ;;
   apply-healthy) apply apply-1 healthy 0 ;;
   apply-never-ready) apply apply-2 never-ready "$((10#$APP_UPDATE_DELAY_SECONDS))" ;;
+  apply-healthy-control) apply apply-3 healthy 0 ;;
   observe-healthy) observe after-apply-1 ;;
   observe-never-ready) observe after-apply-2 ;;
+  observe-healthy-control) observe after-apply-3 ;;
   cleanup-pulumi) cleanup_pulumi ;;
   cleanup-kind) cleanup_kind ;;
   cleanup-files)
     history_stop apply-1
     history_stop apply-2
+    history_stop apply-3
     rm -f "$fixture/dispatch-await-proof.test" "$fixture/Pulumi.$stack.yaml"
     rm -rf "$work"
     ;;
