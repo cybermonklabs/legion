@@ -99,14 +99,17 @@ const testMachineLoginURL = "https://dispatch.example/credentials/machine"
 // cluster, unless its row names KUBERNETES_SERVICE_HOST itself.
 func productionEnv(t *testing.T, env []string) []string {
 	t.Helper()
-	store := []string{"BROKER_SECRETS_KMS_KEY_ARN=" + testSecretsKMSKeyARN}
-	if slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "BROKER_SECRETS_STORE=") }) {
-		store = nil
+	has := func(prefix string) bool {
+		return slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, prefix) })
 	}
-	if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "BROKER_SIGNIN_CLIENT_SECRET_FILE=") }) {
-		store = append(store, "BROKER_SIGNIN_CLIENT_SECRET_FILE="+signInClientSecretFile(t))
+	settings := []string{"BROKER_SECRETS_KMS_KEY_ARN=" + testSecretsKMSKeyARN}
+	if has("BROKER_SECRETS_STORE=") {
+		settings = nil
 	}
-	return append(store,
+	if !has("BROKER_SIGNIN_CLIENT_SECRET_FILE=") {
+		settings = append(settings, "BROKER_SIGNIN_CLIENT_SECRET_FILE="+signInClientSecretFile(t))
+	}
+	return append(settings,
 		"BROKER_SECRETS_PREFIX="+testSecretsPrefix,
 		"BROKER_SIGNIN_ISSUER="+testSignInIssuer,
 		"BROKER_SIGNIN_CLIENT_ID="+ciphertest.SignInClientID,

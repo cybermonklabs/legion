@@ -69,7 +69,8 @@ type approvalFixtureSetup struct {
 	secretsFile string
 }
 
-// withSharedApprovalKey uses the pod key for sign-in on this owning test's issuer too.
+// withSharedApprovalKey uses the pod key for sign-in on this test's own issuer, for a test that
+// checks no sign-in token against a distinct key: both keys are published in that issuer's JWKS.
 func withSharedApprovalKey(s *approvalFixtureSetup) { s.sharedKey = true }
 
 // withApprovalSecrets supplies the actual store without first writing the default fixture file.

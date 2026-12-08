@@ -102,7 +102,7 @@ type rigSetup struct {
 	// failed discovery reads on, and what it bounds its member-kind read of Dispatch on
 	// (projectaccess.RelayedReadBound); nil is the wall clock.
 	pageClock clock.Clock
-	// providerOptions changes only the OAuth provider of the owning test.
+	// providerOptions configures the OAuth provider newRig builds.
 	providerOptions []ciphertest.ProviderOption
 }
 

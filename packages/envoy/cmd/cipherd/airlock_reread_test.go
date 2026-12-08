@@ -30,10 +30,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -277,33 +275,9 @@ func (r *airlockRereadRig) reread(name string) {
 	ctx, cancel := context.WithTimeout(r.t.Context(), testwait.Remaining(r.t, rereadSpare))
 	defer cancel()
 	if r.rereaderKey == nil {
-		insert := execUnder{ctx: ctx, conn: r.db, failed: func(err error) {
-			r.broker.gaveUp(r.t, ctx, "the session's insert into the broker's database", err)
-		}}
-		r.rereaderID, r.rereaderKey = ciphertest.InsertSession(r.t, insert, ciphertest.RereaderOperator)
+		r.rereaderID, r.rereaderKey = r.broker.insertRereader(r.t, ctx, r.db)
 	}
-	url := "http://" + r.broker.Addr + "/v1/secrets/" + name + "/reread"
-	signed, err := proof.Sign(r.rereaderKey, r.rereaderID, http.MethodPost, url, time.Now())
-	if err != nil {
-		r.t.Fatalf("proof.Sign: %v", err)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	request.Header.Set("Proof", signed)
-	resp, err := http.DefaultClient.Do(request)
-	if err != nil {
-		r.broker.failReread(r.t, ctx, "the broker's answer to POST "+url+" as a session", err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		r.broker.failReread(r.t, ctx, "the broker's answer to POST "+url+" as a session", err)
-	}
-	var reread map[string]any
-	_ = json.Unmarshal(raw, &reread)
-	if status := resp.StatusCode; status != http.StatusOK || reread["served"] != true {
+	if status, _, reread := r.broker.rereadAs(r.t, ctx, r.rereaderID, r.rereaderKey, name); status != http.StatusOK || reread["served"] != true {
 		r.t.Fatalf("a session's reread of %s = status %d, %v; want 200 and served", name, status, reread)
 	}
 }

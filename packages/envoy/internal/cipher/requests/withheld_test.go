@@ -24,7 +24,7 @@ const carol = "carol@example.com"
 
 func withSharedToken(t *testing.T, m *Machine) {
 	t.Helper()
-	retag(t, m, policytest.Secret(sharedToken, policy.OwnerShared, policy.TierAgent, "shared-token-v1"))
+	retag(t, m, sharedTokenSecret())
 }
 
 // recordApprover reads the approver a pending request's record names.

@@ -11,8 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
@@ -48,8 +46,7 @@ func lateAutomaticGrants(t *testing.T, m *Machine) int {
 // -race, amd64 where CI's leg runs arm64.
 func TestCreateAndRevokeByApproverUnderLoadNeverDeadlockOrFail(t *testing.T) {
 	t.Parallel()
-	m, enr0, key0, operator := newFixtureWithSecrets(t, append(fixtureSecrets(),
-		policytest.Secret(sharedToken, policy.OwnerShared, policy.TierAgent, "shared-token-v1")))
+	m, enr0, key0, operator := newFixtureWithSecrets(t, append(fixtureSecrets(), sharedTokenSecret()))
 	ctx := context.Background()
 	ids := []string{enr0}
 	keys := map[string]*ecdsa.PrivateKey{enr0: key0}
@@ -199,8 +196,7 @@ func TestReverseLockOrderAgainstRevokeByApproverDeadlocks(t *testing.T) {
 // leg runs arm64.
 func TestRequestsRacingTheWithholdOnFreshSessions(t *testing.T) {
 	t.Parallel()
-	m, _, _, operator := newFixtureWithSecrets(t, append(fixtureSecrets(),
-		policytest.Secret(sharedToken, policy.OwnerShared, policy.TierAgent, "shared-token-v1")))
+	m, _, _, operator := newFixtureWithSecrets(t, append(fixtureSecrets(), sharedTokenSecret()))
 	ctx := context.Background()
 	const sessions, racers = 4, 6
 	var mu sync.Mutex

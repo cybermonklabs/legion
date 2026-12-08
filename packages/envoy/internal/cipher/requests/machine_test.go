@@ -64,6 +64,10 @@ func fixtureSecrets() []memory.Secret {
 	}
 }
 
+func sharedTokenSecret() memory.Secret {
+	return policytest.Secret(sharedToken, policy.OwnerShared, policy.TierAgent, "shared-token-v1")
+}
+
 // fixtureStore is the memory.Store m's policy and values come from.
 func fixtureStore(m *Machine) *memory.Store {
 	return m.Secrets.(*memory.Store)

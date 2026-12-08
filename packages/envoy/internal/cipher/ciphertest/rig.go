@@ -165,15 +165,15 @@ type Rig struct {
 	// owner of the fixture secrets below and the operator of the sessions a test enrolls.
 	Operator string
 	// OperatorFile already holds Operator, trimmed — ready to hand to a helper.Broker as its
-	// OperatorFile field; "" for a rig built WithAPIOnly.
+	// OperatorFile field; "" for a rig built WithAPIOnly or WithSessionProofsOnly.
 	OperatorFile string
 	// UIToken is the ServiceAccount token this Rig's APIAccount presents on the routes Dispatch's
 	// server calls (UI). It is minted once, for an hour, so a test may send it from a goroutine
-	// of its own where failing t is not allowed.
+	// of its own where failing t is not allowed; "" for a rig built WithSessionProofsOnly.
 	UIToken string
 	// ListenerToken is ListenerAccount's own token, minted the same way: a listed caller that may
 	// introspect and nothing else, for a test driving what a caller's powers refuse; "" for a rig
-	// built WithAPIOnly or WithoutPageOrListener.
+	// built WithAPIOnly, WithoutPageOrListener or WithSessionProofsOnly.
 	ListenerToken string
 	Store         *store.Store
 	// Secrets is the memory store the broker reads, which a test writes to as a person would,
@@ -193,7 +193,7 @@ type Rig struct {
 	// podIssuer and podKey back every token this Rig mints — a pod's enrolment token, a service
 	// account's login token, and a subject token for the exchange: a local OIDC issuer this Rig's
 	// own verifier (wired into its enroll.Service and its api.Deps by NewRig) trusts, and the
-	// signing key they are minted under.
+	// signing key they are minted under. Both are nil for a rig built WithSessionProofsOnly.
 	podIssuer *oidctest.Issuer
 	podKey    *oidctest.Key
 	// serviceLogins is the broker's live BROKER_SERVICE_LOGINS: DaemonAccount, as legion-daemon,
@@ -249,7 +249,7 @@ type rigConfig struct {
 	storeName   string
 	storeFields map[string]string
 	// noPage, noOperatorFile and noListenerToken leave out the approval page, the operator file
-	// and ListenerToken (WithAPIOnly, WithoutPageOrListener).
+	// and ListenerToken (WithAPIOnly, WithoutPageOrListener, WithSessionProofsOnly).
 	noPage, noOperatorFile, noListenerToken bool
 	// sessionProofsOnly omits cluster identities and their issuer as well as page and CLI inputs.
 	sessionProofsOnly bool
@@ -818,7 +818,7 @@ func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
 }
 
 // ClusterVerifiers builds one cluster registry for the pod and API readers, sharing its discovered
-// key cache. It is for an owning fixture that asserts nothing of either reader's cache in isolation.
+// key cache. It is for a test that asserts nothing of either cache apart from the other.
 func ClusterVerifiers(t testing.TB, issuer, audience string) (identity.PodVerifier, []identity.CallerVerifier) {
 	t.Helper()
 	b := clusterBoot(t, issuer, audience)

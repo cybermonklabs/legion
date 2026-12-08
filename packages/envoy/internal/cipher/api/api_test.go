@@ -288,9 +288,7 @@ func newTestServerFrom(t *testing.T, file string, clk clock.Clock, parts serverP
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
-	// The provider takes the caller's options and then the one the provider choice adds, in a
-	// slice of their own allocated once, so the caller's slice is never appended to; the default
-	// exchangeProvider takes the caller's slice as it is.
+	// Only an added provider option needs a fresh slice, leaving the caller's slice untouched.
 	var extra ciphertest.ProviderOption
 	switch parts.provider {
 	case sharedKeysProvider:
@@ -302,9 +300,7 @@ func newTestServerFrom(t *testing.T, file string, clk clock.Clock, parts serverP
 	if parts.provider != noProvider {
 		options := providerOptions
 		if extra != nil {
-			options = make([]ciphertest.ProviderOption, len(providerOptions), len(providerOptions)+1)
-			copy(options, providerOptions)
-			options = append(options, extra)
+			options = slices.Concat(providerOptions, []ciphertest.ProviderOption{extra})
 		}
 		provider = ciphertest.NewOAuthProvider(t, st, issuer, options...)
 	}

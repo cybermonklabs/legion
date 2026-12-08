@@ -276,9 +276,15 @@ func (w *approvingWriter) Write(p []byte) (int, error) {
 // actor a person's sign-in presents.
 func forceMetadataMachine(t *testing.T) {
 	t.Helper()
+	selectMetadataIdentity(t)
+	gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+}
+
+// selectMetadataIdentity sets the machine identity and its audience without starting a server.
+func selectMetadataIdentity(t *testing.T) {
+	t.Helper()
 	t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityMetadata)
 	t.Setenv(cipherclient.MachineAudienceVar, "agent-secrets-vm")
-	gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 }
 
 // TestLoginTradesUnderThePersonsOwnSessionName: login's first trade is the one the broker binds
@@ -879,8 +885,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			if !row.googleFails {
 				forceMetadataMachine(t)
 			} else {
-				t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityMetadata)
-				t.Setenv(cipherclient.MachineAudienceVar, "agent-secrets-vm")
+				selectMetadataIdentity(t)
 			}
 			issuer := loginIssuerWithKey(t, person, signingKey)
 
