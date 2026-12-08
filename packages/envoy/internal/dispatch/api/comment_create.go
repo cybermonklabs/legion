@@ -1246,6 +1246,18 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	events = append(events, event)
+	// A person's own comment on an ask or reply in a thread takes that thread out of their Inbox,
+	// once the comment's record moved their read mark (queueCommentCreated, own_dismiss.go).
+	if kind, thread, replies := commentHead(comment.AskID, comment.ReplyTo); replies {
+		if login := directPersonLogin(comment.Author); login != "" {
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				return queueOwnReplyDismissal(b, login, kind, thread, comment.CreatedAt, comment.Author)
+			}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
 	// The test seam: a case holds the write here, with every event it appended and nothing
 	// committed, or ends it in a rollback (server beforeCommentCommit). It is the write phase's
 	// last statement, whose result is read once every statement before it has run and before the

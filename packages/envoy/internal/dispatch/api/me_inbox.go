@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -687,8 +688,9 @@ type meInboxRead struct {
 // meInboxPage is what the page's rows draw, read once for the whole page (meInboxPageReads) and kept
 // by the node each part belongs to: each Ask row with its reach, its thread's replies (each with the
 // targets it names, its attempts and the block it names), its rewordings and its followers; each
-// Reply row; and each Agent row's root, the replies under it (each with its attempts and its block)
-// and its session's name. The ask details every list of asks carries beside its rows are kept where
+// Reply row; each Agent row's root, the replies under it (each with its attempts and its block)
+// and its session's name; and the approval gate of each issue an Ask or a Reply row belongs to, by
+// issue key. The ask details every list of asks carries beside its rows are kept where
 // meInboxAsks reads them (openedEvents, backlinkCounts and askParts).
 type meInboxPage struct {
 	asks      map[string]openAskRow
@@ -700,6 +702,7 @@ type meInboxPage struct {
 	roots     map[string]model.Message
 	chains    map[string][]model.Message
 	titles    map[string]string
+	gates     map[string][]model.ApprovalGateLine
 }
 
 // meInboxRow is one entry as the statement answered it, with the parts of its page row that are
@@ -805,6 +808,7 @@ type meInboxOnceColumns struct {
 	askBlocks, commentBlocks, edits, followers       []pgtype.UndecodedBytes
 	threads, threadAnswers                           []pgtype.UndecodedBytes
 	roots, messages, attempts, messageBlocks, titles []pgtype.UndecodedBytes
+	gateReviews, gateRequests, gateVersions          []pgtype.UndecodedBytes
 	trees                                            []pgtype.UndecodedBytes
 }
 
@@ -814,6 +818,7 @@ func (once *meInboxOnceColumns) targets() []any {
 		&once.replies, &once.replyNamed, &once.replyAttempts, &once.askBlocks, &once.commentBlocks, &once.edits, &once.followers,
 		&once.threads, &once.threadAnswers,
 		&once.roots, &once.messages, &once.attempts, &once.messageBlocks, &once.titles,
+		&once.gateReviews, &once.gateRequests, &once.gateVersions,
 		&once.trees,
 	}
 }
@@ -923,9 +928,10 @@ func (read *meInboxRead) entry(types *pgtype.Map, columns *meInboxColumns, agent
 // assemble puts an entry's page row together from the page (meInboxPage): an Ask row as listInbox
 // reads one, with its thread as loadAskThreads reads it - the reply chain, the rewordings, the
 // followers and the claim and route, answers left empty as an Inbox row is an open ask; a Reply row
-// as listMyReplies reads one; and an Agent row's session named as nameAgentSessions names it, with
-// the conversation it draws as hydrateMessageThreads reads one, the root and every reply under it
-// oldest first.
+// as listMyReplies reads one; and an Agent row's session named as readMyReplies names it
+// (delivery.SessionTitle), with the conversation it draws as hydrateMessageThreads reads one, the
+// root and every reply under it oldest first. An Ask or a Reply row of an issue carries that
+// issue's approval gate, as GET /api/v1/issues/{key} answers it.
 func (read *meInboxRead) assemble(row *meInboxRow) error {
 	page := &read.page
 	missing := func(what string) error {
@@ -947,10 +953,16 @@ func (read *meInboxRead) assemble(row *meInboxRow) error {
 		row.Ask, row.askThread = &ask, &thread
 		row.askReplies = append([]model.Comment{}, page.replies[row.Node.ID]...)
 		row.askEdits = append([]model.AskEdit{}, page.edits[row.Node.ID]...)
+		if ask.Issue != nil {
+			ask.ApprovalGate = page.gates[ask.Issue.Key]
+		}
 	case meInboxPageThread:
 		thread, held := page.threads[row.Node.ID]
 		if !held {
 			return missing("thread")
+		}
+		if thread.Issue != nil {
+			thread.ApprovalGate = page.gates[thread.Issue.Key]
 		}
 		row.Thread = &thread
 	case meInboxPageAgent:
@@ -980,6 +992,7 @@ func (read *meInboxRead) readPage(types *pgtype.Map, columns *meInboxOnceColumns
 		roots:   make(map[string]model.Message, len(columns.roots)),
 		chains:  make(map[string][]model.Message, len(columns.roots)),
 		titles:  make(map[string]string, len(columns.titles)),
+		gates:   map[string][]model.ApprovalGateLine{},
 	}
 	if err := read.readAsks(types, columns, &page); err != nil {
 		return err
@@ -1003,6 +1016,9 @@ func (read *meInboxRead) readPage(types *pgtype.Map, columns *meInboxOnceColumns
 		page.threads[thread.ThreadID] = thread
 	}
 	if err := readAgentConversations(types, columns, &page); err != nil {
+		return err
+	}
+	if err := readApprovalGates(types, columns, &page); err != nil {
 		return err
 	}
 	for _, record := range records(types, columns.trees) {
@@ -1158,6 +1174,37 @@ func readAgentConversations(types *pgtype.Map, columns *meInboxOnceColumns, page
 		}
 		page.titles[session] = title
 	}
+	return nil
+}
+
+// readApprovalGates reads the approval gate of each issue an Ask or a Reply row of the page belongs
+// to into page, from what meInboxGateReads read: each gate document's latest review and open
+// approval request, then each issue's documents with their latest version and retirement, each
+// document's approval by the state rule every gate read applies (applyApprovals) and each issue's
+// lines by approvalGate, as queueApprovalGates reads them for the reads of a batch.
+func readApprovalGates(types *pgtype.Map, columns *meInboxOnceColumns, page *meInboxPage) error {
+	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
+	for _, record := range records(types, columns.gateReviews) {
+		review, err := docs.ScanReview(record)
+		if err != nil {
+			return fmt.Errorf("read a gate document's latest review: %w", err)
+		}
+		facts.reviews[review.ArtifactID] = review
+	}
+	for _, record := range records(types, columns.gateRequests) {
+		artifactID, request, err := scanOpenApprovalRequest(record)
+		if err != nil {
+			return fmt.Errorf("read a gate document's open approval request: %w", err)
+		}
+		facts.requests[artifactID] = request
+	}
+	inputs := map[string]*gateInput{}
+	for _, record := range records(types, columns.gateVersions) {
+		if err := addGateVersion(record, facts, inputs); err != nil {
+			return fmt.Errorf("read a gate document's versions: %w", err)
+		}
+	}
+	fillGates(page.gates, inputs)
 	return nil
 }
 
@@ -1992,7 +2039,7 @@ func meInboxPageReads(args *meInboxArgs, slots meInboxSlots) (meInboxReads, erro
 	),
 	agent_named as materialized (
 		select * from (` + bindFragment(messageBlocks, messageIDs, meInboxVisibility) + `) named
-	)`
+	)` + meInboxGateReads(askIDs, threadIDs)
 	trees := `null::record[]`
 	if slots.version != "" {
 		// Each text is asked for in the mode its reader registers it in (displayTreeReader): an
@@ -2069,8 +2116,34 @@ func meInboxPageReads(args *meInboxArgs, slots meInboxSlots) (meInboxReads, erro
 		`array(select row(attempt.*) from (` + bindFragment(messageDeliveriesQuery, messageIDs) + `) attempt)`,
 		`array(select row(b.*) from agent_named b)`,
 		`array(select row(titled.*) from (` + bindFragment(delivery.ResolveSessionTitlesQuery, sessions) + `) titled)`,
+		`array(select row(review.*) from (` + gateReviewsSelect + `) review)`,
+		`array(select row(request.*) from (` + gateOpenAsksSelect + `) request)`,
+		`array(select row(version.*) from (` + gateVersionsSelect + `) version)`,
 		trees,
 	}}, nil
+}
+
+// meInboxGateReads is the terms of the one statement the approval gates of the page are read
+// from: gate_keys, the issue of each Ask row (its ask's issue_key) and of each Reply row (its
+// user_threads row's issue_key), and over them the terms every gate read selects from
+// (gateArtifactsCTEs: gate_issues and gate_artifacts). The page's columns then read each gate
+// document's latest review (gateReviewsSelect), its open approval request (gateOpenAsksSelect)
+// and each issue's documents with their latest version and retirement (gateVersionsSelect) out
+// of those terms, the reads queueApprovalGates sends as a batch for the other reads, so the one
+// read answers each entry the gate GET /api/v1/issues/{key} answers its issue in no statement of
+// its own (readApprovalGates). The one read serves no past time, so it reads the open requests as
+// they stand.
+func meInboxGateReads(askIDs, threadIDs string) string {
+	return `,
+	gate_keys(keys) as materialized (
+		select coalesce(array_agg(distinct k.key), '{}') from (
+			select a.issue_key as key from asks a where a.id = any(` + askIDs + `::uuid[]) and a.issue_key is not null
+			union all
+			select u.issue_key from user_threads u
+			where u.login = $1 and u.thread_id = any(` + threadIDs + `::uuid[]) and u.issue_key is not null
+		) k
+	),
+	` + gateArtifactsCTEs(`(select keys from gate_keys)::text[]`)
 }
 
 // meInboxTrees is the stored display tree of each of the texts that has one (texttrees.ReadStatement),

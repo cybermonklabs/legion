@@ -452,8 +452,13 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 // The order is the person's marks lock, then owner, then the root of every Agent thread a
 // dismissal writes a mark for or a restore deletes one of, then the caller's rows, then the agent
 // rows it writes, then the project its events name. Steps 2 and 4 are the dismiss route's alone -
-// this button writes no dismissal - and they are numbered here rather than there because one
-// order written in two places is two orders as soon as one of them is edited:
+// Mark all read takes neither, because it writes no dismissal - and they are numbered here rather
+// than there because one order written in two places is two orders as soon as one of them is
+// edited. A person's own Agent reply takes the person's marks lock, then - for a reply to a block
+// of a message below the root - that message, then the thread's root `for update`, each before its
+// record's plan walks to the root, and writes the dismissal and the reply read marks after its
+// record (createStoredMessage, own_dismiss.go); an Agent thread has no issue or document owner to
+// lock:
 //
 //  0. the advisory lock of the caller's marks
 //     (lockPersonMarks, marksBesideTheInbox);

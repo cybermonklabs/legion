@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Add the optional `approval_gate` field to the rows of `GET /api/v1/asks/open?thread=1` that
+  stand on an issue, and to the ask and thread of each `GET /api/v1/me/inbox` entry that belongs
+  to an issue, in every state. Each `ApprovalGateLine` is the one `GET /api/v1/issues/{key}`
+  answers for that issue.
+time: 2026-12-08T00:35:40Z
+custom:
+  Issue: one-read-approval-gate

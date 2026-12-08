@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -113,7 +112,7 @@ func TestAPersonPageListsWhatWasDeliveredToTheirOwnNode(t *testing.T) {
 	onlyHidden := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Only for alice, though it names " + mention(dave) + "."}, "alice")
 	for _, reached := range []struct{ comment, person string }{{hidden.ID, carol}, {onlyHidden.ID, dave}} {
 		requireDeliveredToPerson(t, database, graphstore.KindComment, reached.comment, reached.person)
-		if err := reserveForItsAuthor(ctx, database, reached.comment); err != nil {
+		if err := reserveNodeForItsAuthorErr(ctx, database, graphstore.KindComment, reached.comment); err != nil {
 			t.Fatalf("reserve comment %s for its author: %v", reached.comment, err)
 		}
 	}
@@ -271,23 +270,6 @@ func requireDeliveredToPerson(t *testing.T, database *store.Store, kind, id, log
 	if reached := meInboxDeliveredTo(t, database, kind, id); !slices.Contains(reached, graphstore.KindPerson+":"+login) {
 		t.Fatalf("%s %s is delivered to %v, want %s's own node among them", kind, id, reached, login)
 	}
-}
-
-// reserveForItsAuthor moves the comment's node to visibility author, as a later release's
-// author-private write marks one. The store's writers admit a node reserved for its author only of
-// a kind the read registry flags (graphstore.AdmitAuthorOnly), and a comment is none, so the test
-// seeds the rows such a write would have stored (graphseedtest.SeedAuthorOnly), in one transaction.
-func reserveForItsAuthor(ctx context.Context, database *store.Store, comment string) error {
-	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, comment)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return fmt.Errorf("the store holds no node of the comment")
-		}
-		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
-	})
 }
 
 // requirePersonRows fails unless read, one answer of the person page, is want and nothing else, in

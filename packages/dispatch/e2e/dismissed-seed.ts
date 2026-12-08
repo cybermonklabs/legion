@@ -1,7 +1,7 @@
-import type { Response } from "@playwright/test";
+import type { Request, Response } from "@playwright/test";
 
 import type { MeInboxResponse } from "../web/src/api/types";
-import { dismissInbox } from "./api";
+import { dismissInbox, meInboxThreads } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 
 /**
@@ -43,15 +43,20 @@ export async function seedDismissedThreads({
   }
 }
 
-/** Whether `response` answers the Dismissed view's first page read: the one read's `dismissed`
- *  state with no cursor. */
-export function isDismissedPage(response: Response): boolean {
-  const url = new URL(response.url());
-  return (
+/** The parameters of a Dismissed page request, a read of the one read's `dismissed` state, or
+ *  null for another request. */
+export function dismissedPageQuery(request: Request): URLSearchParams | null {
+  const url = new URL(request.url());
+  return request.method() === "GET" &&
     url.pathname === "/api/v1/me/inbox" &&
-    url.searchParams.get("state") === "dismissed" &&
-    url.searchParams.get("cursor") === null
-  );
+    url.searchParams.get("state") === "dismissed"
+    ? url.searchParams
+    : null;
+}
+
+/** Matches the first page unless a cursor names the next page. */
+export function isDismissedPage(response: Response, cursor?: string): boolean {
+  return dismissedPageQuery(response.request())?.get("cursor") === (cursor ?? null);
 }
 
 /** The row ids one page of the Dismissed view's read answers, in its order: each entry's Reply
@@ -61,4 +66,20 @@ export function pageIds(answer: MeInboxResponse): string[] {
     if (entry.thread !== undefined) return [replyRowId(entry.thread.thread_id)];
     return entry.agent === undefined ? [] : [agentRowId(entry.agent.thread_id)];
   });
+}
+
+/** Count the reader's dismissed threads through the view's own cursor, without a `limit`: the one
+ *  read answers its `dismissed` state a page at a time. */
+export async function countDismissedThreads(login = "alice"): Promise<number> {
+  let counted = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await meInboxThreads(
+      { state: "dismissed", ...(cursor === undefined ? {} : { cursor }) },
+      { login }
+    );
+    counted += page.rows.length;
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor !== undefined);
+  return counted;
 }

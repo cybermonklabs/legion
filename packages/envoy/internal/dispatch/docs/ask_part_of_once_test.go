@@ -30,7 +30,7 @@ func TestASettlementThatRestoresAndRewordsAnAskStatesEachPartOfOnce(t *testing.T
 
 	editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node {
 		return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
-			Type: "paragraph", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "replacement"},
+			Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("replacement")},
 			Children: []*pmdoc.Node{{Type: "text", Text: "No decision remains."}},
 		}}}
 	})

@@ -11,8 +11,7 @@
  * and the count rises by what it took off. A press the reader stopped is no refusal - it may have
  * marked the rows - so the list is read again instead.
  *
- * It takes no row out of the list. A thread stays in the Inbox, read or not, until it is
- * dismissed (`useInboxDismiss.ts`), as an email stays until it is archived.
+ * It takes no row out of the list. Reading and dismissing a thread are separate actions.
  */
 
 import { useQueryClient } from "@tanstack/react-query";

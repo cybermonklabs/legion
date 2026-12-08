@@ -328,8 +328,9 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 // its inbound graph-edge count, and the part ids of its options and of its answer with its part
 // revision - and returns the apply that stamps them onto the asks once the batch is closed. The
 // three statements are queued in that order wherever an ask is read: the issue read queues them
-// beside its other reads (readIssueDetails), and a read of its own sends them as a batch of its
-// own (loadAskDetails). No ask queues nothing and its apply stamps nothing. A node kind refs
+// beside its other reads (readIssueDetails), the open-ask rows beside their approval gates
+// (finishOpenAskRows), and a read of its own sends them as a batch of its own (loadAskDetails).
+// No ask queues nothing and its apply stamps nothing. A node kind refs
 // declares no counting arms for is refused as the count is queued, which queues nothing and
 // answers nothing itself, so the apply reports that refusal. A read at a cut, which ctx carries,
 // queues its identity event alone and stamps nothing else: the reference graph keeps no history,
@@ -360,7 +361,7 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 }
 
 // loadAskDetails sends queueAskDetails's statements as a batch of their own on q, for an ask read
-// that queues nothing else: an owner's asks, the Inbox's rows, an event payload's asks. The batch
+// that queues nothing else: an owner's asks, an event payload's asks. The batch
 // holds q's connection until its results close, so nothing else reads the database in between.
 func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	batch := &pgx.Batch{}
@@ -533,9 +534,10 @@ type askReach struct {
 // Ask entry's row, readAsks and meInboxAsks), and the rows of GET /api/v1/asks/open?thread=1
 // (listOpenAsks), which carry that read's extras beside it (openAskThreadRow). It is the
 // ask shaped for display, the issue or project document it stands on, the issue's priority and the
-// priority that issue resolves to, the newest reply in its thread, the reader's own snooze and the
-// thread a card renders. scanOpenAskRow reads one out of openAskRowColumns, and finishOpenAskRows
-// adds its details and its thread for a read that reads them on the pool.
+// priority that issue resolves to, the newest reply in its thread, the approval gate of its issue,
+// the reader's own snooze and the thread a card renders. scanOpenAskRow reads one out of
+// openAskRowColumns, and finishOpenAskRows adds its details, its gate and its thread for a read
+// that reads them on the pool.
 type openAskRow struct {
 	shapedAsk
 	Issue    *askOwnerIssue    `json:"issue,omitempty"`
@@ -548,6 +550,10 @@ type openAskRow struct {
 	ResolvedPriority *int                `json:"resolved_priority"`
 	PriorityFrom     *string             `json:"priority_from"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
+	// ApprovalGate is the approval gate of the ask's issue, which finishOpenAskRows reads in the
+	// ask-details batch (queueApprovalGates) and GET /api/v1/me/inbox in its one statement
+	// (meInboxGateReads). A project document's ask has no issue and no gate.
+	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
 	// It is surfaced, never filtered: the row stays in everyone's list including its snoozer's,
 	// who folds it away while this moment is still ahead and sees it again once it passes.
@@ -605,19 +611,32 @@ func scanOpenAskRow(row pgx.Row, extra ...any) (openAskRow, error) {
 }
 
 // finishOpenAskRows adds to rows, read for who, what each carries beside its row: the details
-// every list of asks carries (loadAskDetails), then the thread a card renders (loadAskThreads),
-// and last each row's shape. The rows and the threads under them are one read of the stored
-// trees: each registers its texts with reader, which the caller resolves once its answer is whole
-// and its rows will not move again. It reads on the pool, never inside a transaction, because the
-// reach read ends with a listener call.
+// every list of asks carries (queueAskDetails) and the approval gate of each row's issue
+// (queueApprovalGates), read in one batch, then the thread a card renders (loadAskThreads), and
+// last each row's shape. The rows and the threads under them are one read of the stored trees:
+// each registers its texts with reader, which the caller resolves once its answer is whole and its
+// rows will not move again. It reads on the pool, never inside a transaction, because the reach
+// read ends with a listener call.
 func (s *server) finishOpenAskRows(ctx context.Context, who model.Actor, rows []*openAskRow, reader *displayTreeReader) error {
 	asks := make([]*model.Ask, len(rows))
 	askIDs := make([]string, len(rows))
+	var issueKeys []string
 	for index, row := range rows {
 		asks[index] = &row.Ask
 		askIDs[index] = row.ID
+		if row.Issue != nil {
+			issueKeys = append(issueKeys, row.Issue.Key)
+		}
 	}
-	if err := loadAskDetails(ctx, s.deps.Store.Pool, who, asks); err != nil {
+	batch := &pgx.Batch{}
+	applyDetails := queueAskDetails(ctx, batch, who, asks)
+	gates := queueApprovalGates(ctx, batch, issueKeys)
+	if batch.Len() != 0 {
+		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+			return err
+		}
+	}
+	if err := applyDetails(); err != nil {
 		return err
 	}
 	threads, err := s.loadAskThreads(ctx, who, askIDs, reader)
@@ -625,8 +644,11 @@ func (s *server) finishOpenAskRows(ctx context.Context, who model.Actor, rows []
 		return err
 	}
 	for _, row := range rows {
+		if row.Issue != nil {
+			row.ApprovalGate = gates[row.Issue.Key]
+		}
 		row.Thread = threads[row.ID]
-		// The row's shape is taken once the ask is final: loadAskDetails has just written the part
+		// The row's shape is taken once the ask is final: queueAskDetails has just written the part
 		// ids of its options and of its answer into the row these fields stand in front of.
 		row.shape(reader)
 	}

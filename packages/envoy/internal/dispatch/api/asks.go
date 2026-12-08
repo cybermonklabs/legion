@@ -1193,8 +1193,9 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	reader.resolve()
 	// At a cut each row leaves out what a row of the Inbox leaves out (inboxAtTheCut): the
-	// caller's snooze, which keeps no history, the fields of askFieldsAtTheCut and of its thread
-	// what threadsAtTheCut names. Waiting-person omissions were recorded while counting the rows above.
+	// caller's snooze, which keeps no history, what its approval gate's approvals leave out, the
+	// fields of askFieldsAtTheCut and of its thread what threadsAtTheCut names. Waiting-person
+	// omissions were recorded while counting the rows above.
 	if atCut {
 		asks := make([]model.Ask, len(response.Asks))
 		threads := make([]*askThread, len(response.Asks))
@@ -1202,6 +1203,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		for index := range response.Asks {
 			asks[index] = response.Asks[index].Ask
 			leaveOut(r.Context(), at(index)+"/snoozed_until")
+			approvalGateAtTheCut(r.Context(), response.Asks[index].ApprovalGate, at(index))
 			threads[index], places[index] = &response.Asks[index].Thread, at(index)+"/thread"
 		}
 		if err := s.threadsAtTheCut(r.Context(), threads, places, trees); err != nil {

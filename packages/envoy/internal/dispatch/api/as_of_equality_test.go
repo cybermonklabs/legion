@@ -182,6 +182,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	}
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+asOfProject+"/default-assignee", map[string]any{"assignee": "alice"}, "alice")
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+asOfOtherProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
+	publishGatedSteps(t, handler, asOfProject, []string{model.GatedStepCriteria, model.GatedStepSpec})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": asOfKeptPriority, "title": "Keep the record"}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": asOfAddedPriority, "title": "Answer the past"}, "alice")
 
@@ -317,19 +318,32 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 	t.Helper()
 	w.hidden = decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
 		map[string]any{"body": "The " + asOfSearchWord + " notes its author keeps to herself."}, brokerTestPerson)).ID
-	ctx := t.Context()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, w.hidden)
+	reserveNodeForItsAuthor(t, database, graphstore.KindComment, w.hidden)
+}
+
+// reserveNodeForItsAuthor fails unless the node is reserved for its author.
+func reserveNodeForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
+	t.Helper()
+	if err := reserveNodeForItsAuthorErr(t.Context(), database, kind, id); err != nil {
+		t.Fatalf("reserve the %s %s for its author: %v", kind, id, err)
+	}
+}
+
+// reserveNodeForItsAuthorErr moves the node to visibility author, as a later release's
+// author-private write marks one. The store's writers admit a node reserved for its author only of
+// a kind the read registry flags (graphstore.AdmitAuthorOnly), and a comment is none, so the test
+// seeds the rows such a write would have stored (graphseedtest.SeedAuthorOnly), in one transaction.
+func reserveNodeForItsAuthorErr(ctx context.Context, database *store.Store, kind, id string) error {
+	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
 		if err != nil {
 			return err
 		}
 		if !found {
-			return errors.New("the store holds no node of the comment")
+			return errors.New("the store holds no node of it")
 		}
 		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
-	}); err != nil {
-		t.Fatalf("reserve the comment %s for its author, %s: %v", w.hidden, brokerTestPerson, err)
-	}
+	})
 }
 
 // seedAnsweredThenResolved writes the ask answered and then resolved before the cut
@@ -417,6 +431,7 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child,
 		map[string]any{"external_links": []map[string]string{{"url": asOfExternalURL}}}, "alice")
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+asOfProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
+	publishGatedSteps(t, handler, asOfProject, []string{model.GatedStepSpec})
 
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph the spec gained after the cut.\n"}},

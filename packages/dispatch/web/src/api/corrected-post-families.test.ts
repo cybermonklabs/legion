@@ -388,7 +388,7 @@ function propertyName(name: ts.PropertyName): string | undefined {
 /** Each `queryKey` property of `sources` that keys a query (`keyProperties`): C-Q1's literal
  *  families, and each computed key's (C-Q1's second command, `queryKey: *[^\[ ]`, and the keys
  *  neither of its commands reads: a literal spread from another key,
- *  `queryKey: [...myRepliesKey, "count"]`, one whose array opens on the next line, a shorthand
+ *  `queryKey: [...meInboxKey, "count"]`, one whose array opens on the next line, a shorthand
  *  `{ queryKey }`, and a name quoted, computed from a string or spaced from its colon). A key in a
  *  comment is no key: a source's comments are taken out (`sourceOf`). */
 function keySites(sources: readonly Source[]): {

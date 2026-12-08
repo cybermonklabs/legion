@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 // TestAPersonPageDecidesAndListsInOneSnapshot holds the person page to deciding 200 or 404 and
@@ -13,8 +15,8 @@ import (
 // write on another connection that reserves that comment for alice: its node moved to visibility
 // author with that attribute stated beside it. The store's writers take no comment reserved for
 // its author (graphstore.ErrVisibilityNotAdmitted), so the move is seeded straight into the store
-// as such a write would store it (reserveForItsAuthor, through graphseedtest.SeedAuthorOnly). The
-// route decided on a snapshot in which bob may see the comment, so it answers 200 with that
+// as such a write would store it (reserveNodeForItsAuthorErr, through graphseedtest.SeedAuthorOnly).
+// The route decided on a snapshot in which bob may see the comment, so it answers 200 with that
 // comment on its row, and never 200 with no rows, which is what a list read outside the
 // decision's snapshot answers. bob's next read of the page answers 404, which proves the write
 // committed and took the comment out of his view.
@@ -37,7 +39,7 @@ func TestAPersonPageDecidesAndListsInOneSnapshot(t *testing.T) {
 	reserved := 0
 	served.betweenPersonPageReads = func() {
 		reserved++
-		if err := reserveForItsAuthor(ctx, database, comment); err != nil {
+		if err := reserveNodeForItsAuthorErr(ctx, database, graphstore.KindComment, comment); err != nil {
 			t.Errorf("reserve %s's comment %s for her between the route's two reads: %v", person, comment, err)
 		}
 	}

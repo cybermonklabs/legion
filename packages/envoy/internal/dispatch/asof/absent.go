@@ -127,7 +127,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/open_asks/*/waiting_on_person", reasonProjectDefault},
 		{"/open_asks/*/approval/documents", reasonMigrationFill},
 		{"/open_asks/*/anchor/block_id", reasonAnchorBlockID},
-	}, documentFields("/artifacts/*"), askWordingFields("/open_asks/*")),
+	}, documentFields("/artifacts/*"), documentFields("/approval_gate/*"), askWordingFields("/open_asks/*")),
 	// An unpaged listing is an array of issues; a paged one holds them under issues. The listing
 	// counts an issue's open asks and resolve answers keys: neither gives an ask's wording.
 	"GET /api/v1/issues":         slices.Concat(issueListingFields("/*"), issueListingFields("/issues/*")),
@@ -162,13 +162,14 @@ var AbsentFields = map[string][]AbsentField{
 	// restore writes only an ask whose decision came before the edit it undoes, so it writes an ask
 	// open at the cut after the ask's first state event after the cut, which holds the wording then.
 	// Each row is the open-ask row the Inbox answers, read at the cut as an Inbox row is, so it may
-	// leave out what an Inbox row leaves out: the caller's snooze, the ask's fields and its thread's.
+	// leave out what an Inbox row leaves out: the caller's snooze, the ask's fields, its thread's and
+	// its approval gate's.
 	"GET /api/v1/asks/open": slices.Concat([]AbsentField{
 		{"/asks/*/snoozed_until", reasonNoEvent},
-	}, askFields("/asks/*"), routeReachFields("/asks/*/thread"), commentFields("/asks/*/thread/replies/*")),
+	}, askFields("/asks/*"), routeReachFields("/asks/*/thread"), commentFields("/asks/*/thread/replies/*"), documentFields("/asks/*/approval_gate/*")),
 	"GET /api/v1/inbox": slices.Concat([]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},
-	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*")),
+	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*"), documentFields("/*/approval_gate/*")),
 	"GET /api/v1/agents/{session_id}/answers": {
 		{"/items", reasonSessionPublication},
 		{"/items/*/ask/question", reasonAskWording},

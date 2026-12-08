@@ -26,6 +26,10 @@
 # The mention arm names a person by the address the text grammar reads, `dispatch://person/<login>`,
 # whose login is an email lowercased: the harness's bare logins (alice, bob) are nobody a mention
 # reaches.
+#
+# Each build also dismisses three threads through the writer's own reply or answer: a comment
+# thread, an ask's thread and a separate direct Agent conversation. Each projection is read
+# immediately after its write, and each arm must run in both halves before the census is read.
 set -euo pipefail
 
 usage() {
@@ -358,6 +362,9 @@ mkdir -p "$work/home"
 # people holds.
 no_project_threads=0
 session_threads=0
+own_reply_dismissals=0
+own_answer_dismissals=0
+own_agent_dismissals=0
 
 # seed_half HALF: the corpus arms one build writes. Each arm is written through the API of the
 # server now booted, so each is that build's own: the first half the release before's, the second
@@ -365,6 +372,7 @@ session_threads=0
 seed_half() {
   local half="$1" issue closed ask answered answer answer_at comment message version dismissed
   local dm_message dm read_mark agent_reply broadcast copy document document_id
+  local own_comment own_ask own_ask_at own_dm own_agent_reply own_session="census-own-$half"
   issue="$(expect "$census_person" 201 POST "/api/v1/issues" \
     "{\"project\":\"$project\",\"title\":\"$(printf %s "$half" | tr a-z A-Z) seeding $RANDOM\",\"body\":\"The $half half of the census corpus.\"}" \
     "$half: the issue" | jq -r .key)" || return 0
@@ -502,6 +510,85 @@ seed_half() {
   expect "$census_person" 200 POST "/api/v1/me/inbox/read" \
     "{\"read_through\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" "$half: Mark all read" >/dev/null || true
 
+  # Own-write dismissals use fresh threads so none replaces the read-state arms above. The
+  # writer first takes part, somebody else replies, then the writer's own reply or answer
+  # dismisses that thread. A projection assertion alone is not enough: the census below also
+  # holds its dismissal to the tuple this build writes or the backfill states for the older one.
+  own_comment="$(expect "$census_person" 201 POST "/api/v1/issues/$issue/comments" \
+    "{\"body\":\"The $half own-reply dismissal thread.\"}" "$half: the own-reply root" | jq -r .id)" || true
+  if [[ -n "${own_comment:-}" && "$own_comment" != null ]]; then
+    expect "$census_other" 201 POST "/api/v1/issues/$issue/comments" \
+      "{\"body\":\"Somebody else's reply before the $half own reply.\",\"reply_to\":\"$own_comment\"}" \
+      "$half: the other person's reply before the own reply" >/dev/null || true
+    if expect "$census_person" 201 POST "/api/v1/issues/$issue/comments" \
+      "{\"body\":\"The $half own reply dismisses this thread.\",\"reply_to\":\"$own_comment\"}" \
+      "$half: the own reply" >/dev/null; then
+      dismissed="$(psql_db -At -c "select count(*) from user_threads where login = '$census_person' and kind = 'comment' and thread_id = '$own_comment' and dismissed_at is not null")" || dismissed=""
+      if [[ "$dismissed" == 1 ]]; then
+        own_reply_dismissals=$((own_reply_dismissals + 1))
+        pass "$half: own reply dismissal holds on $census_person's comment thread $own_comment (user_threads.dismissed_at)"
+      else
+        fail "$half: own reply dismissal left $census_person's comment thread $own_comment undismissed"
+      fi
+    fi
+  fi
+
+  own_ask="$(expect "$census_other" 201 POST "/api/v1/issues/$issue/asks" \
+    "{\"question\":\"Does the $half own answer dismiss its thread?\",\"asked_of\":\"$census_person\"}" \
+    "$half: the other person's ask of the writer" | jq -r .id)" || true
+  if [[ -n "${own_ask:-}" && "$own_ask" != null ]]; then
+    expect "$census_person" 201 POST "/api/v1/issues/$issue/comments" \
+      "{\"body\":\"Checking the $half ask before answering.\",\"ask_id\":\"$own_ask\"}" \
+      "$half: the writer takes part in the ask's thread" >/dev/null || true
+    expect "$census_other" 201 POST "/api/v1/issues/$issue/comments" \
+      "{\"body\":\"Another person's reply on the $half ask.\",\"ask_id\":\"$own_ask\"}" \
+      "$half: the other person's reply before the own answer" >/dev/null || true
+    own_ask_at="$(request "$census_person" GET "/api/v1/asks/$own_ask" | jq '.edited_at')"
+    if expect "$census_person" 200 POST "/api/v1/asks/$own_ask/answer" \
+      "{\"text\":\"Yes, in the $half half.\",\"expected_edited_at\":$own_ask_at}" \
+      "$half: the own answer" >/dev/null; then
+      dismissed="$(psql_db -At -c "select count(*) from user_threads where login = '$census_person' and kind = 'ask' and thread_id = '$own_ask' and dismissed_at is not null")" || dismissed=""
+      if [[ "$dismissed" == 1 ]]; then
+        own_answer_dismissals=$((own_answer_dismissals + 1))
+        pass "$half: own answer dismissal holds on $census_person's ask thread $own_ask (user_threads.dismissed_at)"
+      else
+        fail "$half: own answer dismissal left $census_person's ask thread $own_ask undismissed"
+      fi
+    fi
+  fi
+
+  # A session of this arm alone keeps the existing conversation's Clear, read_replies and
+  # explicit dismissal unchanged. Its root adds one no-project thread and its session's reply
+  # adds one session-authored thread, counted with the other arms of those narrowings.
+  own_dm="$(expect "$census_person" 201 POST "/api/v1/agents/$own_session/messages" \
+    "{\"body\":\"The $half own-dismissal direct message.\",\"delivery\":\"btw\"}" \
+    "$half: the own-dismissal Agent root" | jq -r .id)" || true
+  if [[ -n "${own_dm:-}" && "$own_dm" != null ]]; then
+    no_project_threads=$((no_project_threads + 1))
+    own_agent_reply=""
+    if settled_attempt message_deliveries "message_id = '$own_dm'"; then
+      own_agent_reply="$(expect agent 201 POST "/api/v1/messages/$own_dm/reply" \
+        "{\"actor\":{\"kind\":\"session\",\"id\":\"$own_session\"},\"attempt\":1,\"body\":\"The $half session replied before the own reply.\"}" \
+        "$half: the session's reply before the own Agent reply" | jq -r .id)" || true
+    else
+      fail "$half: the own-dismissal Agent root's attempt never settled, so its session had no delivery to answer"
+    fi
+    if [[ -n "${own_agent_reply:-}" && "$own_agent_reply" != null ]]; then
+      session_threads=$((session_threads + 1))
+      if expect "$census_person" 201 POST "/api/v1/agents/$own_session/messages" \
+        "{\"body\":\"The $half own Agent reply dismisses this thread.\",\"delivery\":\"btw\",\"in_reply_to\":\"$own_agent_reply\"}" \
+        "$half: the own Agent reply" >/dev/null; then
+        dismissed="$(psql_db -At -c "select count(*) from user_agent_thread_dismissed where login = '$census_person' and message_id = '$own_dm' and dismissed_at is not null")" || dismissed=""
+        if [[ "$dismissed" == 1 ]]; then
+          own_agent_dismissals=$((own_agent_dismissals + 1))
+          pass "$half: own Agent reply dismissal holds on $census_person's Agent thread $own_dm (user_agent_thread_dismissed)"
+        else
+          fail "$half: own Agent reply dismissal left $census_person's Agent thread $own_dm undismissed"
+        fi
+      fi
+    fi
+  fi
+
   # The mention arm: a comment that points at a person, by the address its body writes, and at a
   # role and a session, by its mentions.
   expect "$census_person" 201 POST "/api/v1/issues/$issue/comments" \
@@ -607,6 +694,17 @@ if [[ -n "$capture_sql" ]] && capture "$work/capture-after.txt"; then
   captured_after=1
 fi
 seed_half "now"
+
+# One successful projection assertion per arm and per build is required: deleting an arm or
+# failing to seed either half cannot leave a census over a smaller, passing corpus.
+for arm in "own_reply $own_reply_dismissals" "own_answer $own_answer_dismissals" "own_agent $own_agent_dismissals"; do
+  name="${arm%% *}" count="${arm#* }"
+  if [[ "$count" == 2 ]]; then
+    pass "the $name dismissal arm ran in both halves ($count projection rows asserted)"
+  else
+    fail "the $name dismissal arm asserted $count projection rows, want 2 (one per build)"
+  fi
+done
 
 # The outbox publishes after the write commits, and published_destinations is what it records, so
 # the run waits for every event to be published before it reads the census.

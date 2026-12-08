@@ -393,7 +393,7 @@ func queueKeepUnmarkedRow(b *store.WriteBatch, thread thread, w Write, login str
 // conflict arm that moves no mark still locks the row, as the trigger's upsert did. The writer's
 // node is written earlier in the write phase, with their participation (step 1).
 func queueKeepRow(b *store.WriteBatch, thread thread, w Write, login string, event int64) error {
-	mark, params, err := graphstore.MarkArm(8, "kept", graphstore.TupleReadThrough, thread.kind, thread.id, w.Who, event)
+	mark, params, err := graphstore.MarkArm(8, "kept", graphstore.TupleReadThrough, thread.kind, w.Who, event)
 	if err != nil {
 		return fmt.Errorf("record %s's read mark on %s/%s: %w", login, thread.kind, thread.id, err)
 	}
@@ -405,7 +405,7 @@ func queueKeepRow(b *store.WriteBatch, thread thread, w Write, login string, eve
 			on conflict (login, thread_id) do update
 				set read_through = excluded.read_through
 				where user_threads.read_through < excluded.read_through
-			returning login, read_through as at
+			returning login, read_through as at, thread_id::text as to_id
 		),
 		`+mark+`
 		select 1

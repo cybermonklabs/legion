@@ -402,8 +402,9 @@ func dismissedScaleOver(ratio, bound float64) bool {
 // 8, 7, 7, 12 and 17), and its writes and locks changed or locked as many rows (0 for the four
 // reads, 245 for the dismissal, 2,576 for Mark all read). Besides the reads the test names, every
 // read request sends the caller's identity upsert (`insert into people … on conflict do nothing`,
-// counted as a change), `select now()` and the read of the page's session names
-// (nameAgentSessions: 126 rows and 18 accesses at the pile, 60 and 20 at one page dismissed).
+// counted as a change), `select now()` and the read of the page's session names (the stored
+// titles read, delivery.ResolveSessionTitlesQuery: 126 rows and 18 accesses at the pile, 60 and 20
+// at one page dismissed).
 // The four reads' figures were counted over GET /api/v1/me/replies (listMyReplies), the route the
 // bounds were set on; the four ask the one read here (meInboxStatement), which the bounds hold to
 // the same multiples, and a run prints its counts in the table.

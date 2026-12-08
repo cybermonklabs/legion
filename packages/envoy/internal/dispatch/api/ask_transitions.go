@@ -687,14 +687,26 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		return model.Ask{}, nil, err
 	}
 	// What the transition stated on the ask's node, what its parts state and its record in the
-	// ask's thread learn the event the step before appended.
+	// ask's thread learn the event the step before appended. A person's own answer then takes the
+	// ask's thread out of their Inbox, once its record moved their read mark (own_dismiss.go).
+	login := ""
+	if transition.EventType == "ask.answered" && ask.Answer != nil {
+		if own := directPersonLogin(actor); own != "" && own == model.CanonicalLogin(ask.Answer.User) {
+			login = own
+		}
+	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, held, graphstore.LatestEvent)
 		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
-		if recording == nil {
+		if recording != nil {
+			if err := recording.Queue(b, graphstore.LatestEvent); err != nil {
+				return err
+			}
+		}
+		if login == "" {
 			return nil
 		}
-		return recording.Queue(b, graphstore.LatestEvent)
+		return queueOwnReplyDismissal(b, login, graphstore.KindAsk, ask.ID, ask.Answer.At, actor)
 	}); err != nil {
 		return model.Ask{}, nil, err
 	}

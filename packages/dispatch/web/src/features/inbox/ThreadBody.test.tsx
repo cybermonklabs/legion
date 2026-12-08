@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
-import { issueQuery } from "../../api/queries";
+import { agentConversationQuery, issueQuery, meInboxQuery, openAsksKey } from "../../api/queries";
 import type {
   Agent,
   Comment,
@@ -24,6 +24,8 @@ import { OrderPicker } from "../threads/order-picker-fixture";
 import { agentRow, plannerAgentRow, withConversation } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { answerOneRead, answerOpenAsks } from "./inbox-fixture";
+import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 
@@ -794,6 +796,95 @@ test("an Agent card shows nothing of a reply refused in another card of its sess
     ["planner", "reply-1"],
     ["planner", "reply-1"],
   ]);
+});
+
+test("an Agent reply waits through early removal on a phone and refreshes its conversation and Replies once", async () => {
+  const phone = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const oldWidth = phone.innerWidth;
+  phone.happyDOM.setViewport({ width: 390 });
+  const planner = plannerAgentRow({ unread: false, unread_count: 0, unread_reply_ids: [] });
+  const first = withConversation(planner, {
+    message: message("message-1", "Question one"),
+    replies: [],
+  });
+  const nextRow = agentRow("message-2", {
+    ...planner,
+    reply: { ...planner.reply, created_at: "2026-10-12T00:30:00Z", id: "reply-2" },
+    thread_id: "message-2",
+  });
+  const next = withConversation(nextRow, {
+    message: message("message-2", "Question two"),
+    replies: [],
+  });
+  let served = [first, next];
+  spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
+  spy("getCredentialPending", { pending: [] });
+  spy("listAgents", [session]);
+  const listOpenAsks = answerOpenAsks([]);
+  const getMeInbox = answerOneRead(() => ({ threads: served }));
+  const sent = Promise.withResolvers<Message>();
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(sent.promise);
+  restores.push(listOpenAsks, getMeInbox, createAgentMessage);
+  const { queryClient, unmount } = renderInbox();
+  const invalidate = spyOn(queryClient, "invalidateQueries");
+  const user = userEvent.setup();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]));
+    const inboxThreadReads = () =>
+      getMeInbox.mock.calls.filter(([input]) => input?.state === "inbox").length;
+    expect(inboxThreadReads()).toBe(1);
+    await user.click(shortRow("agent:message-1"));
+    const view = within(await screen.findByTestId("inbox-reading-view"));
+    await user.click(await view.findByRole("textbox", { name: "Comment" }));
+    await user.paste("Another thought");
+    const send = view.getByRole("button", { name: "Send" });
+    await user.click(send);
+    await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
+    served = [next];
+    await act(async () => queryClient.invalidateQueries({ queryKey: meInboxQuery().queryKey }));
+    await waitFor(() => expect(rowIds()).toEqual(["agent:message-2"]));
+    expect(screen.getByTestId("inbox-reading-view")).toHaveAttribute(
+      "data-inbox-reading-row",
+      "agent:message-1"
+    );
+    expect(send).toHaveFocus();
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
+    await act(async () =>
+      sent.resolve(message("own-reply", "Another thought", { in_reply_to: "message-1" }))
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("inbox-reading-view")).toHaveAttribute(
+        "data-inbox-reading-row",
+        "agent:message-2"
+      )
+    );
+    expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
+    expect(rowIds()).toEqual(["agent:message-2"]);
+    // The direct reply's read-back reads the one read alone, never the open asks.
+    expect(
+      invalidate.mock.calls.filter(
+        ([filters]) => JSON.stringify(filters?.queryKey) === JSON.stringify(openAsksKey)
+      )
+    ).toHaveLength(0);
+    expect(inboxThreadReads()).toBe(3); // Initial read, live read, and the write's own read.
+    expect(
+      invalidate.mock.calls.filter(
+        ([filters]) =>
+          JSON.stringify(filters?.queryKey) ===
+          JSON.stringify(agentConversationQuery(session.session_id).queryKey)
+      )
+    ).toHaveLength(1);
+    expect(createAgentMessage).toHaveBeenCalledTimes(1);
+  } finally {
+    invalidate.mockRestore();
+    unmount();
+    phone.happyDOM.setViewport({ width: oldWidth });
+  }
 });
 
 // An Agent card's box replies under its thread's newest message, which no press of the reader's

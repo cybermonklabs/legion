@@ -155,8 +155,23 @@ func TestTheOneReadDropsANodeItsCallerMayNotSee(t *testing.T) {
 		for _, query := range []url.Values{nil, {"state": {myRepliesStateUnread}}} {
 			got := readMeInboxAs(t, withHidden.handler, "alice", query)
 			want := readMeInboxAs(t, without.handler, "alice", query)
-			// The statement's own clock is the one field of the answer no seed decides.
+			// The statement's own clock and the ids of the issue's documents, which each store draws
+			// for itself, are the fields of the answer no seed decides.
 			got.AsOf, want.AsOf = time.Time{}, time.Time{}
+			for _, answer := range []meInboxResponse{got, want} {
+				for _, entry := range answer.Entries {
+					var gate []model.ApprovalGateLine
+					switch {
+					case entry.Ask != nil:
+						gate = entry.Ask.ApprovalGate
+					case entry.Thread != nil:
+						gate = entry.Thread.ApprovalGate
+					}
+					for index := range gate {
+						gate[index].ArtifactID = nil
+					}
+				}
+			}
 			gotJSON, _ := json.Marshal(got)
 			wantJSON, _ := json.Marshal(want)
 			if string(gotJSON) != string(wantJSON) {

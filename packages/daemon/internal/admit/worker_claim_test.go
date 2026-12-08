@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// keyedToken is the claim token of the agent named name on issue, in the test project.
-func keyedToken(t *testing.T, issue string, name claim.Agent) claim.Token {
+// agentToken is the claim token of the agent named name on issue, in the test project.
+func agentToken(t *testing.T, issue string, name claim.Agent) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
@@ -54,7 +54,7 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 	pool := migratedPool(t)
 	const key = "LEGION-310"
 	seedSlottedInPhase(t, pool, testProject, key, "A", phase.Testing, nil)
-	keyed := keyedToken(t, key, "implementer")
+	keyed := agentToken(t, key, "implementer")
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx,
 			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 2}); err != nil {
@@ -95,7 +95,7 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	pool := migratedPool(t)
 	const key = "LEGION-310"
 	seedSlottedInPhase(t, pool, testProject, key, "A", phase.Testing, nil)
-	keyed := keyedToken(t, key, "implementer")
+	keyed := agentToken(t, key, "implementer")
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx,
 			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 2}); err != nil {
