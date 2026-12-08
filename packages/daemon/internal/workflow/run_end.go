@@ -444,7 +444,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			}
 			continue
 		}
-		site := placeNamed(record.TaskPlace{Kind: place.Kind, Position: place.Place}, ranAt)
+		site := placeNamed(place.TaskPlace(), ranAt)
 		if err := e.endStep(ctx, tx, row, ran.issue, ran.walk, site, runs.endOf(run)); err != nil {
 			return err
 		}

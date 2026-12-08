@@ -142,14 +142,32 @@ func NewNewsClaims(root Issue, facts *NewsFacts) *NewsClaims {
 // Root is the tree root whose tree c names the holders of.
 func (c *NewsClaims) Root() Issue { return c.root }
 
-// Seed holds each issue of the tree, as facts its caller read in its transaction name it, under
-// its key where c holds no issue of that key yet, so Member reads the tree's issues again only for
-// a key of no issue of the tree. An issue c already holds was read in the same transaction, and is
-// kept.
+// Seed holds each issue and its open runs from facts where c has not read that key yet.
+// Members with no runs are cached too. Facts and any cached values were read in the same
+// transaction, so Member and readRuns need not read them again.
 func (c *NewsClaims) Seed(facts *NewsFacts) {
+	var unread map[string][]Run
 	for _, member := range facts.Members {
 		if _, held := c.members[member.Key]; !held {
 			c.members[member.Key] = member
+		}
+		if _, read := c.openRuns[member.Key]; !read {
+			if unread == nil {
+				unread = make(map[string][]Run, len(facts.Members))
+			}
+			unread[member.Key] = nil
+		}
+	}
+	for _, run := range facts.Runs {
+		if runs, needed := unread[run.Ref.Issue()]; needed {
+			unread[run.Ref.Issue()] = append(runs, run)
+		}
+	}
+	if c.openRuns == nil {
+		c.openRuns = unread
+	} else {
+		for issue, runs := range unread {
+			c.openRuns[issue] = runs
 		}
 	}
 }
@@ -352,8 +370,13 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 	}
 	runKeys := make([]RoleRunKey, 0, len(holders))
 	issues := make([]string, 0, len(holders))
+	seen := make(map[string]struct{}, len(holders))
 	for _, holder := range holders {
-		if !slices.Contains(issues, holder.Issue.Key) {
+		if holder.Role == claim.RoleArchitect {
+			continue
+		}
+		if _, read := seen[holder.Issue.Key]; !read {
+			seen[holder.Issue.Key] = struct{}{}
 			issues = append(issues, holder.Issue.Key)
 		}
 	}
@@ -361,13 +384,19 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 	if err != nil {
 		return nil, err
 	}
+	architects := make(map[string]int64)
 	for key, holder := range holders {
 		if holder.Role == claim.RoleArchitect {
-			rows, err := records.Phases(ctx, tx, holder.Issue.Key)
-			if err != nil {
-				return nil, err
+			entry, read := architects[holder.Issue.Key]
+			if !read {
+				rows, err := records.Phases(ctx, tx, holder.Issue.Key)
+				if err != nil {
+					return nil, err
+				}
+				entry = ArchitectRow(rows).Entry
+				architects[holder.Issue.Key] = entry
 			}
-			holder.Entry = ArchitectRow(rows).Entry
+			holder.Entry = entry
 		} else if run, ran := RoleEntryRun(entries, holder.Issue.Key, holder.Role); ran {
 			holder.Entry, holder.PlanTask = run.Entry.Entry, run.Ref.Task().String()
 		}

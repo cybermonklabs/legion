@@ -150,17 +150,21 @@ func (p completionPosition) asksPriorHandoff(role claim.Role) bool {
 	return role == claim.RoleImplementer && p.phase == phase.Implementing && !p.lingers
 }
 
-// stepWorker is the worker of entry, the run whose start raised the entry of role's
-// reported step (run) or its step where the task stands (roleEntry). The shared rule
-// (record.EntryWorker) reads the claim of this generation's run in project, otherwise
-// the claim a start of role's step where the task stands would run on (StepRunClaim).
+// stepWorker is the claim of the agent that works the step whose run raised entry, in project:
+// the run of role's reported step (run) or of its step where the task stands (roleEntry). It is
+// entry's claim where entry is of the issue's generation and names a claim of project
+// (record.Run.ClaimOf), as the workflow's fence reads it (entryWorker); and for a step no run of
+// which has started at this generation, the claim its start will run it on
+// (record.StepRunClaim), at role's own place where the task stands (record.RunPlaceAt). An
+// earlier generation's entry supplies the number to raise, not the claim. So a step's worker is
+// the same claim before its run starts and after. p holds an issue.
 func (p completionPosition) stepWorker(project string, role claim.Role, entry record.Run) (claim.Token, error) {
-	var step record.PlanStep
-	var planned bool
-	if place, placed := record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold)); placed {
-		step, planned = record.StepOfPlace(p.steps, record.TaskPlace{Kind: place.Kind, Position: place.Place})
-	}
-	return record.EntryWorker(project, *p.issue, role, entry, step, planned)
+	return record.EntryWorker(project, p.issue.Key, p.issue.Generation, role, entry, func() (record.PlanStep, bool) {
+		if place, placed := record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold)); placed {
+			return record.StepOfPlace(p.steps, place.TaskPlace())
+		}
+		return record.PlanStep{}, false
+	})
 }
 
 // handoffPosition reads key's position (completionPosition) for the claim completing, the claim of

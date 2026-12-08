@@ -53,4 +53,5 @@ const (
 	PlanIssue    = planIssue
 	PlanAuthor   = planAuthor
 	PlanStepOne  = planStepOne
+	Unrecorded   = unrecorded
 )

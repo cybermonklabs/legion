@@ -302,10 +302,10 @@ func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audien
 
 // TreeNewsFacts is what OwedNews reads of tree, as tx finds the record: the deployment's steps, the
 // root's gate rows, every member with the root among them, their told rows, their open runs
-// (Store.OpenRuns, in one read for the whole tree), and whether each
-// member's pull request has merged, read from the pull request's own state whatever phase the
-// member stands in, in one read for the whole tree (Store.PullRequestsOf). A merge into another
-// issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged.
+// (Store.OpenRuns, in one read for the whole tree), and whether each member's pull request has
+// merged, read from the pull request's own state whatever phase the member stands in, in one
+// read for the whole tree (Store.PullRequestsOf). A merge into another issue's branch
+// (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged.
 // Every reader of a tree's owed news reads its facts here, so the opening, a phase move, the
 // reconcile, a start, the merger's hold, the sweep and the root architect's summary weigh one rule
 // over one read.

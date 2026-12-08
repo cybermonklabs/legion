@@ -13,11 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
-
-// unrecorded is an issue the daemon has not recorded: a plan given for it waits at generation 0.
-const unrecorded = "LEGION-999"
 
 // storedOf is what Plan reads for the rows ownersPlan writes.
 func storedOf(v PlanVersion, tasks []PlanTask, steps []PlanStep) *StoredPlan {
@@ -163,8 +159,7 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 		v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
 		putPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().PutPhase(ctx, tx, row))
-		_, err := recordtest.SeedEntry(ctx, tx, NewStore(), planIssue, claim.RoleReviewer, RunEntry{Entry: 2, Task: "Review it."}, planGivenAt)
-		must(t, err)
+		seedEntry(t, tx, planIssue, claim.RoleReviewer, RunEntry{Entry: 2, Task: "Review it."}, planGivenAt)
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
 		must(t, err)
 		if got := RoleRowNow(rows, nil, planIssue, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {

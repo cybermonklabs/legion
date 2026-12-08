@@ -33,11 +33,11 @@ func TestPhaseRoleAnswersTheRoleOfTheRunningStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: "LEGION", Tree: key, Title: "Workflow", Phase: tc.phase, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 			if tc.phase == phase.Step {
 				seedCheckerStep(t, pool, records, key, 2)
 			}
+			putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: key, Title: "Workflow", Phase: tc.phase, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 			got, err := (&workflowRuntime{pool: pool, records: records}).phaseRole(context.Background(), key)
 			if err != nil {
 				t.Fatalf("phaseRole: %v", err)

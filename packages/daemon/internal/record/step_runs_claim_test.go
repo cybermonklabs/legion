@@ -2,14 +2,12 @@ package record
 
 import (
 	"context"
-	"math"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // stepRunsMigration is the version of the migration that keeps one row of step_starts for each run
@@ -23,32 +21,7 @@ const stepRunsMigration = 20261207052831
 // migrates it.
 func releaseBeforeTheStepRuns(t *testing.T) *store.Store {
 	t.Helper()
-	ctx := context.Background()
-	st := emptyStore(t)
-	all, err := migrations.All()
-	must(t, err)
-	widened := false
-	for _, migration := range all {
-		if migration.Version >= stepRunsMigration {
-			break
-		}
-		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-				return err
-			}
-			if migration.Version > math.MaxInt32 && !widened {
-				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
-					return err
-				}
-				widened = true
-			}
-			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
-			return err
-		}); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
-	return st
+	return releaseBefore(t, stepRunsMigration)
 }
 
 // The run of a step names the role's own full claim token where the release before raised it on
@@ -63,10 +36,16 @@ func releaseBeforeTheStepRuns(t *testing.T) *store.Store {
 // reads that run, of task a at step 2, ended, its claim the reviewer's own full token and its role
 // the reviewer, with the entry its start raised; the run is read, not the phases row.
 //
-// The fault it catches is a run whose claim is not the role's full token (its control: the
-// migration's claim fill `  claim = case when s.claim <> ” then s.claim else ...` read as
-// `  claim = case when s.claim <> ” then substring(s.claim from '[^-]+$') else ...`, under which the
-// run names the claim reviewer).
+// The fault it catches is a run whose claim is not the role's full token. Its control replaces
+// the migration's claim fill:
+//
+//	claim = case when s.claim <> '' then s.claim else ...
+//
+// with:
+//
+//	claim = case when s.claim <> '' then substring(s.claim from '[^-]+$') else ...
+//
+// Under that control the run names the claim reviewer.
 func TestTheStepRunRowNamesTheRolesOwnClaim(t *testing.T) {
 	ctx := context.Background()
 	st := releaseBeforeTheStepRuns(t)

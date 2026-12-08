@@ -20,9 +20,9 @@ import (
 // update leaves the copy PutStanding wrote. PutStanding refuses a standing that names no phase,
 // naming the issue, and writes nothing.
 //
-// The fault it catches is a write of the copy from the issue handed in (its control: putIssue with
-// copied true for every write, under which PutIssue's new record reads back held, and its update
-// at reviewing reads back at reviewing).
+// The fault it catches is a write of the copy from the issue handed in (its control: putIssue
+// writes PhaseCopy{Phase: issue.Phase, Hold: issue.Hold} when stands is nil, with copied true,
+// under which PutIssue's new record reads back held, and its update reads back at reviewing).
 func TestOnlyPutStandingWritesWhereAnIssueStands(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()

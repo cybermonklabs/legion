@@ -30,11 +30,8 @@ func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, agent)
 	must(t, err)
-	step, at := place.StepPlace(task), planGivenAt
-	run, err := NewStore().StartRun(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID, place, RunStart{Claim: token, StartedAt: at,
-		Record: func(StepRef) StepRecord {
-			return StepRecord{Task: task, Step: step.Place, Kind: step.Kind, Role: string(agent), Agent: string(token), Generation: generation, StartedAt: &at}
-		}})
+	run, err := startTestRun(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID,
+		place, token, string(agent), RunEntry{}, planGivenAt)
 	must(t, err)
 	return run
 }
@@ -82,7 +79,7 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		putPlan(t, tx, v, tasks, steps)
 		ended := stepRun(t, tx, stopped.Key, stopped.Generation, "a", atStep, "checker")
 		must(t, records.StopTask(ctx, tx, taskOf(t, tx, stopped.Key, stopped.Generation, "a").ID, "the owner stopped it"))
-		if _, ok, err := records.EndRun(ctx, tx, ended.Ref); err != nil || !ok {
+		if ok, err := endTestRun(ctx, tx, ended.Ref); err != nil || !ok {
 			t.Fatalf("end the run the stop of %s ended = %t, %v", stopped.Key, ok, err)
 		}
 		for i, issue := range issues {

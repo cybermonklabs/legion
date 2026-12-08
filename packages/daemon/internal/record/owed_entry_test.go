@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -58,8 +57,7 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 		seedAt(t, tx, issue, issue.Phase)
 		for _, r := range roles {
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: r.role, Claim: r.token}))
-			_, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, r.role, RunEntry{Entry: r.entry, Task: r.task}, raised)
-			must(t, err)
+			seedEntry(t, tx, issue.Key, r.role, RunEntry{Entry: r.entry, Task: r.task}, raised)
 		}
 		// The tester's start is in the outbox before the delete below, so the read answers over
 		// an issue whose rows were there and are gone.

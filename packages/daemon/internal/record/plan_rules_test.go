@@ -98,6 +98,7 @@ func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 // and the phase is the start the issue's wait holds (ChildrenWait.Start), whatever the plan's
 // count of tasks: no task holds a start of its own.
 func TestStartHeldByChildren(t *testing.T) {
+	t.Parallel()
 	wait := &ChildrenWait{Start: phase.Reviewing, Task: "Review.", Reason: "a child is open"}
 	waiting := Issue{Key: planIssue, Phase: phase.AwaitingChildren, ChildrenWait: wait}
 	several := &StoredPlan{Tasks: []PlanTask{
@@ -118,6 +119,10 @@ func TestStartHeldByChildren(t *testing.T) {
 	}{
 		{name: "issue in awaiting_children with nil ChildrenWait",
 			issue: Issue{Key: planIssue, Phase: phase.AwaitingChildren}, stored: several, task: "a", at: phase.Reviewing, want: false},
+		{name: "a phase copy outside awaiting_children does not clear the running task's wait",
+			issue: Issue{Key: planIssue, Phase: phase.Testing, ChildrenWait: wait}, stored: several, task: "a", at: phase.Reviewing, want: true},
+		{name: "a phase copy outside awaiting_children does not clear a wait with no plan",
+			issue: Issue{Key: planIssue, Phase: phase.Testing, ChildrenWait: wait}, stored: nil, task: "default", at: phase.Reviewing, want: true},
 		{name: "plan of several tasks, a running task at ChildrenWait.Start",
 			issue: waiting, stored: several, task: "a", at: phase.Reviewing, want: true},
 		{name: "plan of several tasks, another running task at ChildrenWait.Start",

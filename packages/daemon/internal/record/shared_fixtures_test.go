@@ -11,9 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The fixtures of tests that moved to the external test package (record_test), where each seeds
-// through recordtest.SeedAt, which tests that stay in this package call too: export_test.go exports
-// each one a test of record_test calls (withPriority, of priority_test.go once, has none).
+// These fixtures serve both record and record_test. The external tests use the bodies exported
+// by export_test.go, so the packages share setup without an import cycle.
 
 // The plan fixture: the owner, a second owner, the issue and the plan document of the plan tests,
 // the role of its first step and the moment it is given at.

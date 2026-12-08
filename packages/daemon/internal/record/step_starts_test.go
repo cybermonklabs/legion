@@ -38,27 +38,17 @@ func start(t *testing.T, tx pgx.Tx, issue string, place StepPlace, agent claim.T
 // runTask supplies a stored identity for run fixtures that need no steps in their plan.
 func runTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) TaskID {
 	t.Helper()
-	stored, err := NewStore().Plan(t.Context(), tx, issue, generation)
-	must(t, err)
-	if stored != nil {
-		if row, ok := stored.TaskOf(task); ok {
-			return row.ID
-		}
+	if row, ok := readPlan(t, tx, issue, generation).TaskOf(task); ok {
+		return row.ID
 	}
-	_, err = tx.Exec(t.Context(), `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+	_, err := tx.Exec(t.Context(), `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		values ($1, $2, 0, 'default', '', '', now()) on conflict do nothing`, issue, int64(generation))
 	must(t, err)
 	_, err = tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 		values ($1, $2, $3, (select max(version) from issue_plans where issue = $1 and generation = $2), $3, 'waiting')`,
 		issue, int64(generation), task)
 	must(t, err)
-	stored, err = NewStore().Plan(t.Context(), tx, issue, generation)
-	must(t, err)
-	row, ok := stored.TaskOf(task)
-	if !ok {
-		t.Fatalf("the seeded plan of %s at generation %d holds no task %s", issue, generation, task)
-	}
-	return row.ID
+	return taskOf(t, tx, issue, generation, task).ID
 }
 
 // end ends the open run ref names through EndRun, and fails unless it was open.
@@ -72,7 +62,7 @@ func end(t *testing.T, tx pgx.Tx, ref StepRef) Run {
 }
 
 // runsOf is each row of step_starts of issue, `<kind> <place> <starts> <run>`, in the order of
-// the place and the count.
+// task, kind, place and count.
 func runsOf(t *testing.T, tx pgx.Tx, issue string) []string {
 	t.Helper()
 	rows, err := tx.Query(t.Context(), `select kind || ' ' || place || ' ' || starts || ' ' || run from step_starts where issue = $1
@@ -891,8 +881,7 @@ func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
 			t.Fatalf("start task a's second step: %v", err)
 		}
 		end(t, tx, ended.Ref)
-		earlier := runStart(StepPlace{}, "legion-legion-legion-1-implementer", at)
-		if _, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, "a"), TaskPlace{Kind: PlaceStep, Position: 3}, earlier); err != nil {
+		if _, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, "a"), TaskPlace{Kind: PlaceStep, Position: 3}, at2); err != nil {
 			t.Fatalf("start a run of generation 1: %v", err)
 		}
 		put(tx, "legion/LEGION-1.a", 7)
@@ -998,15 +987,15 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 				return err
 			}},
 		} {
-			// A nil transaction makes attempted SQL fail rather than counting a database error
-			// as a valid refusal.
-			if err := op.call(nil); !errors.Is(err, errNoTask) {
-				t.Fatalf("%s of the zero TaskID = %v, want the identity refused before SQL", op.name, err)
-			}
 			if err := op.call(tx); !errors.Is(err, errNoTask) {
 				t.Fatalf("%s of the zero TaskID = %v, want it refused", op.name, err)
 			}
 			unchanged(op.name)
+			// Attempted SQL on a nil transaction panics. Probe it after the diagnostic refusal
+			// and unchanged-row checks, so a regressed guard fails by operation first.
+			if err := op.call(nil); !errors.Is(err, errNoTask) {
+				t.Fatalf("%s of the zero TaskID = %v, want the identity refused before SQL", op.name, err)
+			}
 		}
 		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref); err != nil || !ended {
 			t.Fatalf("EndRun of the open run = %t, %v; want it ended: the refusals are of the identities alone", ended, err)
@@ -1063,13 +1052,14 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 					return store.ForgetOwnerStepTold(t.Context(), tx, ref)
 				}},
 			} {
-				if err := op.call(nil); !errors.Is(err, errNoRun) {
-					t.Fatalf("%s of %+v = %v, want the reference refused before SQL", op.name, ref, err)
-				}
 				if err := op.call(tx); !errors.Is(err, errNoRun) {
 					t.Fatalf("%s of %+v = %v, want it refused", op.name, ref, err)
 				}
 				unchanged(op.name)
+				// SQL on nil panics; the real-transaction probe above gives a diagnostic first.
+				if err := op.call(nil); !errors.Is(err, errNoRun) {
+					t.Fatalf("%s of %+v = %v, want the reference refused before SQL", op.name, ref, err)
+				}
 			}
 		}
 		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref); err != nil || !ended {

@@ -10,15 +10,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// A phase worker's entry is its run's (spec R17 and R20 of dispatch://INFRA-4113): each start of a
-// worker's step raises the entry one above the highest entry the role holds and writes the entry
-// facts on the run it inserts (RunStart.Entry, workflow's enter), and every reader of a worker's
-// entry reads it from the run of the step it means. The numbering stays one count for each issue
+// A phase worker's entry is its run's: each start of a worker's step raises the entry one above
+// the highest entry the role holds and writes the entry facts on the run it inserts
+// (RunStart.Entry, workflow's enter). Every reader of a worker's entry reads it from the run of
+// the step it means. The numbering stays one count for each issue
 // and role, as deployed clients compare it (a claim's given and served entries, a review's footer,
 // a start's payload). The architect runs no step, and its entry stays on its own phases row
 // (ArchitectRow). A worker's phases row keeps the entry columns a release before this one wrote
-// (PhaseRowsEntry, which only the raise reads), and no write of this release changes them
-// (Postgres.PutPhase).
+// (PhaseRowsEntry, read by the raise and row-now selection). No write of this release changes
+// them (Postgres.PutPhase).
 
 // EntryRuns is, of each of issues, each run whose start raised the highest entry its role raised
 // at its place (Run.Role, Run.Entry), one for each issue, role, task, kind and place, whatever its
@@ -31,8 +31,12 @@ func (s *Postgres) EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	return queryRuns(ctx, tx, fmt.Sprintf("read the entry runs of %v", issues), `select distinct on (issue, `+runRole+`, task, kind, place) `+runColumns+`
+	runs, err := queryRuns(ctx, tx, `select distinct on (issue, `+runRole+`, task, kind, place) `+runColumns+`
 		from step_starts where issue = any($1) and entry > 0 order by issue, `+runRole+`, task, kind, place, entry desc, starts desc`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the entry runs of %v: %w", issues, err)
+	}
+	return runs, nil
 }
 
 // GiveRunTask writes task on the run ref names as the task its role was given for the entry the
@@ -44,7 +48,7 @@ func (s *Postgres) GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task
 	if ref.zero() {
 		return fmt.Errorf("give a task to %s: %w", ref.describe(), errNoRun)
 	}
-	tag, err := tx.Exec(ctx, `update step_starts set given_task = $7 where `+runKey, append(ref.keyArgs(), storetext.Text(task))...)
+	tag, err := tx.Exec(ctx, `update step_starts set given_task = $7 where `+runKey, ref.keyArgs(storetext.Text(task))...)
 	if err != nil {
 		return fmt.Errorf("give a task to %s: %w", ref.describe(), err)
 	}
@@ -57,13 +61,16 @@ func (s *Postgres) GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task
 
 // RoleEntryRun is the run of issue, among runs (Store.EntryRuns), whose start raised the highest
 // entry role holds, and true: the run of the step role's last raise started, whatever its mark,
-// which is role's entry now; the zero Run and false where no run of role raised one. The role that
+// which is role's entry now; the zero Run and false where no run of role raised one. Equal entries
+// prefer the later task in byte order, then the later place, as rowNowOrder does. The role that
 // works a run is the one the run stores (Run.Role).
 func RoleEntryRun(runs []Run, issue string, role claim.Role) (Run, bool) {
 	var now Run
 	found := false
 	for _, run := range runs {
-		if run.Ref.Issue() == issue && run.Role == role && (!found || run.Entry.Entry > now.Entry.Entry) {
+		if run.Ref.Issue() == issue && run.Role == role && (!found || run.Entry.Entry > now.Entry.Entry ||
+			run.Entry.Entry == now.Entry.Entry && (run.Ref.Task().String() > now.Ref.Task().String() ||
+				run.Ref.Task().String() == now.Ref.Task().String() && run.Ref.Position() > now.Ref.Position())) {
 			now, found = run, true
 		}
 	}
@@ -103,7 +110,7 @@ func EntryRunAt(runs []Run, issue string, generation uint64, role claim.Role, pl
 // (Store.ClearGeneration), or r is a run of another generation. Its one reader is the admission
 // pass's stop of a parent whose start is written and not delivered or whose worker is in the middle
 // of its phase (workflow's entryWork, StopForChildren): the hold keeps the task, after the turn that
-// took it has ended too, and the return decorates it once (dispatch://INFRA-3320 R9 and R12).
+// took it has ended too, and the return decorates it once.
 func (r Run) GivenFor(generation uint64) (string, bool) {
 	if r.Entry.Given == "" || r.Ref.Generation() != generation {
 		return "", false
@@ -112,10 +119,9 @@ func (r Run) GivenFor(generation uint64) (string, bool) {
 }
 
 // PhaseRowsEntry is the highest entry role's phases rows among rows hold, 0 where they hold none:
-// the number a release before this one raised on a row, before the runs held entries. Its one
-// reader is the raise of a phase worker's entry (workflow's enter), which rises one above it where
-// the role's runs hold none above it, and the order of a role's row now in the store's statements
-// (rowNowOrder, RoleRowNow) reads it the same way.
+// the number a release before this one raised on a row, before the runs held entries. The raise
+// of a phase worker's entry (workflow's enter) rises one above it where the role's runs hold none
+// above it. Row-now selection (rowNowOrder, RoleRowNow) also reads it.
 func PhaseRowsEntry(rows []PhaseRow, role claim.Role) int64 {
 	var entry int64
 	for _, row := range rows {
@@ -138,7 +144,7 @@ func RoleRowNow(rows []PhaseRow, runs []Run, issue string, role claim.Role) Phas
 	run, ran := RoleEntryRun(runs, issue, role)
 	legacy := PhaseRowsEntry(rows, role)
 	if ran && run.Entry.Entry >= legacy {
-		row, _ := StepRowOf(rows, role, run.Ref.task.id, run.Ref.place)
+		row, _ := StepRowOf(rows, role, run.Ref.Task().String(), run.Ref.Position())
 		return row
 	}
 	now := -1
@@ -156,18 +162,23 @@ func RoleRowNow(rows []PhaseRow, runs []Run, issue string, role claim.Role) Phas
 	return rows[now]
 }
 
+// RoleRowOfNoStep is role's row with no task or place, or the zero row stamped with role.
+func RoleRowOfNoStep(rows []PhaseRow, role claim.Role) PhaseRow {
+	row, _ := StepRowOf(rows, role, "", 0)
+	return row
+}
+
 // ArchitectRow is the architect's phases row among rows, an issue's: the architect runs no step,
 // so it keeps one row, of no step, which holds its entry (workflow's EnterArchitect), the work of
 // that entry and the wait a resume raised it on (PhaseRow.EntryAwaiting); the zero row stamped with
 // the architect's role where rows hold none.
 func ArchitectRow(rows []PhaseRow) PhaseRow {
-	row, _ := StepRowOf(rows, claim.RoleArchitect, "", 0)
-	return row
+	return RoleRowOfNoStep(rows, claim.RoleArchitect)
 }
 
 // AcceptedEntry says whether run's start was a move out of retro or merging, the phases past the
 // daemon's acceptance of the issue (RunEntry.From, AcceptedPhase): a role's move back out of one of
-// them, whose start R9 of dispatch://INFRA-3320 does not hold.
+// them, whose start a hold for children does not keep.
 func (r Run) AcceptedEntry() bool {
 	return AcceptedPhase(r.Entry.From)
 }

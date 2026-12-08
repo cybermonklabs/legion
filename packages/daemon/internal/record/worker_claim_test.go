@@ -3,7 +3,7 @@ package record
 import (
 	"context"
 	"encoding/json"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,8 +23,8 @@ func runFixtureTx(t *testing.T) pgx.Tx {
 	return tx
 }
 
-// openRun is an open run of issue's task t at the step place, run by token and worked by role, as
-// a read of the store answers one (Store.OpenRuns).
+// openRun mints a stored reference, ends that row immediately, and returns an in-memory open
+// run worked by role for pure readers. Its stored row is not an OpenRuns answer.
 func openRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, token claim.Token) Run {
 	t.Helper()
 	run := start(t, tx, issue, StepPlace{Task: "t", Kind: PlaceStep, Place: place}, token, planGivenAt)
@@ -70,11 +70,13 @@ func TestTheWorkerOfARoleIsTheClaimOfItsOpenRun(t *testing.T) {
 	}
 }
 
-// entryRun is a run of issue's task t at the step place, worked by role, whose start raised entry,
-// as a read of the store answers one (Store.EntryRuns).
+// entryRun mints and ends a stored run, then returns an in-memory ended run with the requested
+// role and entry for pure readers. The stored row does not hold that entry.
 func entryRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, entry int64) Run {
 	t.Helper()
-	run := openRun(t, tx, issue, place, role, claim.Token("legion-legion-"+strings.ToLower(issue)+"-"+string(role)))
+	token, err := claim.NewToken("legion", issue, role)
+	must(t, err)
+	run := openRun(t, tx, issue, place, role, token)
 	run.Entry, run.Mark = RunEntry{Entry: entry}, RunEnded
 	return run
 }
@@ -130,6 +132,52 @@ func TestARolesRowNowIsTheRowOfItsRunOfTheHighestEntry(t *testing.T) {
 				t.Fatalf("RoleRowNow(implementer) = the row at place %d, want the row at place %d", got.StepPlace, tc.place)
 			}
 		})
+	}
+}
+
+// Tied run entries use task byte order and then place, as rowNowOrder does, independent of the
+// order EntryRuns supplies. Every entry here is read from a stored run rather than a phases row.
+func TestTiedRunEntriesChooseTheLaterTaskAndPlace(t *testing.T) {
+	t.Parallel()
+	tx := runFixtureTx(t)
+	const issue = "LEGION-208"
+	const token claim.Token = "legion-legion-legion-208-implementer"
+	v := PlanVersion{Issue: issue, Generation: 1, Version: 1, Source: PlanSourceOwner,
+		ArtifactID: planAuthor, GivenBy: planOwner, GivenAt: planGivenAt}
+	var tasks []PlanTask
+	var steps []PlanStep
+	for _, task := range []string{"a-c", "ab"} {
+		tasks = append(tasks, PlanTask{Issue: issue, Generation: 1, Task: task, PlanVersion: 1,
+			BlockText: task, State: TaskWaiting})
+		for position := 1; position <= 2; position++ {
+			steps = append(steps, PlanStep{Issue: issue, Generation: 1, Task: task,
+				Position: position, Role: string(claim.RoleImplementer), Type: "implementation"})
+		}
+	}
+	putPlan(t, tx, v, tasks, steps)
+	var rows []PhaseRow
+	for _, place := range []StepPlace{
+		{Task: "a-c", Kind: PlaceStep, Place: 2},
+		{Task: "ab", Kind: PlaceStep, Place: 1},
+		{Task: "ab", Kind: PlaceStep, Place: 2},
+	} {
+		start := runStart(place, token, planGivenAt)
+		start.Entry = RunEntry{Entry: 7, Task: "Work."}
+		_, err := NewStore().StartRun(t.Context(), tx, taskOf(t, tx, issue, 1, place.Task).ID, place.TaskPlace(), start)
+		must(t, err)
+		rows = append(rows, PhaseRow{Issue: issue, Role: claim.RoleImplementer, StepTask: place.Task, StepPlace: place.Place})
+	}
+	runs, err := NewStore().EntryRuns(t.Context(), tx, []string{issue})
+	must(t, err)
+	for range 2 {
+		got, found := RoleEntryRun(runs, issue, claim.RoleImplementer)
+		if !found || got.Ref.Task().String() != "ab" || got.Ref.Position() != 2 {
+			t.Fatalf("the tied entry run = %+v, found %t; want task ab at place 2", got, found)
+		}
+		if row := RoleRowNow(rows, runs, issue, claim.RoleImplementer); row.StepTask != "ab" || row.StepPlace != 2 {
+			t.Fatalf("the row of tied run entries = %+v; want task ab at place 2", row)
+		}
+		slices.Reverse(runs)
 	}
 }
 

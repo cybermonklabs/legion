@@ -9,8 +9,8 @@ import (
 // the role's row (PhaseRow.StepPlace; 0 for RowNow), and how it was found (RowFound). The task is
 // task, "" for an issue with no plan rows; it stands at at on steps, and its issue stands in
 // standsIn (StandsAt). It is the one rule of the row of a role where the task stands: the row
-// every reader with a walk reads and writes back, and the row a step's entry raises, so a read, a
-// write and an entry of a role land on one row.
+// every reader with a walk reads and writes back, and the row a step's entry selects and moves
+// to the step, so a read, a write and an entry of a role use one row.
 //
 // The phases table keys a row by its issue, its role and the step it runs (StepTask, StepPlace),
 // so each step a role runs keeps a row of its own, and the implementer's retro keeps one beside
@@ -18,11 +18,11 @@ import (
 // task's line (PlaceOn on Line(steps, merges)), the zero place where the line holds no such phase.
 // The row is the row of one of the role's places in the task (rolePlace): its step there where the
 // step there is the role's; else its latest place before it, with the retro (implementer) and the
-// merge (merger) standing after every step where merges is true; else its first place after it, so a read or a
-// write before the role's first step reaches the row of that step, which that step's entry then
-// raises. That row is the row the step's runs wrote (RowOfTheStep); else, where it does not stand
-// yet, the role's row of no step (RowOfNoStep), which stands for the step's row until the step's
-// entry moves it to the step (Store.MovePhaseToStep); else the zero row stamped with role, task and
+// merge (merger) standing after every step where merges is true; else its first place after it,
+// so a read or a write before the role's first step reaches the row that step's entry selects.
+// That row is the row the step's runs wrote (RowOfTheStep); else, where it does not stand yet,
+// the role's row of no step (RowOfNoStep), which stands for the step's row until the step's entry
+// moves it to the step (Store.MovePhaseToStep); else the zero row stamped with role, task and
 // that place (NoRowOfTheStep), which a caller that writes it back writes as that row. Where the
 // task gives the role no place, as after a later version of the plan took its step away, and for
 // every role of an issue with no plan rows, it is the role's row of no step (RowNow, StepTask ""
@@ -32,7 +32,7 @@ import (
 func RoleRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, steps []PlanStep, merges bool, standsIn phase.Phase) (row PhaseRow, place int, found RowFound) {
 	placed, ok := roleTaskPlace(role, task, at, steps, merges, standsIn)
 	if !ok {
-		row, _ := StepRowOf(rows, role, "", 0)
+		row = RoleRowOfNoStep(rows, role)
 		return row, 0, RowNow
 	}
 	row, found = StepRowOf(rows, role, task, placed.Position)

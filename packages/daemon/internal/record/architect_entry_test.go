@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	. "github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -38,8 +37,7 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: architectToken,
 			Entry: 3, EntryTask: architectTask, EntryRaisedAt: raised}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: testerToken}))
-		_, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleTester, RunEntry{Entry: 2, Task: testerTask}, raised)
-		must(t, err)
+		seedEntry(t, tx, issue.Key, claim.RoleTester, RunEntry{Entry: 2, Task: testerTask}, raised)
 	})
 	// The architect was queued the work of entry 2 and its turn took it; the tester holds the
 	// work of the entry its own run names. Both claims are read the same way.

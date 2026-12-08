@@ -390,7 +390,7 @@ func seedRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue, task T
 				return err
 			}
 		case at == place && s.run == seedOpenRun && !kept:
-			if _, err := seedStartRun(ctx, tx, records, issue, tokens, task, steps, at, started); err != nil {
+			if _, err := seedStartRun(ctx, tx, records, issue, tokens, task, steps, at, started, nil); err != nil {
 				return err
 			}
 		}
@@ -430,7 +430,7 @@ func seedEndedRunAt(ctx context.Context, tx pgx.Tx, records Store, issue Issue, 
 	if err != nil || ran && latest.Ref.Generation() == issue.Generation {
 		return err
 	}
-	run, err := seedStartRun(ctx, tx, records, issue, tokens, task, steps, place, started)
+	run, err := seedStartRun(ctx, tx, records, issue, tokens, task, steps, place, started, &latest)
 	if err != nil {
 		return err
 	}
@@ -446,7 +446,7 @@ func seedEndedRunAt(ctx context.Context, tx pgx.Tx, records Store, issue Issue, 
 // is ended first, as a start settles the run of its own place (workflow's settleStart): the store
 // holds one open run of a place (recordtest's startRun).
 func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tokens string, task TaskID, steps []PlanStep,
-	place TaskPlace, started time.Time,
+	place TaskPlace, started time.Time, latest *Run,
 ) (Run, error) {
 	step, _ := StepAt(steps, place)
 	role := PlaceRole(place.Kind, step)
@@ -455,11 +455,14 @@ func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, to
 		return Run{}, fmt.Errorf("the run of %s %s/%s/%d: %w", issue.Key, task, place.Kind, place.Position, err)
 	}
 	at := place.StepPlace(task.String())
-	latest, ran, err := records.LatestRun(ctx, tx, issue.Key, at)
-	if err != nil {
-		return Run{}, err
+	if latest == nil {
+		read, _, err := records.LatestRun(ctx, tx, issue.Key, at)
+		if err != nil {
+			return Run{}, err
+		}
+		latest = &read
 	}
-	if ran && latest.Mark == RunOpen {
+	if latest.Mark == RunOpen {
 		if _, _, err := records.EndRun(ctx, tx, latest.Ref); err != nil {
 			return Run{}, err
 		}

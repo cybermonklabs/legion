@@ -443,12 +443,12 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		resolved_known, resolved_priority, priority_from,
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
 		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state)
-		values ($1, $2, $3, $4, $5, case when $60::boolean then $6::text else 'admitted' end, $7, $8, $9, $10, $11, $12, case when $60::boolean then $13::text end, $14,
-		case when $60::boolean then nullif($15::text, '') end, $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
+		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12, $13::text, $14,
+		nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
 		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
 		coalesce(nullif($55::bigint, 0), $7),
-		case when $60::boolean and $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59)
+		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = case when $60::boolean then excluded.phase else issues.phase end, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -1537,6 +1537,20 @@ func (s *Postgres) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []str
 	return entries, nil
 }
 
+const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
+		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, step_task, step_place)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, false, null, $21, $22, $23)
+		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
+		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
+		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
+		rounds = excluded.rounds, conflict_rounds = excluded.conflict_rounds, backward_moves = excluded.backward_moves,
+		cap_told = excluded.cap_told, verdict = excluded.verdict,
+		summary = excluded.summary, last_handoff = excluded.last_handoff, decision = excluded.decision,
+		completed_at = excluded.completed_at, reviewed_head = excluded.reviewed_head`
+
+const putArchitectPhaseSQL = putWorkerPhaseSQL + `, entry = excluded.entry, entry_task = excluded.entry_task, entry_awaiting = excluded.entry_awaiting,
+		entry_raised_at = excluded.entry_raised_at, entry_moved_back = false, entry_from = null`
+
 // PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace), the
 // key of a phases row, so the run of each step a role runs keeps a row of its own.
 //
@@ -1584,19 +1598,9 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 			}
 		}
 	}
-	statement := `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff,
-		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, step_task, step_place)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, false, null, $21, $22, $23)
-		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
-		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
-		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
-		rounds = excluded.rounds, conflict_rounds = excluded.conflict_rounds, backward_moves = excluded.backward_moves,
-		cap_told = excluded.cap_told, verdict = excluded.verdict,
-		summary = excluded.summary, last_handoff = excluded.last_handoff, decision = excluded.decision,
-		completed_at = excluded.completed_at, reviewed_head = excluded.reviewed_head`
+	statement := putWorkerPhaseSQL
 	if architect {
-		statement += `, entry = excluded.entry, entry_task = excluded.entry_task, entry_awaiting = excluded.entry_awaiting,
-		entry_raised_at = excluded.entry_raised_at, entry_moved_back = false, entry_from = null`
+		statement = putArchitectPhaseSQL
 	}
 	tag, err := tx.Exec(ctx, statement,
 		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.Rounds, phase.ConflictRounds,
@@ -1712,17 +1716,17 @@ const pullRequestPlan = `(select coalesce(json_agg(json_build_object('task', t.t
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task), '[]')
 	from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation where t.issue = pull_requests.issue)`
 
-// pullRequestByIssue is the query of the reads of one pull request of an issue by its branch, the
+// pullRequestOnBranchSQL is the query of the reads of one pull request of an issue by its branch, the
 // table's key: PullRequestOnBranch reads it whole and PullRequestRowOnBranch its row alone.
 // PullRequestOnBranch, PullRequestByBranch and PullRequestByNumber each read one pull request
 // whole, with what it remembers of its settled heads (loadSettledHeads), so each record they answer
 // is one a write may keep (PutPullRequest).
-const pullRequestByIssue = "select " + pullRequestColumns + " from pull_requests where issue = $1 and branch = $2"
+const pullRequestOnBranchSQL = "select " + pullRequestColumns + " from pull_requests where issue = $1 and branch = $2"
 
 // PullRequestOnBranch reads the pull request of issue on branch whole, the row a write of that
 // branch's pull request replaces (PutPullRequest), nil for none.
 func (s *Postgres) PullRequestOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error) {
-	pr, err := onePullRequest(ctx, tx, pullRequestByIssue, issue, branch)
+	pr, err := onePullRequest(ctx, tx, pullRequestOnBranchSQL, issue, branch)
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request of %s on %s: %w", issue, branch, err)
 	}
@@ -1949,7 +1953,7 @@ func (s *Postgres) TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue str
 }
 
 func (s *Postgres) PullRequestRowOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error) {
-	pr, err := queryPullRequestRow(ctx, tx, "PullRequestRowOnBranch", pullRequestByIssue, issue, branch)
+	pr, err := queryPullRequestRow(ctx, tx, "PullRequestRowOnBranch", pullRequestOnBranchSQL, issue, branch)
 	if err != nil {
 		return nil, fmt.Errorf("read the row of the pull request of %s on %s: %w", issue, branch, err)
 	}
@@ -3551,7 +3555,7 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 	}
 	// A pull request is the issue's merge where it is of the task that merges, whatever the plan's
 	// count of tasks: a pull request of a run with no plan rows is of no task ("") and its plan
-	// holds no task that merges (""), so it is the issue's merge, as before tasks.
+	// holds no task that merges (""), so it is the issue's merge.
 	pr.Task, _ = stored.TaskOfBranch(pr.Issue, pr.Branch)
 	merging, _ := stored.MergingTask()
 	pr.merges = pr.Task == merging

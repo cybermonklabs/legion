@@ -31,6 +31,15 @@ func tasksAndBranchesOf(prs []PullRequest) []string {
 	return got
 }
 
+// pullRequestForTest reads the merge for an empty task, otherwise that task at generation.
+func pullRequestForTest(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) (*PullRequest, error) {
+	t.Helper()
+	if task == "" {
+		return NewStore().MergePullRequest(context.Background(), tx, issue)
+	}
+	return NewStore().PullRequestOfTask(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID)
+}
+
 // Each task of an issue keeps its own pull request, on its own branch: the pull request of task b
 // opened after task a's stands beside it rather than taking its place, and a later write of a's
 // row leaves b's as it was. Each task's branch is the one its start gave it (AssignTaskBranch).
@@ -69,13 +78,7 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, want := range []PullRequest{a, b, alone} {
-			var got *PullRequest
-			var err error
-			if want.Task == "" {
-				got, err = records.MergePullRequest(ctx, tx, want.Issue)
-			} else {
-				got, err = records.PullRequestOfTask(ctx, tx, taskOf(t, tx, want.Issue, issue.Generation, want.Task).ID)
-			}
+			got, err := pullRequestForTest(t, tx, want.Issue, issue.Generation, want.Task)
 			must(t, err)
 			if got == nil || got.Number != want.Number || got.Branch != want.Branch || got.HeadSHA != want.HeadSHA || got.Task != want.Task {
 				t.Fatalf("the pull request of task %q of %s = %+v, want #%d on %s at %s: each task keeps its own row", want.Task, want.Issue, got, want.Number, want.Branch, want.HeadSHA)
@@ -128,13 +131,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	read := func(what string, task string, want *PullRequest) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			var got *PullRequest
-			var err error
-			if task == "" {
-				got, err = records.MergePullRequest(ctx, tx, planIssue)
-			} else {
-				got, err = records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID)
-			}
+			got, err := pullRequestForTest(t, tx, planIssue, issue.Generation, task)
 			must(t, err)
 			if (got == nil) != (want == nil) || got != nil && (got.Number != want.Number || got.Task != task) {
 				t.Fatalf("%s: the pull request of task %q = %+v, want %+v under task %q", what, task, got, want, task)

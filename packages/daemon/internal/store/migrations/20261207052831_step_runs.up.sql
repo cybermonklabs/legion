@@ -127,7 +127,7 @@
 -- derivedStanding), never from issues.phase, so a generation with no plan rows and no state of its
 -- own stands at admitted; issues.phase, held_from and hold_reason are the copy of that answer for
 -- Dispatch's status and Dispatch's API, which only its one writer writes (workflow's putStanding,
--- through record.Store.PutIssue). The fill takes each issue's own state from the phase it stands
+-- through record.Store.PutStanding). The fill takes each issue's own state from the phase it stands
 -- in: admitted, verifying and done are their own, and every other phase is ''. The check
 -- issues_issue_state_check holds the column to those four values.
 --

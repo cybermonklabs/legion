@@ -54,15 +54,9 @@ func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 	return stored
 }
 
-// releaseBeforeTheTaskCopies is a store on a database of its own that the release before the task
-// copies wrote, as the deploy of this release leaves it. Every embedded migration below
-// migrations.TaskCopies is applied with its version row, as store.apply applies it, with the version
-// column widened at the first timestamped one, as internal/daemon's preEntryStore does. Then the
-// plan of planIssue at generation 1 is written in that release's columns, which name no branch:
-// version 1 of task a alone, running at its first step, which works on the issue's branch and its
-// pull request. Migrate then runs as the deploy runs it. The test writes no row of plan_branches,
-// so each name the generation gave is a name the migration gave.
-func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
+// releaseBefore applies every embedded migration below version, recording each version as the
+// store does and widening the version column at the first timestamped migration.
+func releaseBefore(t *testing.T, version int) *store.Store {
 	t.Helper()
 	ctx := context.Background()
 	st := emptyStore(t)
@@ -70,7 +64,7 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 	must(t, err)
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= migrations.TaskCopies {
+		if migration.Version >= version {
 			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -89,6 +83,21 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
+	return st
+}
+
+// releaseBeforeTheTaskCopies is a store on a database of its own that the release before the task
+// copies wrote, as the deploy of this release leaves it. Every embedded migration below
+// migrations.TaskCopies is applied with its version row, as store.apply applies it, with the version
+// column widened at the first timestamped one, as internal/daemon's preEntryStore does. Then the
+// plan of planIssue at generation 1 is written in that release's columns, which name no branch:
+// version 1 of task a alone, running at its first step, which works on the issue's branch and its
+// pull request. Migrate then runs as the deploy runs it. The test writes no row of plan_branches,
+// so each name the generation gave is a name the migration gave.
+func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	st := releaseBefore(t, migrations.TaskCopies)
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 			values ($1, 1, 1, 'owner', $2, $3, $4)`, planIssue, planAuthor, string(planOwner), planGivenAt)

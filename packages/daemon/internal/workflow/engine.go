@@ -5121,13 +5121,22 @@ func (e *Engine) taskWorkerNamed(ctx context.Context, tx pgx.Tx, s TaskScope, ro
 // Before a new generation's first raise of the role, entryRunIn answers the role's run of an
 // earlier generation, the number that raise rises above, whose claim works nothing now.
 func entryWorker(s TaskScope, role claim.Role, entry record.Run) (claim.Token, error) {
-	w := s.walk
-	var step record.PlanStep
-	var planned bool
-	if place, placed := record.RunPlaceAt(role, storedTask(w), w.Place, w.Steps, w.Merges, w.placePhase()); placed {
-		step, planned = stepOf(w, record.TaskPlace{Kind: place.Kind, Position: place.Place})
+	project, err := claim.ProjectToken(s.issue.Project)
+	if err != nil {
+		return "", err
 	}
-	return record.EntryWorker(s.issue.Project, s.issue, role, entry, step, planned)
+	return record.EntryWorker(project, s.issue.Key, s.issue.Generation, role, entry, func() (record.PlanStep, bool) {
+		w := s.walk
+		var task string
+		if w.Stored {
+			task = w.Task
+		}
+		place, placed := record.RunPlaceAt(role, task, w.Place, w.Steps, w.Merges, w.placePhase())
+		if !placed {
+			return record.PlanStep{}, false
+		}
+		return stepOf(w, place.TaskPlace())
+	})
 }
 
 // issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch

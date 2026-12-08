@@ -50,8 +50,8 @@ var errNoTask = errors.New("the task identity names no task: only a read of the 
 // 20261207052831_step_runs): the issue, the generation the run is of, the task, the kind of step
 // and its place (StepPlace), and starts, the place's count of starts at the start that began the
 // run, which only rises, so it names one run of its place. Its fields are this package's: only a
-// read of the store and the start that inserts the run (Postgres.StartRun) build one. The zero
-// StepRef is no run.
+// read of the store and insertRun, used by StartRun and OpenUncountedStep, build one.
+// The zero StepRef is no run.
 type StepRef struct {
 	task   TaskID
 	kind   string
@@ -195,8 +195,8 @@ func RunOfRole(runs []Run, issue string, role claim.Role) (Run, bool) {
 }
 
 // RoleLastRun is the run that role works (Run.Role) now or worked last at generation, among runs,
-// the latest run of each place of one issue (Store.Runs): its open run, else its run whose start
-// came last; and true. It is the zero Run and false where role ran none at generation.
+// the latest run of each place of one issue (Store.Runs): its first open run in input order, else
+// its run whose start came last; and true. It is the zero Run and false where role ran none at generation.
 func RoleLastRun(runs []Run, generation uint64, role claim.Role) (Run, bool) {
 	var last Run
 	found := false
@@ -287,9 +287,13 @@ var runColumns = `issue, generation, task, kind, place, starts, claim, entry, en
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
 
-// keyArgs is ref's key, the parameters runKey names.
-func (r StepRef) keyArgs() []any {
-	return []any{r.task.issue, int64(r.task.generation), r.task.id, r.kind, r.place, r.starts}
+// keyArgs is ref's key, the parameters runKey names, followed by extra.
+func (r StepRef) keyArgs(extra ...any) []any {
+	args := make([]any, 6+len(extra))
+	args[0], args[1], args[2] = r.task.issue, int64(r.task.generation), r.task.id
+	args[3], args[4], args[5] = r.kind, r.place, r.starts
+	copy(args[6:], extra)
+	return args
 }
 
 // describe names r in an error.
@@ -297,15 +301,27 @@ func (r StepRef) describe() string {
 	return fmt.Sprintf("run %d of %s %s/%s/%d at generation %d", r.starts, r.task.issue, r.task.id, r.kind, r.place, r.task.generation)
 }
 
-// errNoRun is the refusal of a store write or read given the zero StepRef, or a StepRef of the zero
-// TaskID: no read of the store builds either, so neither names a run, and the call reads and writes
-// nothing for it.
+// errNoRun is the refusal of a store write or read given a zero reference. Only a store read or
+// insertRun builds a reference, so the call reads and writes nothing for one that names no run.
 var errNoRun = errors.New("the step reference names no run: only a read of the store gives one")
 
-// zero says whether r names no run: the zero StepRef, or one of no issue, of the zero TaskID or of
-// no kind, none of which a read of the store builds. Every store write and read that takes a
+// zero says whether r names no run: the zero StepRef, one of the zero TaskID, or one of no kind,
+// none of which a read of the store builds. Every store write and read that takes a
 // StepRef refuses such a one with errNoRun before it reaches the store.
 func (r StepRef) zero() bool { return r.task.zero() || r.kind == "" }
+
+// startRefusal is shared by both start paths, before either reaches SQL.
+func startRefusal(task TaskID, place TaskPlace, start RunStart) error {
+	switch {
+	case task.zero():
+		return errNoTask
+	case place.Kind == "":
+		return errors.New("the place names no kind of step")
+	case start.Claim == "":
+		return errors.New("the start names no claim, and every run names the claim that runs it")
+	}
+	return nil
+}
 
 // StartRun inserts the run a start of place on task begins, at the place's next count of starts
 // (the highest the place holds, plus one, across every generation), open, with every column in one
@@ -321,14 +337,8 @@ func (r StepRef) zero() bool { return r.task.zero() || r.kind == "" }
 // own place among them (workflow's settleStart).
 func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (Run, error) {
 	describe := fmt.Sprintf("start a run of %s %s/%s/%d", task.issue, task.id, place.Kind, place.Position)
-	if task.zero() {
-		return Run{}, fmt.Errorf("%s: %w", describe, errNoTask)
-	}
-	if place.Kind == "" {
-		return Run{}, fmt.Errorf("%s: the place names no kind of step", describe)
-	}
-	if start.Claim == "" {
-		return Run{}, fmt.Errorf("%s: the start names no claim, and every run names the claim that runs it", describe)
+	if err := startRefusal(task, place, start); err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
 	var starts int64
 	if err := tx.QueryRow(ctx, `select coalesce(max(starts), 0) + 1 from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4`,
@@ -382,7 +392,7 @@ func (s *Postgres) KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, 
 	if err != nil {
 		return fmt.Errorf("keep the start totals of %s: %w", ref.describe(), err)
 	}
-	tag, err := tx.Exec(ctx, `update step_starts set start_totals = $7 where `+runKey, append(ref.keyArgs(), encoded)...)
+	tag, err := tx.Exec(ctx, `update step_starts set start_totals = $7 where `+runKey, ref.keyArgs(encoded)...)
 	if err != nil {
 		return fmt.Errorf("keep the start totals of %s: %w", ref.describe(), err)
 	}
@@ -397,44 +407,35 @@ func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, 
 	if ref.zero() {
 		return Run{}, false, fmt.Errorf("read %s: %w", ref.describe(), errNoRun)
 	}
-	run, err := scanRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts where `+runKey, ref.keyArgs()...))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Run{}, false, nil
-	}
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts where `+runKey, ref.keyArgs()...))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read %s: %w", ref.describe(), err)
 	}
-	return run, true, nil
+	return run, found, nil
 }
 
 // RunOfNotice resolves an owner-step notice against the issue's current generation.
 func (s *Postgres) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error) {
-	run, err := scanRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
 		where issue = $1 and generation = (select generation from issues where key = $1)
 			and task = $2 and kind = $3 and place = $4 and starts = $5`,
 		issue, step.Task, step.Kind, step.Place, step.Starts))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Run{}, false, nil
-	}
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the run of the owner-step of %s %s/%s/%d at attempt %d: %w",
 			issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}
-	return run, true, nil
+	return run, found, nil
 }
 
 // LatestRun is the latest run of place on issue, the one of the highest count of starts, whatever
 // its generation and its mark, and true; the zero Run and false where the place has none.
 func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error) {
-	run, err := scanRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
 		where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Run{}, false, nil
-	}
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the latest run of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
 	}
-	return run, true, nil
+	return run, found, nil
 }
 
 // OpenRuns is every open run of each of issues, by issue, kind, place and task, in one read: what
@@ -444,8 +445,12 @@ func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	return queryRuns(ctx, tx, fmt.Sprintf("read the open runs of %v", issues), `select `+runColumns+` from step_starts
+	runs, err := queryRuns(ctx, tx, `select `+runColumns+` from step_starts
 		where issue = any($1) and run = 'open' order by issue, kind, place, task, starts`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the open runs of %v: %w", issues, err)
+	}
+	return runs, nil
 }
 
 // Runs is the latest run of each place of each of issues, whatever its mark, by issue, task, kind
@@ -455,8 +460,12 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	return queryRuns(ctx, tx, fmt.Sprintf("read the latest runs of %v", issues), `select distinct on (issue, task, kind, place) `+runColumns+`
+	runs, err := queryRuns(ctx, tx, `select distinct on (issue, task, kind, place) `+runColumns+`
 		from step_starts where issue = any($1) order by issue, task, kind, place, starts desc`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the latest runs of %v: %w", issues, err)
+	}
+	return runs, nil
 }
 
 // OpenRunOfRole is the open run of issue that role works, and true; the zero Run and false where
@@ -467,11 +476,11 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 // open run: where it works two, of two tasks, the read is refused, naming both, so the caller names
 // the run another way.
 func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (Run, bool, error) {
-	runs, err := queryRuns(ctx, tx, fmt.Sprintf("read the open run of %s's %s", issue, role), `select `+runColumns+` from step_starts
+	runs, err := queryRuns(ctx, tx, `select `+runColumns+` from step_starts
 		where issue = $1 and run = 'open' and `+runRole+` = $2 order by task, kind, place, starts limit 2`, issue, string(role))
 	switch {
 	case err != nil:
-		return Run{}, false, err
+		return Run{}, false, fmt.Errorf("read the open run of %s's %s: %w", issue, role, err)
 	case len(runs) == 0:
 		return Run{}, false, nil
 	case len(runs) > 1:
@@ -482,21 +491,21 @@ func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, r
 }
 
 // LastRunOfRole is the run role works now or worked last on task of issue at generation: an open
-// run first, else the run whose start came last, as RoleLastRun orders them. The generation is
+// run first, of open runs the one whose start came last, else the ended run whose start came
+// last. RoleLastRun instead takes the first open run in its input order. The generation is
 // selected before the run, so a later generation at the same place cannot hide it as Runs does.
 // The role is the one the run stored at its start, not the role a later plan gives its place.
 // An empty task discovers the task only where one task has a run of role at that generation;
 // several tasks are refused, naming their runs, rather than guessing which task's worker to use.
 // It answers the zero Run and false where role ran nothing at that generation on the named task.
 func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, role claim.Role) (Run, bool, error) {
-	runs, err := queryRuns(ctx, tx, fmt.Sprintf("read the last run of %s's %s at generation %d on task %q", issue, role, generation, task),
-		`select distinct on (task) `+runColumns+` from step_starts
+	runs, err := queryRuns(ctx, tx, `select distinct on (task) `+runColumns+` from step_starts
 		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and `+runRole+` = $4
 		order by task, run = 'open' desc, started_at desc nulls last, starts desc, kind, place limit 2`,
 		issue, int64(generation), task, string(role))
 	switch {
 	case err != nil:
-		return Run{}, false, err
+		return Run{}, false, fmt.Errorf("read the last run of %s's %s at generation %d on task %q: %w", issue, role, generation, task, err)
 	case len(runs) == 0:
 		return Run{}, false, nil
 	case len(runs) > 1:
@@ -521,34 +530,28 @@ func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, g
 // the claim a run stores is the claim that reports it. A plan step's agent name is no claim: a
 // keyed agent of the implementer named on a tester step runs that step on the tester's claim.
 func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error) {
-	run, err := scanRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
 		where issue = $1 and claim = $2 and (run = 'open' or generation = $3)
 		order by run = 'open' desc, started_at desc nulls last, starts desc, task, kind, place limit 1`,
 		issue, string(token), int64(generation)))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Run{}, false, nil
-	}
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the run of %s that %s runs: %w", issue, token, err)
 	}
-	return run, true, nil
+	return run, found, nil
 }
 
 // RunOfEntry resolves the run a claim's entry reports, even after that claim starts another run:
 // the run of issue at generation that names token (Run.Claim, as RunOfClaim reads it) whose start
 // raised entry, the latest start of such runs first. Entry numbers count per issue and role.
 func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, entry int64) (Run, bool, error) {
-	run, err := scanRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
 		where issue = $1 and generation = $3 and claim = $2 and entry = $4
 		order by started_at desc nulls last, starts desc, task, kind, place limit 1`,
 		issue, string(token), int64(generation), entry))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Run{}, false, nil
-	}
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the run of %s at generation %d that %s reports at entry %d: %w", issue, generation, token, entry, err)
 	}
-	return run, true, nil
+	return run, found, nil
 }
 
 // RunPhase is the phase of the run of issue that token runs, or last ran, at generation
@@ -595,18 +598,14 @@ func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, gene
 // queued starts, without a selected plan task for a claim's delivery.
 var stepStandsSQL = `select ` + pods.StepStandsSQL("$1", "$2", "$3", "$4", "")
 
-// queryRuns is every run query answers on args, each read by scanRun; describe names the read in
-// an error.
-func queryRuns(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]Run, error) {
+// queryRuns is every run query answers on args, each read by scanRun.
+// Callers add their read's context only on failure.
+func queryRuns(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Run, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
+		return nil, err
 	}
-	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) { return scanRun(row) })
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	return runs, nil
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) { return scanRun(row) })
 }
 
 // OwnerTold is whom the owner-step of a step's run reached (MarkOwnerStepTold): the session the
@@ -630,7 +629,7 @@ func (s *Postgres) MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, ref StepRef
 		return fmt.Errorf("record the owner-step of %s told: %w", ref.describe(), errNoRun)
 	}
 	if _, err := tx.Exec(ctx, `update step_starts set owner_told_launch = $7, owner_told_session = $8
-		where `+runKey+` and run = 'open'`, append(ref.keyArgs(), int64(told.Launch), storetext.Text(told.Session))...); err != nil {
+		where `+runKey+` and run = 'open'`, ref.keyArgs(int64(told.Launch), storetext.Text(told.Session))...); err != nil {
 		return fmt.Errorf("record the owner-step of %s told: %w", ref.describe(), err)
 	}
 	return nil
@@ -648,7 +647,7 @@ func (s *Postgres) MarkOwnerStepEnded(ctx context.Context, tx pgx.Tx, ref StepRe
 		return fmt.Errorf("record the end of the owner-step of %s: %w", ref.describe(), errNoRun)
 	}
 	if _, err := tx.Exec(ctx, `update step_starts set owner_notice_ended_at = $7
-		where `+runKey+` and run = 'open'`, append(ref.keyArgs(), at.UTC())...); err != nil {
+		where `+runKey+` and run = 'open'`, ref.keyArgs(at.UTC())...); err != nil {
 		return fmt.Errorf("record the end of the owner-step of %s: %w", ref.describe(), err)
 	}
 	return nil
@@ -709,15 +708,12 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, boo
 	if ref.zero() {
 		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), errNoRun)
 	}
-	run, err := scanRun(tx.QueryRow(ctx, `update step_starts set run = 'ended' where `+runKey+` and run = 'open'
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `update step_starts set run = 'ended' where `+runKey+` and run = 'open'
 		returning `+runColumns, ref.keyArgs()...))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Run{}, false, nil
-	}
 	if err != nil {
 		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), err)
 	}
-	return run, true, nil
+	return run, found, nil
 }
 
 // OpenUncountedStep opens, at the daemon's boot, the run at place on issue that no start of this
@@ -739,24 +735,17 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, boo
 // StartRun refuses it. A zero task identity or a place with no kind is refused before any SQL.
 func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error) {
 	describe := fmt.Sprintf("open the uncounted step of %s %s/%s/%d", task.issue, task.id, place.Kind, place.Position)
-	if task.zero() {
-		return false, fmt.Errorf("%s: %w", describe, errNoTask)
+	if err := startRefusal(task, place, start); err != nil {
+		return false, fmt.Errorf("%s: %w", describe, err)
 	}
-	if place.Kind == "" {
-		return false, fmt.Errorf("%s: the place names no kind of step", describe)
-	}
-	if start.Claim == "" {
-		return false, fmt.Errorf("%s: the start names no claim, and every run names the claim that runs it", describe)
-	}
-	var latest StepRef
+	latest := StepRef{task: task, kind: place.Kind, place: place.Position}
 	var mark StepRun
 	var generation int64
 	var kept RunEntry
-	var from string
-	err := tx.QueryRow(ctx, `select issue, generation, task, kind, place, starts, run, entry, entry_task, given_task, entry_from, entry_moved_back
+	err := tx.QueryRow(ctx, `select generation, starts, run, entry, entry_task, given_task, entry_from, entry_moved_back
 		from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1 for update`,
-		task.issue, task.id, place.Kind, place.Position).Scan(&latest.task.issue, &generation, &latest.task.id, &latest.kind, &latest.place, &latest.starts, &mark,
-		&kept.Entry, &kept.Task, &kept.Given, &from, &kept.MovedBack)
+		task.issue, task.id, place.Kind, place.Position).Scan(&generation, &latest.starts, &mark,
+		&kept.Entry, &kept.Task, &kept.Given, &kept.From, &kept.MovedBack)
 	starts := int64(0)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -775,7 +764,6 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 			return false, fmt.Errorf("%s: end %s: %w", describe, latest.describe(), err)
 		}
 		starts = latest.starts + 1
-		kept.From = phase.Phase(from)
 		if start.Entry == (RunEntry{}) {
 			start.Entry = kept
 		}
@@ -796,18 +784,13 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 // (OpenUncountedStep) holds what the release before's worker stood on. No write of this release
 // changes a worker's entry columns (Postgres.PutPhase), so what it reads is what that release wrote.
 func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, place StepPlace) (RunEntry, error) {
-	if generation > maxInt64 {
-		return RunEntry{}, fmt.Errorf("read the entry the release before raised on the row of %s %s/%s/%d: generation %d is above the store's range",
-			issue, place.Task, place.Kind, place.Place, generation)
-	}
 	var entry RunEntry
-	var from string
 	err := tx.QueryRow(ctx, `select p.entry, p.entry_task, coalesce(p.entry_given_task, ''), coalesce(p.entry_from, ''), p.entry_moved_back
 		from phases p
 		where p.issue = $1 and p.role = step_run_role($1, $2, $3, $4, $5)
 			and (p.step_task = $3 and p.step_place = $5 or p.step_task = '' and p.step_place = 0)
 		order by p.step_task = '' limit 1`,
-		issue, int64(generation), place.Task, place.Kind, place.Place).Scan(&entry.Entry, &entry.Task, &entry.Given, &from, &entry.MovedBack)
+		issue, int64(generation), place.Task, place.Kind, place.Place).Scan(&entry.Entry, &entry.Task, &entry.Given, &entry.From, &entry.MovedBack)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RunEntry{}, nil
 	}
@@ -818,27 +801,35 @@ func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uin
 	if entry.Entry <= 0 {
 		return RunEntry{}, nil
 	}
-	entry.From = phase.Phase(from)
 	return entry, nil
+}
+
+// scanOptionalRun maps a missing row to the zero run and false without adding caller context.
+func scanOptionalRun(row pgx.Row) (Run, bool, error) {
+	run, err := scanRun(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Run{}, false, nil
+	}
+	if err != nil {
+		return Run{}, false, err
+	}
+	return run, true, nil
 }
 
 // scanRun reads one row of runColumns.
 func scanRun(row pgx.Row) (Run, error) {
 	var run Run
 	var generation, launch int64
-	var task string
-	var entryFrom string
 	var repo *string
 	var number *int
 	var at, ended *time.Time
 	var kept, totals []byte
-	if err := row.Scan(&run.Ref.task.issue, &generation, &task, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
-		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &entryFrom, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
+	if err := row.Scan(&run.Ref.task.issue, &generation, &run.Ref.task.id, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
+		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
 		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &launch, &run.OwnerTold.Session, &ended, &run.Role); err != nil {
 		return Run{}, err
 	}
-	run.Ref.task = TaskID{issue: run.Ref.task.issue, generation: uint64(generation), id: task}
-	run.Entry.From = phase.Phase(entryFrom)
+	run.Ref.task.generation = uint64(generation)
 	run.OwnerTold.Launch = uint64(launch)
 	if repo != nil && number != nil {
 		run.PullRequest = &RunPullRequest{Repo: *repo, Number: *number}

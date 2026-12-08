@@ -310,7 +310,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		return err
 	}
 	var write record.StepRecord
-	place := record.TaskPlace{Kind: step.place.Kind, Position: step.place.Place}
+	place := step.place.TaskPlace()
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
 		Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
@@ -412,7 +412,7 @@ func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, s TaskScope, re
 	role, typ := stepRole(run.Kept.Role), plan.Type(run.Kept.Type)
 	if role == "" {
 		role = stepRole(run.Role)
-		step, _ := record.StepAt(s.walk.Steps, record.TaskPlace{Kind: ref.Kind(), Position: ref.Position()})
+		step, _ := record.StepAt(s.walk.Steps, ref.Place().TaskPlace())
 		typ = step.Type
 	}
 	drawn, err := e.variantOf(ctx, tx, issue.Key)
@@ -569,7 +569,7 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 			if place.Task != w.Task || run.Ref.Generation() != issue.Generation || run.StartedAt.IsZero() || !run.StartedAt.After(last) {
 				continue
 			}
-			if ran := agentOf(w, record.TaskPlace{Kind: place.Kind, Position: place.Place}); ran != told.Name {
+			if ran := agentOf(w, place.TaskPlace()); ran != told.Name {
 				before, last = ran, run.StartedAt
 			}
 		}
@@ -619,7 +619,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran)
 	}
 	if step.at == phase.Accepting {
-		place := record.TaskPlace{Kind: step.place.Kind, Position: step.place.Place}
+		place := step.place.TaskPlace()
 		if err := e.baselineTold(ctx, tx, s.issue, s.walk, agentOf(s.walk, place), agent, e.onceLatestRuns(ctx, tx, s.issue.Key)); err != nil {
 			return err
 		}

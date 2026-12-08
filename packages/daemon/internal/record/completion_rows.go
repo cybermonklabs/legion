@@ -63,22 +63,6 @@ func (row PhaseRow) Place() StepPlace {
 	return StepPlace{Task: row.StepTask, Kind: kind, Place: row.StepPlace}
 }
 
-// EntryWorker is the claim that works a step: entry's claim when it belongs to
-// issue's generation and project, otherwise the claim a start of step will run on
-// (StepRunClaim). An older entry supplies a number, not a worker.
-func EntryWorker(project string, issue Issue, role claim.Role, entry Run, step PlanStep, planned bool) (claim.Token, error) {
-	project, err := claim.ProjectToken(project)
-	if err != nil {
-		return "", err
-	}
-	if entry.Ref.Generation() == issue.Generation {
-		if worker, ours := entry.ClaimOf(project); ours {
-			return worker, nil
-		}
-	}
-	return StepRunClaim(project, issue.Key, role, step, planned)
-}
-
 // RowsOfTask is the phases rows among rows of task's steps and the rows of no step, which stand for
 // a step's row until its entry moves them to the step (RowOfNoStep), so the role's row now among
 // them is the row of task's step and not the row of another task's step entered later; every row
