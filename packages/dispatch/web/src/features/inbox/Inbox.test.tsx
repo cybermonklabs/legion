@@ -12283,7 +12283,7 @@ const REVIEWED_ROWS: readonly InboxRow[] = [
 /** `spec.md` awaiting review at version 4. */
 const REVIEWED_DOCUMENT: Artifact = {
   ...SPEC_DOCUMENT,
-  approval: { latest_version: 4, state: "awaiting" },
+  approval: { carries_version: null, latest_version: 4, state: "awaiting" },
   versions: [
     {
       authors: [{ id: "alice", kind: "user" }],
@@ -12300,6 +12300,7 @@ const REVIEW: ArtifactReview = {
   actor: { id: "alice", kind: "user" },
   artifact_id: "artifact-1",
   ask_id: "ask-c",
+  carries_version: null,
   content_sha256: null,
   content_sha256_source: null,
   created_at: "2026-09-11T00:00:00Z",
@@ -14193,7 +14194,7 @@ test("on a phone, a press held 100 ms on a marked card's held Snooze, which leav
 
 describe("the approval mark", () => {
   const approved: ApprovalGateLine = {
-    approval: { latest_version: 1, state: "approved", version: 1 },
+    approval: { carries_version: null, latest_version: 1, state: "approved", version: 1 },
     artifact_id: "artifact-1",
     step: "spec",
   };
@@ -14280,7 +14281,12 @@ describe("the approval mark", () => {
   test("a step word this build does not know draws the state alone and is counted as the first step not approved", async () => {
     const restore = answerGatedRows([
       {
-        approval: { latest_version: 1, state: "awaiting", waiting_on: "human" },
+        approval: {
+          carries_version: null,
+          latest_version: 1,
+          state: "awaiting",
+          waiting_on: "human",
+        },
         artifact_id: "artifact-9",
         step: "thresholds",
       },
@@ -14299,7 +14305,12 @@ describe("the approval mark", () => {
   test("an issue read with no gate field leaves the issue page's one chip", async () => {
     const spec: Artifact = {
       ...specArtifact,
-      approval: { latest_version: 1, state: "awaiting", waiting_on: "human" },
+      approval: {
+        carries_version: null,
+        latest_version: 1,
+        state: "awaiting",
+        waiting_on: "human",
+      },
     };
     const issue = { ...issueFixture, artifacts: [spec] };
     const projects: Project[] = [

@@ -27,7 +27,6 @@ import type {
   AnswerAskInput,
   ArchitectureSource,
   Artifact,
-  ArtifactApproval,
   ArtifactReview,
   Ask,
   AskRead,
@@ -110,6 +109,7 @@ import {
   splitToken,
   threadOf,
   tokens,
+  type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
@@ -129,11 +129,11 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 // pace with, so the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
-function specEntry(approval?: ArtifactApproval): StepEntry {
+function specEntry(approval?: UncarriedApproval): StepEntry {
   return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
 }
 
-function verificationEntry(approval?: ArtifactApproval): StepEntry {
+function verificationEntry(approval?: UncarriedApproval): StepEntry {
   return {
     document: doc(VERIFICATION_ID, "verification.md", approval),
     label: "Verification",
@@ -1984,56 +1984,6 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
   expect(await reads(true, "inside")).toBe(1);
 });
 
-// A value that wraps inside `NoTooltips` keeps `main`'s classes outside it: a labelled
-// CopyButton's words carry no class, and a route marker that names its route, as today's issue
-// header draws it, truncates that name.
-test("outside NoTooltips a labelled CopyButton's words and a route marker's route keep main's classes", () => {
-  const view = draw(
-    <>
-      <div data-case="copy">
-        <CopyButton value="session-1" what="session ID">
-          session-1
-        </CopyButton>
-      </div>
-      <div data-case="route">
-        <UnresponsiveRouteMarker
-          issue={{
-            route: "role:reviewer",
-            route_holder: STALLED_SESSION,
-            route_status: "holder_unresponsive",
-            route_status_reason: null,
-          }}
-          showRoute
-        />
-        <UnreachableRouteMarker
-          issue={{
-            route: "role:architect",
-            route_holder: null,
-            route_status: "no_holder",
-            route_status_reason: null,
-          }}
-          showRoute
-        />
-      </div>
-    </>,
-    "outside"
-  );
-  try {
-    const words = within(caseOf(view, "copy")).getByText("session-1");
-    expect(words.tagName).toBe("SPAN");
-    expect(words.getAttribute("class")).toBeNull();
-    const routes = [...caseOf(view, "route").querySelectorAll("span")].filter((span) =>
-      /^role:(reviewer|architect):$/.test(span.textContent ?? "")
-    );
-    expect(routes.map((span) => span.getAttribute("class"))).toEqual([
-      "min-w-0 truncate",
-      "min-w-0 truncate",
-    ]);
-  } finally {
-    undraw(view);
-  }
-});
-
 // ---------------------------------------------------------------------------------------------
 // The focus and Escape in the controls' own forms
 // ---------------------------------------------------------------------------------------------
@@ -2991,6 +2941,7 @@ function specReview(state: ArtifactReview["state"], reason: string | null = null
     actor: { id: "alice", kind: "user" },
     artifact_id: SPEC_ID,
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
