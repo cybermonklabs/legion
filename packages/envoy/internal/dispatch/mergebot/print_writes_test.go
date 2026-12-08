@@ -80,13 +80,15 @@ func (g *recordingGitHub) pull(number int, mergedAt time.Time, files ...string) 
 	}
 }
 
-// run makes run id, of the merge group at sha, completed with conclusion, its failed jobs failed.
+// run makes run id, of the merge group at sha, completed with conclusion, its failed jobs failed,
+// the k-th of them with the job and check run id id*100+k. targets[id], where set, is the file the
+// first of them uploaded, named for its id.
 func (g *recordingGitHub) run(sha string, id int64, conclusion string, failedJobs ...string) {
 	g.runs[sha] = append(g.runs[sha], map[string]any{"id": id, "run_attempt": 1, "head_sha": sha, "status": "completed", "conclusion": conclusion,
 		"event": "merge_group", "path": ".github/workflows/ci.yaml", "created_at": botPassAt.Add(-time.Hour).Format(time.RFC3339),
 		"updated_at": botPassAt.Add(-22 * time.Minute).Format(time.RFC3339), "repository": map[string]any{"full_name": botRepo}})
 	for k, name := range failedJobs {
-		g.jobs[id] = append(g.jobs[id], map[string]any{"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", botRepo, id*100+int64(k)),
+		g.jobs[id] = append(g.jobs[id], map[string]any{"id": id*100 + int64(k), "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", botRepo, id*100+int64(k)),
 			"name": name, "head_sha": sha, "conclusion": "failure", "steps": []any{}})
 	}
 }
@@ -192,7 +194,8 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		artifacts := []map[string]any{}
 		if zipped, held := g.targets[id]; held && r.URL.Query().Get("page") == "1" {
 			sum := sha256.Sum256(zipped)
-			artifacts = append(artifacts, map[string]any{"id": id, "name": mergebot.FailedTargetsArtifactPrefix + "go-legs-1",
+			// The failed-target file of the run's first failed job, named for its check run id.
+			artifacts = append(artifacts, map[string]any{"id": id, "name": fmt.Sprintf("%s%d", mergebot.FailedTargetsArtifactPrefix, id*100),
 				"size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]), "expired": false, "workflow_run": map[string]any{"id": id}})
 		}
 		total := 0

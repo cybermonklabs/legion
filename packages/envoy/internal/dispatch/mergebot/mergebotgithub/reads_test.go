@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -29,17 +30,20 @@ const (
 
 // fakeGitHub answers the App's installation and token mint and the reads the bot makes of
 // acme/widgets: pull request #7 at head with its files, #8 at another head, the runs of one merge
-// group, run 21's jobs and artifacts, and the download of its one failed-target file. It counts
-// the reads of #8's files, which a head that moved makes none of.
+// group, run 21's jobs and artifacts, and the download of each failed-target file: zipped, the go
+// job's, and earlier, that of a job of the run's first attempt. It counts the reads of #8's files,
+// which a head that moved makes none of.
 type fakeGitHub struct {
 	t        *testing.T
 	base     string
 	zipped   []byte
+	earlier  []byte
 	files8   int
 	pageSize string
 }
 
-func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
+// zipOf is a zip holding the one file mergebot.FailedTargetsName, with data.
+func zipOf(t *testing.T, data string) []byte {
 	t.Helper()
 	var out bytes.Buffer
 	archive := zip.NewWriter(&out)
@@ -47,13 +51,18 @@ func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := file.Write([]byte(`{"version": 1}`)); err != nil {
+	if _, err := file.Write([]byte(data)); err != nil {
 		t.Fatal(err)
 	}
 	if err := archive.Close(); err != nil {
 		t.Fatal(err)
 	}
-	g := &fakeGitHub{t: t, zipped: out.Bytes()}
+	return out.Bytes()
+}
+
+func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
+	t.Helper()
+	g := &fakeGitHub{t: t, zipped: zipOf(t, `{"version": 1}`), earlier: zipOf(t, `{"version": 1, "attempt": 1}`)}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	_, pemText := githubapptest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebotgithub", PEM: pemText}, g.base)
@@ -127,24 +136,35 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/repos/"+repo+"/actions/runs/21/attempts/2/jobs":
 		jobs := []map[string]any{}
 		if page == "1" {
-			for _, j := range [][2]string{{"go (leg 1)", "failure"}, {"lint", "timed_out"}, {mergebot.CIOKCheck, "failure"}, {"go (leg 2)", "success"}} {
-				jobs = append(jobs, map[string]any{"name": j[0], "conclusion": j[1], "head_sha": group, "steps": []any{}})
+			for _, j := range []struct {
+				id               int64
+				name, conclusion string
+			}{{5001, "lint", "timed_out"}, {5002, "go (leg 1)", "failure"}, {5003, mergebot.CIOKCheck, "failure"}, {5004, "go (leg 2)", "success"}} {
+				jobs = append(jobs, map[string]any{"id": j.id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", repo, j.id),
+					"name": j.name, "conclusion": j.conclusion, "head_sha": group, "steps": []any{}})
 			}
 		}
 		g.encode(w, map[string]any{"total_count": 4, "jobs": jobs})
 	case path == "/repos/"+repo+"/actions/runs/21/artifacts":
 		artifacts := []map[string]any{}
 		if page == "1" {
-			sum := sha256.Sum256(g.zipped)
+			artifact := func(id int64, name string, zipped []byte) map[string]any {
+				sum := sha256.Sum256(zipped)
+				return map[string]any{"id": id, "name": name, "size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]), "workflow_run": map[string]any{"id": 21}}
+			}
 			artifacts = []map[string]any{
-				{"id": 301, "name": mergebot.FailedTargetsArtifactPrefix + "go-legs-1", "size_in_bytes": len(g.zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]), "workflow_run": map[string]any{"id": 21}},
+				artifact(300, mergebot.FailedTargetsArtifactPrefix+"5000", g.earlier),
+				artifact(301, mergebot.FailedTargetsArtifactPrefix+"5002", g.zipped),
 				{"id": 302, "name": "bazel-bep-go-legs-1", "size_in_bytes": 10, "digest": "sha256:" + strings.Repeat("0", 64), "workflow_run": map[string]any{"id": 21}},
 			}
 		}
-		g.encode(w, map[string]any{"total_count": 2, "artifacts": artifacts})
-	case path == "/repos/"+repo+"/actions/artifacts/301/zip":
-		w.Header().Set("Location", g.base+"/storage/301")
+		g.encode(w, map[string]any{"total_count": 3, "artifacts": artifacts})
+	case strings.HasPrefix(path, "/repos/"+repo+"/actions/artifacts/") && strings.HasSuffix(path, "/zip"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/repos/"+repo+"/actions/artifacts/"), "/zip")
+		w.Header().Set("Location", g.base+"/storage/"+id)
 		w.WriteHeader(http.StatusFound)
+	case path == "/storage/300":
+		_, _ = w.Write(g.earlier)
 	case path == "/storage/301":
 		_, _ = w.Write(g.zipped)
 	default:
@@ -158,10 +178,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 // and a list shorter than GitHub's changed_files is Truncated, while a pull request whose head
 // moved is Truncated with no file and no read of its files. A merged pull request reads its head
 // and when it merged. A merge group's runs read each run's attempt, whether it completed, its
-// conclusion and when. A failed run's failed-target files are one entry for each failed job but
-// ci-ok, the file's bytes for each failed-target artifact and nil for each failed job beyond them;
-// another artifact of the run is no entry. A decode that drops a status, counts ci-ok, reads an
-// artifact of another name or skips the nil fails its case.
+// conclusion and when. A decode that drops a status or a field fails its case.
 func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	reads, g := newReads(t)
@@ -196,9 +213,25 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(runs, wantRuns) {
 		t.Errorf("the merge group's runs read %+v, %v; want %+v", runs, err, wantRuns)
 	}
+}
 
-	files, err := reads.FailedTargets(ctx, repo, wantRuns[0])
-	if err != nil || len(files) != 2 || string(files[0]) != `{"version": 1}` || files[1] != nil {
-		t.Errorf("run 21's failed-target files are %q, %v; want its one file's bytes and one nil, for its two failed jobs but ci-ok", files, err)
+// A failed run's failed-target files are one entry for each failed job of its attempt but ci-ok,
+// in the jobs' order, each the artifact named for that job's check run id (the name's
+// `job.check_run_id`): here the lint job, which timed out with no artifact, is a nil entry, so the
+// cause is unknown and the group splits, and the go job's entry is its artifact's file. Neither
+// the artifact of a job of the run's first attempt nor one of another name is any job's entry. A
+// read that matches the artifacts to the failed jobs by count answers the go job's file first and
+// fails, and so does one that counts ci-ok, or takes the first attempt's artifact.
+func TestTheFailedTargetsOfARunAreEachFailedJobsArtifactByItsID(t *testing.T) {
+	t.Parallel()
+	reads, _ := newReads(t)
+
+	files, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 21, Attempt: 2, Completed: true, Conclusion: "failure"})
+
+	if err != nil || len(files) != 2 || files[0] != nil || string(files[1]) != `{"version": 1}` {
+		t.Fatalf("run 21's failed-target files are %q, %v; want nil for the lint job, which uploaded none, then the go job's file", files, err)
+	}
+	if verdict, _ := mergebot.FindCause(files, nil).Verdict(); verdict != mergebot.CauseSplits {
+		t.Fatalf("the cause of files with a failed job's entry nil is %q; want %q, an unknown cause", verdict, mergebot.CauseSplits)
 	}
 }
