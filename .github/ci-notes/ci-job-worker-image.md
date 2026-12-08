@@ -8,7 +8,7 @@ A value's own arithmetic stays beside the value.
 
 ## Why no pull request's plan requests the image's targets
 
-`bazel-shards plan` leaves the pattern set `worker-image/worker-image` out of the plan of each `pull_request` run and of each trusted `pull_request_review` approval run (`tools/bazelci/cmd/bazel-shards/policy.go#workerImageSet`).
+`bazel-shards plan` leaves the pattern set `worker-image/worker-image` out of the plan of each `pull_request` run and of each trusted `pull_request_review` approval run: the set declares `"full_runs_only": true` in `.github/ci/configurations.json#x86-64-worker-image`, and the plan leaves out each set that declares it (`tools/bazelci/configurations/configurations.go#FullRunsOnly`).
 It is no held-back suite: no `lane:` label, no other label and no approval adds it to a pull request's plan.
 A merge group, the daily schedule, a dispatch of main and a local plan with no event request it with every other configured target; a formal-models-deep dispatch requests no target at all.
 A request of its source job, `worker-image`, plans it in that request's own run, at a pull request's head too, as a request of any source plans that source's sets (`tools/bazelci/cmd/bazel-shards/request_test.go#TestEveryConfiguredSourceRequest`).
@@ -26,10 +26,14 @@ The merge group tests the tree that lands: its commit is the one main gets when 
 A pull request's head is not that tree, and a later push replaces it, so a build on each push of a pull request was waste.
 The approval run of a large pull request (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head) tests a pull request's head too: it requests every held-back suite, and an image build there would be one more that no merge waits for.
 
-Why a rule of the plan, and no held-back suite.
+Why a field of the set, and no held-back suite.
 A trusted approval requests every held-back suite on a pull request, and no label enables one.
-The approval may not add the image's targets, so the set is no entry of `held_back_suites`, and the plan's rule for it reads the event alone: a `pull_request` run and an approval leave it out, and a request of `worker-image`, a `workflow_dispatch`, plans it.
-`tools/bazelci/cmd/bazel-shards/policy_test.go#TestPlanRunPolicy` holds the plan of each event to the pairs it requests: no pull request's plan holds the image's labels, whatever its labels or approval, and each full run's plan holds them.
+The approval may not add the image's targets, so the set is no entry of `held_back_suites`.
+The plan leaves out each `full_runs_only` set on `pull_request` and approval runs, but a source request can plan it.
+`tools/bazelci/configurations/configurations.go#Read` refuses the field on a set whose source job is a held-back suite.
+The rule reads the field and no set's name, so the planner names no configuration or unit for it.
+`tools/bazelci/cmd/bazel-shards/policy_test.go#TestPlanRunPolicy` checks that no pull request's plan holds a `full_runs_only` set's labels, whatever its labels or approval.
+It also checks that each full run plans those sets, and that a set named `worker-image/worker-image` without the field remains eligible on pull requests.
 
 ## Why the image target leaves out daemon test files and testdata
 
@@ -96,11 +100,12 @@ The target inherits the variable from the environment of the Bazel command (`env
 So the stamp is in the key of that target alone: `//.github/ci/jobs:worker-image_steps`, beside it in the configuration `x86-64-worker-image`, and every other target keep their keys whatever the stamp is.
 A configuration's bare `--test_env` passes only a value that is the same on every runner of an architecture (`tools/bazelci/cmd/bazel-shards/main.go`, "The configuration file"), and the stamp changes with the commit's contract entries.
 
-The value is the shard job's (`.github/workflows/ci.yaml#shard`), from its step "Fetch the git history this entry's configurations read, and read the worker image's stamp".
-The checkout is one commit deep, so where the plan's groups of the job's entry hold the configuration `x86-64-worker-image`, or run `bazel/go/contract-order-status.sh` as their workspace status command (`x86-64-stamped`), the step fetches the checked-out commit's history and main's, with no blob, as worker-image.yaml's contract_order step does (the section above).
+The value is the shard job's (`.github/workflows/ci.yaml#shard`), from its step "Fetch the git history this entry's groups read, and read the contract-order stamp their git_reads ask for".
+`x86-64-worker-image` declares `"git_reads": ["order", "stamp"]` (`.github/ci/configurations.json#x86-64-worker-image`), and the plan copies the field into each of its groups.
+The checkout is one commit deep, so where the plan's groups of the job's entry have `order` in their `git_reads`, or run `bazel/go/contract-order-status.sh` as their workspace status command (`x86-64-stamped`), the step fetches the checked-out commit's history and main's, with no blob, as worker-image.yaml's contract_order step does (the section above).
 `x86-64-stamped` needs that history for its own stamp (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
 The same step fetches the base that other configurations read (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
-Only where the groups hold `x86-64-worker-image` does the step then run `scripts/daemon-contract-order.sh --stamp` over that commit, refuse an empty stamp and write it; it writes no stamp for any other entry.
+Only where the groups have `stamp` in their `git_reads` does the step then run `scripts/daemon-contract-order.sh --stamp` over that commit, refuse an empty stamp and write it; it writes no stamp for any other entry.
 `x86-64-stamped` reads the order through its workspace status command, not through this output, so a stamp written for it would reach no target.
 The step has no pre-cutover branch: ci.yaml runs from the commit it checks out, and that commit holds the order script.
 The job's step "Run this entry's configuration groups" hands the stamp to `bazel-shards run` as LEGION_CONTRACT_ORDER, and `run` passes its environment to the Bazel command of each group.

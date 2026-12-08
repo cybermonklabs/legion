@@ -52,13 +52,17 @@ The run writes its reusable evidence to `packages/envoy/out/e2e/`:
   status and `time_total`
 - `bus-down-client-error.json` — the `EnvoySendUnconfirmedError` the real client raised for it
 
-The OS chooses the NATS and listener ports, and each URL is built from the port
-its own process reports. `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly:
-it is used as given, and one already in use fails the run with `address already
-in use`. The session opens no port: it registers with none, which a listener
-now refuses above 0, and takes its messages from its own NATS consumer. The
-NATS server is a process of this checkout's own build, stopped on exit with the
-listener and the two fake clients.
+The OS chooses the NATS and listener ports, and each URL is built from the address
+its own process reports. natsd listens on a loopback address it claims for itself
+(a `127.a.b.c` other than 127.0.0.1 on Linux, 127.0.0.1 elsewhere), so no client of
+another stack on the machine reaches it. `E2E_NATS_PORT` or `E2E_PORT` sets a port
+explicitly: it is used as given. An `E2E_PORT` already in use fails the run with
+`address already in use`. An `E2E_NATS_PORT` another program holds on 127.0.0.1
+does not stop the run on Linux, where natsd serves that port on its own address;
+off Linux it fails the same way. The session opens no port: it registers with
+none, which a listener now refuses above 0, and takes its messages from its own
+NATS consumer. The NATS server is a process of this checkout's own build,
+stopped on exit with the listener and the two fake clients.
 
 ## e2e-refill.sh
 
@@ -141,7 +145,9 @@ self-health tick inside the read of `recreate-live`), which is never a pass. `re
 `FAIL`, and 4 on an `INVALID` with no `FAIL`. `--listener-bin` and `--natsd-bin` run other builds,
 such as the merge base's for a negative control. The evidence (each scenario's listener and NATS
 logs and every poll, one JSON line each) goes to `--out` (default `$TMPDIR/envoy-e2e-refill`).
-`E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports.
+`E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports. NATS listens on a
+loopback address the run claims for itself (`lib/nats-host.sh`: a `127.a.b.c` on Linux, 127.0.0.1
+elsewhere) and is restarted on that address, so its URLs in the output name that address.
 
 A record's set and variant are in what the listener keeps of it: the session id names the set, a
 session row's title (`refill <set> <index> v<n>`) and an interest row's directory
@@ -733,14 +739,16 @@ stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>
 
 `ci.yaml`'s `browser-report` job runs the two reports with `bazel-shards report-skips`
 (`tools/bazelci/cmd/bazel-shards`) over what the arm64 shard jobs collected, and runs no test
-again. envoy-go's report converts, with `go tool test2json`, the `test.log` of each Go test of
-the shard configuration `arm64-envoy` in a table package, over every shard entry that holds one,
-and runs `database-skips.sh --report` over the table packages that have a log; with none it prints
-`database_skips=NONE`. envoy-go-race-api's report does the same for `arm64-race-3000`'s logs of
-`internal/dispatch/api`, runs it over `./internal/dispatch/api/`, and fails where that suite ran
-and left no log. Each report reads each shard job's newest attempt alone, counts a test the cache
-served from its kept `test.log`, counts nothing where its configuration's group did not pass, and
-passes where a pull request held its suite back; a planned group with no results fails it.
+again. Each report reads the shard configuration whose `database_skips` names it in
+`.github/ci/configurations.json`. The broker report converts, with `go tool test2json`, the
+`test.log` of each Go test of its configuration (`arm64-envoy`) in a table package, over every
+shard entry that holds one, and runs `database-skips.sh --report` over the table packages that
+have a log; with none it prints `database_skips=NONE`. The dispatch-api report does the same for
+the logs of its configuration (`arm64-race-3000`) in `internal/dispatch/api`, runs it over
+`./internal/dispatch/api/`, and fails where that suite ran and left no log. Each report reads
+each shard job's newest attempt alone, counts a test the cache served from its kept `test.log`,
+counts nothing where its configuration's group did not pass, and passes where a pull request held
+its suite back; a planned group with no results fails it.
 `database-skips.test.sh` holds it to eight controls as
 `//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
 `./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is

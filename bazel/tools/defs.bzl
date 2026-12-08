@@ -3,8 +3,8 @@
 TOOLS names each tool a test of this repository runs that the runner image does not carry, and
 what a target that runs it holds: a ci_tool, deb_package or playwright_chromium repository of
 MODULE.bazel (bazel/tools/repositories.bzl, bazel/deb, bazel/playwright), the Go SDK Bazel
-fetched for go.work (go_sdk_tool below), or a binary this repository builds (bazel-cache, the
-Envoy stack's natsd and listener). The macros of bazel/go, bazel/sh and bazel/bun take a
+fetched for go.work (go_sdk_tool below), or a binary this repository builds (bazel-cache,
+go-licenses, the Envoy stack's natsd and listener). The macros of bazel/go, bazel/sh and bazel/bun take a
 `tools` list and add tool_attributes' data and env to the target, so the tool's bytes are inputs of
 the target and a raise of its pin reaches every test that runs it. The env holds runfiles paths,
 which //bazel/tools:with_tools, the run-under command of every test (.bazelrc), makes absolute
@@ -39,6 +39,7 @@ TOOLS = {
     "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
     "gh": struct(path = ["@gh//:gh"]),
     "go": struct(path = ["//bazel/tools:go"]),
+    "go_licenses": struct(files = {"GO_LICENSES_BIN": "//tools:go_licenses"}),
     "helm": struct(path = ["@helm//:helm"]),
     "jj": struct(path = ["@jj//:jj"]),
     "lean": struct(path = ["@lean_toolchain//:lake"]),
@@ -56,10 +57,12 @@ TOOLS = {
 
 # The tools every go_test of a tree holds unless it names its own: the daemon's tests drive the
 # real gh, jj and tmux of the worker image, and run its Oh My Pi and uv (internal/testbin), and
-# legion-carry's tests run jj checkouts (tools/moves/internal/testrepo).
+# legion-carry's tests run jj checkouts and its specifier pass's TypeScript parser in Bun
+# (tools/moves/internal/testrepo's RequireJJ and RequireBun, tools/moves/internal/tsbridge), and
+# on GitHub Actions fail rather than skip without either.
 _GO_TOOLS = {
     "packages/daemon": ["gh", "jj", "omp", "tmux", "uv"],
-    "tools/moves": ["jj"],
+    "tools/moves": ["bun", "jj"],
 }
 
 def go_tools(package):

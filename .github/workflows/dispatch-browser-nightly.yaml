@@ -4,7 +4,8 @@ name: Dispatch browser nightly
 # main-only holds the full lane to main. ci.yaml runs browser targets in its own jobs when its
 # plan requests them, and the remote cache decides which requested targets execute
 # (.github/ci-notes/ci.md#the-browser-suites-targets-in-this-router).
-# This nightly calls .github/workflows/dispatch-browser.yaml on main's tip.
+# This nightly calls .github/workflows/dispatch-browser.yaml on main's tip without cache.
+# That workflow derives the shard legs from configurations.json and runs the other browser legs.
 # The re-record job's own head, below, says what it guards and why it is here rather than in a
 # file of its own.
 #
@@ -92,12 +93,9 @@ jobs:
   # runs //packages/dispatch:e2e_report_merge over them, then uploads the merged report. This
   # workflow posts no check.
   #
-  # The job passes `dispatch-browser` as `job`, so its artifacts use that prefix:
-  # packages/dispatch/e2e/tools/shard-weights.ts reads the merged report by the artifact name
-  # `dispatch-browser-report-1`.
-  #
-  # It runs only where main-only succeeded and read main, so a guard that failed or never ran
-  # starts no full lane.
+  # The job passes `job`, the prefix of every artifact it uploads: packages/dispatch/e2e/tools/
+  # shard-weights.ts reads it here to name the merged report's artifact.
+  # A guard that failed or did not read main starts no full lane.
   dispatch-browser:
     needs: main-only
     if: needs.main-only.outputs.is_main == 'true'

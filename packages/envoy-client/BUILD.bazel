@@ -69,7 +69,8 @@ bun_test(
 )
 
 # Job envoy-client (unit envoy-client/envoy-client): the test script's second run (`bun run
-# test:long`), as bun_test.
+# test:long`), as bun_test. dispatch-askgate.test.ts runs Node.js for its shell-escape cases: the
+# pinned Node.js the target holds, first on its PATH (bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test_long",
     timeout = "long",
@@ -80,6 +81,7 @@ bun_test(
     script = "test:long",
     tags = ["requires-network"],
     tmpdir_left_empty = True,
+    tools = ["node"],
 )
 
 # Job envoy-client (unit envoy-client/envoy-client): the typecheck (`bun run typecheck`:
@@ -100,18 +102,17 @@ bun_script_test(
     ],
 )
 
-# The session-stall suites, one target
-# each. They run against real stacks the test files start: the host go builds each stack's
-# commands in packages/envoy (test/envoy-stack.ts,
-# test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack
-# builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox,
-# reading the job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE
-# and GOPROXY); the Dispatch stack reads the job's Postgres service through
-# DISPATCH_TEST_DATABASE_URL, which --config=ci passes. A suite whose stack is test/envoy-stack.ts's
-# alone holds no go_srcs: it starts the natsd and listener Bazel built that the envoy_stack tool
-# holds (bazel/tools/defs.bzl, LEGION_ENVOY_STACK_BIN), builds neither beside rows that read real
-# clocks, and fetches nothing at its run time, so it has no row in bazel/fetch/targets.json and keeps
-# only no-sandbox of the tags it had when the host go built the two.
+# The session-stall suites, one target each. A suite whose stack is test/envoy-stack.ts's alone
+# starts the natsd and listener Bazel built that the envoy_stack tool holds (bazel/tools/defs.bzl,
+# LEGION_ENVOY_STACK_BIN), and builds neither beside rows that read real clocks. It holds no
+# go_srcs, fetches nothing at its run time, has no row in bazel/fetch/targets.json and takes only
+# no-sandbox. The other suites build their stacks' commands in packages/envoy
+# (test/dispatch-stack.ts, test/ci-results-stack.ts) with the go of the Go SDK each target holds,
+# first on its PATH. Each holds the go_srcs of what its stack builds
+# (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox, reading the
+# job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY).
+# The Dispatch stack reads the job's Postgres service through DISPATCH_TEST_DATABASE_URL, which
+# --config=ci passes.
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
@@ -163,6 +164,7 @@ bun_test(
     env = _STALL_ENV,
     script = None,
     tags = _STALL_TAGS,
+    tools = ["go"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the broker credential
@@ -183,6 +185,7 @@ bun_test(
     env = _STALL_ENV,
     script = None,
     tags = _STALL_TAGS,
+    tools = ["go"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the fixture CI job's
@@ -207,6 +210,7 @@ bun_test(
     env = _STALL_ENV,
     script = None,
     tags = _STALL_TAGS,
+    tools = ["go"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the delivery of a topic
@@ -237,6 +241,7 @@ bun_test(
         env = _STALL_ENV,
         script = None,
         tags = _STALL_TAGS,
+        tools = ["go"],
     )
     for lane, test, stack in [
         ("comment_mention", "src/__tests__/comment-mention.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),

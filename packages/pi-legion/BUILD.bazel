@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test", "same_test_script")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _PACKAGE = glob(
     ["**"],
@@ -51,12 +51,14 @@ _COMPILED = [
     "//scripts/sessions:archive_reader",
 ]
 
-# The Go the suite runs with the host go, declared by the
+# The Go the suite runs with the go of the Go SDK its lanes hold, declared by the
 # go_srcs of the packages that own it: scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
 # of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
 # `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);
-# rig.sh's builds of the listener, the connections reader and, through
-# packages/dispatch/e2e/run-server.sh, the Dispatch server (//packages/envoy:pi_legion_go_srcs).
+# rig.sh's builds of the listener, the connections reader, through
+# packages/dispatch/e2e/run-server.sh, the Dispatch server, and, through
+# packages/envoy/scripts/lib/nats-host.sh's claim_nats_host, loopbackhost
+# (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
     "//packages/daemon/internal/api:test_go_srcs",
@@ -76,10 +78,10 @@ _LANES_BEFORE = same_test_script(
 
 # What both lanes read and how they run, the same for both (the test files a lane does not run
 # stay in its copy). The suite runs the pinned Oh My Pi (LEGION_TEST_OMP), jj, the job's NATS
-# service (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh judge-omp's container) and the host
-# go on the daemon's and Envoy's sources (_SUITE_GO), reading the job's Go caches and fetching
-# what they lack
-# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh
+# service (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh judge-omp's container) and the go of
+# the Go SDK the lanes hold on the daemon's and Envoy's sources (_SUITE_GO), reading the job's Go
+# caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
+# runs outside the sandbox. rig.sh
 # judge-omp records the commit of the checkout it runs from (checkout_commit: jj's, else git's
 # HEAD) before it asks Docker anything, and CI's checkout is a git repository: the copy is one too,
 # whose index holds what the checkout's does (git_index), committed once before the tests. Its git
@@ -101,13 +103,17 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     # pi-envoy bundles it.
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+    # rig.sh sources lib/pg-url.sh and lib/nats-host.sh of packages/envoy/scripts,
+    # controller-p0-run.test.ts sources nats-host.sh as rig.sh does, and rig.test.ts and
+    # rig-isolation.test.ts copy nats-host.sh into their scratch checkouts beside rig.sh.
     "//packages/envoy/scripts:reads_pi_legion",
     # rig.sh packs pi-envoy as the release does (scripts/e2e/lib/pack-plugin.sh), and the pack
     # reads that manifest whole: its scripts (the prepack), files and omp fields.
     "//packages/pi-envoy:package.json",
 ]
 
-# The tools both lanes run (bazel/tools/defs.bzl).
+# The tools both lanes run, held as data with their directories first on PATH
+# (bazel/tools/defs.bzl).
 _LANE_TOOLS = [
     "go",
     "jj",
@@ -117,8 +123,8 @@ _LANE_TOOLS = [
 # The test script's first command (`bun run test:main`: every test file but
 # scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
 # test-timings.json; timeouts and preloads from bunfig.toml). Its *-omp.test.ts files run the
-# pinned Oh My Pi (LEGION_TEST_OMP), extensions/legion.test.ts jj, and the skill scenarios the host
-# go: the lane holds the three (bazel/tools/defs.bzl).
+# pinned Oh My Pi (LEGION_TEST_OMP), extensions/legion.test.ts jj, and the skill scenarios the go
+# of the Go SDK the lane holds: the lane holds all three (bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test",
     timeout = "eternal",
@@ -268,22 +274,8 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of

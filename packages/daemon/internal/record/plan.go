@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -327,9 +328,9 @@ type PlanStep struct {
 	Role       string
 	Type       plan.Type
 	AgentKey   string
-	// Agent is the name of the step's agent, the last part of its claim token, which NameAgents
-	// gives before the step is written and nothing else writes. A step of the key owner holds
-	// none (20261128145833 named every other step a release before the column wrote).
+	// Agent is the plan's name of the step's agent, which NameAgents gives (AgentName applies
+	// plan.StoredAgentName to it). The name the claim that runs the step ends in is RunsAsAgent,
+	// which reads this stored name only where it is a name of the step's own role.
 	Agent claim.Agent
 }
 
@@ -339,10 +340,48 @@ func (s PlanStep) PlanAgent() plan.Agent {
 	return plan.AgentOf(s.Task, s.Position, plan.Step{Role: s.Role, Key: s.AgentKey})
 }
 
-// AgentName is the step's agent as plan.StoredAgentName names it from the step's key and stored
-// name: its stored name, or none for the owner step.
+// AgentName is the name of the step's agent, the last part of its claim token: every reader of the
+// name reads Agent through it but the store's write of the step (PutPlan), which stores Agent as
+// NameAgents gave it. A step of the key owner has none, since its agent is the owner of the issue's
+// acceptance, the issue's own architect (OwnerClaim), whose token ends in the architect's role and
+// no name of the plan.
 func (s PlanStep) AgentName() claim.Agent {
 	return plan.StoredAgentName(s.AgentKey, s.Agent)
+}
+
+// RunsAsAgent is the name of the agent whose claim runs step, a planned step that is not the key
+// owner's: the stored agent (AgentName) where it is a name of the step's own role — the role's own
+// name or a numbered name of it (claim.AgentOfRole) — else the step's role's own name. It is the
+// one rule PlaceAgents reads for both the claim a start runs the step on (PlaceClaim) and the name
+// the step's design news is kept under (RunningStep.RunsAsAgent), so the claim and the name never
+// drift. A second agent of a role runs its step on its own numbered claim; a keyed agent that works
+// a step of another role runs it on that role's own claim.
+func (s PlanStep) RunsAsAgent() claim.Agent {
+	role := claim.Role(s.Role)
+	if agent := s.AgentName(); claim.AgentOfRole(agent, role) {
+		return agent
+	}
+	return claim.RoleAgentName(role)
+}
+
+// PlaceClaim is the claim the agent that works a place of a task of issue runs on, in project
+// (already a claim.ProjectToken), where step is the plan step StepOfPlace finds at that place and
+// planned says it found one: the token of the name PlaceAgents gives the claim of a planned step
+// (its claimAgent) — a second agent of a role on its own numbered claim, a keyed agent of another
+// role on that role's own claim, and at the retro the agent of the task's last step of the type
+// implementation — and role's own token (claim.NewToken) where that name is "", the key owner's
+// step, and for a place no plan step works: the merge, a retro no such step runs and every place of
+// a run with no plan rows. It is the one rule of the claim a step's entry names on its row and a
+// start runs the step on (workflow's stepRunsOn), and of the worker of the step before that row
+// stands (StepWorkerAt), so the two never name two claims.
+func PlaceClaim(project, issue string, role claim.Role, step PlanStep, planned bool) (claim.Token, error) {
+	if planned {
+		// PlaceAgents reads the phase of the place only where no plan step works it.
+		if _, agent := PlaceAgents(step, planned, ""); agent != "" {
+			return claim.AgentToken(project, issue, agent)
+		}
+	}
+	return claim.NewToken(project, issue, role)
 }
 
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
@@ -615,6 +654,25 @@ func StepAt(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
 	return steps[place.Position-1], true
 }
 
+// StepOfPlace is the plan step whose agent works place of a task whose steps by place from 1 are
+// steps, and whether steps hold one: the step at the place of a step (StepAt), and for the retro the
+// task's last step of the type implementation, which runs it. The merge and no act hold none. It is
+// the rule the read of an issue's running steps states in SQL (pods.RunningColumn), so a change of
+// the rule changes both.
+func StepOfPlace(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
+	switch place.Kind {
+	case PlaceStep:
+		return StepAt(steps, place)
+	case PlaceRetro:
+		for i := len(steps) - 1; i >= 0; i-- {
+			if steps[i].Type == plan.TypeImplementation {
+				return steps[i], true
+			}
+		}
+	}
+	return PlanStep{}, false
+}
+
 // StepRoleAt is the role the plan names for the step at place (StepAt), and none where steps hold
 // no step there. It is the role roleAt reads beside PhaseAt's phase where Running reads a running
 // task's act.
@@ -664,7 +722,9 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 // transaction stays usable. A task the generation holds already takes v's text and attributes and
 // keeps where it stands, which the walk writes; a new task is written as given. The steps of each
 // task v gives are replaced by the steps v gives it, each with the name of its agent as it is given
-// (NameAgents names them before this write; PutPlan has no rule of its own).
+// (NameAgents names them before this write; PutPlan has no rule of its own). Each name a step of a
+// key but the owner's holds is kept in the lasting record of the names keys held (KeyNames), with
+// the latest generation that gave it, which no write or deletion of a plan removes.
 func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error {
 	describe := fmt.Sprintf("put version %d of the plan of %s at generation %d", v.Version, v.Issue, v.Generation)
 	given := make([]string, 0, len(tasks))
@@ -722,12 +782,26 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent)); err != nil {
 			return fmt.Errorf("%s: step %d of task %s: %w", describe, step.Position, step.Task, err)
 		}
+		// The name a key's agent holds is kept in the lasting record too (KeyNames), with the
+		// latest generation that gave it: this write deletes the task's earlier rows, and the first
+		// step of a run deletes an earlier owner's plan, but the name stays that key's.
+		if name := step.AgentName(); step.AgentKey != "" && name != "" {
+			if _, err := tx.Exec(ctx, `insert into plan_key_names (issue, name, agent_key, generation) values ($1, $2, $3, $4)
+				on conflict (issue, name) do update set agent_key = excluded.agent_key,
+				generation = greatest(plan_key_names.generation, excluded.generation)`, v.Issue, string(name), step.AgentKey, int64(v.Generation)); err != nil {
+				return fmt.Errorf("%s: the name %s of key %s: %w", describe, name, step.AgentKey, err)
+			}
+		}
 	}
 	noteRecordWrite(ctx)
 	return nil
 }
 
 const planVersionColumns = `issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers`
+
+// planRetroBesideMerge is the run's line, which Plan and PlansOf both read, so they cannot drift.
+const planRetroBesideMerge = `coalesce((select run_retros.retro_beside_merge from run_retros
+	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)`
 
 // AddPlanGiver adds giver to the givers of version of the plan of issue at generation
 // (PlanVersion.EarlierGivers): the giver it named moves to the end of the earlier givers, and
@@ -753,9 +827,7 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error) {
 	describe := fmt.Sprintf("read the plan of %s at generation %d", issue, generation)
 	var besideMerge bool
-	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+`,
-		coalesce((select run_retros.retro_beside_merge from run_retros
-			where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)
+	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+", "+planRetroBesideMerge+`
 		from issue_plans where issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)), &besideMerge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -772,23 +844,112 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	if plan.Tasks, err = scanPlanTasks(rows); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	steps, err := tx.Query(ctx, `select task, position, role, type, agent_key, agent
-		from plan_steps where issue = $1 and generation = $2 order by task, position`, issue, int64(generation))
+	steps, err := tx.Query(ctx, `select s.task, `+planStepArrays+` from plan_steps s
+		where s.issue = $1 and s.generation = $2 group by s.task order by s.task`, issue, int64(generation))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	defer steps.Close()
 	for steps.Next() {
-		step := PlanStep{Issue: issue, Generation: generation}
-		if err := steps.Scan(&step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent); err != nil {
+		var task string
+		var scan planStepsScan
+		if err := steps.Scan(append([]any{&task}, scan.targets()...)...); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
-		plan.Steps[step.Task] = append(plan.Steps[step.Task], step)
+		scan.addTo(plan.Steps, issue, generation, task)
 	}
 	if err := steps.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return plan, nil
+}
+
+// PlansOf is the plan of each of issues at the issue's own generation (the issues row's), by issue,
+// as Plan answers it — its highest version, every task and every step, no task for a version whose
+// plan holds none, and the line the run walks (StoredPlan.RetroBesideMerge), read from the run's
+// row of run_retros as Plan reads it — in one statement whatever the number of issues, for a caller
+// that must read the plans of many issues and may make no read for each (admit's phaseWorkers and
+// readSlotHolders). An issue with no plan rows at its generation has no entry. No issues reads
+// nothing: the query is not made. An error names how many issues the read was of and the first of
+// them.
+func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error) {
+	plans := make(map[string]*StoredPlan, len(issues))
+	if len(issues) == 0 {
+		return plans, nil
+	}
+	describe := "read the plan of " + issues[0]
+	if len(issues) > 1 {
+		describe = fmt.Sprintf("read the plans of %d issues from %s", len(issues), issues[0])
+	}
+	// One row for each task of each issue's highest version at its generation, with the steps of
+	// the task (planStepArrays), and one row of no task for a version that holds none, which the
+	// last column, no_task, marks, so the versions, the tasks and the steps are one statement. The
+	// version's row carries the line its run walks, its run's retro_beside_merge (false for a run
+	// with no row of run_retros), as the last column of v.
+	rows, err := tx.Query(ctx, `select v.*, `+planTaskColumns+`, steps.*, plan_tasks.task is null as no_task
+		from (select distinct on (issue) `+planVersionColumns+", "+planRetroBesideMerge+` as retro_beside_merge
+			from issue_plans
+			where issue = any($1) and (issue, generation) in (select key, generation from issues where key = any($1))
+			order by issue, version desc) v
+		left join plan_tasks on plan_tasks.issue = v.issue and plan_tasks.generation = v.generation
+		cross join lateral (select `+planStepArrays+`
+			from plan_steps s where s.issue = plan_tasks.issue and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps
+		order by v.issue, plan_tasks.task`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	defer rows.Close()
+	// no_task is found by its name, on the first row, so a column added or moved before it moves
+	// nothing it is read from. Each row's marker is read first, alone: the row of a version that
+	// holds no task has every task column null, so it is read for its version and its marker alone
+	// (pgx skips a column scanned into nil).
+	var noTask bool
+	var marker []any
+	for rows.Next() {
+		if marker == nil {
+			columns := rows.FieldDescriptions()
+			at := slices.IndexFunc(columns, func(column pgconn.FieldDescription) bool { return column.Name == "no_task" })
+			if at < 0 {
+				return nil, fmt.Errorf("%s: the statement selects no column no_task", describe)
+			}
+			marker = make([]any, len(columns))
+			marker[at] = &noTask
+		}
+		if err := rows.Scan(marker...); err != nil {
+			return nil, fmt.Errorf("%s: %w", describe, err)
+		}
+		var version planVersionScan
+		var besideMerge bool
+		var task planTaskScan
+		var steps planStepsScan
+		tasks := task.targets()
+		if noTask {
+			tasks = make([]any, len(tasks))
+		}
+		// The marker, read above, is scanned into nothing here.
+		if err := rows.Scan(slices.Concat(version.targets(), []any{&besideMerge}, tasks, steps.targets(), []any{nil})...); err != nil {
+			return nil, fmt.Errorf("%s: %w", describe, err)
+		}
+		read := version.version()
+		stored := plans[read.Issue]
+		if stored == nil {
+			stored = &StoredPlan{Version: read, Steps: map[string][]PlanStep{}, RetroBesideMerge: besideMerge}
+			plans[read.Issue] = stored
+		}
+		if noTask {
+			continue
+		}
+		planned, err := task.task()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", describe, err)
+		}
+		stored.Tasks = append(stored.Tasks, planned)
+		steps.addTo(stored.Steps, planned.Issue, planned.Generation, planned.Task)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return plans, nil
 }
 
 // PlanStepsOf is every plan_steps row of issue, of every generation, each with the name of its agent,
@@ -817,6 +978,31 @@ func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return steps, nil
+}
+
+// KeyNames is every name a key's agent held on issue, by name (plan_key_names): the lasting record
+// PutPlan writes for each step of a key, which no deletion of a plan removes. No code removes a
+// row: the table names no issues row (a plan can be given before its issue is recorded), and a
+// name a key held stays that key's for as long as the issue does, since the name's claim would
+// record that key's session across the issue's generations. NameAgents reserves each name it
+// answers for its key, beside the names the issue's plan_steps rows hold.
+func (s *Postgres) KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]KeyName, error) {
+	describe := fmt.Sprintf("read the names the keys of %s held", issue)
+	rows, err := tx.Query(ctx, `select name, agent_key, generation from plan_key_names where issue = $1 order by name`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (KeyName, error) {
+		var h KeyName
+		var generation int64
+		err := row.Scan(&h.Name, &h.AgentKey, &generation)
+		h.Generation = uint64(generation)
+		return h, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return held, nil
 }
 
 // PlanTasksOf is every task of the plan of each issue of the Dispatch project at the issue's
@@ -857,33 +1043,13 @@ func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 	defer rows.Close()
 	var tasks []PlanTask
 	for rows.Next() {
-		var task PlanTask
-		var generation int64
-		var moves, heldReadmission, startReadmission []byte
-		if err := rows.Scan(&task.Issue, &generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.PartOf, &task.ParentRef,
-			&task.OwnerRole, &task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
-			&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &moves, &task.Counts.CapTold,
-			&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HeldStart.Start, &task.HeldStart.Task, &task.HeldStart.Reason, &heldReadmission,
-			&task.StepWait, &task.StepWaitSince, &task.StartReason,
-			&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &startReadmission); err != nil {
+		var scan planTaskScan
+		if err := rows.Scan(scan.targets()...); err != nil {
 			return nil, err
 		}
-		task.Generation = uint64(generation)
-		if len(task.Needs) == 0 {
-			task.Needs = nil
-		}
-		if len(task.JoinConflicts) == 0 {
-			task.JoinConflicts = nil
-		}
-		var err error
-		if task.Counts.BackwardMoves, err = decodeBackwardMoves(moves); err != nil {
-			return nil, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
-		}
-		if task.HeldStart.Readmission, err = readmissionFrom(heldReadmission); err != nil {
-			return nil, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
-		}
-		if task.Readmission, err = readmissionFrom(startReadmission); err != nil {
-			return nil, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
+		task, err := scan.task()
+		if err != nil {
+			return nil, err
 		}
 		tasks = append(tasks, task)
 	}
@@ -891,6 +1057,74 @@ func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 		return nil, err
 	}
 	return tasks, nil
+}
+
+// planTaskScan is the scan of the planTaskColumns of one row: targets is where each column goes,
+// in their order, and task the task they read once the row is scanned.
+type planTaskScan struct {
+	read                              PlanTask
+	generation                        int64
+	moves                             []byte
+	heldReadmission, startReadmission []byte
+}
+
+func (s *planTaskScan) targets() []any {
+	task := &s.read
+	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.PartOf, &task.ParentRef,
+		&task.OwnerRole, &task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
+		&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &s.moves, &task.Counts.CapTold,
+		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HeldStart.Start, &task.HeldStart.Task, &task.HeldStart.Reason, &s.heldReadmission,
+		&task.StepWait, &task.StepWaitSince, &task.StartReason,
+		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission}
+}
+
+func (s *planTaskScan) task() (PlanTask, error) {
+	task := s.read
+	task.Generation = uint64(s.generation)
+	if len(task.Needs) == 0 {
+		task.Needs = nil
+	}
+	if len(task.JoinConflicts) == 0 {
+		task.JoinConflicts = nil
+	}
+	var err error
+	if task.Counts.BackwardMoves, err = decodeBackwardMoves(s.moves); err != nil {
+		return PlanTask{}, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
+	}
+	if task.HeldStart.Readmission, err = readmissionFrom(s.heldReadmission); err != nil {
+		return PlanTask{}, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
+	}
+	if task.Readmission, err = readmissionFrom(s.startReadmission); err != nil {
+		return PlanTask{}, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
+	}
+	return task, nil
+}
+
+// planStepArrays is the steps of one task of a plan, selected from plan_steps s grouped to that
+// task: each column of its steps an array in place order, and the empty array for a task of no
+// step, in the order planStepsScan reads them. Plan and PlansOf both select a plan's steps so.
+const planStepArrays = `coalesce(array_agg(s.position order by s.position), '{}') positions,
+	coalesce(array_agg(s.role order by s.position), '{}') roles, coalesce(array_agg(s.type order by s.position), '{}') types,
+	coalesce(array_agg(s.agent_key order by s.position), '{}') keys, coalesce(array_agg(s.agent order by s.position), '{}') agents`
+
+// planStepsScan is the scan of the planStepArrays of one row: targets is where each array goes, in
+// their order, and addTo the steps they read once the row is scanned.
+type planStepsScan struct {
+	positions                  []int
+	roles, types, keys, agents []string
+}
+
+func (s *planStepsScan) targets() []any {
+	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents}
+}
+
+// addTo adds to steps, under task, the steps the row read of task of issue at generation, in place
+// order. A task of no step adds nothing, so it gets no entry.
+func (s *planStepsScan) addTo(steps map[string][]PlanStep, issue string, generation uint64, task string) {
+	for i, position := range s.positions {
+		steps[task] = append(steps[task], PlanStep{Issue: issue, Generation: generation, Task: task, Position: position,
+			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i])})
+	}
 }
 
 // inForce selects, of issue $1, each owner's version that is the plan in force of its generation:
@@ -993,7 +1227,9 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // no step wait and no kept start, every count 0 and no branch, and to has given no name yet, so the
 // first of its tasks to start takes the issue's branch. Neither copies a count of starts, which
 // step_starts keeps by place alone. Where from has no plan rows it writes nothing, so an issue that
-// ran before plans goes on as it did; a generation to that holds a plan already is refused.
+// ran before plans goes on as it did; a generation to that holds a plan already is refused. The
+// names keys held (KeyNames) are the issue's in every generation, so the copy keeps them where
+// they stand and writes none.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {
@@ -1297,18 +1533,33 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 // scanPlanVersion reads one issue_plans row of planVersionColumns, then into extra each column the
 // query selects after them.
 func scanPlanVersion(row scanner, extra ...any) (PlanVersion, error) {
-	var version PlanVersion
-	var generation int64
-	var givenBy string
-	var earlier []string
-	if err := row.Scan(append([]any{&version.Issue, &generation, &version.Version, &version.Source, &version.ArtifactID, &givenBy, &version.GivenAt, &earlier}, extra...)...); err != nil {
+	var scan planVersionScan
+	if err := row.Scan(append(scan.targets(), extra...)...); err != nil {
 		return PlanVersion{}, err
 	}
-	version.Generation, version.GivenBy, version.GivenAt = uint64(generation), claim.Token(givenBy), version.GivenAt.UTC()
-	for _, giver := range earlier {
+	return scan.version(), nil
+}
+
+// planVersionScan is the scan of the planVersionColumns of one row: targets is where each column
+// goes, in their order, and version the version they read once the row is scanned.
+type planVersionScan struct {
+	read       PlanVersion
+	generation int64
+	givenBy    string
+	earlier    []string
+}
+
+func (s *planVersionScan) targets() []any {
+	return []any{&s.read.Issue, &s.generation, &s.read.Version, &s.read.Source, &s.read.ArtifactID, &s.givenBy, &s.read.GivenAt, &s.earlier}
+}
+
+func (s *planVersionScan) version() PlanVersion {
+	version := s.read
+	version.Generation, version.GivenBy, version.GivenAt = uint64(s.generation), claim.Token(s.givenBy), version.GivenAt.UTC()
+	for _, giver := range s.earlier {
 		version.EarlierGivers = append(version.EarlierGivers, claim.Token(giver))
 	}
-	return version, nil
+	return version
 }
 
 // encodeBackwardMoves is the jsonb a column of backward move counts holds: the empty object for no

@@ -232,11 +232,13 @@ go_test(
         ":commands_go_srcs",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
@@ -285,7 +287,7 @@ go_test_part(
     ],
 )
 
-# The command oidcmint_test.go builds with the host go (cmd/listener, through
+# The command oidcmint_test.go builds with the target's go (cmd/listener, through
 # cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
 # a run of loadtest_test compiles nothing of it.
 # keep
@@ -369,8 +371,9 @@ harness_test(
 # four shards, and hands the parts of a shard one deadline, LEGION_PROOF_DEADLINE_MS, the shard's
 # own timeout less 30 s. Part units compares nats.yaml with a fresh render by the helm on PATH,
 # the pinned one the target holds, first on its PATH (bazel/tools/defs.bzl), or, where none
-# answers the pinned version, by a go run of that helm, which fetches its module:
-# no-sandbox, requires-network. Part open-docs reads two files of this directory outside cluster/:
+# answers the pinned version, by a go run of that helm, which fetches its module. The target also
+# holds the Go SDK, first on PATH, so the real-go lookup cannot skip that case: no-sandbox,
+# requires-network. Part open-docs reads two files of this directory outside cluster/:
 # the reading cluster.sh copies into the drive's pod, and the cgroup sample it parses.
 # keep
 harness_test(
@@ -393,7 +396,10 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["helm"],
+    tools = [
+        "go",
+        "helm",
+    ],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm.sh's fourteen parts (fakes ssh,

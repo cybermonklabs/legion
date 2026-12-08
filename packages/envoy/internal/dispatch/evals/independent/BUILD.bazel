@@ -21,6 +21,10 @@ go_test(
         "imports_test.go",
         "read_test.go",
     ],
+    data = [
+        # imports_test.go reads the imports of every non-test Go file of cmd, a package of its own.
+        "//packages/envoy/internal/dispatch/evals/independent/cmd:go_files",  # keep
+    ],
     embed = [":independent"],
     deps = [
         "//packages/envoy/internal/dispatch/legion/legiontest",

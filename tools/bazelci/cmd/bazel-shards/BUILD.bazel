@@ -62,5 +62,6 @@ go_test(
     deps = [
         "//tools/bazelci/bep",
         "//tools/bazelci/configurations",
+        "//tools/bazelci/execlog",
     ],
 )

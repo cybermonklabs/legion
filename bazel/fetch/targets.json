@@ -171,6 +171,7 @@
     { "label": "//tests/models:airlock_ci_test" },
     { "label": "//tests/models:fixture_ci_test" },
     { "label": "//tools/models/internal/runner:runner_nested_command_test" },
-    { "label": "//tools/moves/registry:registry_test" }
+    { "label": "//tools/moves/registry:registry_test" },
+    { "label": "//tools:go_licenses" }
   ]
 }

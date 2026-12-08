@@ -1875,6 +1875,7 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       ".github/scripts/ci-tools.sh",
       "skills/asd-ste100/SKILL.md",
       "packages/envoy/scripts/lib/pg-url.sh",
+      "packages/envoy/scripts/lib/nats-host.sh",
     ]) {
       mkdirSync(path.dirname(path.join(top, file)), { recursive: true });
       writeFileSync(path.join(top, file), readFileSync(path.join(root, file)));
@@ -2383,7 +2384,9 @@ sleep() { open_gate; command sleep 0.05; }`;
 // services_up, then services_down, given no servers, with a stand-in docker, which records each
 // call, answers each `run` with an id and `logs` with the lines NATS logs on a port it chose, and
 // refuses a `run` that publishes a host port, as Docker does when another process holds the port it
-// chose; and a stand-in go, whose `store/cmd/connections -process` counts 30 connections a run.
+// chose; a stand-in go, whose `store/cmd/connections -process` counts 30 connections a run; and a
+// stand-in claim_nats_host, which claims 127.9.9.9, so the row passes only where NATS is run and
+// dialed on the claimed address.
 describe("services_up", () => {
   const TAKEN =
     "docker: Error response from daemon: failed to set up container networking: driver failed programming external connectivity on endpoint t-nats (bb7e): failed to bind host port 127.0.0.1:41026/tcp: address already in use";
@@ -2414,13 +2417,15 @@ describe("services_up", () => {
     n=$((n + 1)) && echo "id-$n"
     ;;
   logs)
-    echo "[1] 2026/11/21 01:56:40.269703 [INF] Listening for client connections on 127.0.0.1:4567"
+    echo "[1] 2026/11/21 01:56:40.269703 [INF] Listening for client connections on 127.9.9.9:4567"
     echo "[1] 2026/11/21 01:56:40.269710 [INF] Server is ready"
     ;;
   esac
 }`,
         "until_true() { :; }",
         "go() { echo 30; }",
+        "claim_nats_host() { nats_host=127.9.9.9; }",
+        "release_nats_host() { :; }",
         "listener_up() { envoy_port=1; }",
         "stop_tree() { :; }",
         "note() { :; }",
@@ -2477,9 +2482,9 @@ describe("services_up", () => {
     expect(runs.filter((line) => / (-p 127\.0\.0\.1:|--publish )/.test(line))).toEqual([]);
     const nats = runs.find((line) => line.startsWith("run -d --name t-nats ")) ?? "";
     expect(nats).toEndWith(
-      " --network host --cpus 1 --memory 512m nats:rig -js -a 127.0.0.1 -p -1"
+      " --network host --cpus 1 --memory 512m nats:rig -js -a 127.9.9.9 -p -1"
     );
-    expect(env).toContain("ENVOY_NATS_URL=nats://127.0.0.1:4567\n");
+    expect(env).toContain("ENVOY_NATS_URL=nats://127.9.9.9:4567\n");
     const postgres = runs.find((line) => line.startsWith("run -d --name t-pg ")) ?? "";
     // 30 connections for each of the 5 concurrent runs, and 20 for the batch's own queries.
     expect(postgres).toEndWith(" -c max_connections=170");

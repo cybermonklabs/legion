@@ -29,7 +29,7 @@ func readRepositoryConfigurations(t *testing.T) (*configurations.File, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := configurations.Read(path)
+	file, err := configurations.Read(path, writeWorkflow(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,14 +311,15 @@ func runPlanCommand(t *testing.T, a planArgs, d deps) planRun {
 	t.Helper()
 	dir := t.TempDir()
 	r := planRun{out: filepath.Join(dir, "shard-plan.json")}
+	workflow := writeWorkflow(t)
 	if a.cold == "" {
-		file, err := configurations.Read(a.configs)
+		file, err := configurations.Read(a.configs, workflow)
 		if err != nil {
 			t.Fatal(err)
 		}
 		a.cold = evenColdSeconds(t, *file)
 	}
-	args := []string{"plan", "--root", a.root, "--configurations", a.configs, "--cold-seconds", a.cold,
+	args := []string{"plan", "--root", a.root, "--configurations", a.configs, "--workflow", workflow, "--cold-seconds", a.cold,
 		"--shards-x64", strconv.Itoa(cmp.Or(a.x64, 6)), "--shards-arm64", strconv.Itoa(cmp.Or(a.arm64, 4)),
 		"--base", a.base, "--registry-mode", "head", "--out", r.out}
 	output := filepath.Join(dir, "github-output")
@@ -415,7 +416,8 @@ func split(labels []string, entries int) [][]string {
 // checkRequestedPlan holds p, the plan of a request of job, to the labels want gives each
 // configuration. Each entry is request_<job>_<configuration>_<n> in its configuration's matrix,
 // on its configuration's architecture and runner, and holds that configuration's one group with
-// its command, startup flags, flags (with filters' --test_filter for a tagged one) and wrapper.
+// its command, startup flags, flags (with filters' --test_filter for a tagged one), wrapper,
+// git reads and restores.
 // n counts from 1, in decimal with no padding, the contiguous shares of the configuration's
 // sorted labels over its architecture's shard count, the first ones one longer, none empty; a
 // browser or lint configuration is one entry, 1.
@@ -452,6 +454,11 @@ func checkRequestedPlan(t *testing.T, file *configurations.File, job string, p *
 			}
 			if g.Command != c.Command || !slices.Equal(g.StartupFlags, nonNil(c.StartupFlags)) || !slices.Equal(g.Flags, flags) || g.RunUnder != c.RunUnder {
 				t.Errorf("%s runs %s %v %v under %q; its configuration runs %s %v %v under %q", e.Entry, g.Command, g.StartupFlags, g.Flags, g.RunUnder, c.Command, nonNil(c.StartupFlags), flags, c.RunUnder)
+			}
+			restores := slices.Clone(c.Restores)
+			slices.Sort(restores)
+			if !slices.Equal(e.Restores, slices.Compact(restores)) || !slices.Equal(g.GitReads, c.GitReads) {
+				t.Errorf("%s restores %v and reads git %v, want %v and %v", e.Entry, e.Restores, g.GitReads, restores, c.GitReads)
 			}
 			if got[name] == nil {
 				got[name] = map[int][]string{}
@@ -513,7 +520,7 @@ func TestEveryConfiguredSourceRequest(t *testing.T) {
 	cold := evenColdSeconds(t, *file)
 	var suite []string
 	for _, c := range file.Configurations {
-		if len(restrict(c, only("dispatch-two-builds")).PatternSets) > 0 {
+		if slices.ContainsFunc(c.PatternSets, func(set configurations.PatternSet) bool { return set.DispatchAdmission }) {
 			suite = append(suite, c.Name)
 		}
 	}
@@ -819,8 +826,8 @@ func TestRequestPlansOnlyThePreview(t *testing.T) {
 // work or a group of a configuration whose database skips report.go's skipSuites counts, read
 // from the plan and from no list of source jobs: requests of envoy-go and envoy-go-race-api (their
 // arm64-envoy and arm64-race-3000 groups), dispatch-browser and dispatch-browser-pr plan it, and
-// a request of text-checks does not. A source of another name whose sets feed arm64-envoy plans
-// it, and envoy-go does not where its sets feed only another configuration.
+// a request of text-checks does not. A renamed configuration with a renamed source and the report
+// field plans it, while envoy-go feeding a configuration without that field does not.
 func TestRequestReportNeed(t *testing.T) {
 	file, configs := readRepositoryConfigurations(t)
 	root, commits, _ := planCheckout(t, file, "base", "head")
@@ -844,9 +851,10 @@ func TestRequestReportNeed(t *testing.T) {
 				PatternSets: []configurations.PatternSet{{From: from, Patterns: []string{pattern}}}}
 		}
 		renamed := configurations.File{Configurations: []configurations.Configuration{
-			shard("arm64-envoy", "envoy-renamed/legs", "//cipher/..."),
-			shard("arm64-plain", "envoy-go/legs", "//plain/..."),
+			shard("arm64-renamed", "envoy-renamed/legs", "//cipher/..."),
+			shard("arm64-envoy", "envoy-go/legs", "//plain/..."),
 		}}
+		renamed.Configurations[0].DatabaseSkips = configurations.BrokerSkips
 		configs := filepath.Join(t.TempDir(), "configurations.json")
 		writeJSON(t, configs, renamed)
 		for job, want := range map[string]string{"envoy-renamed": "true", "envoy-go": "false"} {

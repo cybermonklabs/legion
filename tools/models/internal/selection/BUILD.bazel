@@ -26,6 +26,9 @@ go_test(
         "workspace_test.go",
     ],
     embed = [":selection"],
+    # A Go test's packages are listed with go list, and a fixture's workspace is read with go: the
+    # go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl).
+    tools = ["go"],
     deps = [
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",

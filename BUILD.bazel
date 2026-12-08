@@ -223,8 +223,6 @@ filegroup(
 filegroup(
     name = "reads_dispatch_harness",
     srcs = [
-        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
-        ".github/workflows/dispatch-browser.yaml",
         # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
         ".github/workflows/dispatch-unit-repeat.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
@@ -391,6 +389,7 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//tools/moves/internal/tsbridge:__pkg__",
         "//tools/quality/internal/tools:__pkg__",
     ],
 )
@@ -1000,6 +999,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
+        "//packages/envoy/internal/dispatch/pmdoc/genviews:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted:all_files",
@@ -1092,6 +1092,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
@@ -1198,7 +1199,6 @@ filegroup(
         "//tools/models/internal/selection:all_files",
         "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
-        "//tools/moves/cmd/specifier-corpus:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",
         "//tools/moves/internal/gitx:all_files",
@@ -1207,6 +1207,7 @@ filegroup(
         "//tools/moves/internal/splittest:all_files",
         "//tools/moves/internal/testrepo:all_files",
         "//tools/moves/internal/transform:all_files",
+        "//tools/moves/internal/tsbridge:all_files",
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
         "//tools/quality/cmd/quality:all_files",

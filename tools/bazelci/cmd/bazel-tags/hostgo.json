@@ -104,6 +104,7 @@
         "./clitest/",
         "./cmd/spec-check/",
         "./internal/cipher/secretstore/memory/",
+        "./internal/testport/",
         "./listenfd/"
       ],
       "goos": "windows",

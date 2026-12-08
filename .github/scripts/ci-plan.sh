@@ -36,6 +36,7 @@ fi
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 exec bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
   --configurations .github/ci/configurations.json --cold-seconds .github/ci/cold-seconds.tsv \
+  --workflow .github/workflows/ci.yaml \
   --shards-x64 6 --shards-arm64 5 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
   --out "$RUNNER_TEMP/shard-plan.json" --summary "$GITHUB_STEP_SUMMARY" \
   --base "$CI_BASE_SHA" --registry-mode "$REGISTRY_MODE" --github-output "$GITHUB_OUTPUT" \

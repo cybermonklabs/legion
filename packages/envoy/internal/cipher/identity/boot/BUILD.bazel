@@ -38,12 +38,13 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":boot"],
-    # Its boundary test runs the host go's go list in the checkout (testcheckout), with the
-    # runner's module cache.
+    # Its boundary test runs go list, the go of the Go SDK the target holds, first on its PATH
+    # (bazel/tools/defs.bzl), in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",

@@ -6,11 +6,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // File is .github/ci/configurations.json. The bazel-shards package doc describes its fields.
@@ -22,39 +25,83 @@ type File struct {
 
 // Configuration describes one required build or test invocation before its targets are split.
 type Configuration struct {
-	Name         string       `json:"name"`
-	Architecture string       `json:"architecture"`
-	Job          string       `json:"job"`
-	BrowserJob   string       `json:"browser_job,omitempty"`
-	Command      string       `json:"command"`
-	StartupFlags []string     `json:"startup_flags,omitempty"`
-	Flags        []string     `json:"flags"`
-	Tag          string       `json:"tag,omitempty"`
-	RunUnder     string       `json:"run_under,omitempty"`
-	PatternSets  []PatternSet `json:"pattern_sets"`
+	Name         string   `json:"name"`
+	Architecture string   `json:"architecture"`
+	Job          string   `json:"job"`
+	BrowserJob   string   `json:"browser_job,omitempty"`
+	Command      string   `json:"command"`
+	StartupFlags []string `json:"startup_flags,omitempty"`
+	Flags        []string `json:"flags"`
+	Tag          string   `json:"tag,omitempty"`
+	RunUnder     string   `json:"run_under,omitempty"`
+	// GitReads is what the configuration's tests read of git that a depth-1 checkout lacks, each
+	// one of gitReads once. Each group of the configuration in the shard plan carries it, and
+	// ci.yaml's history step reads it there.
+	GitReads []string `json:"git_reads,omitempty"`
+	// Restores is what the configuration's tests read of the Actions caches that ci.yaml's shard
+	// job restores only where its entry asks, each one of restores once, on a shard configuration.
+	// Each shard entry of the plan that holds a group of the configuration carries it, and the
+	// shard job reads it there.
+	Restores []string `json:"restores,omitempty"`
+	// DatabaseSkips names the database skip report of bazel-shards report-skips that counts the
+	// skips of the configuration's Go tests: one of DatabaseSkipReports, on one shard
+	// configuration.
+	DatabaseSkips string       `json:"database_skips,omitempty"`
+	PatternSets   []PatternSet `json:"pattern_sets"`
 }
 
 // PatternSet is one set of target patterns, read left to right. A leading - subtracts.
 type PatternSet struct {
 	From     string   `json:"from"`
 	Patterns []string `json:"patterns"`
+	// FullRunsOnly leaves the set out of the plan of every pull request, a trusted approval's
+	// included: only a full run requests it. A lane enables a held-back suite's sets on a pull
+	// request, so such a set is never full-runs-only.
+	FullRunsOnly bool `json:"full_runs_only,omitempty"`
+	// DispatchAdmission makes the set's tests part of the Dispatch compatibility suite, which the
+	// plan records whole as its dispatch_admission evidence, whatever the run requests.
+	DispatchAdmission bool `json:"dispatch_admission,omitempty"`
 }
 
 // tags are the build tags whose tests a configuration may run alone.
 // Each has a configuration of the same name in .bazelrc.
 var tags = []string{"memory", "multiprocess", "serverchange", "natslive", "twobuild"}
 
+// gitReads are what a configuration's git_reads may name, each of which ci.yaml's history step
+// (.github/scripts/ci-entry-history.sh) gets before Bazel runs: order, the checked-out commit's
+// whole history and main's, which the daemon API's contract entries' merge order reads; and
+// stamp, that order as scripts/daemon-contract-order.sh --stamp prints it from the history order
+// fetches, which the step writes as its output stamp.
+var gitReads = []string{"order", "stamp"}
+
+// restores are what a configuration's restores may name, each an Actions cache restore that
+// ci.yaml's shard job runs only where its entry carries it: airlock-fuzz, the airlock model's Go
+// fuzz corpus, which //tests/models:airlock_ci_test copies in through @airlock_fuzz_corpus and the
+// job restores before Bazel runs; and go-notices, main's newest go-notices entry on every run
+// (.github/actions/setup-bazel's input go-notices set to always), the build cache each part of
+// .github/scripts/go-release-notices.sh compiles from, in whichever shard entry the plan puts it.
+// The job reads them off its matrix entry, not the plan's groups: its setup step runs before it
+// downloads the plan.
+var restores = []string{"airlock-fuzz", "go-notices"}
+
+// The database skip reports of bazel-shards report-skips, each the value of database_skips on
+// the shard configuration whose Go test logs it reads.
+const (
+	// BrokerSkips counts the broker, broker command and hold-record packages.
+	BrokerSkips = "broker"
+	// DispatchAPISkips counts the Dispatch API's package.
+	DispatchAPISkips = "dispatch-api"
+)
+
+// DatabaseSkipReports are what a configuration's database_skips may name.
+var DatabaseSkipReports = []string{BrokerSkips, DispatchAPISkips}
+
 var configurationName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 var laneName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
-// shardJobSeconds is the shard job's timeout-minutes in ci.yaml, 60, in seconds. A shard
-// configuration states a --test_timeout, and each of its values is under it, so Bazel's deadline
-// ends a hung test, and names it, before the runner cancels the job. With none stated, an eternal
-// test would take Bazel's default of 3600 seconds, the job's own end.
-const shardJobSeconds = 60 * 60
-
-// Read reads the configuration file and refuses a configuration the plan cannot run as written.
-func Read(path string) (*File, error) {
+// Read reads the configuration file and the workflow's shard timeout, and refuses a configuration
+// the plan cannot run as written.
+func Read(path, workflowPath string) (*File, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -65,13 +112,54 @@ func Read(path string) (*File, error) {
 	if err := decoder.Decode(&file); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
-	if err := file.validate(); err != nil {
+	shardJobSeconds, err := readShardJobSeconds(workflowPath)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", workflowPath, err)
+	}
+	if err := file.validate(shardJobSeconds); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
 	return &file, nil
 }
 
-func (f *File) validate() error {
+// readShardJobSeconds reads the shard job's deadline from a literal whole number of minutes.
+func readShardJobSeconds(path string) (int, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	var workflow struct {
+		Jobs struct {
+			Shard yaml.Node `yaml:"shard"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &workflow); err != nil {
+		return 0, err
+	}
+	shard := &workflow.Jobs.Shard
+	if shard.Kind != yaml.MappingNode {
+		return 0, fmt.Errorf("jobs.shard must be a mapping")
+	}
+	var job struct {
+		TimeoutMinutes yaml.Node `yaml:"timeout-minutes"`
+	}
+	if err := shard.Decode(&job); err != nil {
+		return 0, err
+	}
+	timeout := &job.TimeoutMinutes
+	minutes, err := strconv.ParseUint(timeout.Value, 10, 64)
+	if timeout.Kind != yaml.ScalarNode || timeout.Tag != "!!int" ||
+		timeout.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0 ||
+		err != nil || minutes == 0 || strings.HasPrefix(timeout.Value, "0") {
+		return 0, fmt.Errorf("jobs.shard.timeout-minutes must be a positive base-10 whole number")
+	}
+	if minutes > math.MaxInt/60 {
+		return 0, fmt.Errorf("jobs.shard.timeout-minutes is too large to express in seconds")
+	}
+	return int(minutes) * 60, nil
+}
+
+func (f *File) validate(shardJobSeconds int) error {
 	if len(f.Configurations) == 0 {
 		return fmt.Errorf("it holds no configuration")
 	}
@@ -84,16 +172,30 @@ func (f *File) validate() error {
 		}
 	}
 	names := map[string]bool{}
+	// The configuration each database skip report reads.
+	skipReports := map[string]string{}
 	// One runner runs each browser or lint job.
 	jobArchitecture := map[string]string{}
 	for _, c := range f.Configurations {
-		if err := c.validate(); err != nil {
+		if err := c.validate(shardJobSeconds); err != nil {
 			return fmt.Errorf("configuration %q %v", c.Name, err)
 		}
 		if names[c.Name] {
 			return fmt.Errorf("two configurations are named %q", c.Name)
 		}
 		names[c.Name] = true
+		if c.DatabaseSkips != "" {
+			if other, ok := skipReports[c.DatabaseSkips]; ok {
+				return fmt.Errorf("configurations %q and %q both name the database skip report %q, which reads the Go test logs of one configuration", other, c.Name, c.DatabaseSkips)
+			}
+			skipReports[c.DatabaseSkips] = c.Name
+		}
+		for _, set := range c.PatternSets {
+			job, _, _ := strings.Cut(set.From, "/")
+			if lane := f.HeldBackSuites[job]; set.FullRunsOnly && lane != "" {
+				return fmt.Errorf("configuration %q has the pattern set of %s, which is full_runs_only and of the held-back suite %s: lane:%s would enable on a pull request a set that no pull request requests", c.Name, set.From, job, lane)
+			}
+		}
 		if c.Job == "shard" {
 			continue
 		}
@@ -109,7 +211,7 @@ func (f *File) validate() error {
 	return nil
 }
 
-func (c Configuration) validate() error {
+func (c Configuration) validate(shardJobSeconds int) error {
 	if !configurationName.MatchString(c.Name) {
 		return fmt.Errorf("is no name of lower-case letters, digits and dashes")
 	}
@@ -146,6 +248,36 @@ func (c Configuration) validate() error {
 			}
 		}
 	}
+	for i, read := range c.GitReads {
+		if !slices.Contains(gitReads, read) {
+			return fmt.Errorf("names the git read %q, which is none of %s", read, strings.Join(gitReads, ", "))
+		}
+		if slices.Contains(c.GitReads[:i], read) {
+			return fmt.Errorf("names the git read %q twice", read)
+		}
+	}
+	if slices.Contains(c.GitReads, "stamp") && !slices.Contains(c.GitReads, "order") {
+		return fmt.Errorf("names the git read stamp and not order: the stamp reads the merge-order history that order fetches, which a depth-1 checkout lacks")
+	}
+	for i, restore := range c.Restores {
+		if !slices.Contains(restores, restore) {
+			return fmt.Errorf("names the restore %q, which is none of %s", restore, strings.Join(restores, ", "))
+		}
+		if slices.Contains(c.Restores[:i], restore) {
+			return fmt.Errorf("names the restore %q twice", restore)
+		}
+		if c.Job != "shard" {
+			return fmt.Errorf("names the restore %q and runs in the job %s: only the shard job reads an entry's restores", restore, c.Job)
+		}
+	}
+	if c.DatabaseSkips != "" {
+		if !slices.Contains(DatabaseSkipReports, c.DatabaseSkips) {
+			return fmt.Errorf("names the database skip report %q, which is none of %s", c.DatabaseSkips, strings.Join(DatabaseSkipReports, ", "))
+		}
+		if c.Job != "shard" {
+			return fmt.Errorf("names the database skip report %q and runs in the job %s: report-skips reads the shard jobs' results alone", c.DatabaseSkips, c.Job)
+		}
+	}
 	for _, word := range append(append(slices.Clone(c.StartupFlags), c.Flags...), c.RunUnder) {
 		if strings.Contains(word, "${{") {
 			return fmt.Errorf("has %q, which takes its value from the workflow at run time: a configuration's flags are the same in every run", word)
@@ -170,7 +302,7 @@ func (c Configuration) validate() error {
 			}
 		}
 		if !stated {
-			return fmt.Errorf("runs in the job shard and states no --test_timeout: Bazel's default for an eternal test is %d seconds, the job's own end, so a shard configuration states one whose every value is under that", shardJobSeconds)
+			return fmt.Errorf("runs in the job shard and states no --test_timeout: a shard configuration states one whose every value is under the job's %d seconds (its timeout-minutes)", shardJobSeconds)
 		}
 	}
 	if len(c.PatternSets) == 0 {

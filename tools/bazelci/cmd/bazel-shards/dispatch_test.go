@@ -76,7 +76,7 @@ func TestPlanWritesTheDispatchedCommitAndItsDigest(t *testing.T) {
 		t.Helper()
 		out := filepath.Join(t.TempDir(), "shard-plan.json")
 		var stdout, stderr bytes.Buffer
-		status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--two-builds-previous", named, "--out", out}, &stdout, &stderr, d())
+		status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--two-builds-previous", named, "--out", out}, &stdout, &stderr, d())
 		if status != 0 {
 			return status, stderr.String(), nil
 		}
@@ -142,7 +142,7 @@ func TestPlanWritesTheDispatchedCommitAndItsDigest(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		dd := d()
 		dd.archiveURL = func(commit string) string { return ts404.URL + "/" + commit + ".tar.gz" }
-		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--two-builds-previous", previous, "--out", out}, &stdout, &stderr, dd); status != 1 || !strings.Contains(stderr.String(), "404") {
+		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--two-builds-previous", previous, "--out", out}, &stdout, &stderr, dd); status != 1 || !strings.Contains(stderr.String(), "404") {
 			t.Errorf("exit %d, stderr %q; want 1 naming the 404", status, stderr.String())
 		}
 	})

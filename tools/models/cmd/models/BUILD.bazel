@@ -36,6 +36,9 @@ go_test(
         "main_test.go",
     ],
     embed = [":models_lib"],
+    # The manifest's validation reads a Go test's module with go mod edit, and the go-tests stage
+    # runs go test: the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl).
+    tools = ["go"],
     deps = [
         "//tools/models/internal/buildjob",
         "//tools/models/internal/manifest",

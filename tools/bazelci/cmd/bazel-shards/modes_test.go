@@ -47,7 +47,7 @@ func newModesFixture(t *testing.T) *modesFixture {
 	git(t, root, "tag", "-a", "-m", "release", "legion-envoy-v30.12.0", commits[2])
 	writePreviousPin(t, root, commits[0])
 	set := func(from string, patterns ...string) configurations.PatternSet {
-		return configurations.PatternSet{From: from, Patterns: patterns}
+		return configurations.PatternSet{From: from, Patterns: patterns, DispatchAdmission: from == "dispatch-two-builds/pair"}
 	}
 	f := &modesFixture{root: root, commits: commits, configs: filepath.Join(root, "configurations.json")}
 	f.file = configurations.File{
@@ -56,6 +56,7 @@ func newModesFixture(t *testing.T) *modesFixture {
 			{Name: "x86-64", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=300"},
 				PatternSets: []configurations.PatternSet{set("fast/unit", "//fast/..."), set("dispatch-two-builds/pair", "//pair:go_test"), quietSet}},
 			{Name: "arm64-envoy", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
+				DatabaseSkips: configurations.BrokerSkips, Restores: []string{"airlock-fuzz"}, GitReads: []string{"order", "stamp"},
 				PatternSets: []configurations.PatternSet{set("envoy-go/legs", "//envoy/...")}},
 			{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=300"},
 				PatternSets: []configurations.PatternSet{set("fast/arm", "//zarm/...")}},
@@ -305,7 +306,7 @@ func TestFormalModelsDispatchDepth(t *testing.T) {
 				if r.status != 0 {
 					return []string{r.String()}
 				}
-				found := outputProblems(r.outputs, r.plan, runKind{"workflow_dispatch", row.mode, row.job})
+				found := outputProblems(r.outputs, r.plan, runKind{"workflow_dispatch", row.mode, row.job}, file)
 				want := map[[2]string]bool{}
 				if row.mode == "request" {
 					want = newSetQuery(file).wantPairs(file, only("formal-models"))
@@ -337,9 +338,10 @@ type runKind struct{ event, mode, unit string }
 
 // matrixEntry is one element of a matrix output, as ci.yaml's matrix jobs read it.
 type matrixEntry struct {
-	Entry        string `json:"entry"`
-	Architecture string `json:"architecture"`
-	RunsOn       string `json:"runs_on"`
+	Entry        string   `json:"entry"`
+	Architecture string   `json:"architecture"`
+	RunsOn       string   `json:"runs_on"`
+	Restores     []string `json:"restores,omitempty"`
 }
 
 // wantPlanned is the six outputs an independent reading of p gives for a run of that kind. A
@@ -350,11 +352,17 @@ type matrixEntry struct {
 // priority-conflicts alone, a replacement priority-conflicts only for that unit or a lost
 // changes. Main's deep dispatch names no job and retains priority-conflicts and pr-title; an
 // off-main deep request names formal-models and plans neither. Refused plans nothing.
-func wantPlanned(p *shardPlan, kind runKind) map[string]bool {
+func wantPlanned(p *shardPlan, kind runKind, file *configurations.File) map[string]bool {
+	counted := map[string]bool{}
+	for _, c := range file.Configurations {
+		if c.DatabaseSkips != "" {
+			counted[c.Name] = true
+		}
+	}
 	report := len(p.Browser) > 0
 	for _, e := range p.Shard {
 		for _, g := range e.Groups {
-			report = report || slices.ContainsFunc(skipSuites, func(s skipSuite) bool { return s.configuration == g.Configuration })
+			report = report || counted[g.Configuration]
 		}
 	}
 	priority, title := true, true
@@ -392,18 +400,18 @@ func wantPlanned(p *shardPlan, kind runKind) map[string]bool {
 // outputProblems is each way outputs disagree with p, read as a run of that kind: each matrix
 // output must be the JSON array of its matrix's entries, [] for none, and each _planned output
 // true or false as wantPlanned reads the plan.
-func outputProblems(outputs map[string]string, p *shardPlan, kind runKind) []string {
+func outputProblems(outputs map[string]string, p *shardPlan, kind runKind, file *configurations.File) []string {
 	var problems []string
 	for _, matrix := range p.matrices() {
 		want := matrixEntries(matrix.entries)
 		var got []matrixEntry
 		if err := json.Unmarshal([]byte(outputs[matrix.job]), &got); err != nil || got == nil {
 			problems = append(problems, fmt.Sprintf("%s=%q is no JSON array of entries", matrix.job, outputs[matrix.job]))
-		} else if !slices.Equal(got, want) {
+		} else if !reflect.DeepEqual(got, want) {
 			problems = append(problems, fmt.Sprintf("%s=%s, and the plan's %s matrix is %v", matrix.job, outputs[matrix.job], matrix.job, want))
 		}
 	}
-	planned := wantPlanned(p, kind)
+	planned := wantPlanned(p, kind, file)
 	for _, name := range plannedOutputs {
 		if want := strconv.FormatBool(planned[name]); outputs[name] != want {
 			problems = append(problems, fmt.Sprintf("%s=%q, and the plan gives %s", name, outputs[name], want))
@@ -441,7 +449,7 @@ func mutants(outputs map[string]string, p *shardPlan) map[string]map[string]stri
 func matrixEntries(entries []entry) []matrixEntry {
 	list := []matrixEntry{}
 	for _, e := range entries {
-		list = append(list, matrixEntry{e.Entry, e.Architecture, e.RunsOn})
+		list = append(list, matrixEntry{e.Entry, e.Architecture, e.RunsOn, e.Restores})
 	}
 	return list
 }
@@ -453,13 +461,13 @@ func matrixJSON(entries []entry) string {
 
 // checkOutputs holds a run's --github-output to its own plan, and holds each mutant of it to
 // disagreeing.
-func checkOutputs(t *testing.T, r planRun, kind runKind) {
+func checkOutputs(t *testing.T, r planRun, kind runKind, file *configurations.File) {
 	t.Helper()
-	for _, problem := range outputProblems(r.outputs, r.plan, kind) {
+	for _, problem := range outputProblems(r.outputs, r.plan, kind, file) {
 		t.Errorf("the outputs disagree with the plan: %s", problem)
 	}
 	for name, mutant := range mutants(r.outputs, r.plan) {
-		if len(outputProblems(mutant, r.plan, kind)) == 0 {
+		if len(outputProblems(mutant, r.plan, kind, file)) == 0 {
 			t.Errorf("a projection with %s agrees with the plan", name)
 		}
 	}
@@ -534,7 +542,7 @@ func TestSchedulingOutputsMatchPlan(t *testing.T) {
 		{name: "the daily schedule", kind: runKind{event: "schedule"}, flags: []string{"--event-name", "schedule"}},
 		{name: "a merge group whose plan holds work for all six jobs", kind: runKind{event: "merge_group"}, flags: []string{"--event-name", "merge_group"},
 			check: func(t *testing.T, p *shardPlan) {
-				for name, planned := range wantPlanned(p, runKind{event: "merge_group"}) {
+				for name, planned := range wantPlanned(p, runKind{event: "merge_group"}, &f.file) {
 					if !planned {
 						t.Errorf("the merge group's plan gives %s false; this row holds work for all six jobs", name)
 					}
@@ -556,7 +564,11 @@ func TestSchedulingOutputsMatchPlan(t *testing.T) {
 			if row.check != nil {
 				row.check(t, r.plan)
 			}
-			checkOutputs(t, r, row.kind)
+			file := &f.file
+			if row.configs == noLintConfigs {
+				file = &noLint
+			}
+			checkOutputs(t, r, row.kind, file)
 		})
 	}
 
@@ -570,7 +582,7 @@ func TestSchedulingOutputsMatchPlan(t *testing.T) {
 				if r.status != 0 {
 					t.Fatalf("a request of %s: %s", job, r)
 				}
-				checkOutputs(t, r, runKind{"workflow_dispatch", "request", ""})
+				checkOutputs(t, r, runKind{"workflow_dispatch", "request", ""}, file)
 			})
 		}
 	})
