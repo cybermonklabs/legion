@@ -403,8 +403,9 @@ func knownDeniedBucketTCP(t *testing.T) {
 		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
 	}
 	t.Cleanup(counting.Close)
-	// Observe the real refusal while the open waits. Its result is received without comparing
-	// delivery against another request: the native phase measures the call itself.
+	// The open runs on its own goroutine, so the row can start the bounding request once the server
+	// has refused the open's lookup: the open's wait began when it sent that lookup, before the
+	// refusal, so the bound starts no earlier than the open's own wait.
 	type opened struct {
 		known *KnownSessions
 		err   error
@@ -418,7 +419,25 @@ func knownDeniedBucketTCP(t *testing.T) {
 		open <- opened{known, err}
 	}()
 	waitFor(t, "the server to refuse the open's lookup", refused.refusedLookup)
+	// The bounding request goes to a subject the user may not publish to: the server drops it as
+	// it drops the open's lookup, so nothing answers it and it waits until its deadline, where a
+	// request to a subject nobody serves is answered at once (no responders). Its span, twice
+	// knownBucketOpenWait, is the row's subject (the bound one attempt of the open may take), not a
+	// wait for a fact, so it stays a span of real time.
+	bound, endBound := context.WithTimeout(context.Background(), 2*knownBucketOpenWait)
+	defer endBound()
+	bounding := make(chan error, 1)
+	go func() {
+		_, err := counting.RequestWithContext(bound, "session.test.open-bound", nil)
+		bounding <- err
+	}()
 	result := testwait.Receive(t, "the open over a bucket its user may not open to return", open)
+	select {
+	case err := <-bounding:
+		t.Fatalf("the open returned after a request whose deadline, twice the open's %s wait from the server's refusal of its lookup, had ended (%v): the listener's start waits on this open before it opens /v1",
+			knownBucketOpenWait, err)
+	default:
+	}
 	counted, err := result.known, result.err
 	if err != nil {
 		t.Fatalf("open the counted store over a bucket its user may not open: %v", err)
