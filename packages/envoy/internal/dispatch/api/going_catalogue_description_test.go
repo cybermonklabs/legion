@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/toolspec"
 )
 
 // The catalogue's descriptions name no count of the tool specs, for the reason

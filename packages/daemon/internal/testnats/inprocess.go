@@ -3,7 +3,7 @@ package testnats
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/testnatsinprocess"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsinprocess"
 )
 
 // InProcessServer is a nats-server running inside the test process (Envoy's

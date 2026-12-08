@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "fold",
     srcs = ["fold.go"],
-    importpath = "github.com/sjawhar/envoy/internal/fold",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fold",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

@@ -11,8 +11,8 @@ import (
 
 	"github.com/aws/smithy-go"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	awsstore "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws"
 )
 
 type permissionRow struct{ call, permission string }

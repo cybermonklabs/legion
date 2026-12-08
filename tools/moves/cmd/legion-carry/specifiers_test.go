@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
 )
 
 // specifiersFixture is the fixture of the specifier pass (its README.md says what each row

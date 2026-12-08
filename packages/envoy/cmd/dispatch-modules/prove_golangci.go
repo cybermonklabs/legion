@@ -15,7 +15,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/tables"
 )
 
 // This file runs the proof's rows: it finds golangci-lint at the pinned release, checks that each
