@@ -98,6 +98,10 @@
 # fetch a tool from — the one holds bytes a row already pins, the other is the runner's own
 # filesystem — so neither is a property of a row, no `second_source:` may name either, and
 # nothing in this file prints them.
+# A third, `verified-cache`, is the word .github/actions/install-model-tools/prepare-conftest.sh
+# hands ci_tools_verify, which prints it, where that script's private cache already held the
+# Conftest archive and the row's digest has just checked those bytes again. It too names no
+# store an install can fetch a tool from, so no row or `second_source:` may name it.
 #
 # THIS FILE IS SOURCED, NEVER EXECUTED. It defines functions, declares the empty cache those
 # functions keep a read manifest row in, reads nothing and fetches nothing at load, and it is
@@ -341,11 +345,11 @@ if row is None:
     raise SystemExit(1)
 registry = document.get("registry") or ""
 print(f"registry\t{registry}")
-# A field the manifest leaves null reads as an empty string, which is the reading
-# .github/scripts/check-ci-tools.sh already has of `primary:` with no value and the reading
-# every caller here is written for. Python's own `None` would reach a caller as the word None:
-# an install would fetch the URL `None` through the whole retry ladder before it read the
-# second source, and the filler would ask tar for the member `None`.
+# A field the manifest leaves null reads as an empty string, which is the reading the tool
+# manifest check's policy (rules/conftest/ci-tools) already has of `primary:` with no value and
+# the reading every caller here is written for. Python's own `None` would reach a caller as the
+# word None: an install would fetch the URL `None` through the whole retry ladder before it read
+# the second source, and the filler would ask tar for the member `None`.
 for field, value in row.items():
     print(f"{field}\t{'' if value is None else value}")
 PY
