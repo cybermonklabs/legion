@@ -73,10 +73,12 @@ func (d *describer) text(s string) {
 	if d.cut {
 		return
 	}
-	if size := printedSize(s); d.printed+size <= descriptionLimit {
-		d.out = append(d.out, s...)
-		d.printed += size
-		return
+	if len(s) <= descriptionLimit-d.printed {
+		if size := printedSize(s); d.printed+size <= descriptionLimit {
+			d.out = append(d.out, s...)
+			d.printed += size
+			return
+		}
 	}
 	keep := descriptionLimit - len(descriptionCut)
 	if d.printed > keep {
@@ -153,6 +155,8 @@ func (d *describer) value(v reflect.Value) {
 		return
 	}
 	switch v.Kind() {
+	case reflect.String:
+		d.text(v.String())
 	case reflect.Interface:
 		d.value(v.Elem())
 	case reflect.Pointer:
