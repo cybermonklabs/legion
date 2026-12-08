@@ -522,6 +522,10 @@ type relayRun struct {
 	cancel    context.CancelCauseFunc
 	// done is closed once the run's goroutine has returned.
 	done chan struct{}
+	// lockedAt is when the last restart took the session's lock, on the relay's clock, after its
+	// waits for a restart turn and for that lock, so time spent in line is no part of how long the
+	// run served. Only the run's own goroutine reads or writes it.
+	lockedAt time.Time
 	// restartedAt is the mark (sessionDelivery.mark) the run's last successful restart at the ack
 	// floor took before it read the session's topics and consumer, 0 before the first one
 	// (relayRun.restartedBefore).
@@ -1057,6 +1061,9 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 // After a pause, the wait doubles from pauseFirst to pauseMax. Only a registration or claim heard
 // after the frame it paused on went out can cut that wait short (relayRun.waitPause).
 //
+// A run that served for at least relayRetryMax since its restart took the session's lock ends
+// that failure episode, so the next failure waits from relayRetryFirst again.
+//
 // A pull the connection's reconnect ended, or a restart's call lost with its connection
 // (relayReconnected: pullEnded, restartFailed), waits for neither: the relay restarts at the
 // session's ack floor at once, and the wait a run's earlier failures had raised starts again from
@@ -1089,7 +1096,16 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 	}()
 	retry, pause, paused, resumed := relayRetryFirst, m.pauseFirst, false, false
 	for {
+		clk := m.clk()
+		began := clk.Now()
 		outcome := m.relayNATS(ctx, run)
+		from := began
+		if run.lockedAt.After(from) {
+			from = run.lockedAt
+		}
+		if clk.Now().Sub(from) >= relayRetryMax {
+			retry = relayRetryFirst
+		}
 		switch outcome {
 		case relayEnded:
 			return
@@ -1107,7 +1123,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 					slog.String("receipt_wait", m.receiptWait.String()),
 					slog.String("backoff", pause.String()))
 			}
-			goesOn, woken := run.waitPause(ctx, m.clk(), pause, run.pausedOn)
+			goesOn, woken := run.waitPause(ctx, clk, pause, run.pausedOn)
 			if !goesOn {
 				return
 			}
@@ -1119,7 +1135,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			}
 			pause = min(pause*2, m.pauseMax)
 		case relayRetry:
-			if !run.waitRetry(ctx, m.clk(), retry) {
+			if !run.waitRetry(ctx, clk, retry) {
 				return
 			}
 			retry = min(retry*2, relayRetryMax)
@@ -1170,6 +1186,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if listed := run.listed; listed != nil {
 		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
+		run.lockedAt = m.clk().Now()
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		filter, _, ok := m.storedFilter(callCtx, sessionID)
@@ -1211,6 +1228,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
+	run.lockedAt = m.clk().Now()
 	at := m.delivery.mark()
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
