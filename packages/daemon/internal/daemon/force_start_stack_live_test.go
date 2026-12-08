@@ -170,7 +170,11 @@ func (r *forceStackRig) grantsAndCredentials() {
 
 func (r *forceStackRig) grantsRead() {
 	r.t.Helper()
+	type holderKey struct {
+		person, tokenID, tokenOwner string
+	}
 	type grant struct {
+		Key       holderKey
 		Holder    json.RawMessage `json:"holder"`
 		GrantedBy string          `json:"granted_by"`
 		GrantedAt time.Time       `json:"granted_at"`
@@ -188,16 +192,10 @@ func (r *forceStackRig) grantsRead() {
 			rows.Close()
 			r.t.Fatal(err)
 		}
-		var holder any
 		if person != nil {
-			holder = map[string]any{"person": *person}
+			g.Key = holderKey{person: *person}
 		} else {
-			holder = map[string]any{"token": map[string]string{"id": id, "owner": owner}}
-		}
-		g.Holder, err = json.Marshal(holder)
-		if err != nil {
-			rows.Close()
-			r.t.Fatal(err)
+			g.Key = holderKey{tokenID: id, tokenOwner: owner}
 		}
 		expected = append(expected, g)
 	}
@@ -221,7 +219,7 @@ func (r *forceStackRig) grantsRead() {
 		if page.Total != len(expected) || len(page.Items) != len(expected) {
 			r.t.Fatal("grants read omitted or synthesized a holder")
 		}
-		byHolder := map[string]grant{}
+		byHolder := map[holderKey]grant{}
 		for _, raw := range page.Items {
 			forceStackFields(r.t, raw, "holder", "granted_by", "granted_at")
 			var g grant
@@ -233,6 +231,16 @@ func (r *forceStackRig) grantsRead() {
 			if err := json.Unmarshal(g.Holder, &holder); err != nil {
 				r.t.Fatal(err)
 			}
+			var parsed struct {
+				Person string `json:"person"`
+				Token  *struct {
+					ID    string `json:"id"`
+					Owner string `json:"owner"`
+				} `json:"token"`
+			}
+			if err := json.Unmarshal(g.Holder, &parsed); err != nil {
+				r.t.Fatal(err)
+			}
 			if token, ok := holder["token"]; ok {
 				forceStackFields(r.t, holder, "token")
 				var identity map[string]json.RawMessage
@@ -240,19 +248,20 @@ func (r *forceStackRig) grantsRead() {
 					r.t.Fatal(err)
 				}
 				forceStackFields(r.t, identity, "id", "owner")
+				if parsed.Token == nil {
+					r.t.Fatal("grants read omitted token identity")
+				}
+				g.Key = holderKey{tokenID: parsed.Token.ID, tokenOwner: parsed.Token.Owner}
 			} else {
 				forceStackFields(r.t, holder, "person")
+				g.Key = holderKey{person: parsed.Person}
 			}
-			canonical, _ := json.Marshal(holder)
-			byHolder[string(canonical)] = g
+			byHolder[g.Key] = g
 		}
 		for _, want := range expected {
-			var holder map[string]json.RawMessage
-			_ = json.Unmarshal(want.Holder, &holder)
-			canonical, _ := json.Marshal(holder)
-			got, ok := byHolder[string(canonical)]
+			got, ok := byHolder[want.Key]
 			if !ok || got.GrantedBy != want.GrantedBy || !got.GrantedAt.Equal(want.GrantedAt) {
-				r.t.Fatal("grants read changed exact holder, granted_by or granted_at")
+				r.t.Fatalf("grants read changed exact holder, granted_by or granted_at: want=%+v got=%+v ok=%v", want, got, ok)
 			}
 		}
 		if r.grantsSnapshot() != before {
