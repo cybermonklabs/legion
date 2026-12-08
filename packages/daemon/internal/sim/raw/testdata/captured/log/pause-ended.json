@@ -1,0 +1,17 @@
+[
+  {
+    "timestamp": "2026-11-29T03:30:45.205968297Z",
+    "jsonPayload": {
+      "by": "controller",
+      "by_session": "00000000-0000-4000-8000-000000000001",
+      "held": 362,
+      "level": "INFO",
+      "msg": "pause: the project is resumed",
+      "pause": 5,
+      "paused_by": "controller",
+      "paused_by_session": "00000000-0000-4000-8000-000000000001",
+      "time": "2026-11-29T03:30:45.205810097Z",
+      "told_controller": false
+    }
+  }
+]
