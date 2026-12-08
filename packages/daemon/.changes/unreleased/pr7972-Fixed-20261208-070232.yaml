@@ -1,0 +1,5 @@
+kind: Fixed
+body: Keep production checking sessions reachable between looks and release their unused pods through the normal workspace-safe lifecycle.
+time: 2026-12-08T07:02:32.790021035Z
+custom:
+    Issue: pr7972
