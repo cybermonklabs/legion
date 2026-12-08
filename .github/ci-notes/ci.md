@@ -2550,9 +2550,9 @@ Two packages of envoy-go's legs run the pinned Quint and its Rust evaluator: `mo
 checks that a Go counter agrees with Quint's traces, and `internal/dispatch/mergewindow`, whose
 `mergewindow_test` replays the merge-window model in its rank, decoder and full-sample tests.
 `bazel/bazel-select.sh` can put either target in any leg, so every leg runs the install step, which
-does not install Java. A test finds `quint` on the `PATH` the step extends, which `.bazelrc`'s
-`--test_env=PATH` passes in, and the evaluator under the `QUINT_HOME` the unit step's
-`--test_env=QUINT_HOME` passes (`packages/envoy/modelreplay/quint.go`).
+does not install Java. A test finds `quint` on the `PATH` the step extends, which the Bazel setting
+`--test_env=PATH` passes in (`.bazelrc#--test_env=PATH`), and the evaluator under the `QUINT_HOME` the unit
+step's `--test_env=QUINT_HOME` passes (`packages/envoy/modelreplay/quint.go`).
 The model comparisons, `modelreplay/fixturelock`'s test and the merge-window model's
 `mergewindow_model_test`, are targets of the formal-models unit, not of envoy-go's, and run in the
 formal-models legs, which install their own tools
