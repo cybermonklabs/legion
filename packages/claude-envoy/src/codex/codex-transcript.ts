@@ -235,14 +235,14 @@ function isInternalContext(trimmed: string): boolean {
   return trimmed.startsWith('">', at)
 }
 
-/** Whether `trimmed` is one whole external context item: `<external_`, a name that is not empty
- *  and holds no `>`, `>`, the context, and `</external_`, the same name and `>` at its end. The
+/** Whether `trimmed` is one whole external context item: `<external_`, a name that holds no `>`
+ *  and may be empty, `>`, the context, and `</external_`, the same name and `>` at its end. The
  *  name runs to the first `>`, found once forward, and the close is only the text's end, so the
  *  time grows with the text's length and no faster. */
 function isExternalContext(trimmed: string): boolean {
   if (!trimmed.startsWith(EXTERNAL_CONTEXT_OPEN)) return false
   const nameEnd = trimmed.indexOf(">", EXTERNAL_CONTEXT_OPEN.length)
-  if (nameEnd <= EXTERNAL_CONTEXT_OPEN.length) return false
+  if (nameEnd === -1) return false
   const name = trimmed.slice(EXTERNAL_CONTEXT_OPEN.length, nameEnd)
   return trimmed.endsWith(`</external_${name}>`)
 }

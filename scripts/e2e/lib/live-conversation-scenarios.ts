@@ -802,10 +802,6 @@ export async function scenarios(
     await idle(rig.pi);
     return rpc(rig.pi, { images, message, type: "prompt" }, "prompt_result");
   };
-  const ccPrompt = async (message: string) => {
-    await idle(rig.cc);
-    await rpc(rig.cc, { message, type: "prompt" }, "prompt_result");
-  };
   const seen = (label: string, predicate: Selector, ms = 60000) =>
     waitFor(
       label,
@@ -1749,13 +1745,15 @@ export async function scenarios(
     "Work out 17 times 19, then reply CONVERSATION-CLAUDE-REASONING and the number.";
   const ccBgCommand = "sleep 2; printf CONVERSATION-CLAUDE-BACKGROUND";
   await attempt("Claude Code native effort", async () => {
-    await ccPrompt("/effort high");
-    await ccPrompt(ccReasoningInput);
+    await promptWhenIdle(rig.cc, "/effort high", signal);
+    await promptWhenIdle(rig.cc, ccReasoningInput, signal);
   });
-  await attempt(ccFg, () => ccPrompt(ccFgInput));
+  await attempt(ccFg, () => promptWhenIdle(rig.cc, ccFgInput, signal));
   await attempt(ccBg, async () => {
-    await ccPrompt(
-      `Use Bash once with run_in_background true, command \`${ccBgCommand}\`, and description CONVERSATION-CLAUDE-TASK. Reply CONVERSATION-CLAUDE-STARTED and end your turn. When the runtime reports completion, reply CONVERSATION-CLAUDE-TASK-ACK. Do not poll.`
+    await promptWhenIdle(
+      rig.cc,
+      `Use Bash once with run_in_background true, command \`${ccBgCommand}\`, and description CONVERSATION-CLAUDE-TASK. Reply CONVERSATION-CLAUDE-STARTED and end your turn. When the runtime reports completion, reply CONVERSATION-CLAUDE-TASK-ACK. Do not poll.`,
+      signal
     );
     await seen(
       "Claude Code's task notification",
@@ -1849,14 +1847,16 @@ export async function scenarios(
     );
     await idle(rig.cc);
   });
-  await attempt("Claude Code local /usage", () => ccPrompt("/usage"));
+  await attempt("Claude Code local /usage", () => promptWhenIdle(rig.cc, "/usage", signal));
   await attempt("Claude Code native plug-in note", () =>
-    ccPrompt("CONVERSATION-CLAUDE-NOTE-PROBE. Reply OK only.")
+    promptWhenIdle(rig.cc, "CONVERSATION-CLAUDE-NOTE-PROBE. Reply OK only.", signal)
   );
   const ccSkill = "Claude Code native Skill tool";
   await attempt(ccSkill, () =>
-    ccPrompt(
-      "Call the Skill tool with skill name live-conversation:fixture-steps. Then follow its instructions exactly."
+    promptWhenIdle(
+      rig.cc,
+      "Call the Skill tool with skill name live-conversation:fixture-steps. Then follow its instructions exactly.",
+      signal
     )
   );
   const notification = event(
@@ -2040,9 +2040,9 @@ export async function scenarios(
   ]);
 
   await arm("Claude Code compaction");
-  await attempt("Claude Code local /compact", () => ccPrompt("/compact"));
+  await attempt("Claude Code local /compact", () => promptWhenIdle(rig.cc, "/compact", signal));
   await attempt("Claude Code prompt after compact", () =>
-    ccPrompt("Reply CONVERSATION-CLAUDE-COMPACT-ACK only.")
+    promptWhenIdle(rig.cc, "Reply CONVERSATION-CLAUDE-COMPACT-ACK only.", signal)
   );
   await check([
     {
@@ -2117,8 +2117,10 @@ export async function scenarios(
     // The conversation fixtures skip the rig's setup_prompt. Use the same native tool and
     // verify that the listener recorded the follow before the person posts.
     const topic = legacyDispatchIssueSubject(rig.issue, ">");
-    await ccPrompt(
-      `Call mcp__legion__envoy_subscribe with ${JSON.stringify({ topics: [topic] })}. Then reply OK.`
+    await promptWhenIdle(
+      rig.cc,
+      `Call mcp__legion__envoy_subscribe with ${JSON.stringify({ topics: [topic] })}. Then reply OK.`,
+      signal
     );
     await waitFor(
       "the listener to record Claude Code's issue follow",
@@ -2260,8 +2262,7 @@ export async function claudeStopScenario(
       })(),
     ]);
     for (const result of results) if (result.status === "rejected") throw result.reason;
-    await waitIdle(runtime, signal);
-    await sendRpc(runtime, { message: after, type: "prompt" }, "prompt_result", signal);
+    await promptWhenIdle(runtime, after, signal);
     await waitIdle(runtime, signal);
   } catch (error) {
     recordFailure(failures, phase, operation, error, signal);
@@ -2328,17 +2329,13 @@ export async function claudeCommandScenario(
   const floor = (await journal.read()).length;
   const scope = (rows: TranscriptRow[]) =>
     only("cc", rows, runtime.id).filter((row) => row.line > floor);
+  const seen = scopedSeen(journal, scope, signal);
   const failures = new Map<string, string>();
   let shaped: StoredSend | undefined;
   try {
     shaped = await view.send(shapedBody);
     try {
-      await waitFor(
-        "Claude Code's row of the Send",
-        async () => scope(await journal.read()).find((row) => exactUserText(row, shapedBody)),
-        60000,
-        signal
-      );
+      await seen("Claude Code's row of the Send", (row) => exactUserText(row, shapedBody));
     } finally {
       // This Send checks no reader's place, so its watch is only ended.
       await view.endSendWatch();

@@ -264,7 +264,12 @@ describe("transcriptEvents", () => {
       "<external_a\nb>output</external_a\nb>",
       "Codex context",
     ],
-    ["an external context item with no name", "<external_>output</external_>", undefined],
+    [
+      "an external context item with an empty name",
+      "<external_>output</external_>",
+      "Codex context",
+    ],
+    ["an external context open tag of no name with no close tag", "<external_>", undefined],
     [
       "an external context item whose close tag names another item",
       "<external_tool>output</external_other>",

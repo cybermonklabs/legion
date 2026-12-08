@@ -130,7 +130,7 @@ export function compareStreamOrder(left: StreamOrderKey, right: StreamOrderKey):
 
 /** The conversation's last tie between two streamed messages: the ids in locale order, then by
  *  code unit for two different ids the locale ranks alike. */
-export function compareStreamIds(left: string, right: string): number {
+function compareStreamIds(left: string, right: string): number {
   return left.localeCompare(right) || (left < right ? -1 : left === right ? 0 : 1);
 }
 
