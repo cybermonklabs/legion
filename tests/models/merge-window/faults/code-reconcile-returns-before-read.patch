@@ -1,10 +1,10 @@
 --- a/packages/envoy/internal/dispatch/delivery/window_reconcile.go
 +++ b/packages/envoy/internal/dispatch/delivery/window_reconcile.go
-@@ -428,6 +428,7 @@
+@@ -567,6 +567,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
  	if r == nil || len(r.repos) == 0 {
  		return nil
  	}
 +	return nil
- 	ctx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
+ 	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
  	defer cancel()
- 	start := r.now()
+ 	start := r.clock.Now()
