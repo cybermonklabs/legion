@@ -3415,7 +3415,7 @@ checkout, the restores of the corpus and the elan home, and the Go builds.
 The one `model-merge-window` caller of ci-job-models.yaml runs 42 independent matrix legs.
 Each leg has a five-minute job deadline, including setup, cache restore and compilation.
 The legs retain the fixed seed 6540, 2,000 samples, 15 simulator steps, all witnesses,
-all 23 fast model-fault registrations, seven Go comparisons and eleven registered Go faults.
+all 23 fast model-fault registrations, seven Go comparisons and twelve registered Go faults.
 No fast passing measurement is claimed.
 
 Each Go leg restores Bazel's compiled-action cache and executes `bazel test`.

@@ -1602,6 +1602,27 @@ failing_example:
   - The code fault code carry across resolution escapes, so the comparison named window carry agrees with the model still passes.
 ---
 type: check
+id: merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read
+serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: merge-window merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read
+  job: model-merge-window / model-merge-window
+claim: The carry comparison rejects a maker-only review after a resolving merge when the independent-read gate is bypassed
+procedure_text:
+  - The program runs this required code fault after the full unpatched carry comparison in the same native leg.
+  - It plants the code fault code carry needs no independent read, which makes the evaluator's check for an independent read of each conflict-resolving merge answer ready, and builds and runs the whole comparison named window carry agrees with the model through Bazel with no cached test result.
+  - Its directed scripted run first gives the pull request an approved boundary at an earlier head, then crosses a real forward merge that resolved a conflict, and records a review of the new head by that merge's own author and committer alone.
+  - The model still expects refusal until an independent review arrives. The faulty evaluator instead reports an approval at the resolving head.
+  - Only a completed comparison failure detects the fault. A panic, build failure, unavailable tool or database, missing output or timeout gives no result.
+  - The unpatched baseline from the same row and run must pass first. The patch is reverted after the run.
+  - The whole matrix leg, including setup, cache restore, compilation, baseline and both code faults, has a five-minute deadline.
+failing_example:
+  - The bypassed independent-read gate escapes, so the complete carry comparison still passes.
+---
+type: check
 id: merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef-typechecks
 serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
 subject: code
@@ -2773,6 +2794,27 @@ procedure_text:
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
   - The code fault code carry across resolution escapes, so the comparison named window carry agrees with the model still passes.
+---
+type: check
+id: merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read
+serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: merge-window merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read
+  job: formal-models-deep / formal-models-deep
+claim: The deep carry comparison rejects a maker-only review after a resolving merge when the independent-read gate is bypassed
+procedure_text:
+  - The program runs this required code fault after the full unpatched carry comparison in the same native leg.
+  - It plants the code fault code carry needs no independent read, which makes the evaluator's check for an independent read of each conflict-resolving merge answer ready, and builds and runs the whole comparison named window carry agrees with the model through Bazel with no cached test result.
+  - Its directed scripted run first gives the pull request an approved boundary at an earlier head, then crosses a real forward merge that resolved a conflict, and records a review of the new head by that merge's own author and committer alone.
+  - The model still expects refusal until an independent review arrives. The faulty evaluator instead reports an approval at the resolving head.
+  - Only a completed comparison failure detects the fault. A panic, build failure, unavailable tool or database, missing output or timeout gives no result.
+  - The unpatched baseline from the same row and run must pass first. The patch is reverted after the run.
+  - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
+failing_example:
+  - The bypassed independent-read gate escapes, so the complete carry comparison still passes.
 ---
 type: check
 id: merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e-typechecks

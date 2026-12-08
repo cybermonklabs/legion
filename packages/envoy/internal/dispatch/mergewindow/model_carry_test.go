@@ -129,6 +129,25 @@ var carryScenarios = []carryScenario{
 			return ok && r.ready && r.basis == "head" && len(r.carried) == 0 && next.recorded.prs[2].approvals[0] == 6
 		}},
 	}},
+	{"resolvingMergeNeedsIndependentReview", 8, []carryReach{
+		{"a pass judges #2 ready on its independent approval at head 2 before any resolving merge or maker review", func(_, next carryState) bool {
+			r, ok := judged(next, 2, 2)
+			return ok && r.ready && r.basis == "head" && slices.Equal(next.recorded.prs[2].approvals, []int{2}) &&
+				len(next.recorded.prs[2].resolvedFrom) == 0 && len(next.makers[2]) == 0
+		}},
+		{"a pass refuses #2 at head 6 after only its merge's maker reviewed that head, with its earlier approval at head 2 barred and its checks passed", func(_, next carryState) bool {
+			r, ok := judged(next, 2, 6)
+			p := next.recorded.prs[2]
+			return ok && !r.ready && r.unread == "" && slices.Equal(r.barred, []int{2}) &&
+				slices.Equal(p.approvals, []int{2}) && slices.Equal(next.makers[2], []int{6}) &&
+				p.checkResults[modelRequired] == modelPassed
+		}},
+		{"a later pass judges #2 ready at head 6 after an independent review there, beside the maker's review and the barred earlier approval", func(_, next carryState) bool {
+			r, ok := judged(next, 2, 6)
+			return ok && r.ready && r.basis == "head" && slices.Equal(r.barred, []int{2}) &&
+				slices.Equal(next.recorded.prs[2].approvals, []int{2, 6}) && slices.Equal(next.makers[2], []int{6})
+		}},
+	}},
 }
 
 // TestWindowCarryAgreesWithTheModel binds the evaluator's approval carry (Evaluator.carry's source and suffix proofs,
@@ -139,10 +158,11 @@ var carryScenarios = []carryScenario{
 // and a checks settlement as GitHub's events, delivered or lost; a push of a head; an entry to the merge queue; the
 // reconcile; and the evaluator. Each head a trace creates is a real commit of the origin, built from the step that
 // creates it (carryDriver.build): a forward merge of the base that resolved no conflict, a forward merge that
-// resolved one, or a new head that merges nothing. The merge's author and committer are linked accounts that approve
-// nothing, so each approval is an independent read. The evaluator asks the real conflict worker about forward merges
-// (conflicts.NewHandler over the origin), and a stand-in answers its conflict questions from the model's conflict
-// facts, which no commit of a trace realizes (carryDriver.worker).
+// resolved one, or a new head that merges nothing. The merge's author and committer are one linked account
+// (carryMaker). Only the makerReview step approves as that account. Every other approval is an independent read by a
+// fresh reviewer. The evaluator asks the real conflict worker about forward merges (conflicts.NewHandler over the
+// origin), and a stand-in answers its conflict questions from the model's conflict facts, which no commit of a trace
+// realizes (carryDriver.worker).
 //
 // After each step it compares GitHub's merge queue, the dequeue calls the fake GitHub took, Dispatch's records (each
 // pull request's head, queue place, approved commits and checks) and the check run at each head with the model's
@@ -159,9 +179,13 @@ var carryScenarios = []carryScenario{
 //
 // Out of its scope, refused where a trace reaches it (carryScoped): a conflict with the base, a queue cap, a read
 // age, a repository never read, a moved base, an unread fact and a stack. A lost push and a lost entry are no steps
-// of its vocabulary (carry_actions.qnt). An approval by a merge's author or committer, or by an account GitHub does
-// not link, is no step of the model, so the independent-read rule (approvalCoverage) is not bound here:
-// TestApprovalCarry tests it against its own rows.
+// of its vocabulary (carry_actions.qnt). The directed resolvingMergeNeedsIndependentReview run binds approvalCoverage:
+// an earlier approved boundary, a conflict-resolving forward merge, a maker/committer-only review at its head, a
+// refusal, and recovery after an independent review. The model's approvals count only the independent reviews.
+// carry_actions.qnt records the maker's reviews separately, and the replay also compares all raw standing review
+// identities and commits, the historical approval reads in the maker-review path, and the earlier FirstApproved
+// boundary. Missing account links and a first approval exactly at the resolving merge remain outside this replay;
+// TestApprovalCarry tests those rows.
 func TestWindowCarryAgreesWithTheModel(t *testing.T) {
 	t.Parallel()
 	quint := modelreplay.Quint(t)
@@ -266,6 +290,12 @@ type carryShown struct {
 	prs   map[int]carryReadied
 }
 
+// carryReview is one raw standing review, before eligibility: its reviewer and model commit.
+type carryReview struct {
+	reviewer string
+	commit   int
+}
+
 // carryState is what the replay reads of one state of the model: GitHub's facts, Dispatch's records, the verdicts
 // posted, whether an evaluation is owed (pending), the step that led to it, and the readiness of its posts.
 type carryState struct {
@@ -274,10 +304,11 @@ type carryState struct {
 	owed            bool
 	taken           carryTaken
 	shown           carryShown
+	makers          map[int][]int
 }
 
-// carryVars names a trace's model state, the step each state records and the readiness of its posts.
-type carryVars struct{ state, taken, shown string }
+// carryVars names a trace's model state, step, shown readiness and separately recorded maker reviews.
+type carryVars struct{ state, taken, shown, makers string }
 
 func carryVarsOf(t *testing.T, trace modelreplay.Trace) carryVars {
 	t.Helper()
@@ -293,10 +324,12 @@ func carryVarsOf(t *testing.T, trace modelreplay.Trace) carryVars {
 			v.taken = name
 		case name == "shown" || strings.HasSuffix(name, "::shown"):
 			v.shown = name
+		case name == "makers" || strings.HasSuffix(name, "::makers"):
+			v.makers = name
 		}
 	}
-	if v.state == "" || v.taken == "" || v.shown == "" {
-		t.Fatalf("%s lacks the model state, the step taken or the readiness shown among its variables %v", trace.Name, trace.Vars)
+	if v.state == "" || v.taken == "" || v.shown == "" || v.makers == "" {
+		t.Fatalf("%s lacks the model state, the step taken, the readiness shown or the raw maker reviews among its variables %v", trace.Name, trace.Vars)
 	}
 	return v
 }
@@ -329,6 +362,12 @@ func decodeCarryState(s modelreplay.State, vars carryVars) (carryState, error) {
 			ready: d.flag(p["ready"], path+".ready"), unread: d.text(p["unread"], path+".unread"), basis: d.text(p["basis"], path+".basis"),
 			carried: d.ints(p["carried"], path+".carried"), barred: d.ints(p["barred"], path+".barred"),
 		}
+	}
+	makers := d.record(s.Vars[vars.makers], "makers", []string{"facts", "recorded"})
+	out.makers = map[int][]int{}
+	for _, e := range d.entries(makers["recorded"], "makers.recorded") {
+		n := d.integer(e.Key, "a key of makers.recorded")
+		out.makers[n] = d.ints(e.Value, "makers.recorded["+strconv.Itoa(n)+"]")
 	}
 	if d.err != nil {
 		return out, d.err
@@ -411,8 +450,8 @@ func (g *carryGraph) elsewhereCommit(t *testing.T, c int) string {
 	return sha
 }
 
-// carryMaker is the linked account that makes every merge the replay builds, author and committer: no approval of
-// the replay is its, so each approval is an independent read of each merge.
+// carryMaker is the linked author and committer of every merge the replay builds.
+// Only makerReview approves as this account; approveAt supplies fresh independent reviewers.
 const carryMaker = "merge-maker"
 
 // carryDriver runs the merge window end to end in the harness for one trace, as windowDriver does, over real commits:
@@ -420,11 +459,13 @@ const carryMaker = "merge-maker"
 // answers the stand-in worker gives (worker), each under mu, which the worker's server reads.
 type carryDriver struct {
 	*windowDriver
-	graph    *carryGraph
-	mu       sync.Mutex
-	commits  map[int]string
-	labels   map[string]int
-	relation map[[2]int]bool
+	graph                      *carryGraph
+	mu                         sync.Mutex
+	commits                    map[int]string
+	labels                     map[string]int
+	relation                   map[[2]int]bool
+	reviewFacts, reviewRecords map[int][]carryReview
+	firstApproved              map[int]int
 }
 
 // newCarryDriver starts the window in a new harness over origin at start, the model's state before a trace's first
@@ -439,6 +480,7 @@ func newCarryDriver(t *testing.T, origin *mergewindowtest.Origin, graph *carryGr
 	d := &carryDriver{
 		windowDriver: &windowDriver{t: t, h: h, base: graph.main, issues: map[string]string{}, numbers: map[string]int{}, heads: map[int]int{}, ranks: map[int]modelRank{}},
 		graph:        graph, commits: map[int]string{}, labels: map[string]int{},
+		reviewFacts: map[int][]carryReview{}, reviewRecords: map[int][]carryReview{}, firstApproved: map[int]int{},
 	}
 	d.answer(start.recorded.conflicts)
 	h.Evaluator.Worker = d.worker(origin)
@@ -493,6 +535,9 @@ func carryStartable(s carryState) error {
 	}
 	for _, n := range sortedKeys(f.prs) {
 		p := f.prs[n]
+		if len(s.makers[n]) > 0 {
+			return fmt.Errorf("#%d starts with maker reviews %v, which the replay starts without", n, s.makers[n])
+		}
 		own := p.head == n && len(p.carriedFrom) == 0 && len(p.resolvedFrom) == 0
 		merged := p.head > 4 && slices.Equal(p.carriedFrom, []int{n}) && (len(p.resolvedFrom) == 0 || slices.Equal(p.resolvedFrom, []int{n}))
 		switch {
@@ -646,6 +691,29 @@ func (d *carryDriver) build(taken carryTaken) string {
 	return sha
 }
 
+// approveAt uses the shared replay's fresh reviewer and keeps the raw input facts for an independent comparison.
+// A delivered review refreshes all standing opinions of that pull request, including an earlier lost one.
+func (d *carryDriver) approveAt(n int, sha string) {
+	d.t.Helper()
+	d.windowDriver.approveAt(n, sha)
+	d.rememberReview(n, "reviewer-"+strconv.Itoa(d.windowDriver.reviews), sha)
+}
+
+func (d *carryDriver) rememberReview(n int, reviewer, sha string) {
+	c, ok := d.label(sha)
+	if !ok {
+		d.t.Fatalf("the replay reviewed %s, which is no model commit", sha)
+	}
+	if _, ok := d.firstApproved[n]; !ok {
+		d.firstApproved[n] = c
+	}
+	d.reviewFacts[n] = append(slices.DeleteFunc(d.reviewFacts[n], func(r carryReview) bool { return r.reviewer == reviewer }),
+		carryReview{reviewer: reviewer, commit: c})
+	if !d.h.Lose {
+		d.reviewRecords[n] = slices.Clone(d.reviewFacts[n])
+	}
+}
+
 // step drives one step of a trace: the model's action taken, as GitHub, Dispatch and the window take it. A lost event
 // changes GitHub alone (Harness.Lose).
 func (d *carryDriver) step(taken carryTaken) error {
@@ -655,8 +723,19 @@ func (d *carryDriver) step(taken carryTaken) error {
 	case "approve":
 		commit := d.sha(d.heads[taken.n])
 		d.lose(taken.delivered, func() { d.approveAt(taken.n, commit) })
+	case "makerReview":
+		if !taken.delivered {
+			return fmt.Errorf("the replay drives no lost maker review of #%d (carry_actions.qnt)", taken.n)
+		}
+		commit := d.sha(d.heads[taken.n])
+		h.ApproveAs(taken.n, carryMaker, commit)
+		d.rememberReview(taken.n, carryMaker, commit)
 	case "dismiss":
 		d.lose(taken.delivered, func() { h.DismissAll(taken.n) })
+		d.reviewFacts[taken.n] = nil
+		if taken.delivered {
+			d.reviewRecords[taken.n] = nil
+		}
 	case "checks":
 		var failed []string
 		if taken.failed {
@@ -682,6 +761,9 @@ func (d *carryDriver) step(taken carryTaken) error {
 		h.Pass()
 	case "reconcile":
 		h.Reconcile()
+		for n, reviews := range d.reviewFacts {
+			d.reviewRecords[n] = slices.Clone(reviews)
+		}
 	case "idle":
 	default:
 		return fmt.Errorf("the replay drives no %q step", taken.kind)
@@ -734,7 +816,7 @@ func (d *carryDriver) compare(prev, next carryState, count *carryCount) error {
 	snapshot, err := d.h.Evaluator.Load(d.t.Context(), mergewindowtest.Repo, d.h.Clock.Now())
 	if err != nil {
 		differences = append(differences, fmt.Errorf("read Dispatch's records: %w", err))
-	} else if err := d.compareRecords(snapshot, next.recorded); err != nil {
+	} else if err := d.compareRecords(snapshot, next.recorded, next.makers); err != nil {
 		differences = append(differences, fmt.Errorf("Dispatch's records: %w", err))
 	}
 	differences = append(differences, d.comparePosts(next, count))
@@ -749,7 +831,7 @@ func (d *carryDriver) compare(prev, next carryState, count *carryCount) error {
 // each pull request the window reads, which is each open one approved or queued, at its head and facts head, with its
 // queue place, its approved commits, the checks at its head while an approval stands outside the queue, nothing
 // unread, no stack, and its rank.
-func (d *carryDriver) compareRecords(s mergewindow.Snapshot, recorded modelFacts) error {
+func (d *carryDriver) compareRecords(s mergewindow.Snapshot, recorded modelFacts, makers map[int][]int) error {
 	if s.Unread != "" {
 		return fmt.Errorf("GitHub is unread as a whole (%s), which the model leaves out", s.Unread)
 	}
@@ -767,20 +849,22 @@ func (d *carryDriver) compareRecords(s mergewindow.Snapshot, recorded modelFacts
 		m := recorded.prs[n]
 		p, ok := code[n]
 		if !ok {
-			if len(m.approvals) > 0 || m.queued {
+			if len(m.approvals) > 0 || len(makers[n]) > 0 || m.queued {
 				return fmt.Errorf("#%d: Dispatch reads no row of it, and the model's records hold it approved at %v, queued %t", n, m.approvals, m.queued)
 			}
 			continue
 		}
-		if err := d.comparePull(p, m); err != nil {
+		if err := d.comparePull(p, m, makers[n]); err != nil {
 			return fmt.Errorf("#%d: %w", n, err)
 		}
 	}
 	return nil
 }
 
-// comparePull compares Dispatch's record p of one pull request with the model's m.
-func (d *carryDriver) comparePull(p mergewindow.PullRequest, m modelPull) error {
+// comparePull compares raw review identities and commits with the input actions, then independently compares all
+// independent-reviewer commits with the model's approvals and maker commits with the replay's separate metadata.
+// No Approval.Proof or code-derived readiness supplies the model's expected approvals.
+func (d *carryDriver) comparePull(p mergewindow.PullRequest, m modelPull, makers []int) error {
 	if p.Head != d.sha(m.head) || p.FactsHead != d.sha(m.factsHead) {
 		return fmt.Errorf("head %s with facts read at %s, and the model's head %d (%s) with facts at %d", p.Head, p.FactsHead, m.head, d.sha(m.head), m.factsHead)
 	}
@@ -788,12 +872,60 @@ func (d *carryDriver) comparePull(p mergewindow.PullRequest, m modelPull) error 
 	if queueUnread || p.QueueStay || p.Queued != m.queued {
 		return fmt.Errorf("queued %t with its queue place unread %t and a queue stay %t, and the model's records queued %t", p.Queued, queueUnread, p.QueueStay, m.queued)
 	}
-	approvals, err := approvedCommits(p, d.label)
-	if err != nil {
-		return err
+	raw := make([]carryReview, 0, len(p.Approvals))
+	var approvals, makerApprovals []int
+	for _, a := range p.Approvals {
+		c, ok := d.label(a.Commit)
+		if !ok {
+			return fmt.Errorf("an approval at %s, which is no model commit", a.Commit)
+		}
+		raw = append(raw, carryReview{reviewer: a.Reviewer, commit: c})
+		commits := &approvals
+		if a.Reviewer == carryMaker {
+			commits = &makerApprovals
+		}
+		if !slices.Contains(*commits, c) {
+			*commits = append(*commits, c)
+		}
 	}
-	if !slices.Equal(approvals, m.approvals) {
-		return fmt.Errorf("approved at %v, and the model's records at %v", approvals, m.approvals)
+	order := func(a, b carryReview) int {
+		if a.reviewer != b.reviewer {
+			return strings.Compare(a.reviewer, b.reviewer)
+		}
+		return a.commit - b.commit
+	}
+	wantRaw := slices.Clone(d.reviewRecords[p.Number])
+	slices.SortFunc(raw, order)
+	slices.SortFunc(wantRaw, order)
+	if !slices.Equal(raw, wantRaw) {
+		return fmt.Errorf("raw standing reviews %v, and the replay's input records %v", raw, wantRaw)
+	}
+	slices.Sort(approvals)
+	slices.Sort(makerApprovals)
+	if !slices.Equal(approvals, m.approvals) || !slices.Equal(makerApprovals, makers) {
+		return fmt.Errorf("independent approvals at %v and maker reviews at %v, and the model's approvals at %v with maker reviews recorded at %v",
+			approvals, makerApprovals, m.approvals, makers)
+	}
+	if len(makers) > 0 {
+		first := d.firstApproved[p.Number]
+		if p.FirstApproved != d.sha(first) || first == m.head || !slices.Contains(m.resolvedFrom, first) {
+			return fmt.Errorf("first approved boundary %s, and the replay requires its earlier approved commit %d before the resolving merge, separated from head %d",
+				p.FirstApproved, first, m.head)
+		}
+		// This scripted path has no dismissed or replaced review: its history must contain exactly the raw inputs,
+		// not an extra independent reader that could make the maker-only case ready.
+		reads := make([]carryReview, 0, len(p.ApprovalReads))
+		for _, a := range p.ApprovalReads {
+			c, ok := d.label(a.Commit)
+			if !ok {
+				return fmt.Errorf("a historical approval at %s, which is no model commit", a.Commit)
+			}
+			reads = append(reads, carryReview{reviewer: a.Reviewer, commit: c})
+		}
+		slices.SortFunc(reads, order)
+		if p.ApprovalReads == nil || !slices.Equal(reads, wantRaw) {
+			return fmt.Errorf("historical approval reads %v, and the maker-review trace requires exactly its raw input reviews %v", reads, wantRaw)
+		}
 	}
 	if len(m.approvals) > 0 && !m.queued {
 		none := p.ChecksHead == "" || slices.Contains(p.Unread, mergewindow.UnreadChecks)

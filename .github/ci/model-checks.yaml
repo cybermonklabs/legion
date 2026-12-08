@@ -978,6 +978,18 @@ jobs:
         MODEL_PATCH: tests/models/merge-window/faults/code-carry-across-resolution.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-across-resolution.patch -- bash -e -o pipefail -c 'python3
         .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
+    - id: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read
+      if: ${{ !cancelled() && matrix.part == 'merge-window-ci-window-carry-agrees-with-the-model-ide0edf014' }}
+      name: fault-code-carry-needs-no-independent-read
+      env:
+        MODEL_STEP_ID: check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read.json
+        MODEL_ROW: merge-window-ci-window-carry-agrees-with-the-model-ide0edf014
+        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-window-carry-agrees-with-the-model.json"]'
+        MODEL_FAULT: code-carry-needs-no-independent-read
+        MODEL_PATCH: tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch
+      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch -- bash -e -o pipefail -c 'python3
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
     - id: check-merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef-typechecks
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef' }}
       name: typechecks
@@ -2620,6 +2632,18 @@ jobs:
         MODEL_FAULT: code-carry-across-resolution
         MODEL_PATCH: tests/models/merge-window/faults/code-carry-across-resolution.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-across-resolution.patch -- bash -e -o pipefail -c 'python3
+        .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
+    - id: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read
+      if: ${{ !cancelled() && matrix.part == 'merge-window-deep-window-carry-agrees-with-the-model-id3ca09367' }}
+      name: fault-code-carry-needs-no-independent-read
+      env:
+        MODEL_STEP_ID: check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read.json
+        MODEL_ROW: merge-window-deep-window-carry-agrees-with-the-model-id3ca09367
+        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-window-carry-agrees-with-the-model.json"]'
+        MODEL_FAULT: code-carry-needs-no-independent-read
+        MODEL_PATCH: tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch
+      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch -- bash -e -o pipefail -c 'python3
         .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
     - id: check-merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e-typechecks
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e' }}

@@ -3,6 +3,7 @@
 The source inventory is the merge-window entry at first parent `7a5900ba2aaa9948614aa5a87c5716f77db4e2f0`.
 The native contract is second parent `de2d84054ad16773eff1d16566fd12b01e85d0df`.
 Property and fault array indexes below refer to that immutable inventory, not a new runtime manifest.
+The added `code-carry-needs-no-independent-read` binding has no array index in that inventory.
 The literal executable steps and build-row resources are in `.github/ci/model-checks.yaml`.
 `ci-job-models.yaml` runs each hosted matrix part through the shared native step executor.
 The scheduled build Jobs execute the same native step format.
@@ -13,8 +14,9 @@ So no part's name followed by a dash starts another part's check IDs, and the ou
 Fast rows are matrix legs of `model-merge-window`, each with a five-minute job deadline including setup and compilation.
 Go commands run Bazel, restore its compiled-action cache, and append an explicit `-test.run` selector.
 No prebuild occurs outside the job bound.
-Every Go comparison and all eleven registered Go faults remain present.
-The independent-read carry patch remains an unregistered diagnostic and an explicit coverage limitation.
+Every Go comparison and all twelve registered Go faults remain required.
+The independent-read fault runs in the existing carry leg after its full unpatched comparison, at both depths.
+The directed trace requires an earlier approved boundary, a real resolving merge, refusal with only its maker's review, and recovery after an independent review.
 No fast passing time is claimed here.
 
 Deep GitHub legs retain 50,000 samples of 30 steps, new printed seeds, and the 6,300-second simulation bound.
@@ -196,6 +198,7 @@ A simulation result is sample evidence, never an exhaustive or inductive proof.
 | `faults[22] code-never-read-no-give-way -> properties[56] windowCapTailAndNeverReadAgreeWithTheModel` | ci/go-tests | `merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b` | `check-merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b-fault-code-never-read-no-give-way` | `aggregate or named Go comparison` | heap=-, workers=1, 600s | `check-merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b-window-cap-tail-and-never-read-agree-with-the-model` |
 | `properties[57] windowCarryAgreesWithTheModel` | ci/go-tests | `merge-window-ci-window-carry-agrees-with-the-model-ide0edf014` | `check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-window-carry-agrees-with-the-model` | `aggregate or named Go comparison` | heap=-, workers=1, 600s |  |
 | `faults[23] code-carry-across-resolution -> properties[57] windowCarryAgreesWithTheModel` | ci/go-tests | `merge-window-ci-window-carry-agrees-with-the-model-ide0edf014` | `check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-across-resolution` | `aggregate or named Go comparison` | heap=-, workers=1, 600s | `check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-window-carry-agrees-with-the-model` |
+| Added binding: `code-carry-needs-no-independent-read -> windowCarryAgreesWithTheModel` | ci/go-tests | `merge-window-ci-window-carry-agrees-with-the-model-ide0edf014` | `check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read` | `TestWindowCarryAgreesWithTheModel`, full comparison through `//packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test` | heap=-, workers=1, 600s; whole leg 5m | `check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-window-carry-agrees-with-the-model` |
 | `properties[0] entryRespectsCurrent` | deep/simulate | `merge-window-deep-entry-respects-current-id4eae146a` | `check-merge-window-deep-entry-respects-current-id4eae146a-entry-respects-current` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=tlc, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s |  |
 | `properties[0] entryRespectsCurrent` | deep/simulate | `merge-window-deep-entry-respects-current-fault-unread-as-none-id88100af1` | `check-merge-window-deep-entry-respects-current-fault-unread-as-none-id88100af1-baseline-entry-respects-current` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=tlc, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s |  |
 | `faults[3] unread-as-none -> properties[0] entryRespectsCurrent` | deep/simulate | `merge-window-deep-entry-respects-current-fault-unread-as-none-id88100af1` | `check-merge-window-deep-entry-respects-current-fault-unread-as-none-id88100af1-fault-unread-as-none` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=tlc, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s | `check-merge-window-deep-entry-respects-current-fault-unread-as-none-id88100af1-baseline-entry-respects-current` |
@@ -255,6 +258,7 @@ A simulation result is sample evidence, never an exhaustive or inductive proof.
 | `faults[22] code-never-read-no-give-way -> properties[56] windowCapTailAndNeverReadAgreeWithTheModel` | deep/go-tests | `merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399` | `check-merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399-fault-code-never-read-no-give-way` | `aggregate or named Go comparison` | heap=-, workers=1, 600s | `check-merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399-window-cap-tail-and-never-read-agree-with-the-model` |
 | `properties[57] windowCarryAgreesWithTheModel` | deep/go-tests | `merge-window-deep-window-carry-agrees-with-the-model-id3ca09367` | `check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-window-carry-agrees-with-the-model` | `aggregate or named Go comparison` | heap=-, workers=1, 600s |  |
 | `faults[23] code-carry-across-resolution -> properties[57] windowCarryAgreesWithTheModel` | deep/go-tests | `merge-window-deep-window-carry-agrees-with-the-model-id3ca09367` | `check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-across-resolution` | `aggregate or named Go comparison` | heap=-, workers=1, 600s | `check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-window-carry-agrees-with-the-model` |
+| Added binding: `code-carry-needs-no-independent-read -> windowCarryAgreesWithTheModel` | deep/go-tests | `merge-window-deep-window-carry-agrees-with-the-model-id3ca09367` | `check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read` | `TestWindowCarryAgreesWithTheModel`, full comparison through `//packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test` | heap=-, workers=1, 600s; whole leg 350m | `check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-window-carry-agrees-with-the-model` |
 | `properties[92] inductiveInvariantAtInit` | deep/exhaustive | `holds:merge_window_deep.qnt:merge_window_deep` | `check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-inductive-invariant-at-init` | `main=merge_window_deep.qnt, module=merge_window_deep, init=init, step=step, backend=apalache, steps=0` | heap=40G, workers=8, 410s |  |
 | `properties[93] entryRespectsCurrentFromInductiveStart` | deep/exhaustive | `holds:merge_window_deep.qnt:merge_window_deep` | `check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-entry-respects-current-from-inductive-start` | `main=merge_window_deep.qnt, module=merge_window_deep, init=inductiveInit, step=step, backend=apalache, steps=0` | heap=60G, workers=8, 2200s |  |
 | `properties[94] holdersReadyFromInductiveStart` | deep/exhaustive | `holds:merge_window_deep.qnt:merge_window_deep` | `check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-holders-ready-from-inductive-start` | `main=merge_window_deep.qnt, module=merge_window_deep, init=inductiveInit, step=step, backend=apalache, steps=0` | heap=60G, workers=8, 2200s |  |
@@ -1056,6 +1060,18 @@ python3 .github/scripts/model-results.py go hold //packages/envoy/internal/dispa
 python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-across-resolution.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
 ```
 
+### check-merge-window-ci-window-carry-agrees-with-the-model-ide0edf014-fault-code-carry-needs-no-independent-read
+
+The actual patch bypasses `approvalCoverage`, not the worker, suffix proof or comparison.
+The expected failure is a readiness comparison at the first post-merge evaluation of `resolvingMergeNeedsIndependentReview`.
+The evaluator reports #2 approved at head 6, while the model requires it not ready.
+The unpatched trace must also reach recovery after the independent review.
+No run of the expanded binding is claimed here.
+
+```bash
+python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
+```
+
 ### check-merge-window-deep-entry-respects-current-id4eae146a-entry-respects-current
 
 ```bash
@@ -1408,6 +1424,14 @@ python3 .github/scripts/model-results.py go hold //packages/envoy/internal/dispa
 
 ```bash
 python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-across-resolution.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
+```
+
+### check-merge-window-deep-window-carry-agrees-with-the-model-id3ca09367-fault-code-carry-needs-no-independent-read
+
+This runs the same complete comparison and actual patch as the fast binding, after this deep leg's own full baseline.
+
+```bash
+python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-carry-needs-no-independent-read.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestWindowCarryAgreesWithTheModel 1'
 ```
 
 ### check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-inductive-invariant-at-init

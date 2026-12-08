@@ -8,12 +8,20 @@
 /// the readiness the model gives each pull request on them (readied), so the replay holds the window's readiness to
 /// the model's own and computes none of it.
 ///
+/// One more step, makerReview, is an approval of a pull request's head by the account that makes every merge the
+/// replay builds (carryMaker, model_carry_test.go). The model's approvals are the approvals that count, and a merge
+/// that resolved a conflict needs a new approval (W::readiness): an approval by that merge's own maker is none, so the
+/// step is the model's W::stutter. It is a step only where every approval of the pull request is barred by such a
+/// merge, and while an evaluation is owed (makerReviewable). `makers` records the maker's approvals beside the model's
+/// state, so the replay compares Dispatch's raw reviews with them as well as with the model's approvals. No sampled
+/// run takes it.
+///
 /// The replay builds each head a trace creates as a real commit from the step that creates it, so a push goes to a
 /// head no state names yet (fresh). A push and an entry to the merge queue are delivered: a lost push is repaired only
 /// by the delivery reconcile's read of the pull request's head row, which the replay's harness does not drive, and
-/// TestWindowSequenceAgreesWithTheModel drives a lost entry.
+/// TestWindowSequenceAgreesWithTheModel drives a lost entry. A maker's review is delivered too.
 /// A module that imports this one starts at carryStart or resolvedStart (initAt), and runs SCRIPT in order
-/// (`scripted`), or samples every step the replay drives (`sampled`).
+/// (`scripted`), or samples every step the replay drives but the maker's review (`sampled`).
 module carryActions {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
@@ -29,12 +37,17 @@ module carryActions {
   type Readied = { ready: bool, unread: str, basis: str, carried: Set[int], barred: Set[int] }
   // The facts a state's posts were judged on, and each pull request's readiness on them.
   type Shown = { facts: W::Facts, prs: int -> Readied }
+  // Each pull request's approvals by carryMaker, at the commit each was given on: on GitHub (facts) and in Dispatch's
+  // records (recorded), as the model keeps its own approvals. They are none of the model's approvals.
+  type Makers = { facts: int -> Set[int], recorded: int -> Set[int] }
 
   var taken: Taken
   var phase: int
   var shown: Shown
+  var makers: Makers
 
   pure val started: Taken = { kind: "init", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 }
+  pure val noMakers: Makers = { facts: W::PRS.mapBy(_ => Set()), recorded: W::PRS.mapBy(_ => Set()) }
 
   pure def readied(p: W::PullRequest): Readied = {
     val r = W::readiness(p)
@@ -58,9 +71,9 @@ module carryActions {
   pure val resolvedStart: W::Facts = { ...carryStart, conflicts: Set((4, 6)),
     prs: carryStart.prs.setBy(2, p => { ...p, head: 6, factsHead: 6, checksHead: 6, carriedFrom: Set(2), resolvedFrom: Set(2) }) }
 
-  // The start at facts f, with no step taken.
+  // The start at facts f, with no step taken and no approval by carryMaker.
   action initAt(f: W::Facts): bool = all {
-    W::state' = W::startState(f, List()), taken' = started, phase' = 0, shown' = shownAt(f),
+    W::state' = W::startState(f, List()), taken' = started, phase' = 0, shown' = shownAt(f), makers' = noMakers,
   }
 
   // Whether facts f name head h: as a pull request's head, the head its facts or its checks were read at, an approved
@@ -75,12 +88,38 @@ module carryActions {
   // A head no state of the trace names yet: the commit a push to it creates is the replay's to build.
   def fresh(h: int): bool = not(names(W::state.facts, h)) and not(names(W::state.recorded, h))
 
+  // Every approval of p is of a commit that a forward merge that resolved a conflict separates from its head, so the
+  // model holds p not ready until a new approval (W::readiness).
+  pure def barredOnly(p: W::PullRequest): bool = p.status == "open" and p.approvals != Set() and p.approvals.subseteq(p.resolvedFrom)
+  // Whether #n's head may take its one carryMaker review: #n is barredOnly on GitHub and in Dispatch's records, and an
+  // evaluation is owed, since the review's event wakes the window's evaluator, which no state of the model records.
+  def makerReviewable(n: int): bool = and {
+    makers.facts.get(n) == Set(), W::state.pending.size() > 0,
+    barredOnly(W::state.facts.prs.get(n)), barredOnly(W::state.recorded.prs.get(n)),
+  }
+  // carryMaker's approvals after step t. Its review is its approval at #n's head, on GitHub and in Dispatch's records,
+  // where it replaces any earlier approval of its, since GitHub keeps one standing opinion for each reviewer. A
+  // dismissal takes back every approval of #n on GitHub, and in Dispatch's records where its event is delivered
+  // (W::dismiss). A reconcile reads GitHub's approvals into Dispatch's records (W::reconcile). No other step changes
+  // them: a push keeps the approvals of older heads, as the model's push does.
+  def makersAfter(t: Taken): Makers =
+    if (t.kind == "makerReview") {
+      val at = Set(W::state.facts.prs.get(t.n).head)
+      { facts: makers.facts.set(t.n, at), recorded: makers.recorded.set(t.n, at) }
+    } else if (t.kind == "dismiss") {
+      facts: makers.facts.set(t.n, Set()),
+      recorded: if (t.delivered) makers.recorded.set(t.n, Set()) else makers.recorded,
+    } else if (t.kind == "reconcile") { ...makers, recorded: makers.facts }
+    else makers
+
   // The model's action t names, recorded in taken. Only an evaluation posts (merge_window.qnt, evaluateWith): on the
   // facts evaluationFacts gives, at each head a subject is at, so shown is the readiness on those facts after one and
-  // stays as it was after any other step.
+  // stays as it was after any other step. A maker's review shares the idle step's branch: neither changes the model's
+  // state.
   action take(t: Taken): bool = all {
     taken' = t,
     shown' = if (t.kind == "evaluate") shownAt(W::evaluationFacts(W::state)) else shown,
+    makers' = makersAfter(t),
     any {
       all { t.kind == "approve", W::approve(t.n, t.delivered) },
       all { t.kind == "dismiss", W::dismiss(t.n, t.delivered) },
@@ -89,15 +128,16 @@ module carryActions {
       all { t.kind == "enter", t.delivered, W::enter(t.n, t.delivered) },
       all { t.kind == "evaluate", t.delivered, W::evaluate },
       all { t.kind == "reconcile", t.delivered, W::reconcile },
-      all { t.kind == "idle", t.delivered, W::stutter },
+      all { if (t.kind == "makerReview") makerReviewable(t.n) else t.kind == "idle", t.delivered, W::stutter },
     },
   }
 
   // The next step of SCRIPT.
   action scripted = all { phase < SCRIPT.length(), take(SCRIPT.nth(phase)), phase' = phase + 1 }
 
-  // Any step the replay drives. An approval, a dismissal and a checks event are delivered or lost, as the model's own
-  // loss budget allows (merge_window.qnt, lossAllowed); a push goes to any head, of which take admits a fresh one.
+  // Any step the replay drives but the maker's review. An approval, a dismissal and a checks event are delivered or
+  // lost, as the model's own loss budget allows (merge_window.qnt, lossAllowed); a push goes to any head, of which take
+  // admits a fresh one.
   action sampled = {
     nondet delivered = Set(true, false).oneOf()
     all {

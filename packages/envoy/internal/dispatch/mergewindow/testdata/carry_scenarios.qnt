@@ -79,3 +79,22 @@ module dismissalClearsCarry {
   action init = A::initAt(A::carryStart)
   action step = A::scripted
 }
+
+/// #2 has an approval at head 2 before it takes the real conflict-resolving forward merge at head 6. The linked
+/// account that authored and committed that merge then approves head 6. That review is not an independent read:
+/// the model keeps only the approval at head 2, barred by the resolving merge, and #2 stays not ready. A later
+/// approval at head 6 by another account counts as the model's new approval and makes #2 ready.
+module resolvingMergeNeedsIndependentReview {
+  import carryActions(SCRIPT = [
+    { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "push", n: 2, failed: false, delivered: true, forward: true, resolved: true, head: 6 },
+    { kind: "reconcile", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "checks", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "makerReview", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "approve", n: 2, failed: false, delivered: true, forward: false, resolved: false, head: 0 },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, forward: false, resolved: false, head: 0 }
+  ]) as A from "./carry_actions"
+  action init = A::initAt(A::carryStart)
+  action step = A::scripted
+}
