@@ -5,6 +5,8 @@
 # of a gate on job lint to claim that go command, and this file holds one of the job's two gates, so
 # the Run is here: the go_notices filter gains the command's own closure, and a change to it also runs
 # the notices step. The tools module's tests run in the text-checks job (text-checks.py).
+# The NATS pin scan's natsfloor build also runs on every change, outside any step filter, and its
+# source-pinned Run is claimed here for the same reason.
 #
 # The lint job's boundary step BOUNDARY_STEP runs under the notices step's condition, so its gate is
 # this filter too, and its go commands are claimed here: an exact entry, since its version read,
@@ -23,6 +25,9 @@
 # (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
+    script_run("scripts/e2e/lib/nats-image.test.ts", '["go", "build", "-buildvcs=false", "-o", floor, "./natsversion/cmd/natsfloor"],',
+               at("lint", "Check every NATS server a script starts or installs is one the floor takes"),
+               ENVOY, ["./natsversion/cmd/natsfloor"], mode="build"),
 ], exact=[
     pinned_step("lint", BOUNDARY_STEP, ENVOY, BOUNDARY_SCRIPT, [
         (ENVOY, ["./cmd/dispatch-modules"],
