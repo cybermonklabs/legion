@@ -1,3 +1,4 @@
+# retries in a comment do not change execution.
 # The packages each leg of a Go job runs. A job that runs in legs runs one copy of itself per leg,
 # at the same time, each over the packages its leg lists here, with the same flags (-race, -skip,
 # -timeout) in every leg; ci-ok reads every leg through the result of the ci.yaml job that calls
