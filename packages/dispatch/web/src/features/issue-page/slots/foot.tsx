@@ -17,7 +17,7 @@ import type { SlotProps } from "../slot-props";
  * however short the outline is, and stays there while a long one scrolls under it.
  *
  * The wrapper is the outline's measure, at most 1,000 px in the middle of the column, and 10 px
- * from each side of the screen at 760 px and below, where the column's own inset is 14 px. It
+ * from each side of the screen at 760 px and below, where the column's own inset is 16 px. It
  * draws no padding: the 8 px under the box and the fade above it are the box's own section
  * (`pageComposer.foot`), so nothing of the box shows while it is hidden. Its layer is over the
  * outline's rows and under the view row and Details. It is an element of the foot's page layer
@@ -74,7 +74,7 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
       )}
       {threads ? null : (
         <div
-          className="sticky bottom-0 z-[15] order-1 mx-auto mt-auto w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
+          className="sticky bottom-0 z-[15] order-1 mx-auto mt-auto w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1.5 max-[761px]:w-auto"
           ref={wrapper}
         >
           <IssueComposer

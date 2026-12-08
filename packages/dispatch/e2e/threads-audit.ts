@@ -13,10 +13,11 @@
  * - `gap`: a padding, a margin on any side, a row gap or a column gap off the spacing scale, 4, 8,
  *   12, 16, 24 and 32 px, but the one 2 px rule 2 names, the top margin that sets a 16 px mark (an
  *   icon, a checkbox or a radio) beside the first 20 px line of the words next to it; rule 1's
- *   named indent, the words column beside a 20 px mark, 28 px times its depth as a left margin at
- *   eight places alone: an entry's words, a reply, a reply's box, a row's first line, a row's
- *   metadata line, the quotation, the quotation's document and expansion controls, and an
- *   entry's parent-author line; a margin whose computed value is `auto`, the free space that
+ *   named indent, the words column beside a 20 px mark, 28 px times its depth at eight places
+ *   alone: an entry's words, a reply, a reply's box, a row's first line, a row's metadata line,
+ *   the quotation, the quotation's document and expansion controls, and an entry's parent-author
+ *   line; a quotation takes that indent as left padding with no left margin, the others as a left
+ *   margin; a margin whose computed value is `auto`, the free space that
  *   pushes an element to its edge; and `main`'s own spacings in its one control bar, which the
  *   layouts name as exceptions (their section 4.3): 6 px in a bar button, a switch part and their
  *   counts (`bar-look.tsx`, `SegmentedControl.tsx`), and the 10 px the phone bar gives back to
@@ -312,13 +313,12 @@ export function auditThreads(
 
       // Rule 1's words column, one indent beside a 20 px mark, at the places the rulings name it,
       // each by the marker its part draws: an entry's words and its parent-author line, a row's
-      // first line and its metadata line, the quotation and its document and expansion controls.
+      // first line and its metadata line, and the quotation's document and expansion controls.
       const wordsColumn = [
         "[data-thread-entry] > [data-thread-words]",
         "[data-thread-entry] > [data-thread-parent]",
         "[data-thread-row] [data-thread-first-line]",
         "[data-thread-row] [data-thread-meta]",
-        "[data-thread-quote]",
         "[data-thread-quote-links]",
       ].join(", ");
       // How many of rule 1's named indents `element`'s left margin may be: one for the words
@@ -345,6 +345,7 @@ export function auditThreads(
         // S2: an element inside an ask card's root is the card's, whose type, gaps, controls,
         // targets and icons INFRA-6758's own audit holds; none of them is read here.
         const askCard = element.closest("[data-ask-card]") !== null;
+        const quote = element.matches("blockquote[data-thread-quote]");
         const inBarPanel = barPanels.some((panel) => panel.contains(element));
 
         // Type sizes.
@@ -392,6 +393,15 @@ export function auditThreads(
           "columnGap",
         ] as const) {
           const value = Number.parseFloat(style[property]);
+          // The quote's bar stays on the content edge and its words stand 28 px in. Read both
+          // sides of that placement before the general scale: even an on-scale margin shifts
+          // the bar, and on-scale padding of another width misses the words column.
+          if (!askCard && quote && (property === "paddingLeft" || property === "marginLeft")) {
+            if (!same(value, property === "paddingLeft" ? scale.indent : 0)) {
+              report("gap", nameOf(element), `${property} ${style[property]}`);
+            }
+            continue;
+          }
           if (Number.isNaN(value) || value <= 0) continue;
           const rounded = Math.round(value);
           if (scale.gaps.includes(rounded)) continue;

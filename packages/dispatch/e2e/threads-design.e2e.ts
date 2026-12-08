@@ -4205,10 +4205,10 @@ test.describe("c-picker: a press chooses each of the issue's agents, and the cho
         chooserList(page).getByRole("option", { selected: true }),
         `${at}: no option is chosen as New thread opens`
       ).toHaveCount(0);
-      // The box names a live session by its name, and a role no live session holds by its token.
+      // The box uses the chosen agent's display name, whether its role is held or vacant.
       for (const [chosen, boxName] of [
         [seed.live, seed.live.name],
-        [seed.vacant, seed.vacant.token],
+        [seed.vacant, seed.vacant.name],
       ] as const) {
         await chooserOption(page, chosen.name).click();
         await expect(

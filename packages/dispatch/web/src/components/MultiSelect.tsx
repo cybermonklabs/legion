@@ -14,6 +14,7 @@ import {
   bgTransparent,
   cardHoverBorder,
   focusBorder,
+  focusWithinBorder,
   pageFailedText,
   pageHairBorder,
   pageMarkBg,
@@ -298,7 +299,9 @@ interface SharedProps {
    *  panel the host draws it in, which grows downward and moves nothing above the open field
    *  (the panels design, 4.4). Inline, Escape or Left in the list closes it with the focus back
    *  on its trigger, and the panel around it stays open; the host's panel owns every other way
-   *  out of it. At most seven choices show, and a longer list scrolls in itself. */
+   *  out of it. At most seven choices show, and a longer list scrolls in itself. At the page size,
+   *  the search, choices and Clear keep separate 44 px layout cells wherever a coarse pointer is
+   *  available, so their invisible press targets never overlap the next control. */
   readonly placement?: "inline" | "popover";
   readonly searchLabel: string;
   /** Whether the list holds a text box that narrows it, as it does by default. `false` for a
@@ -961,9 +964,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         }`
       : `${rowBaseClassName} ${pageInkText} ${pageRowHoverBg} ${active ? pageMarkBg : ""}`;
   // A choice row of a field list's open field (`placement="inline"`, `field-list.tsx`): the
-  // check row on the field list's muted surface, the row under the arrows filled.
+  // check row on the field list's muted surface, the row under the arrows filled. The page size
+  // keeps its painted bar height and carries its own press square outside the bar.
   const choiceRowClassName = (active: boolean) =>
-    `${FIELD_CHOICE} ${textSecondaryOnSurfaceMuted} ${active ? surfaceMutedBg : ""}`;
+    `${FIELD_CHOICE} ${atPageHeight ? "ds-control" : ""} ${textSecondaryOnSurfaceMuted} ${active ? surfaceMutedBg : ""}`;
   // A value's avatar (`optionAvatar`), hidden from a screen reader, which reads the words beside
   // it; null where the host draws none.
   const avatarOf = (value: string) =>
@@ -1042,10 +1046,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // one place, and the list keeps the panel's ground rather than a card of its own.
   //
   // The text box: inline, a line over a rule; in the popover, at the page's control height
-  // (`size="page"`) or at its own 44 px. At the page's height it stands in a `label` that carries
-  // its 44 px press square (`ds-control`), as a text box of the ask card takes it: a field draws
-  // no square of its own. The filter of a form draws the shared `SearchBox` instead
-  // (`formFilter`).
+  // (`size="page"`) or at its own 44 px. At the page's height a popover's `label` carries its
+  // 44 px press square (`ds-control`). Inline, the label paints the bar-height line while the
+  // native input takes the larger target (`bar-search-input`, as `SearchBox` does in the bar).
+  // The filter of a form draws the shared `SearchBox` instead (`formFilter`).
   const searchInput = formFilter ? (
     <SearchBox
       className="w-full"
@@ -1074,7 +1078,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       aria-invalid={searchInvalid || undefined}
       aria-label={searchLabel}
       {...marks?.search}
-      className={searchLook(inline, atPageHeight, tooltips)}
+      className={
+        inline && atPageHeight
+          ? `bar-search-input inset-x-0! w-full! border-0 text-sm outline-none ${bgTransparent}`
+          : searchLook(inline, atPageHeight, tooltips)
+      }
       disabled={disabled}
       id={atPageHeight ? searchId : undefined}
       onChange={(event) => typed(event.target.value)}
@@ -1137,12 +1145,25 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     );
   const searchHead = !searchable ? null : inline ? (
     // The search line: the glyph in the mark column, the words over a rule in the words column
-    // (the panels design, 4.4), so its words start on the choices' words.
-    <div className={`${FIELD_NOTE} items-center py-0`} ref={headRef}>
+    // (the panels design, 4.4), so its words start on the choices' words. At the page size the
+    // coarse-pointer cell holds the native input's whole 44 px target inside it.
+    <div
+      className={`${FIELD_NOTE} items-center py-0 ${atPageHeight ? "any-pointer-coarse:min-h-11" : ""}`}
+      ref={headRef}
+    >
       <span aria-hidden="true" className={`text-center text-sm ${textMutedOnSurfaceMuted}`}>
         ⌕
       </span>
-      {searchInput}
+      {atPageHeight && !formFilter ? (
+        <label
+          className={`${searchLook(true, atPageHeight, tooltips)} ${focusWithinBorder}`}
+          htmlFor={searchId}
+        >
+          {searchInput}
+        </label>
+      ) : (
+        searchInput
+      )}
     </div>
   ) : (
     <div
@@ -1160,7 +1181,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     </div>
   );
   // An option's row: inline, a choice of the field list (its mark, its words, its count), else
-  // the list's own row.
+  // the list's own row. Coarse-pointer cells keep each page-sized row's press square separate.
   const optionRow = (option: string) => {
     const isSelected = isPicked(option);
     const words = labelOf(option);
@@ -1213,6 +1234,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       </button>
     );
   };
+  // Seven painted rows under a fine pointer, or seven whole press-target cells under a coarse
+  // one. The cells reserve room without changing the page's 28/36 px painted row height.
+  const inlineListHeight = !searchable
+    ? ""
+    : atPageHeight
+      ? "max-h-[196px] overflow-y-auto any-pointer-coarse:max-h-[308px]"
+      : "max-h-[196px] overflow-y-auto pointer-coarse:max-h-[252px]";
   // A list with no text box takes the keys on the listbox itself, which names its active option
   // as the text box does (`aria-activedescendant`).
   const listKeys = searchable
@@ -1229,8 +1257,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       className={
         inline
           ? `flex flex-col rounded-md outline-none focus-visible:ring-2 ${focusVisibleRing} ${
-              searchable ? "max-h-[196px] overflow-y-auto pointer-coarse:max-h-[252px]" : ""
-            }`
+              atPageHeight
+                ? "any-pointer-coarse:grid any-pointer-coarse:auto-rows-[minmax(44px,auto)] any-pointer-coarse:[&>button]:self-center"
+                : ""
+            } ${inlineListHeight}`
           : undefined
       }
       id={listboxId}
@@ -1300,9 +1330,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     props.mode === "single" || !drawsFoot ? null : inline ? (
       // Today's foot as a quiet row on the choices' grid, not a filled button (the panels
       // design, 4.4).
-      <div ref={footRef}>
+      <div
+        className={atPageHeight ? "any-pointer-coarse:grid any-pointer-coarse:min-h-11" : undefined}
+        ref={footRef}
+      >
         <button
-          className={`${FIELD_CHOICE} ${textMutedOnSurfaceMuted}`}
+          className={`${FIELD_CHOICE} ${atPageHeight ? "ds-control any-pointer-coarse:self-center" : ""} ${textMutedOnSurfaceMuted}`}
           disabled={disabled}
           {...clearPress}
           onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}

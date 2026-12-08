@@ -13,6 +13,7 @@
  *  same width is; and the exact 28 px named indent is taken at eight places alone, at their depth:
  *  an entry's words, a reply, a reply's box, a row's first line, a row's metadata line, the
  *  quotation, the quotation's document and expansion controls, and an entry's parent-author line.
+ *  A quotation takes the indent as left padding with no left margin; the others as a left margin.
  *  Each counterexample is drawn and must be reported by its rule, its element, its property and
  *  its value; each allowed case is drawn and must report nothing. So too for each value the
  *  layouts name as drawn as built (their section 4.3, "What stands, and why"), which the audit
@@ -220,7 +221,7 @@ test("the Threads audit takes allowed cases and reports counterexamples @pr", as
       <li data-thread-box="reply" style="margin-left: 56px"><span>Box under the reply</span></li>
     </ol>
     <div data-thread-row="row"><span data-thread-first-line="" style="display: block; margin-left: 28px">A row's first line</span><span data-thread-meta="" style="display: flex; margin-left: 28px">Its metadata</span></div>
-    <blockquote data-thread-quote="" style="margin: 0 0 0 28px">The quoted words</blockquote>
+    <blockquote data-thread-quote="" style="margin: 0; padding-left: 28px; position: relative"><span aria-hidden="true" style="bottom: 0; left: 0; position: absolute; top: 0; width: 2px"></span>The quoted words</blockquote>
     <div data-thread-quote-links="" style="margin-left: 28px">In the document</div>`
     );
     expect(findings).toEqual([]);
@@ -255,6 +256,45 @@ test("the Threads audit takes allowed cases and reports counterexamples @pr", as
       { detail: "marginLeft 28px", element: 'li[data-thread-box="deep"] "Box"', rule: "gap" },
       // A margin the scale's rounding would read as the indent, which no exact 28 px indent is.
       { detail: "marginLeft 28.4px", element: 'div[data-thread-words] "Near words"', rule: "gap" },
+    ]);
+  });
+
+  await test.step("the audit reports a quote's wrong or doubled indent, and 28 px padding outside a quote", async () => {
+    const findings = await audit(
+      page,
+      [
+        '<blockquote data-thread-quote="" style="margin: 0; padding-left: 24px">Wrong column</blockquote>',
+        '<blockquote data-thread-quote="" style="margin: 0 0 0 28px; padding-left: 28px">Doubled column</blockquote>',
+        '<blockquote data-thread-quote="" style="margin: 0 0 0 4px; padding-left: 24px">Shifted bar</blockquote>',
+        '<div data-case="unnamed-padding" style="padding-left: 28px">Outside a quote</div>',
+      ].join("")
+    );
+    expect(findings).toEqual([
+      {
+        detail: "paddingLeft 24px",
+        element: 'blockquote[data-thread-quote] "Wrong column"',
+        rule: "gap",
+      },
+      {
+        detail: "marginLeft 28px",
+        element: 'blockquote[data-thread-quote] "Doubled column"',
+        rule: "gap",
+      },
+      {
+        detail: "paddingLeft 24px",
+        element: 'blockquote[data-thread-quote] "Shifted bar"',
+        rule: "gap",
+      },
+      {
+        detail: "marginLeft 4px",
+        element: 'blockquote[data-thread-quote] "Shifted bar"',
+        rule: "gap",
+      },
+      {
+        detail: "paddingLeft 28px",
+        element: 'div[data-case="unnamed-padding"] "Outside a quote"',
+        rule: "gap",
+      },
     ]);
   });
 

@@ -2305,10 +2305,13 @@ const ON_PAGE_FILES = [
  *  (`classes.ts` registers each of the page's inks on both). */
 const PAGE_GROUNDS = ["page-paper", "page-pane"] as const;
 
-/** A source file, parsed, with each `const` of it by its name: a name declared in two of its
- *  functions keeps both. */
+/** A variable's initializer or a named function declaration the source walk can follow. */
+type SourceDeclaration = ts.Expression | ts.FunctionDeclaration;
+
+/** A source file, parsed, with each variable initializer and named function by its name: a name
+ *  declared in two of its functions keeps both. */
 interface ParsedSource {
-  readonly declarations: ReadonlyMap<string, readonly ts.Expression[]>;
+  readonly declarations: ReadonlyMap<string, readonly SourceDeclaration[]>;
   readonly path: string;
   readonly source: ts.SourceFile;
 }
@@ -2321,13 +2324,15 @@ function parsedSource(path: string): ParsedSource {
     true,
     ts.ScriptKind.TSX
   );
-  const declarations = new Map<string, ts.Expression[]>();
+  const declarations = new Map<string, SourceDeclaration[]>();
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       declarations.set(node.name.text, [
         ...(declarations.get(node.name.text) ?? []),
         node.initializer,
       ]);
+    } else if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
+      declarations.set(node.name.text, [...(declarations.get(node.name.text) ?? []), node]);
     }
     ts.forEachChild(node, visit);
   };
@@ -2346,17 +2351,21 @@ function bare(node: ts.Expression): ts.Expression {
 }
 
 /** What a function of the file returns: an arrow's body, or each `return` of its block. */
-function returnedBy(node: ts.Expression): ts.Expression[] {
-  const fn = bare(node);
-  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) return [];
-  if (!ts.isBlock(fn.body)) return [fn.body];
+function returnedBy(node: SourceDeclaration): ts.Expression[] {
+  const fn = ts.isFunctionDeclaration(node) ? node : bare(node);
+  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn) && !ts.isFunctionDeclaration(fn)) {
+    return [];
+  }
+  const body = fn.body;
+  if (body === undefined) return [];
+  if (!ts.isBlock(body)) return [body];
   const returned: ts.Expression[] = [];
   const visit = (child: ts.Node) => {
     if (ts.isReturnStatement(child) && child.expression !== undefined)
       returned.push(child.expression);
     else if (!ts.isFunctionLike(child)) ts.forEachChild(child, visit);
   };
-  ts.forEachChild(fn.body, visit);
+  ts.forEachChild(body, visit);
   return returned;
 }
 
@@ -2370,6 +2379,7 @@ function tableEntries(
 ): ReadonlyMap<string, readonly string[]> {
   const entries = new Map<string, readonly string[]>();
   for (const declared of file.declarations.get(name) ?? []) {
+    if (ts.isFunctionDeclaration(declared)) continue;
     const table = bare(declared);
     if (!ts.isObjectLiteralExpression(table)) continue;
     for (const property of table.properties) {
@@ -2392,13 +2402,13 @@ function tableEntries(
  * and `||` one for each side, a template one for each combination of its parts, a name what the
  * file's `const` of that name makes or the string `classes.ts` or `shell-classes.ts` exports
  * under it, `table.key` that entry, `table[key]` each entry, and a call of the file's own function
- * what it returns. Anything else - a prop, a hook's answer, another module's function - makes the
- * empty string, which names no colour: only an element's page colours are read, and those are
- * written in these forms.
+ * declaration, const arrow or function expression what it returns. Anything else - a prop, a
+ * hook's answer, another module's function - makes the empty string, which names no colour:
+ * only an element's page colours are read, and those are written in these forms.
  */
-function classStrings(node: ts.Expression, file: ParsedSource, depth = 0): string[] {
-  if (depth > 24) return [""];
-  const made = (expression: ts.Expression) => classStrings(expression, file, depth + 1);
+function classStrings(node: SourceDeclaration, file: ParsedSource, depth = 0): string[] {
+  if (depth > 24 || ts.isFunctionDeclaration(node)) return [""];
+  const made = (expression: SourceDeclaration) => classStrings(expression, file, depth + 1);
   const expression = bare(node);
   if (ts.isStringLiteral(expression) || ts.isNoSubstitutionTemplateLiteral(expression)) {
     return [expression.text];
@@ -2447,7 +2457,7 @@ function classStrings(node: ts.Expression, file: ParsedSource, depth = 0): strin
   return [""];
 }
 
-/** The `ON_PAGE` entries an expression reads, through the file's own `const`s. */
+/** The `ON_PAGE` entries an expression reads, through the file's variables and named functions. */
 function onPageEntries(node: ts.Node, file: ParsedSource, seen = new Set<ts.Node>()): string[] {
   if (seen.has(node)) return [];
   seen.add(node);
