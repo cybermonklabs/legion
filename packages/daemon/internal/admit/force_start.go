@@ -109,9 +109,17 @@ func (a *Admission) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 	} else if paused {
 		return refuse("FORCE_START_PROJECT_PAUSED", "the project is paused")
 	}
+	var selfHoldStamp uint64
 	for _, key := range []string{target.Key, target.Tree} {
-		if a.held(key) || a.catchingUpFor(key) {
+		if a.catchingUpFor(key) {
 			return refuse("FORCE_START_INTAKE_HELD", "the target or owning root is held for intake or boot catch-up")
+		}
+		blocked, stamp := a.forceStartHold(key, target.Key, fact.RequestSeq, request.LastSeq)
+		if blocked {
+			return refuse("FORCE_START_INTAKE_HELD", "the target or owning root is held for intake or boot catch-up")
+		}
+		if key == target.Key && stamp != 0 {
+			selfHoldStamp = stamp
 		}
 	}
 	heldBeforeStart := target.Phase == phase.Held && target.Hold != nil && target.Hold.From == phase.Admitted
@@ -208,7 +216,39 @@ func (a *Admission) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 		}
 		return nil, err
 	}
+	if selfHoldStamp != 0 {
+		key, stamp := target.Key, selfHoldStamp
+		store.OnCommit(ctx, func() {
+			a.mu.Lock()
+			if a.pending[key].stamp == stamp {
+				delete(a.pending, key)
+			}
+			a.mu.Unlock()
+		})
+	}
 	return finish(nil)
+}
+
+// forceStartHold says whether Reconcile's pending hold on key still blocks a Force start decision.
+// When the daemon boots while an issue's own Force start request is already in the notification
+// stream, Reconcile defers targetKey because Dispatch's last_seq advanced to that request's own
+// sequence while the consumer has not yet acknowledged it. When the ordered durable stream then
+// delivers that event (requestSeq == lastSeq) and Reconcile saw no later sequence on targetKey
+// (0 < hold.summary.Seq <= lastSeq), every earlier event on targetKey has already been delivered
+// in stream order and the hold is the request's own self-hold, not an unapplied later event.
+// Every other hold — an owning root's hold, a zero-sequence hold, an out-of-band HTTP call before
+// stream delivery, or a hold whose summary names a sequence above lastSeq — still refuses.
+func (a *Admission) forceStartHold(key, targetKey string, requestSeq, lastSeq int64) (blocked bool, selfStamp uint64) {
+	a.mu.Lock()
+	hold, held := a.pending[key]
+	a.mu.Unlock()
+	if !held {
+		return false, 0
+	}
+	if key == targetKey && requestSeq > 0 && requestSeq == lastSeq && hold.summary.Seq > 0 && hold.summary.Seq <= lastSeq {
+		return false, hold.stamp
+	}
+	return true, 0
 }
 
 func forceHeldBy(keys []string) string {

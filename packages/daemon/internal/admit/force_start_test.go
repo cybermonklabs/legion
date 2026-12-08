@@ -326,3 +326,50 @@ func TestForceStartExpiresOnlyAnUndecidedRequest(t *testing.T) {
 	}
 	assertForceUntouched(t, pool, before)
 }
+
+// A daemon that boots with an eligible Force start request already in the stream defers the
+// issue in Reconcile at that request's own sequence. Ordered stream delivery of that request
+// starts the run and clears the self-hold on commit, while a hold naming a later sequence or
+// an out-of-band call still refuses FORCE_START_INTAKE_HELD.
+func TestForceStartClearsOnlyItsOwnReconcileSelfHold(t *testing.T) {
+	t.Parallel()
+	t.Run("later sequence still held", func(t *testing.T) {
+		pool, a, d := forceRig(t, false)
+		a.holdDeferred(map[string]intake.DispatchIssue{forceTarget: {Key: forceTarget, Seq: d.request.LastSeq + 1, Status: "todo", HandedOver: true}}, 10)
+		before := issue(t, pool, forceTarget)
+		got := applyForce(t, pool, a, "later-seq", prepareForce(t, pool, a, d))
+		if got.Refusal == nil || got.Refusal.Code != "FORCE_START_INTAKE_HELD" {
+			t.Fatalf("later-sequence hold refusal = %+v, want FORCE_START_INTAKE_HELD", got.Refusal)
+		}
+		assertForceUntouched(t, pool, before)
+		if !a.held(forceTarget) {
+			t.Fatal("refused Force start cleared a later-sequence hold")
+		}
+	})
+	t.Run("out-of-band request still held", func(t *testing.T) {
+		pool, a, d := forceRig(t, false)
+		a.holdDeferred(map[string]intake.DispatchIssue{forceTarget: {Key: forceTarget, Seq: d.request.LastSeq, Status: "todo", HandedOver: true}}, 10)
+		fact, err := intake.PrepareForceStart(t.Context(), pool, a.store, d, testProject, intake.ForceStart{Issue: forceTarget, RequestID: d.request.RequestID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := applyForce(t, pool, a, "oob", fact)
+		if got.Refusal == nil || got.Refusal.Code != "FORCE_START_INTAKE_HELD" {
+			t.Fatalf("out-of-band hold refusal = %+v, want FORCE_START_INTAKE_HELD", got.Refusal)
+		}
+	})
+	t.Run("ordered stream delivery clears its own self-hold", func(t *testing.T) {
+		pool, a, d := forceRig(t, false)
+		a.holdDeferred(map[string]intake.DispatchIssue{forceTarget: {Key: forceTarget, Seq: d.request.LastSeq, Status: "todo", HandedOver: true}}, 10)
+		got := applyForce(t, pool, a, "self-hold", prepareForce(t, pool, a, d))
+		if got.Refusal != nil {
+			t.Fatalf("self-hold refused eligible stream Force start: %+v", got.Refusal)
+		}
+		if a.held(forceTarget) {
+			t.Fatal("committed Force start left its own stale Reconcile hold behind")
+		}
+		if forceStartCount(t, pool, forceTarget) != 1 {
+			t.Fatal("self-hold start did not queue the initial task")
+		}
+	})
+}
