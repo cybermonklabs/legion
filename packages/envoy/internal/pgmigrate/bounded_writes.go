@@ -123,9 +123,10 @@ type boundedVerdict struct {
 // the locks of any table a migration the census admits touches.
 //
 // why is "" where no statement that touches the table is an insert or an update: a migration that
-// writes none of the table's rows took no bounded route, and its refusal is on the size alone, as
-// it was before this rule. So is the refusal of a migration that does not parse, since the census
-// cannot read what it writes.
+// writes none of the table's rows took no bounded route, and its refusal is on the size alone.
+// A delete of graph_tuples is the exception: its refusal also names the unsupported delete.
+// The refusal of a migration that does not parse is on size alone, since the census cannot read
+// what it writes.
 func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint32) (boundedVerdict, error) {
 	if w.statements == nil {
 		return boundedVerdict{}, nil
@@ -155,6 +156,9 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	}
 	switch {
 	case !writes:
+		if table == "graph_tuples" && slices.ContainsFunc(touching, func(i int) bool { return w.statements[i].node == "DeleteStmt" }) {
+			return boundedVerdict{why: "delete is not one"}, nil
+		}
 		return boundedVerdict{}, nil
 	case w.voided != "":
 		return boundedVerdict{why: w.voided}, nil
@@ -190,24 +194,20 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	case facts.rowSecurity:
 		return boundedVerdict{why: table + " has row-level security, whose policies can read any table for each row a write meets"}, nil
 	}
-	unreviewed := unreviewedTriggers(table, facts.triggers, w.reviewed)
-	if len(unreviewed) == 0 {
-		return boundedVerdict{statements: len(touching), triggers: facts.triggers}, nil
+	if unreviewed := unreviewedTriggers(table, facts.triggers, w.reviewed); len(unreviewed) > 0 {
+		if table != "graph_tuples" {
+			return boundedVerdict{why: unreviewedRefusal(table, unreviewed)}, nil
+		}
+		unfired, err := w.questionTriggersUnfired(oid, unreviewed, touching)
+		if err != nil {
+			return boundedVerdict{}, err
+		}
+		if unfired != "" {
+			return boundedVerdict{why: unreviewedRefusal(table, unreviewed) + ", and the census cannot prove that none of them runs for the migration's writes of " + table + ": " + unfired}, nil
+		}
+		facts.triggers = slices.DeleteFunc(facts.triggers, func(trigger string) bool { return slices.Contains(unreviewed, trigger) })
 	}
-	why := unreviewedRefusal(table, unreviewed)
-	if table != "graph_tuples" {
-		return boundedVerdict{why: why}, nil
-	}
-	unfired, err := w.questionTriggersUnfired(oid, unreviewed, touching)
-	if err != nil {
-		return boundedVerdict{}, err
-	}
-	if unfired != "" {
-		return boundedVerdict{why: why + ", and the census cannot prove that none of them runs for the migration's writes of " + table + ": " + unfired}, nil
-	}
-	return boundedVerdict{statements: len(touching), triggers: slices.DeleteFunc(slices.Clone(facts.triggers), func(trigger string) bool {
-		return slices.Contains(unreviewed, trigger)
-	})}, nil
+	return boundedVerdict{statements: len(touching), triggers: facts.triggers}, nil
 }
 
 // reviewedTrigger is one enabled trigger boundedWrites admits a table above the limit beside: the
@@ -358,7 +358,7 @@ func (w *writeReading) questionTriggersUnfired(oid uint32, unreviewed []string, 
 	if err != nil {
 		return "", err
 	}
-	if !found || len(names) != len(definitions) {
+	if !found {
 		return "the census could not read the definitions of its triggers and the collations of kind and to_kind", nil
 	}
 	for _, trigger := range unreviewed {
@@ -659,7 +659,9 @@ func writtenRelation(relation *pg_query.RangeVar, table string) (inh bool, quali
 }
 
 // boundedInsert says why an InsertStmt is no bounded write of table, in words that follow "and",
-// or "" where it is one (boundedWrites lists what one is).
+// or "" where it is one (boundedWrites lists what one is). A value that is no literal is refused
+// naming its row and column. With no column list, it names the value's place instead of the column.
+// Rows and value places are counted from 1.
 func (w *writeReading) boundedInsert(insert *pg_query.InsertStmt, table string) (string, error) {
 	const unread = "an insert the census cannot read is not one"
 	if !insertFields.admits(insert.ProtoReflect()) {
@@ -708,14 +710,21 @@ func (w *writeReading) boundedInsert(insert *pg_query.InsertStmt, table string) 
 	if len(rows) > BoundedWriteRows {
 		return fmt.Sprintf("an insert of %s rows, above the %s a bounded write may hold, is not one", Thousands(int64(len(rows))), Thousands(BoundedWriteRows)), nil
 	}
-	for _, row := range rows {
+	for r, row := range rows {
 		list := row.GetList()
 		if !listItemsFields.admits(list.ProtoReflect()) {
 			return unread, nil
 		}
-		for _, item := range list.GetItems() {
-			if why, err := w.literal(item, "an insert whose values hold"); err != nil || why != "" {
-				return why, err
+		for i, item := range list.GetItems() {
+			why, err := w.literal(item, "an insert whose values hold")
+			if err != nil {
+				return "", err
+			}
+			if why != "" {
+				if i < len(insert.GetCols()) {
+					return fmt.Sprintf("%s (row %d, column %s)", why, r+1, insert.GetCols()[i].GetResTarget().GetName()), nil
+				}
+				return fmt.Sprintf("%s (row %d, value %d)", why, r+1, i+1), nil
 			}
 		}
 	}

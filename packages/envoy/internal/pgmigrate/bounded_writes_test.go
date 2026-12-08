@@ -319,7 +319,7 @@ func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testin
 		{"an update that sets a primary key column", []string{"update tuples set seq = 1000 where seq = 1"}, "tuples", "and an update that sets seq, a column of its primary key (seq), is not one"},
 		{"an update that sets a column a foreign key references", []string{"update tuples set tag = 'x' where seq = 1"}, "tuples", "and an update that sets tag, which a foreign key references, is not one"},
 		{"an insert of a value that is no literal", []string{tupleColumns + "('issue', 'a', 'part_of', 'issue', 'b', now(), jsonb_build_object('kind', 'person'), 1)"},
-			"tuples", "and an insert whose values hold something other than a literal"},
+			"tuples", "and an insert whose values hold something other than a literal (a constant, a cast of one, a SQL value function or a call of no argument of a pg_catalog function) is not one (row 1, column who)"},
 		{"an insert with on conflict do update", []string{boundedInsert + " on conflict (tag) do update set asserted = false"}, "tuples", "and an insert whose ON CONFLICT does anything but DO NOTHING is not one"},
 		{"an update by a key compared with a numeric constant", []string{"update tuples set asserted = false where seq = 1.5"},
 			"tuples", "and an update whose key values are not literals its primary key's index is searched by"},
@@ -347,14 +347,14 @@ func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testin
 	}
 }
 
-// storeMigrationsThrough is the version of 20261203165025_question_revisions_graph_tuples_triggers,
-// the newest migration of the Dispatch store that production's catalog held when its census refused
-// 20261203111020: it leaves graph_tuples the three question triggers (questionTriggers).
+// storeMigrationsThrough is the version of 20261203165025_question_revisions_graph_tuples_triggers.
+// The fixture holds the store's catalog through it with 20261203111020 pending, as production's
+// database holds it, leaving graph_tuples the three question triggers (questionTriggers).
 const storeMigrationsThrough = 20261203165025
 
-// askWaitsOnPersonVersion is the version of 20261203111020_graph_supertags_ask_waits_on_person, the
-// migration production's census refused for graph_tuples' question triggers, which the catalog
-// productionCatalog builds has not applied.
+// askWaitsOnPersonVersion is the version of 20261203111020_graph_supertags_ask_waits_on_person,
+// which productionCatalog leaves pending in the store's catalog through 20261203165025, as
+// production's database holds it.
 const askWaitsOnPersonVersion = 20261203111020
 
 // questionTriggers are the enabled triggers 20261203165025 leaves on graph_tuples, in the order the
@@ -362,8 +362,8 @@ const askWaitsOnPersonVersion = 20261203111020
 // reviewedTriggers, and each runs only for a copied_from tuple to an ask (its when clause).
 var questionTriggers = []string{"graph_tuples_question_revisions_changed", "graph_tuples_question_revisions_deleted", "graph_tuples_question_revisions_inserted"}
 
-// productionStore is a database of the test's own that holds the Dispatch store's catalog as
-// production held it when its census refused 20261203111020 (productionCatalog).
+// productionStore is a database of the test's own that holds the Dispatch store's catalog through
+// 20261203165025 with 20261203111020 pending, as production's database holds it (productionCatalog).
 type productionStore struct {
 	conn *pgx.Conn
 	// applied are the migrations productionCatalog applied and recorded, in version order.
@@ -374,15 +374,15 @@ type productionStore struct {
 }
 
 // productionCatalog builds a database of the test's own (fixtureDatabase) that holds the Dispatch
-// store's catalog as production held it when its census refused 20261203111020: every migration of
-// ../dispatch/store/migrations, as Load reads the directory, through 20261203165025 but
-// 20261203111020, applied in version order as the store's runner applies them. A transactional one
-// runs through Exec in a transaction that records its version, a marked one through
-// ExecNonTransactional and then the record, and ResetSession follows each, as the runner resets its
-// connection. schema_migrations holds the versions alone, which is all RecordedVersions reads, so a
-// census of the set reads 20261203111020 as its one pending migration. graph_tuples then holds the
-// three question triggers of 20261203165025 and no other enabled trigger, as production's did. It
-// builds the catalog from the files and copies no template, and logs how long the build took.
+// store's catalog through 20261203165025 with 20261203111020 pending, as production's database
+// holds it. It loads every migration of ../dispatch/store/migrations through that version, as
+// Load reads the directory, except 20261203111020, and applies them in version order as the store's
+// runner does. A transactional one runs through Exec in a transaction that records its version,
+// a marked one through ExecNonTransactional and then the record, and ResetSession follows each,
+// as the runner resets its connection. schema_migrations holds the versions alone, which is all
+// RecordedVersions reads, so a census of the set reads 20261203111020 as its one pending migration.
+// graph_tuples holds the three question triggers of 20261203165025 and no other enabled trigger.
+// It builds the catalog from the files and copies no template, and logs how long the build took.
 func productionCatalog(t *testing.T, ctx context.Context) productionStore {
 	t.Helper()
 	conn := fixtureDatabase(t, ctx, "pgmigrate_production", "production-catalog tests", "create table schema_migrations (version bigint primary key)")
@@ -486,20 +486,21 @@ const copiedFromAskRow = `('block', 'b1', 'copied_from', 'ask', '5eed0000-0000-4
 const safeTupleInsert = graphTupleInsert + safeTupleRow
 
 // tuplesUpdateByKey is an update of one graph_tuples row by its primary key that sets a column no
-// key holds or references: a bounded write by main's rule (boundedUpdate).
+// key holds or references: a bounded write by the bounded-write rule (boundedWrites, boundedUpdate).
 const tuplesUpdateByKey = "update graph_tuples set asserted = false where seq = 1"
 
-// unreviewedQuestionTriggers is main's reason for refusing graph_tuples beside the question
-// triggers and extra, the other enabled triggers a case adds, in the order the census names them
-// (unreviewedTriggers).
+// unreviewedQuestionTriggers is the reviewed list's refusal (unreviewedRefusal) of graph_tuples
+// beside the question triggers and extra, the other enabled triggers a case adds, in the order
+// the census names them (unreviewedTriggers).
 func unreviewedQuestionTriggers(extra ...string) string {
 	names := append(slices.Clone(questionTriggers), extra...)
 	slices.Sort(names)
 	return "graph_tuples has the enabled triggers " + strings.Join(names, ", ") + ", which are not on the census's reviewed list (reviewedTriggers)"
 }
 
-// cannotProve is what a refusal of graph_tuples beside the question triggers says after main's
-// reason where the census cannot prove that none of them runs for the migration's writes: why.
+// cannotProve is what a refusal of graph_tuples beside the question triggers says after the
+// reviewed list's refusal (unreviewedRefusal) where the census cannot prove that none of them runs
+// for the migration's writes: why.
 func cannotProve(why string) string {
 	return ", and the census cannot prove that none of them runs for the migration's writes of graph_tuples: " + why
 }
@@ -588,12 +589,13 @@ func runsRolledBack(t *testing.T, ctx context.Context, conn *pgx.Conn, m Migrati
 }
 
 // 20261203111020_graph_supertags_ask_waits_on_person, as the store's file holds it, is admitted
-// on production's catalog, where graph_tuples holds the three question triggers of 20261203165025
-// and no reviewedTriggers entry: its insert into graph_tuples gives kind and to_kind as bare string
-// constants, waits_on_person and value, so none of the triggers, each of which runs only for a
-// copied_from tuple to an ask, runs for its row. The census reads graph_tuples and graph_nodes
-// above the one-byte limit and admits each for its one bounded write with no refusal, names none
-// of the question triggers among the triggers that run for the writes, and the report prints the
+// on the store's catalog through 20261203165025 with that migration pending, as production's
+// database holds it. graph_tuples holds the three question triggers of 20261203165025 and no
+// reviewedTriggers entry. The insert gives kind and to_kind as bare string constants,
+// waits_on_person and value, so none of the triggers, each of which runs only for a copied_from
+// tuple to an ask, runs for its row. The census reads graph_tuples and graph_nodes above the
+// one-byte limit and admits each for its one bounded write with no refusal, names none of the
+// question triggers among the triggers that run for the writes, and the report prints the
 // admission. The migration then runs on the catalog, in a transaction the test rolls back, so
 // Postgres takes what the census admits.
 func TestCensusAdmitsTheAskWaitsOnPersonTupleBesideTheQuestionTriggers(t *testing.T) {
@@ -629,8 +631,8 @@ values ('waits_on_person', 'value', 'true', 'supertag', 'callout', true, null, 0
 // graph_tuples_question_revisions_inserted runs for that row, and the refusal names the row. So is
 // one whose column list puts to_kind before kind: a reader that took kind and to_kind from the
 // places 20261203111020 gives them would read the row as kind ask and to_kind copied_from, which no
-// trigger runs for. Each refusal keeps main's reasons, the size and the triggers off
-// reviewedTriggers, and graph_tuples is not admitted.
+// trigger runs for. Each refusal says the size and names the triggers off reviewedTriggers
+// (unreviewedRefusal), and graph_tuples is not admitted.
 func TestCensusRefusesACopiedFromTupleToAnAskBesideTheQuestionTriggers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -661,11 +663,11 @@ func TestCensusRefusesAMixedTupleInsertBesideTheQuestionTriggers(t *testing.T) {
 // An insert whose kind or to_kind the census cannot read as a bare string constant is refused
 // beside the question triggers. An insert whose column list leaves kind out is refused, though
 // Postgres would refuse it too, since kind is NOT NULL with no default: a column left out takes its
-// default, code the census does not read. One that gives to_kind as DEFAULT is refused by main's
-// own rule, before the census tries the proof. One that gives kind as 'copied_fromX'::varchar(11)
-// is refused: Postgres truncates that cast to copied_from, which the test checks first, so with
-// to_kind ask the row is one graph_tuples_question_revisions_inserted runs for, while the constant
-// itself is no copied_from.
+// default, code the census does not read. One that gives to_kind as DEFAULT is refused by the
+// bounded-write rule (boundedWrites), naming its row and column, before the census tries the proof.
+// One that gives kind as 'copied_fromX'::varchar(11) is refused: Postgres truncates that cast to
+// copied_from, which the test checks first, so with to_kind ask the row is one
+// graph_tuples_question_revisions_inserted runs for, while the constant itself is no copied_from.
 func TestCensusRefusesATupleInsertWhoseKindsAreNotBareStrings(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -684,7 +686,7 @@ func TestCensusRefusesATupleInsertWhoseKindsAreNotBareStrings(t *testing.T) {
 			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the migration names no kind in its column list")}},
 		{"an insert that gives to_kind as default", graphTupleInsert +
 			`('supertag', 'callout', 'waits_on_person', default, 'false', now(), '{"kind": "system", "id": "census-proof"}'::jsonb, 0, null, true)`,
-			[]string{boundedWritesRule, "and an insert whose values hold DEFAULT is not one"}},
+			[]string{boundedWritesRule, "and an insert whose values hold DEFAULT is not one (row 1, column to_kind)"}},
 		{"an insert that gives kind as a cast Postgres truncates to copied_from", graphTupleInsert +
 			`('block', 'b1', 'copied_fromX'::varchar(11), 'ask', '5eed0000-0000-4000-8000-000000000001', now(), '{"kind": "system", "id": "census-proof"}'::jsonb, 1, null, true)`,
 			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("row 1 of statement 1 gives kind as something other than a bare string constant")}},
@@ -696,9 +698,9 @@ func TestCensusRefusesATupleInsertWhoseKindsAreNotBareStrings(t *testing.T) {
 }
 
 // A safe insert beside an update of graph_tuples by its primary key, in one migration, is refused
-// beside the question triggers, though the update is a bounded write by main's rule:
-// graph_tuples_question_revisions_changed runs for an update by the rows it meets, which the
-// census does not read, and the refusal names the update's statement, the migration's second.
+// beside the question triggers, though the update is a bounded write by the bounded-write rule
+// (boundedWrites). graph_tuples_question_revisions_changed runs for an update by the rows it meets,
+// which the census does not read, and the refusal names the update's statement, the migration's second.
 func TestCensusRefusesASafeTupleInsertBesideAnUpdateOfGraphTuples(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -710,15 +712,16 @@ func TestCensusRefusesASafeTupleInsertBesideAnUpdateOfGraphTuples(t *testing.T) 
 // The census proves that no question trigger runs for a safe insert only while graph_tuples'
 // triggers are the ones 20261203165025 defines and kind and to_kind compare as Postgres's
 // deterministic collations do. Each step changes the catalog of one database directly, as an
-// applied migration would, runs the census of the same safe insert, and restores the catalog when
-// it ends: graph_tuples_question_revisions_inserted replaced by one whose when clause the safe row
-// meets, refused naming the catalog's definition of it; a BEFORE INSERT FOR EACH ROW trigger
-// added, refused naming it; an AFTER INSERT FOR EACH STATEMENT trigger added, refused naming it.
+// applied migration would, and runs the census of the same safe insert. The first three steps
+// restore the catalog when they end: graph_tuples_question_revisions_inserted replaced by one whose
+// when clause the safe row meets, refused naming the catalog's definition of it; a BEFORE INSERT
+// FOR EACH ROW trigger added, refused naming it; an AFTER INSERT FOR EACH STATEMENT trigger added,
+// refused naming it.
 // Last, kind takes a nondeterministic ICU collation, under which a kind that is no copied_from by
 // its bytes can compare equal to copied_from: the three triggers are dropped, the views that read
 // kind are dropped (Postgres alters no column type a view reads), kind is altered, and the three
-// are made again by 20261203165025 itself, so their definitions are the known ones; the census
-// refuses naming the collation.
+// are made again by 20261203165025 itself, so their definitions are the known ones. This step runs
+// last and leaves its catalog changes in place; the census refuses naming the collation.
 func TestCensusRefusesASafeTupleInsertBesideAChangedOrAddedTrigger(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -827,11 +830,11 @@ func TestCensusRefusesASafeTupleInsertBesideAChangedOrAddedTrigger(t *testing.T)
 }
 
 // An update of graph_tuples by its primary key is refused beside the question triggers, though it
-// is a bounded write by main's rule: graph_tuples_question_revisions_changed runs for an update by
-// the rows it meets, which the census does not read, and the refusal names the statement as no
-// insert. A delete by key beside a safe insert is refused by main's own rule, as a delete is no
-// bounded write; a delete by key alone writes no row by an insert or an update, so the census
-// refuses graph_tuples on its size alone. Neither admits graph_tuples.
+// is a bounded write by the bounded-write rule (boundedWrites): graph_tuples_question_revisions_changed
+// runs for an update by the rows it meets, which the census does not read, and the refusal names
+// the statement as no insert. A delete by key, alone or beside a safe insert, is refused by the
+// bounded-write rule, as a delete is no bounded write, and the refusal names the unsupported delete.
+// Neither admits graph_tuples.
 func TestCensusRefusesAnUpdateAndADeleteOfGraphTuplesBesideTheQuestionTriggers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -845,7 +848,7 @@ func TestCensusRefusesAnUpdateAndADeleteOfGraphTuplesBesideTheQuestionTriggers(t
 			[]string{boundedWritesRule, unreviewedQuestionTriggers(), cannotProve("statement 1 of the migration, an update, is no insert")}},
 		{"a delete by the primary key beside a safe insert", safeTupleInsert + ";\n" + deleteByKey + ";",
 			[]string{boundedWritesRule, "and delete is not one"}},
-		{"a delete by the primary key alone", deleteByKey, nil},
+		{"a delete by the primary key alone", deleteByKey, []string{boundedWritesRule, "and delete is not one"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			refusedTuples(t, store.census(t, ctx, caseMigration("graph_tuples_update_or_delete", row.sql)), row.says...)
