@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -58,8 +59,9 @@ func dispatchRolePublish(role string) listenerwire.PublishRequest {
 
 // publishAs is one POST /v1/messages/publish of body to handler, as a client on this machine sends
 // it, presenting authorize as its Authorization header when it is not empty.
-func publishAs(handler http.Handler, body []byte, authorize string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", bytes.NewReader(body))
+func publishAs(t *testing.T, handler http.Handler, body []byte, authorize string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodPost, "/v1/messages/publish", bytes.NewReader(body))
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Content-Type", "application/json")
 	if authorize != "" {
@@ -95,7 +97,7 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	useDispatchPrincipal(d, rigDispatchPrincipal)
-	withLegionAgent(t, d, legionAgentEntry("ses_post_other_role", "INFRA-300", "reviewer"))
+	withLegionAgent(t, d, legionAgentEntry("ses_post_other_role", "INFRA-300", "reviewer"), handoffRegistryOptions(t)...)
 	wakes := reportWakes(t, d)
 	role := legionclaim.RoleToken("infra", "INFRA-301", "planner")
 	control := legionclaim.RoleToken("infra", "INFRA-302", "planner")
@@ -106,7 +108,7 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 		t.Fatalf("write the listener's own account token: %v", err)
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), d.client.Conn, 1); err != nil {
+	if err := tokens.open(testwait.Context(t), d.client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	issuer := newClusterIssuer(t)
@@ -118,6 +120,7 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 		accounts: []string{rigDispatchPrincipal, listenerListedSubject},
 		brokers:  tokens,
 		logger:   listenerRigLogger(t, "listener auth"),
+		clock:    clocktest.Held(),
 	}, routes)
 	dispatchToken := issuer.token(t, rigDispatchPrincipal)
 	body, err := json.Marshal(dispatchRolePublish(role))
@@ -129,17 +132,17 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	caller := ciphertokentest.NewCaller(t)
 	broker.Says("session-broker-token", sessionAnswer(brokerSession, "ada@example.com", caller.JKT()))
 	fromSession := httptest.NewRecorder()
-	listener.ServeHTTP(fromSession, brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", "session-broker-token", string(body)))
+	listener.ServeHTTP(fromSession, brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", "session-broker-token", string(body)).WithContext(testwait.Context(t)))
 	refusedForDispatchPost(t, "the publish from a session's broker token", fromSession)
-	refusedForDispatchPost(t, "the publish on the shared token", publishAs(listener, body, "Bearer "+rigSharedToken))
+	refusedForDispatchPost(t, "the publish on the shared token", publishAs(t, listener, body, "Bearer "+rigSharedToken))
 	refusedForDispatchPost(t, "the publish from another service's identity token",
-		publishAs(listener, body, "Bearer "+issuer.token(t, listenerListedSubject)))
+		publishAs(t, listener, body, "Bearer "+issuer.token(t, listenerListedSubject)))
 	unconfigured := *d
 	useDispatchPrincipal(&unconfigured, "")
 	unconfiguredRoutes := http.NewServeMux()
 	unconfiguredRoutes.Handle("/v1/messages/publish", publishHandler(&unconfigured, listenerRigLogger(t, "unconfigured listener")))
 	refusedForDispatchPost(t, "the publish on Dispatch's token to a listener that names no Dispatch principal",
-		publishAs(apiAuth(listenerAPIAuth{verifier: issuer.verifier, logger: listenerRigLogger(t, "unconfigured listener auth")}, unconfiguredRoutes),
+		publishAs(t, apiAuth(listenerAPIAuth{verifier: issuer.verifier, logger: listenerRigLogger(t, "unconfigured listener auth"), clock: clocktest.Held()}, unconfiguredRoutes),
 			body, "Bearer "+dispatchToken))
 	assertNothingKept(t, client, role)
 
@@ -151,7 +154,7 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refused := publishAs(listener, plain, "Bearer "+dispatchToken); refused.Code != http.StatusNotFound {
+	if refused := publishAs(t, listener, plain, "Bearer "+dispatchToken); refused.Code != http.StatusNotFound {
 		t.Fatalf("control: Dispatch's publish naming no post and no source session: status %d body %s, want 404", refused.Code, refused.Body.String())
 	}
 	assertNothingKept(t, client, control)
@@ -242,7 +245,7 @@ func TestRefuseDispatchPostRejectsInvalidPublishesWith400(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	useDispatchPrincipal(d, rigDispatchPrincipal)
-	withLegionAgent(t, d, legionAgentEntry("ses_post_400_other_role", "INFRA-310", "reviewer"))
+	withLegionAgent(t, d, legionAgentEntry("ses_post_400_other_role", "INFRA-310", "reviewer"), handoffRegistryOptions(t)...)
 	// publish is one POST /v1/messages/publish of request whose credential proved Dispatch's own
 	// principal, as the API auth hands such a request to the route.
 	publish := func(t *testing.T, request listenerwire.PublishRequest) *httptest.ResponseRecorder {
@@ -252,7 +255,7 @@ func TestRefuseDispatchPostRejectsInvalidPublishesWith400(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := postJSON("/v1/messages/publish", string(body))
-		r = r.WithContext(withVerifiedPrincipal(r.Context(), rigDispatchPrincipal))
+		r = r.WithContext(withVerifiedPrincipal(testwait.Context(t), rigDispatchPrincipal))
 		recorder := httptest.NewRecorder()
 		publishHandler(d, listenerRigLogger(t, "listener")).ServeHTTP(recorder, r)
 		return recorder
@@ -300,6 +303,9 @@ func TestRefuseDispatchPostRejectsInvalidPublishesWith400(t *testing.T) {
 // answered 202 kept. It returns the copy the role's kept lane holds for it.
 func (r *hourRig) keptForDispatch(l *hourListener, role, mode string) laneCopy {
 	r.t.Helper()
+	// Hold age before the publish can start a handover; the caller sets a copy-relative age
+	// after the stream returns the copy's timestamp.
+	r.holdClock(r.sessionClock.Now())
 	useDispatchPrincipal(l.route, rigDispatchPrincipal)
 	body, err := json.Marshal(listenerwire.PublishRequest{
 		MessageBody: listenerwire.MessageBody{
@@ -315,7 +321,7 @@ func (r *hourRig) keptForDispatch(l *hourListener, role, mode string) laneCopy {
 	}
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	request = request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))
+	request = request.WithContext(withVerifiedPrincipal(r.ctx, rigDispatchPrincipal))
 	recorder := httptest.NewRecorder()
 	publishHandler(l.route, logging.New("test")).ServeHTTP(recorder, request)
 	var answer hourAnswer
@@ -367,12 +373,19 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		if held.item.SourceSession != "" {
 			t.Fatalf("the kept copy names source session %q, want none", held.item.SourceSession)
 		}
+		rig.holdClock(held.stored.Add(time.Hour - time.Nanosecond))
 		rig.sweep()
 		if notices := rig.expiryNotices(role); len(notices) != 0 {
 			t.Fatalf("inside the copy's hour the stream holds expiry notices %+v, want none", notices)
 		}
 
-		rig.moveClock(time.Hour + time.Minute)
+		// The hour's endpoint is inclusive; only the next nanosecond ends the copy.
+		rig.holdClock(held.stored.Add(time.Hour))
+		rig.sweep()
+		if notices := rig.expiryNotices(role); len(notices) != 0 {
+			t.Fatalf("at the copy's hour the stream holds expiry notices %+v, want none", notices)
+		}
+		rig.holdClock(held.stored.Add(time.Hour + time.Nanosecond))
 		rig.sweep()
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
@@ -406,7 +419,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		}
 		defer release()
 		awaitKeptHandoversIdle(t, &rig.listeners[0].cfg, role)
-		rig.moveClock(3 * time.Hour)
+		rig.holdClock(held.stored.Add(3 * time.Hour))
 		rig.sweep()
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
@@ -428,6 +441,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 			holder = "ses_hour_delivery_mode_holder"
 		)
 		held := rig.keptForDispatch(rig.listeners[0], role, "steer")
+		rig.holdClock(held.stored.Add(30 * time.Minute))
 		rig.sweep()
 		rig.claim(rig.listeners[1], holder, role,
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
@@ -655,6 +669,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			harness := newListenerDeliveryHarness(t)
+			holdHarnessDeliveryBounds(t, &harness)
 			const holder = "ses_released_forward_holder"
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+tc.role, bus.PublishDedupePrefix+tc.role)
 			item.Source, item.SourceEventID = "dispatch", bus.DispatchPostEventID(deliveredPost)
@@ -666,6 +681,10 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				t.Fatalf("keep the copy of Dispatch's delivery: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
 			ctx := testwait.Context(t)
+			stored, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(tc.role))
+			if err != nil {
+				t.Fatalf("read the kept copy's timestamp: %v", err)
+			}
 			if tc.claimed {
 				// The cursor a walk leaves when it ends with the copy claimed to forward it,
 				// written as the bytes a walk writes.
@@ -676,14 +695,14 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			}
 			claimRoleWith(t, harness, holder, tc.role, liveRoleActEntry)
 			// walk reads role's kept lane head and walks it once with cfg, for forHolder (empty
-			// for a walk with no live holder), by a clock at after now.
+			// for a walk with no live holder), by a clock at after the copy was stored.
 			walk := func(cfg listenerDeliveryHandlerConfig, forHolder string, at time.Duration) error {
 				t.Helper()
 				head, err := readKeptLaneHead(ctx, harness.client, tc.role)
 				if err != nil || !head.left {
 					t.Fatalf("read role %s's kept lane head: %+v, %v; want the copy left on it", tc.role, head, err)
 				}
-				_, err = walkKeptRole(ctx, cfg, tc.role, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) })
+				_, err = walkKeptRole(ctx, cfg, tc.role, forHolder, liveRoleActEntry, head, func() time.Time { return stored.Time.Add(at) })
 				return err
 			}
 

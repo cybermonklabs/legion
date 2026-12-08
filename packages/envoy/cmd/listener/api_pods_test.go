@@ -320,7 +320,7 @@ func raceInterestWrites(t *testing.T, registry *store.Registry, spared int64) {
 	left := new(atomic.Int64)
 	left.Store(spared)
 	raced := bus.NewKeyValue(racedInterestKV{KeyValue: current.Legacy(), spared: left}, current.WatchHandle(), current.Streams())
-	replacement := kvwatch.New("interest registry", raced, feedsNothing{})
+	replacement := kvwatch.New("interest registry", raced, feedsNothing{}, kvwatch.WithRequestWait(untilGiveUp(t)))
 	watcher.Set(reflect.ValueOf(replacement))
 	t.Cleanup(replacement.Stop)
 	replacement.Start()

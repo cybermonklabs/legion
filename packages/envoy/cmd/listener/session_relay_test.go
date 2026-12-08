@@ -106,11 +106,11 @@ func newRelayRigUnownedAsWith(t *testing.T, first, max time.Duration, edge *edge
 }
 
 // relayRigClient is a relay rig's listener client of the server at url, closed with t, with
-// options on it: its JetStream requests wait to the shared give-up (answeredRequests) unless
-// options set a wait of their own.
+// options on it: its JetStream requests wait to the shared give-up and its own bounds are held
+// (heldClient), unless options set their own clocks or waits.
 func relayRigClient(t *testing.T, url string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -131,7 +131,10 @@ func newRelayRigUnownedOn(t *testing.T, client *bus.Client, url string, first, m
 // set (newRelayRigUnownedAs).
 func newRelayRigUnownedOnAs(t *testing.T, client *bus.Client, url string, first, max time.Duration, edge *edgeGrant, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
-	return relayRigOver(t, newSessionConsumerRigOn(t, client, url, sessionOptions...), url, first, max, edge)
+	rig := newSessionConsumerRigOn(t, client, url, sessionOptions...)
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
+	return relayRigOver(t, rig, url, first, max, edge)
 }
 
 // relayRigOver is the relay rig over rig, whose session-consumer connection goes to url: a test

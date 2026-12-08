@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,7 +34,7 @@ type followedWakeOnWire struct {
 // message to the handler synchronously, so all its publishes precede this barrier.
 func heardFollowedWakes(t *testing.T, conn *natsgo.Conn, reports *natsgo.Subscription) []followedWakeOnWire {
 	t.Helper()
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush wake reports: %v", err)
 	}
 	count, _, err := reports.Pending()
@@ -90,9 +91,9 @@ func releaseFollowedSession(t *testing.T, rig *sessionConsumerRig, sessionID str
 	rig.deregister(t, sessionID, fmt.Sprintf("?if_not_registered_after=%d", time.Now().Add(time.Second).UnixMilli()))
 	rig.awaitNoConsumer(t, sessionID)
 	rig.deps.consumers.deletes.Wait()
-	testwait.Eventually(t, "the released session to be gone", func() bool {
+	testwait.Until(t, "the released session to be gone", func() (session.State, bool) {
 		_, state := rig.harness.sessions.Lookup(sessionID)
-		return state == session.Gone
+		return state, state == session.Gone
 	})
 }
 
@@ -111,18 +112,18 @@ func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 	t.Cleanup(reaper.StopWatch)
 	waitForRegistry(t, reaper)
 	for _, id := range ids {
-		testwait.Eventually(t, "the reaping listener to hold "+id+"'s row", func() bool {
+		testwait.Until(t, "the reaping listener to hold "+id+"'s row", func() (bool, bool) {
 			_, cached := reaper.Cached(id)
-			return cached
+			return cached, cached
 		})
 	}
 	if _, err := reaper.Reap(func(id string) (bool, error) { return sessionMayBeLive(rig.deps.clk(), rig.harness.sessions, id) }, store.InterestReapGrace); err != nil {
 		t.Fatalf("reap interests: %v", err)
 	}
 	for _, id := range ids {
-		testwait.Eventually(t, "the serving listener to see the reaper's write for "+id, func() bool {
+		testwait.Until(t, "the serving listener to see the reaper's write for "+id, func() (store.Interest, bool) {
 			row, cached := rig.harness.registry.Cached(id)
-			return !cached || row.MachineID == ""
+			return row, !cached || row.MachineID == ""
 		})
 	}
 }
@@ -132,6 +133,8 @@ func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 func TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	const (
 		sessionID = "ses_woken_follower"
 		widgets   = "notifications.github.acme.widgets.pr.3370."
@@ -200,6 +203,8 @@ func TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt(t *test
 func TestAReleasedSessionIsWokenByAFollowedTopicBeforeItsRowIsStopped(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	const sessionID = "ses_just_released"
 	releaseFollowedSession(t, rig, sessionID, followedTeamTopic)
 	cfg := rig.harness.config
@@ -215,6 +220,8 @@ func TestAReleasedSessionIsWokenByAFollowedTopicBeforeItsRowIsStopped(t *testing
 func TestAMessageOnATopicTheSessionNeverFollowedWakesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig)
 	const stopped, owned = "ses_stopped_follower", "ses_owned_follower"
 	releaseFollowedSession(t, rig, stopped, followedTeamTopic)
 	reapFollowedSession(t, rig, stopped)
@@ -247,6 +254,7 @@ func TestAPrivateSubjectNeverWakesAnotherSession(t *testing.T) {
 func assertOnlyPublicTopicWakesFollowers(t *testing.T, private []string) {
 	t.Helper()
 	harness := newListenerDeliveryHarness(t)
+	holdHarnessDeliveryBounds(t, &harness)
 	const stopped, owned = "ses_stopped_wildcard", "ses_owned_wildcard"
 	putWakeFollower(t, harness, stopped, "notifications.>", true)
 	putWakeFollower(t, harness, owned, "notifications.>", false)
@@ -282,9 +290,9 @@ func putWakeFollower(t *testing.T, harness listenerDeliveryHarness, sessionID, t
 	if _, err := interests.Put(sessionID, row); err != nil {
 		t.Fatalf("store %s's interest row: %v", sessionID, err)
 	}
-	testwait.Eventually(t, "the listener to hold "+sessionID+"'s interest row", func() bool {
+	testwait.Until(t, "the listener to hold "+sessionID+"'s interest row", func() (store.Interest, bool) {
 		row, cached := harness.registry.Cached(sessionID)
-		return cached && row.MachineID == machine
+		return row, cached && row.MachineID == machine
 	})
 }
 
@@ -308,6 +316,7 @@ func requireFollowedWakes(t *testing.T, heard []followedWakeOnWire, subject stri
 func TestAMessageTheSessionPublishedItselfWakesNothing(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
+	holdHarnessDeliveryBounds(t, &harness)
 	const sender, other = "ses_sender_follower", "ses_other_follower"
 	putWakeFollower(t, harness, sender, followedTeamTopic, true)
 	putWakeFollower(t, harness, other, followedTeamTopic, true)

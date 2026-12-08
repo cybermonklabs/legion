@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/pires/go-proxyproto"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -26,7 +25,7 @@ import (
 
 func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
+	cmd := exec.Command(aloneListenerBinary(t))
 	cmd.Env = []string{
 		"ENVOY_MACHINE_ID=proxy-listener-test",
 		"NATS_URLS=" + testnats.URL(t),
@@ -220,7 +219,10 @@ func TestListenerProxyPortPreservesCloseWrite(t *testing.T) {
 	if _, err := io.WriteString(conn, proxyTestV1Header); err != nil {
 		t.Fatal(err)
 	}
-	accepted, err := listener.Accept()
+	var accepted net.Conn
+	testwait.Returns(t, "the PROXY listener to accept the half-close connection", func() {
+		accepted, err = listener.Accept()
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,22 +267,29 @@ func TestListenerProxyPortRejectsMissingHeaderBeforeHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	deadline := time.Now().Add(listenerWaitBound(t))
-	if err := listener.(*proxyHTTPListener).SetDeadline(deadline); err != nil {
-		t.Fatal(err)
+	ctx := testwait.Context(t)
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := listener.(*proxyHTTPListener).SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	client := dialProxyTest(t, listener.Addr().String())
 	if _, err := io.WriteString(client, "\x00listener-test-marker"); err != nil {
 		t.Fatal(err)
 	}
-	accepted, err := listener.Accept()
+	var accepted net.Conn
+	testwait.Returns(t, "the PROXY listener to accept the no-header connection", func() {
+		accepted, err = listener.Accept()
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer accepted.Close()
-	if err := accepted.SetDeadline(deadline); err != nil {
-		t.Fatal(err)
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := accepted.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Follow net/http's call order without starting an HTTP server.

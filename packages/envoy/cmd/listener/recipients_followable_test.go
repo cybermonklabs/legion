@@ -15,13 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countRecipientsOf is the publish route's count of a message on subject from lostLaneSender, on
 // the transport the route's send decides for it (bus.Client.PublishTakesJetStream).
 func countRecipientsOf(t *testing.T, d *listenerDeps, subject string) *int {
 	t.Helper()
-	recipients, _ := recipientCounts(t.Context(), d, subject, lostLaneSender, d.client.PublishTakesJetStream(t.Context(), subject))
+	ctx := testwait.Context(t)
+	recipients, _ := recipientCounts(ctx, d, subject, lostLaneSender, d.client.PublishTakesJetStream(ctx, subject))
 	return recipients
 }
 
@@ -87,7 +89,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 		for _, store := range []string{"interest row", "known-session record"} {
 			t.Run(row.name+", in its "+store, func(t *testing.T) {
 				url := testnats.URL(t)
-				client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+				client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))...)
 				if err != nil {
 					t.Fatalf("connect the listener: %v", err)
 				}
@@ -100,23 +102,26 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				if store == "interest row" {
 					storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, row.topics...)
 				} else {
-					if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: row.topics}); err != nil {
+					if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Topics: row.topics}); err != nil {
 						t.Fatalf("write %s's known-session record naming %v: %v", sessionID, row.topics, err)
 					}
-					waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
+					testwait.Until(t, "the known-session store to hold "+sessionID+"'s record", func() (session.KnownSession, bool) {
 						record, ok := rig.known.Get(sessionID)
-						return ok && !slices.ContainsFunc(row.topics, func(topic string) bool { return !slices.Contains(record.Topics, topic) })
+						return record, ok && !slices.ContainsFunc(row.topics, func(topic string) bool { return !slices.Contains(record.Topics, topic) })
 					})
 				}
 				if row.narrowed {
 					conn := testnats.Connect(t, url)
 					t.Cleanup(conn.Close)
-					js, err := conn.JetStream()
+					js, err := conn.JetStream(testnats.MaxWait(t))
 					if err != nil {
 						t.Fatalf("open JetStream: %v", err)
 					}
 					bustest.NarrowStream(t, js, func(subject string) bool { return subject != "notifications.team.>" })
-					bustest.AwaitDeployedCapture(t, client, row.subject, false, 15*time.Second)
+					testwait.Until(t, "the listener to read the narrowed stream as not capturing "+row.subject, func() (bool, bool) {
+						captured := client.DeployedStreamCaptures(row.subject)
+						return captured, !captured
+					})
 					for _, topic := range row.topics {
 						if client.DeployedStreamCaptures(topic) {
 							t.Fatalf("UNKNOWN: the narrowed stream still captures %s as the listener's client read it", topic)
@@ -135,7 +140,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 						t.Fatalf("UNKNOWN: %v reduce to %v, want %s alone, which reaches another session's subjects", row.topics, got, row.merge)
 					}
 				}
-				filter, err := rig.deps.consumers.storedRowFilter(t.Context(), rig.harness.registry, sessionID, row.topics)
+				filter, err := rig.deps.consumers.storedRowFilter(testwait.Context(t), rig.harness.registry, sessionID, row.topics)
 				if err != nil {
 					t.Fatalf("build the filter of %s from %v: %v", sessionID, row.topics, err)
 				}
@@ -147,7 +152,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 					// No stream subject captures the pair's subject, so its publish takes core NATS
 					// and carries no count (recipientCounts); the count's judgment of the session is
 					// read as it judges a publish the stream stores, where main counted it anyway.
-					recipients, _ = recipientCounts(t.Context(), rig.deps, row.subject, lostLaneSender, true)
+					recipients, _ = recipientCounts(testwait.Context(t), rig.deps, row.subject, lostLaneSender, true)
 				}
 				if recipients == nil || *recipients != row.want {
 					t.Fatalf("a publish on %s counts %v recipients with %s's %s naming %v, want %d: the filter built from those topics is %v", row.subject, countOrNone(recipients), sessionID, store, row.topics, row.want, filter)
@@ -180,25 +185,25 @@ func TestAPublishOnATopicNoStreamSubjectCapturesLeavesBothCountsOut(t *testing.T
 		t.Fatalf("UNKNOWN: the deployed stream captures %s; the row needs a topic no stream subject captures", topic)
 	}
 	storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, topic)
-	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
+	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
 		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
 	}
-	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
+	testwait.Until(t, "the known-session store to hold "+sessionID+"'s record", func() (session.KnownSession, bool) {
 		record, ok := rig.known.Get(sessionID)
-		return ok && slices.Contains(record.Topics, topic)
+		return record, ok && slices.Contains(record.Topics, topic)
 	})
-	filter, err := rig.deps.consumers.storedRowFilter(t.Context(), rig.harness.registry, sessionID, []string{topic})
+	filter, err := rig.deps.consumers.storedRowFilter(testwait.Context(t), rig.harness.registry, sessionID, []string{topic})
 	if err != nil {
 		t.Fatalf("build the filter of %s from %s: %v", sessionID, topic, err)
 	}
 	if !slices.Contains(filter, topic) {
 		t.Fatalf("UNKNOWN: the filter built from %s is %v, which does not hold it; the row needs a consumer filter that follows a topic no stream captures", topic, filter)
 	}
-	jetStream := rig.deps.client.PublishTakesJetStream(t.Context(), topic)
+	jetStream := rig.deps.client.PublishTakesJetStream(testwait.Context(t), topic)
 	if jetStream {
 		t.Fatalf("UNKNOWN: the send's transport for %s is JetStream; the row needs a decision of core NATS", topic)
 	}
-	if recipients, connected := recipientCounts(t.Context(), rig.deps, topic, lostLaneSender, jetStream); recipients != nil || connected != nil {
+	if recipients, connected := recipientCounts(testwait.Context(t), rig.deps, topic, lostLaneSender, jetStream); recipients != nil || connected != nil {
 		t.Fatalf("a publish on %s, which the send takes over core NATS, counts %v recipients and %v connected with %s's interest row and known-session record naming it, want both left out: whether a stream stores the message is unknown, and the filter built from that row is %v", topic, countOrNone(recipients), countOrNone(connected), sessionID, filter)
 	}
 }
@@ -253,8 +258,8 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("UNKNOWN: this build compiles a subject capturing %s; the row needs a topic only %s captures", topic, rollNewerSubject)
 	}
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1),
-		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1),
+		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -263,19 +268,19 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 	waitForRegistry(t, rig.harness.registry)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
-	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
+	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
 		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
 	}
-	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
+	testwait.Until(t, "the known-session store to hold "+sessionID+"'s record", func() (session.KnownSession, bool) {
 		record, ok := rig.known.Get(sessionID)
-		return ok && slices.Contains(record.Topics, topic)
+		return record, ok && slices.Contains(record.Topics, topic)
 	})
-	filter, err := rig.deps.consumers.storedRowFilter(t.Context(), rig.harness.registry, sessionID, []string{topic})
+	filter, err := rig.deps.consumers.storedRowFilter(testwait.Context(t), rig.harness.registry, sessionID, []string{topic})
 	if err != nil {
 		t.Fatalf("build the filter of %s from %s: %v", sessionID, topic, err)
 	}
@@ -283,7 +288,7 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("UNKNOWN: the filter built from %s is %v, which does not hold it; the row needs a session whose consumer filters on the topic", topic, filter)
 	}
 
-	ctx := t.Context()
+	ctx := testwait.Context(t)
 	jetStream := client.PublishTakesJetStream(ctx, topic)
 	if jetStream {
 		t.Fatalf("UNKNOWN: the send's transport for %s is JetStream before any stream subject captures it; the row needs a decision of core NATS", topic)
@@ -334,7 +339,7 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
@@ -347,18 +352,22 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 		jetStream bool
 		captured  bool
 	)
+	reconnected := make(chan error, 1)
 	between := func(decidedTopic string, decision bool) {
 		if decidedTopic != topic || !decided.CompareAndSwap(false, true) {
 			return
 		}
+		if err := testwait.Receive(t, "the connection to return after ending the unanswered subject read", reconnected); err != nil {
+			t.Fatalf("reconnect after the unanswered subject read: %v", err)
+		}
 		jetStream = decision
 		addStreamSubject(t, js, rollNewerSubject)
-		captured = !client.AskDeployedSubjects().Uncaptured(t.Context(), topic) && !client.UsesCoreTransport(topic)
+		captured = !client.AskDeployedSubjects().Uncaptured(testwait.Context(t), topic) && !client.UsesCoreTransport(topic)
 		retireStreamSubject(t, js, rollNewerSubject)
 	}
-	client, err = bus.ConnectOwningStream([]string{relay.URL()}, bus.WithReplicas(1),
+	client, err = bus.ConnectOwningStream([]string{relay.URL()}, heldClient(t, bus.WithReplicas(1),
 		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld),
-		bus.WithAfterPublishTransport(between))
+		bus.WithAfterPublishTransport(between))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -366,18 +375,38 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 	rig := newKnownSessionRigOn(t, client, url)
 	waitForRegistry(t, rig.harness.registry)
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
-	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
+	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
 		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
 	}
-	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
+	testwait.Until(t, "the known-session store to hold "+sessionID+"'s record", func() (session.KnownSession, bool) {
 		record, ok := rig.known.Get(sessionID)
-		return ok && slices.Contains(record.Topics, topic)
+		return record, ok && slices.Contains(record.Topics, topic)
 	})
 	if client.DeployedStreamCaptures(topic) {
 		t.Fatalf("UNKNOWN: the listener judges %s captured before the publish; the row needs subjects that leave it uncaptured", topic)
 	}
 
 	relay.Arm(1)
+	// End the deliberately unanswered read by losing its connection, not by waiting for the
+	// library's request timer. The later, answered reread keeps the shared wait too.
+	go func() {
+		defer close(reconnected)
+		testwait.Until(t, "the route's first subject reread to reach the dropping relay", func() (int, bool) {
+			sent := relay.Sent()
+			return sent, sent >= 1
+		})
+		back := client.Connection().StatusChanged(natsgo.CONNECTED)
+		if err := client.Connection().ForceReconnect(); err != nil {
+			reconnected <- err
+			return
+		}
+		testwait.Receive(t, "the subject-read connection to reconnect", back)
+		testwait.Until(t, "the listener to see its subject-read connection back", func() (bool, bool) {
+			connected := client.Connected()
+			return connected, connected
+		})
+		reconnected <- nil
+	}()
 	answer := publishOn(rig.mux, topic)
 	switch {
 	case !decided.Load():
