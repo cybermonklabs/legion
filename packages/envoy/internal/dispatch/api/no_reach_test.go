@@ -771,6 +771,13 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// the relay, which this server has none of (routesNoSeedAnswers).
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
+
+		// A link, the blob and the line the read requires, into the repository of the path
+		// (routeProbePath's owner/repo), which no seeded project names: the read still reads which
+		// projects the caller sees and whether one of them names the repository, and answers no
+		// snippet, asking GitHub nothing.
+		"GET /api/v1/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
+		"GET /api/v2/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
 	}
 }
 

@@ -124,6 +124,14 @@ var readRowDrives = map[string]rowDrive{
 	// GitHub last answered, which it reads before it asks.
 	"GET /api/v1/github/app-installation/{owner}/{repo}": {target: "/api/v1/github/app-installation/acme/widgets",
 		statement: statementOf(`\bfrom\s+github_rate_limits\s+where\s+scope\b`)},
+	// The drive project's default repository is driveRepo, so the caller sees a project that names
+	// it: on every request the handler reads whether one does (projectsNameRepositoryQuery), and
+	// the first request reads the file at the link's commit through driveGitHub, which the process
+	// keeps for every later one.
+	"GET /api/v1/repositories/{owner}/{repo}/snippet": {
+		target:    "/api/v1/repositories/" + driveRepo + "/snippet?blob=" + shaOne + "/" + driveSnippetPath + "&from=1&to=2",
+		statement: statementOf(`\bfrom\s+projects\s+p\s+where\s+p\.key\s*=\s*any\(\$1::text\[\]\)\s+and\s+p\.default_repo\s*=\s*any\(\$2::text\[\]\)`),
+	},
 	"GET /api/v1/settings/architecture-sources":       {target: "/api/v1/settings/architecture-sources", statement: statementOf(`\bfrom\s+architecture_sources\b`)},
 	"GET /api/v1/projects/{key}/architecture-sources": {target: "/api/v1/projects/$project/architecture-sources", statement: statementOf(`\bfrom\s+architecture_sources\b`)},
 	"GET /api/v1/projects/{key}/architecture-source":  {target: "/api/v1/projects/$project/architecture-source", statement: statementOf(`\bfrom\s+architecture_sources\b`)},

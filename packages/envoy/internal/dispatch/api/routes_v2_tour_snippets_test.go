@@ -15,7 +15,9 @@ func init() { addTourSteps("snippets", snippetsTourSteps) }
 
 // snippetsTourSteps are the route tour's steps of the GitHub snippet route: a repository no project
 // names, answered with no lines and no GitHub read, and a project's default repository at a commit,
-// answered with its lines.
+// answered with its lines. Neither names a missing object: the first step is the route's answer to
+// a repository no project names, 200 with no snippet and no 404 of Dispatch's, which tells no
+// reader which repositories projects name (github_snippet.go, namesAStoredObject).
 func snippetsTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	return []tourStep{

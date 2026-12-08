@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -478,12 +479,20 @@ func cutBody(body string) string {
 	return body
 }
 
+// driveSnippetPath is the file driveGitHub holds in driveRepo at the commit shaOne, whose lines
+// the snippet route's drive reads, and driveSnippetText is its text.
+const (
+	driveSnippetPath = "main.go"
+	driveSnippetText = "package widgets\n\nfunc Widget() {}\n"
+)
+
 // driveGitHub is the GitHub the seeded store is read through. The App is installed on
 // acme/widgets, the repository the drive project's issues name, and legion/arch, its
 // architecture source. acme/widgets's default branch is main and it holds every commit asked
 // about; a commit's pull requests are what pulls answers, an empty list where it is nil, and a
-// compare answers what compare does, diverged where it is nil. legion/arch's commits, refs, trees
-// and blobs are architecture_source_test.go's fake repository.
+// compare answers what compare does, diverged where it is nil. A snippet's GraphQL read of
+// acme/widgets finds driveSnippetPath at shaOne. legion/arch's commits, refs, trees and blobs are
+// architecture_source_test.go's fake repository.
 type driveGitHub struct {
 	mu      sync.Mutex
 	pulls   func(repo, sha string) string
@@ -566,6 +575,36 @@ func (g *driveGitHub) serve(t *testing.T) string {
 			answer = status(base, head)
 		}
 		fmt.Fprintf(w, `{"status":%q}`, answer)
+	})
+	// A snippet's one GraphQL read (githubapp.Client.FileAtRefs), answered in GitHub's shape: each
+	// alias c<i> the commit its ref $e<i> names, with the file at $p<i>, where that is
+	// driveSnippetPath of driveRepo at shaOne, and null for every other ref and path. Any other
+	// GraphQL request is answered 404, as the mux answers a request no pattern of it matches.
+	mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query     string            `json:"query"`
+			Variables map[string]string `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !strings.HasPrefix(request.Query, "query GitHubSnippet(") {
+			http.NotFound(w, r)
+			return
+		}
+		repository := request.Variables["owner"] + "/" + request.Variables["name"]
+		found := map[string]any{}
+		for index := 0; ; index++ {
+			ref, more := request.Variables["e"+strconv.Itoa(index)]
+			if !more {
+				break
+			}
+			var commit any
+			if repository == driveRepo && ref == shaOne && request.Variables["p"+strconv.Itoa(index)] == driveSnippetPath {
+				commit = map[string]any{"oid": shaOne, "file": map[string]any{"object": map[string]any{
+					"byteSize": len(driveSnippetText), "isBinary": false, "isTruncated": false, "text": driveSnippetText,
+				}}}
+			}
+			found["c"+strconv.Itoa(index)] = commit
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": found}})
 	})
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
