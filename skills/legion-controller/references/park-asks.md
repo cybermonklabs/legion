@@ -32,8 +32,9 @@ Set a root parked with that mark back to `todo` once its cause is gone or its ev
 ## A tree that waits on an event outside Legion
 
 A wait that a `blocked_by` link names gives its slot back by itself: there is nothing to ask.
-A wait that only another change's deploy needs is no event to ask about and no reason to park the tree when the deploy workflows of the same deployment apply both changes.
-The waiting change's program reads what the other change creates, and that read orders the two deploys, as `skill://legion-architect/references/decomposition.md`, "Recording a wait on other work", says.
+A wait that only another change's deploy needs, where the deploy workflows of the same deployment apply both changes, is no event to ask about: ask nothing, park nothing and add no `blocked_by` link for it.
+When you say why, name the rule that decides such a wait: `skill://legion-architect/references/decomposition.md`, "Recording a wait on other work".
+Under that rule, the waiting change's program reads what the other change creates, and that read orders the two deploys.
 For any other event outside Legion (a deploy those workflows do not make, such as a vendor's deploy of its own service, another project's release, a vendor, a person outside the company) the tree keeps its slot: ask as above, with an event's key.
 Its reference is one fixed reference: a `dispatch://` reference, or a pull request, release or run URL, or the message that names what the tree waits on.
 Choose it at the first ask, and after that copy it from that ask's comment, whichever form of the key the comment holds.
