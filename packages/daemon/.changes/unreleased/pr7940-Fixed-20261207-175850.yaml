@@ -3,4 +3,4 @@ body: |-
   A testwait wait that gives up prints bounded goroutine stacks after its failure line. Envoy and daemon waits in one test binary share their diagnostic state, so a later wait that starts after its deadline can name the longest completed wait from either module. A caller's watched bound also prints the stacks when its test fails after the bound ends. Below the top level, the last reading follows a pointer of an exported field only to a basic value or one with a String, Error or Format method; any other pointer, and any pointer an unexported field holds, prints as its address, and no method of an unexported field's value is called.
 time: 2026-12-07T17:58:50Z
 custom:
-    Issue: pr7805
+    Issue: pr7940
