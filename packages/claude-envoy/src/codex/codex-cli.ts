@@ -126,11 +126,37 @@ export function spilledEnding(bytes: number, file: string): string {
   return `\n\n${SPILL_LINE[0]}${bytes}${SPILL_LINE[1]}${file}${SPILL_LINE[2]}`
 }
 
-const literally = (part: string): string => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-/** `spilledEnding` at the end of a text, as a pattern whose groups are the size and the file. */
-export const SPILLED_ENDING = new RegExp(
-  `\\n\\n${literally(SPILL_LINE[0])}(\\d+)${literally(SPILL_LINE[1])}([^\\n]+)${literally(SPILL_LINE[2])}$`,
-)
+/** Where a text ends with `spilledEnding`: the index its blank line starts at, and the size in
+ *  bytes and the file its last line names. */
+export interface SpilledEndingAt {
+  readonly start: number
+  readonly bytes: number
+  readonly file: string
+}
+
+/** The `spilledEnding` `text` ends with, or undefined where it ends with none: a blank line, then
+ *  a last line that is the spill line's words around one or more ASCII digits and a file of at
+ *  least one character. The last line runs from the last line break to the text's end, so it is
+ *  found with one `lastIndexOf` and read forward once: a text that holds many starts of the line
+ *  and no end of one is read in time that grows with its length. */
+export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
+  const lineBreak = text.lastIndexOf("\n")
+  if (lineBreak < 1 || text[lineBreak - 1] !== "\n") return undefined
+  if (!text.startsWith(SPILL_LINE[0], lineBreak + 1)) return undefined
+  const digits = lineBreak + 1 + SPILL_LINE[0].length
+  let digitsEnd = digits
+  // The size is ASCII digits only, 0x30 to 0x39, as a pattern's `\d` reads them.
+  while (text.charCodeAt(digitsEnd) >= 0x30 && text.charCodeAt(digitsEnd) <= 0x39) digitsEnd += 1
+  if (digitsEnd === digits || !text.startsWith(SPILL_LINE[1], digitsEnd)) return undefined
+  const file = digitsEnd + SPILL_LINE[1].length
+  const fileEnd = text.length - SPILL_LINE[2].length
+  if (fileEnd <= file || !text.endsWith(SPILL_LINE[2])) return undefined
+  return {
+    bytes: Number(text.slice(digits, digitsEnd)),
+    file: text.slice(file, fileEnd),
+    start: lineBreak - 1,
+  }
+}
 
 /**
  * `text` as one argument `codex queue` can take: itself, or, past the bound, its start and a line

@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { PICTURE_PLACEHOLDER } from "@legion/contracts"
 import { isInboundCardStart, isWholeInboundCard } from "@legion/envoy-client/inbound-card"
 import { envoyCardEvent } from "../envoy-card-event"
-import { SPILLED_ENDING, spilledEnding } from "./codex-cli"
+import { readSpilledEnding, type SpilledEndingAt, spilledEnding } from "./codex-cli"
 import { type CodexInboxItem, readInboxContext } from "./codex-inbox"
 import { threadIdShape } from "./codex-thread-id"
 
@@ -326,7 +326,7 @@ function cardEvent(card: EnvoyCard, words: string, id: string, at: number): Code
  *  nothing in the start it kept tells the two apart. */
 function cutCardEvent(
   start: string,
-  cut: RegExpExecArray,
+  cut: SpilledEndingAt,
   id: string,
   at: number,
 ): CodexTranscriptEvent {
@@ -334,7 +334,7 @@ function cutCardEvent(
   return {
     at,
     card: true,
-    content: `${card?.content ?? start}${spilledEnding(Number(cut[1]), "[local path]")}`,
+    content: `${card?.content ?? start}${spilledEnding(cut.bytes, "[local path]")}`,
     id,
     kind: "event",
     origin: card?.origin ?? "Envoy message",
@@ -572,6 +572,48 @@ function contextPaths(origin: string, words: string): string[] {
   })
 }
 
+/** What opens a permissions item's sentence of writable roots (`writableRoots`). */
+const WRITABLE_ROOTS = " The writable root"
+
+/**
+ * The list of roots of the first sentence of writable roots in `words`, as written, or undefined
+ * where `words` holds none: ` The writable root`, an optional `s`, ` is ` or ` are `, then one or
+ * more roots joined by `, `, each in backticks with no backtick and no line break inside, then
+ * `.`. Each list is read forward from its first backtick, and each sentence is looked for with
+ * `indexOf` after the one before it. A later sentence can open inside a root of an earlier one
+ * whose list failed, and its list then runs over that list's backticks, in step with it or
+ * reading its closing backticks as opening ones. So each opening backtick a failed list read is
+ * kept, and a list that comes to one fails there: no backtick opens a root twice, and the time
+ * grows with the text's length.
+ */
+function writableRoots(words: string): string | undefined {
+  const failed = new Set<number>()
+  for (
+    let sentence = words.indexOf(WRITABLE_ROOTS);
+    sentence !== -1;
+    sentence = words.indexOf(WRITABLE_ROOTS, sentence + WRITABLE_ROOTS.length)
+  ) {
+    let verb = sentence + WRITABLE_ROOTS.length
+    if (words[verb] === "s") verb += 1
+    const list = words.startsWith(" is ", verb)
+      ? verb + " is ".length
+      : words.startsWith(" are ", verb)
+        ? verb + " are ".length
+        : -1
+    const read: number[] = []
+    for (let open = list; open !== -1 && words[open] === "`" && !failed.has(open); ) {
+      read.push(open)
+      let close = open + 1
+      while (close < words.length && words[close] !== "`" && words[close] !== "\n") close += 1
+      if (words[close] !== "`") break
+      if (words[close + 1] === ".") return words.slice(list, close + 1)
+      open = words.startsWith(", `", close + 1) ? close + ", ".length + 1 : -1
+    }
+    for (const open of read) failed.add(open)
+  }
+  return undefined
+}
+
 /**
  * The local paths a developer permissions item names (prompts/src/permissions_instructions.rs),
  * each as the path itself: its writable roots, ` The writable root is `<root>`.` or ` The
@@ -582,7 +624,7 @@ function contextPaths(origin: string, words: string): string[] {
  * (core/src/session/mod.rs:3416-3448), and a root from the configuration is in no other item.
  */
 function permissionsPaths(words: string): string[] {
-  const roots = / The writable roots? (?:is|are) (`[^`\n]*`(?:, `[^`\n]*`)*)\./.exec(words)?.[1]
+  const roots = writableRoots(words)
   const named = [...(roots ?? "").matchAll(/`([^`\n]*)`/g)]
   const denied = words.indexOf("\n## Denied filesystem reads\n")
   if (denied >= 0) named.push(...words.slice(denied).matchAll(/^- path `([^`\n]*)`$/gm))
@@ -710,16 +752,18 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
             { at, content: words, id: itemId, kind: "event", origin: "Codex realtime delegation" },
           ]
         }
-        const cut = SPILLED_ENDING.exec(words)
-        const start = cut === null ? words : words.slice(0, cut.index)
-        if (cut !== null && isInboundCardStart(start)) return [cutCardEvent(start, cut, itemId, at)]
+        const cut = readSpilledEnding(words)
+        const start = cut === undefined ? words : words.slice(0, cut.start)
+        if (cut !== undefined && isInboundCardStart(start)) {
+          return [cutCardEvent(start, cut, itemId, at)]
+        }
         const card = wholeCard(words)
         if (card !== undefined) return [cardEvent(card, words, itemId, at)]
         // `codex queue` is handed a person's long message cut too (`fitArgument`), even one that
         // starts with a card they pasted: all of their words stay theirs, and only the file the
         // last line names, this plugin's own, is hidden.
         const shown =
-          cut === null ? words : `${start}${spilledEnding(Number(cut[1]), "[local path]")}`
+          cut === undefined ? words : `${start}${spilledEnding(cut.bytes, "[local path]")}`
         return [{ at, id: itemId, kind: "user", text: shown, ...userInput(item["content"]) }]
       }
       return []

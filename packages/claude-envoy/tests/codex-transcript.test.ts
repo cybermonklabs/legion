@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { spilledEnding } from "../src/codex/codex-cli"
 import { inboxContext } from "../src/codex/codex-inbox"
 import {
   type CodexTranscriptEvent,
@@ -116,13 +117,20 @@ describe("transcriptEvents", () => {
 
   // The reader runs in the session's Envoy server over each line of the rollout, live and again
   // at each replay, so it reads a line in time that grows with the line's length and no faster.
-  // Each line below is a context item of Codex's shape that holds what would make a pattern try
-  // many readings of it.
-  const contextLine = (role: "developer" | "user", words: string): string =>
+  // Each line below is a context item or a person's message of Codex's shape that holds what
+  // would make a pattern try many readings of it.
+  const contextLine = (
+    role: "developer" | "user",
+    words: string,
+    kinds?: readonly string[],
+  ): string =>
     JSON.stringify({
       payload: {
         content: [{ text: words, type: "input_text" }],
         id: "long",
+        ...(kinds === undefined
+          ? {}
+          : { internal_chat_message_metadata_passthrough: { content_item_kinds: kinds } }),
         role,
         type: "message",
       },
@@ -195,6 +203,54 @@ describe("transcriptEvents", () => {
       { at, content: words, id: "long", kind: "event", origin: "Codex context" },
     ])
     expect(took).toBeLessThan(1_000)
+  })
+
+  test("a person's message of 1,000,005 characters that opens 10,000 spill lines and ends none is read within 1,000 ms", () => {
+    const opened = spilledEnding(1, "a".repeat(45)).slice(0, -".]".length)
+    const words = `hello${opened.repeat(10_000)}`
+    expect(words).toHaveLength(1_000_005)
+    const line = JSON.stringify({
+      payload: {
+        item: { content: [{ text: words, type: "text" }], id: "long", type: "UserMessage" },
+        type: "item_completed",
+      },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "event_msg",
+    })
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, attachments: [], id: "long", kind: "user", text: words, texts: [words] },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  test("a permissions item of 1,000,079 characters whose list of 200,000 writable roots never ends is read within 1,000 ms", () => {
+    const words = `<permissions instructions>\n The writable roots are ${"`a`, ".repeat(200_000)}\n</permissions instructions>`
+    expect(words).toHaveLength(1_000_079)
+    const line = contextLine("developer", words, ["permissions.instructions"])
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, content: words, id: "long", kind: "event", origin: "Codex instructions" },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  // A sentence of writable roots can open inside a root of an earlier one whose list never ends:
+  // the first sentence whose list ends is the one whose roots the item names.
+  test("a sentence of writable roots that opens inside a root of an earlier one names its own roots", () => {
+    const words =
+      "<permissions instructions>\n The writable roots are `x`, ` The writable roots are `y`.\n</permissions instructions>"
+    const line = contextLine("developer", words, ["permissions.instructions"])
+
+    expect(transcriptEvents(line)).toEqual([
+      { at, content: words, id: "long", kind: "event", origin: "Codex instructions", paths: ["y"] },
+    ])
   })
 
   // A hook prompt's open tag, an internal context item's and an external context item's are read
