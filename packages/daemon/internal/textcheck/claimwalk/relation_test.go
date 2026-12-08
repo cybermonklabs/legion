@@ -102,34 +102,39 @@ func TestSSAListsAParsedTextOnlyWhereItsTreeHoldsTheRelation(t *testing.T) {
 
 // sprintfSendOf is a main package whose function Send sends format formatted
 // with Send's int parameter n, which no caller gives, so the walk does not
-// read it: the text holds the placeholder {n}.
+// read it: the text holds the span {n}.
 func sprintfSendOf(format string) string {
 	return supersetSource(`; "fmt"`, "func Send(ctx context.Context, tx querier, n int) {\n"+
 		"\ttx.Query(ctx, fmt.Sprintf("+strconv.Quote(format)+", n))\n}")
 }
 
-// A text with a placeholder is judged by the tree of each of its readings
-// that parses. With the placeholder replaced by a number, the reading of a
-// select of claims with an unread limit parses and lists the text, which as
-// written does not parse, and a select of pod_releases that names claims only
-// as a column is not listed. Braces of SQL's own can make the reading with
-// a placeholder replaced fail to parse or omit the relation of claims. The
-// text as written still parses and lists it in both cases.
-func TestSSAJudgesATextWithAPlaceholderByEachReadingThatParses(t *testing.T) {
+// A text is judged by the tree of its one reading, the text the server reads
+// with each span the walk wrote for a part it could not read replaced by a
+// number. A select of claims with an unread limit parses so and is listed,
+// with the span shown as {n}, and a select of pod_releases that names claims
+// only as a column is not. An unread number where a relation must stand
+// gives no tree, and refuses. Braces of SQL's own are never a span: a brace
+// in a string and one in a comment, or two comments around a statement, are
+// read as written, so each text below lists its relation of claims.
+func TestSSAJudgesATextByItsOneReading(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, source string
 		want         []string
+		refused      bool
 	}{
-		{"a relation with an unread limit", sprintfSendOf("select token from claims limit %d"), []string{"select token from claims limit {n}"}},
-		{"a column with an unread limit", sprintfSendOf("select claims from pod_releases where project = $1 limit %d"), nil},
-		{"a parsing reading after a refused one", sendOf("select token from claims where token = '{keep' -- }"), []string{flatten("select token from claims where token = '{keep' -- }")}},
-		{"two parsing readings", sendOf("select 1 /* { */; select token from claims /* } */"), []string{"select 1 /* { */; select token from claims /* } */"}},
+		{"an unread limit", sprintfSendOf("select token from claims limit %d"), []string{"select token from claims limit {n}"}, false},
+		{"a column beside an unread limit", sprintfSendOf("select claims from pod_releases where project = $1 limit %d"), nil, false},
+		{"an unread number where a relation stands", sprintfSendOf("select token from %d"), nil, true},
+		{"a brace in a string and one in a comment", sendOf("select token from claims where token = '{keep' -- }"), []string{flatten("select token from claims where token = '{keep' -- }")}, false},
+		{"braces in comments around a statement", sendOf("select 1 /* { */; select token from claims /* } */"), []string{"select 1 /* { */; select token from claims /* } */"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, texts, err := walkSupersetTexts(t, tc.source)
-			if err != nil || !slices.Equal(texts, tc.want) {
+			root, texts, err := walkSupersetTexts(t, tc.source)
+			if tc.refused {
+				refusesTheSend(t, root, tc.source, err, texts)
+			} else if err != nil || !slices.Equal(texts, tc.want) {
 				t.Fatalf("the walk gives %v and lists %q, want %q", err, texts, tc.want)
 			}
 		})
@@ -199,7 +204,11 @@ func TestSSAUnreadUseAuditNamesTheTableAsARelation(t *testing.T) {
 // the texts of columnOnly: a text a send of the daemon carries meets neither
 // a refusal of the listing's rule nor a miss of the audit. columnOnly are
 // main's statements whose parse trees name claims only as the column
-// pod_releases.claims, which the listing's rule does not read.
+// pod_releases.claims, which the listing's rule does not read. The dump
+// shows each span the walk wrote as its label in braces, which Unread
+// matches, so each match is marked again as a span (markSpan) before the
+// rules read the text: as one whose value can start with '-', the sign under
+// which the rules refuse more.
 func TestEachInventoryTextReadsTheTable(t *testing.T) {
 	t.Parallel()
 	const path = "../../store/testdata/claims-statements-at-main.txt"
@@ -217,6 +226,9 @@ func TestEachInventoryTextReadsTheTable(t *testing.T) {
 		read++
 		tab := strings.LastIndexByte(line, '\t')
 		key, text := line[:max(tab, 0)], line[tab+1:]
+		text = Unread.ReplaceAllStringFunc(text, func(span string) string {
+			return markSpan(span[1:len(span)-1], true)
+		})
 		_, column := columnOnly[key]
 		if column {
 			columnOnly[key] = true
@@ -280,11 +292,11 @@ func TestSSAListsSQLInsideStringConstants(t *testing.T) {
 
 // A DO body can construct and execute SQL that no constant names. Every DO
 // statement therefore refuses at its send, even if its body names no table,
-// wherever it stands in the tree of a reading that parses: after comments,
-// after another statement or empty ones, or in the text as written alone,
-// where braces of SQL's own hide it from the reading with a placeholder
-// replaced. ON CONFLICT DO, and a DO in a quoted name, a string or a
-// comment, are no DO statement and refuse nothing.
+// wherever it stands in the tree of the reading: after comments, after
+// another statement or empty ones, or between two strings that hold braces
+// of SQL's own, which the reading keeps as written. ON CONFLICT DO, and a DO
+// in a quoted name, a string or a comment, are no DO statement and refuse
+// nothing.
 func TestSSARefusesDOStatements(t *testing.T) {
 	t.Parallel()
 	const body = "do $$ begin execute 'delete from cla' || 'ims'; end $$"
@@ -322,13 +334,13 @@ func TestSSARefusesDOStatements(t *testing.T) {
 	}
 }
 
-// A text that pg_query_go's Parse reads as whole SQL in no reading refuses
-// at its send, whatever its tokens name: the walk reads no sent text by its
-// tokens. PostgreSQL 18 joins string pieces continued across a comment,
-// which the bundled parser refuses, and decodes an escaped string where a
-// relation stands; a string literal that never ends, and a DO statement
-// beside a number that a placeholder adjoins, which leaves no reading valid,
-// refuse too.
+// A text whose reading pg_query_go's Parse does not read as whole SQL
+// refuses at its send, whatever its tokens name: the walk reads no sent text
+// by its tokens. PostgreSQL 18 joins string pieces continued across a
+// comment, which the bundled parser refuses, and decodes an escaped string
+// where a relation stands; a string literal that never ends, and a DO
+// statement beside a number that a span adjoins, whose reading does not
+// parse, refuse too.
 func TestSSARefusesASendWhoseTextParsesInNoReading(t *testing.T) {
 	t.Parallel()
 	unreadNumber := supersetSource(`; "fmt"; "os"`, "func Send(ctx context.Context, tx querier, n int) {\n"+
@@ -359,13 +371,13 @@ func TestSSARefusesASendWhoseTextParsesInNoReading(t *testing.T) {
 	}
 }
 
-// An inner string that pg_query_go's Parse reads as whole SQL in no reading
-// names the table wherever it holds a single quote: PostgreSQL 18 joins
+// An inner string whose reading pg_query_go's Parse does not read as whole
+// SQL names the table wherever it holds a single quote: PostgreSQL 18 joins
 // string pieces continued across a comment, which the bundled parser
 // refuses, so the pieces 'cla' and 'ims' of each inner string below spell
-// claims to the server alone. An inner string that parses in a reading, the
-// one with its placeholder replaced among them, or that holds no quote is
-// read by its tokens alone, and those below name no table.
+// claims to the server alone. An inner string whose reading parses, with an
+// unread number of the outer text read as a number, or that holds no quote
+// is read by its tokens alone, and those below name no table.
 func TestSSAListsQuotedInnerStringsThatParseInNoReading(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

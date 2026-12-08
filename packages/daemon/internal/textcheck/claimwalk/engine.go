@@ -87,7 +87,7 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 					continue
 				}
 				statement := program.statementAt(call)
-				statement.Text = flatten(text)
+				statement.Text = flatten(rendered(text))
 				position := program.callPosition(call)
 				found = append(found, ssaStatement{statement, program.program.Fset.Position(position), false})
 			}
@@ -260,7 +260,7 @@ func (r *ssaValueReader) driverText(write driverWrite, relation *tableRelation) 
 		}
 		if closed {
 			if !slices.Contains(standard, text) {
-				return fmt.Sprintf("a write of the driver field %s, whose text pgx joins with the other TxOptions fields into one BEGIN, of a text that is none of pgx's standard values %q: %q", write.field, standard, text)
+				return fmt.Sprintf("a write of the driver field %s, whose text pgx joins with the other TxOptions fields into one BEGIN, of a text that is none of pgx's standard values %q: %q", write.field, standard, rendered(text))
 			}
 			continue
 		}
@@ -269,7 +269,7 @@ func (r *ssaValueReader) driverText(write driverWrite, relation *tableRelation) 
 			return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of " + err.Error()
 		}
 		if reads {
-			return fmt.Sprintf("a write of the driver field %s, whose text pgx can send as SQL, of a text that reads %s: %q", write.field, relation.table, text)
+			return fmt.Sprintf("a write of the driver field %s, whose text pgx can send as SQL, of a text that reads %s: %q", write.field, relation.table, rendered(text))
 		}
 	}
 	return ""

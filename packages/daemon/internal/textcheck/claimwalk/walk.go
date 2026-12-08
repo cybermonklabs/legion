@@ -314,13 +314,15 @@
 // and atomic-cell operations. Ordinary-value readers use one table shared by
 // the reader and finite execution; each reads a call as one result for each
 // combination of its arguments' values:
-//   - strconv.Itoa and strconv.FormatInt: retain {strconv.Itoa()} or
-//     {strconv.FormatInt()}; integer digits, a sign and bases 2 through 10 cannot
-//     spell a table name. The integer is still read, so a value the walk refuses
-//     refuses the send. FormatInt's result is unread where a value its base
-//     can take is unread or outside 2 through 10.
+//   - strconv.Itoa and strconv.FormatInt: give a span whose value can start
+//     with '-' (markSpan), shown as {strconv.Itoa()} or {strconv.FormatInt()};
+//     integer digits, a sign and bases 2 through 10 cannot spell a table name.
+//     The integer is still read, so a value the walk refuses refuses the send.
+//     FormatInt's result is unread where a value its base can take is unread
+//     or outside 2 through 10.
 //   - strings.Join: join readable elements with a readable separator.
-//   - strings.ReplaceAll: replace readable text with readable text.
+//   - strings.ReplaceAll: replace readable text with readable text; an
+//     operand that holds a span gives an unread value.
 //   - strings.ToLower, strings.ToUpper and strings.TrimSpace: compute the named
 //     transformation of readable text.
 //   - fmt.Sprintf: format with fmt itself when every argument holds a readable
@@ -382,29 +384,54 @@
 // reads as any send's. The migration's separate checks govern its SQL, not a
 // runtime-read inventory.
 //
-// A text a send can carry is judged by its parse trees alone. The walk reads
-// it in each of its readings: the text with each placeholder (Unread), whose
-// SQL the walk does not know, replaced by a numeric literal set apart by
-// spaces, so that a placeholder, which stands for digits, a sign, true or
-// false, neither hides a name beside it nor forms one; and, where the text
-// holds a placeholder, the text as written too, since braces of SQL's own,
-// in a string literal for one, match Unread too. A NUL byte is a space in
-// each reading: libpg_query reads a C string, which ends at it, and
-// PostgreSQL reads no statement text past it. The text must parse as whole
-// SQL in some reading: where pg_query_go's Parse (libpg_query 17-6.2.5)
-// reads none of its readings with no error, the walk refuses the send at its
-// line, naming the text. No text a send carries is read by its tokens, so a
-// spelling that the server reads and the bundled parser refuses cannot hide
-// the table: a string literal continued across a comment, which PostgreSQL
-// 18 joins, or an escaped string where a relation stands, among them.
+// A text a send can carry is judged by its parse tree alone, in its one
+// reading: the text the server reads. Where the walk inserts into a text a
+// part it could not read, a number or a boolean that strconv.Itoa,
+// strconv.FormatInt or fmt's %d, %v or %t formats, it writes a span: the
+// part's label between two marks, characters of Unicode's private use area,
+// U+E002 before a value that can start with '-' (a signed integer's) or
+// U+E000 before one that cannot (an unsigned integer's or a boolean's), and
+// U+E001 after either. The reading is the text with each such span, and only
+// those, replaced by a numeric literal set apart by spaces, so that a span,
+// which stands for digits, a sign, true or false, neither hides a name beside
+// it nor forms one. Braces of SQL's own, in a string literal or a comment,
+// are read as written. A NUL byte is a space in the reading: libpg_query
+// reads a C string, which ends at it, and PostgreSQL reads no statement text
+// past it. The reading must parse as whole SQL: where pg_query_go's Parse
+// (libpg_query 17-6.2.5) does not read it with no error, the walk refuses the
+// send at its line, naming the text. No text a send carries is read by its
+// tokens, so a spelling that the server reads and the bundled parser refuses
+// cannot hide the table: a string literal continued across a comment, which
+// PostgreSQL 18 joins, or an escaped string where a relation stands, among
+// them. A span whose value can start with '-' right after '-' refuses the
+// send too: the server reads the two as "--", a line comment, where the
+// reading holds a number.
 //
-// The walk judges each reading that parses by its tree. A DO statement
-// anywhere in a tree refuses the send, even where no constant names the
-// table: its body can construct and execute SQL that no constant names. ON
-// CONFLICT DO is no DO statement, and neither is a DO in a comment, a string
-// or a quoted name. Otherwise the text reads the table where a tree holds a
-// RangeVar whose relname, the name as the parser folds and decodes it, is the
-// table's, whatever its schema. The walk reaches every node of the tree, each
+// Where the walk shows a text, in Statement.Text and in a refusal, it writes
+// each mark back as a brace, so a span shows as its label in braces
+// ({limit}, {strconv.Itoa()}), which Unread matches. The source cannot write
+// a span: a string constant of the input that holds U+E000, U+E001 or
+// U+E002, or bytes that are not UTF-8, which could join another into a mark,
+// is unread; fmt.Sprintf of an unread value whose label holds a mark, or of
+// a read integer equal to one of those code points, which %c would write as
+// a mark, gives an unread text under any directive; and a text that reads
+// either refuses at its send. A string that holds a span is read only
+// through operations that copy it whole, since its characters there are a
+// label's, not the value's: concatenation, a conversion between string
+// types, %s and %v with no flag, width or precision, strings.Join,
+// strings.ToLower, strings.ToUpper and strings.TrimSpace, a store, a pass
+// and the send. Any other operation on it gives an unread value: a
+// comparison, a switch on it, len, an index, a slice, a range, a conversion
+// to bytes or runes, a map lookup, strings.ReplaceAll, another verb, and its
+// use as a format. An index of any string is unread too.
+//
+// The walk judges the reading by its tree. A DO statement anywhere in the
+// tree refuses the send, even where no constant names the table: its body
+// can construct and execute SQL that no constant names. ON CONFLICT DO is no
+// DO statement, and neither is a DO in a comment, a string or a quoted name.
+// Otherwise the text reads the table where the tree holds a RangeVar whose
+// relname, the name as the parser folds and decodes it, is the table's,
+// whatever its schema. The walk reaches every node of the tree, each
 // set field of message kind and each element of a list of messages, so the
 // relation counts wherever it stands: a FROM list, a JOIN, a subquery, a
 // CTE's body, a sublink, a LATERAL item, the target of an INSERT, UPDATE,
@@ -413,11 +440,11 @@
 // over-counts, which lists more and drops nothing. A column, alias, type or
 // function of the table's name alone is no relation.
 //
-// The text also reads the table where a string constant of a reading that
-// parses, decoded, reads it as an inner string. An inner string need not be
-// SQL, so the walk reads it, in each of its readings, by the tokens that
-// PostgreSQL's scanner, which pg_query_go's Scan runs, gives of it, whether
-// it parses or not. It reads the table where such a token names the table:
+// The text also reads the table where a string constant of the reading,
+// decoded, reads it as an inner string. An inner string need not be SQL, so
+// the walk reads it, in its reading, by the tokens that PostgreSQL's
+// scanner, which pg_query_go's Scan runs, gives of it, whether it parses or
+// not. It reads the table where such a token names the table:
 // an identifier or a key word whose name is the table's, or is a name longer
 // than the 63 bytes PostgreSQL keeps that begins with the table's; or a
 // Unicode-escaped quoted name (U&"..."), whose escapes the walk does not
@@ -430,8 +457,8 @@
 // backslash, U& strings and UESCAPE count conservatively as possibly naming
 // the table, so an escape cannot hide a name. An inner string that the
 // scanner refuses reads the table where it may name it, and never refuses
-// the send. An inner string that parses as whole SQL in no reading reads the
-// table wherever it holds a single quote: its tokens can split a literal
+// the send. An inner string whose reading does not parse as whole SQL reads
+// the table wherever it holds a single quote: its tokens can split a literal
 // that the server reads whole, a piece continued across a comment for one. A
 // reading with no possible table name or escape and no single quote holds no
 // string constant that can read the table, so the walk does not scan it.
@@ -479,7 +506,7 @@
 // among them, and prose such as an error message or a route path holds the
 // table's name as a word, which the listing's rule counts in an inner
 // string. A constant, and a text the audit reads from constants, names the
-// table as a relation where, in a reading of it as above, the scanner gives
+// table as a relation where, in its reading as above, the scanner gives
 // a token that names the table right after FROM, JOIN, UPDATE, INTO, USING,
 // TABLE, ONLY, TRUNCATE, COPY, LOCK, ANALYZE (or ANALYSE), VACUUM or a comma,
 // comments aside, a schema, or a catalog and a schema, before the name
@@ -499,7 +526,9 @@
 // names the table, since a split could part the E prefix from a continued
 // piece's escape; otherwise the audit reads the text before the refused
 // token and the text after that token's first byte, each alone, by the word
-// rule.
+// rule. A string constant of the input that holds U+E000, U+E001 or U+E002
+// names the table, since its reading would replace a span that the walk did
+// not write.
 //
 // Each type go/ssa defines that implements ssa.Value or ssa.Instruction is
 // handled as listed. "Read" is the value reader's rule; "execution" is finite
@@ -514,11 +543,13 @@
 //     execution, and a stored or escaping address is unread. Execution
 //     allocates the zero value. Collections are read under the proof above.
 //   - BinOp: read and executed for comparisons and +, -, *, / and % of read
-//     constants, string concatenation included; any other operator, or an
-//     unread operand, gives an unread value.
+//     constants, string concatenation included; any other operator, an
+//     unread operand, or a comparison of a text that holds a span, as above,
+//     gives an unread value.
 //   - Builtin: a callee, never a send and never a text. len and cap of a read
-//     value and append of read sequences are read and executed; other
-//     builtins give unread results.
+//     value other than a text that holds a span, and append of read
+//     sequences, are read and executed; len or cap of a text that holds a
+//     span, and other builtins, give unread results.
 //   - Call: a send where its callee takes SQL, as above. Its result is read
 //     from an input callee's returns (executed where they need it), from the
 //     closed outside readers above, or is unread. Execution runs an input
@@ -530,6 +561,8 @@
 //   - ChangeType: read and executed as its operand; a conversion to a driver
 //     struct type from one whose fields the input declares refuses, as above.
 //   - Const: read as its constant; a nil constant as its type's zero value.
+//     A string constant that holds a mark, or bytes that are not UTF-8, is
+//     unread, as above.
 //   - Convert: read and executed between string types; execution also
 //     converts a read integer to an integer type. Any other conversion is
 //     unread.
@@ -559,14 +592,14 @@
 //     branch for an unread one.
 //   - Index: read as an element of a read array: the one each read index
 //     value selects, or each one for an unread index; execution leaves it
-//     unread. A string's byte is no text, and converting it to a string is
-//     unread.
+//     unread. A string's byte is unread.
 //   - IndexAddr: an address: a load through it reads that element of the read
 //     memory. Execution takes the element's address for a read index.
 //   - Jump: the reader follows the control flow it makes; execution follows
 //     it.
 //   - Lookup: read as the element, or comma-ok result, of a read map for a
-//     read key; execution leaves it unread.
+//     read key that holds no span; a key that holds one gives an unread
+//     value, and execution leaves it unread.
 //   - MakeChan: unread; a value sent on a channel reaches a text only through
 //     a receive, which is unread.
 //   - MakeClosure: a function value whose calls resolve to its function, with
@@ -599,7 +632,8 @@
 //   - Send: cannot carry a send's text: what it sends reaches a text only
 //     through a receive, which is unread. Execution refuses it.
 //   - Slice: read and executed as the part of a read sequence that read
-//     bounds select; unread bounds give an unread value.
+//     bounds select; unread bounds, or a text that holds a span, give an
+//     unread value.
 //   - SliceToArrayPointer: unread.
 //   - Store: read as a value of the memory it writes, as Alloc says; a store
 //     of a listed driver field of string kind is read as above. Execution
@@ -664,13 +698,16 @@ type Matcher struct {
 	patterns   []*regexp.Regexp
 }
 
-// Unread matches a placeholder, the braced label of a part the walk could
-// not read: a source expression ({*limit}) or a call's name
-// ({strconv.Itoa()}). A label always holds a character other than a digit or
-// a comma, since digits and commas alone are a readable constant or no Go
-// expression. Braces around digits and commas alone are SQL's own, a regular
-// expression's repeat count ({40}, {2,4}, {2,}) among them, and so is the
-// empty array literal '{}'; the text keeps each literally.
+// Unread matches a placeholder in a text as the walk shows it
+// (Statement.Text): the braced label of a span the walk wrote for a part it
+// could not read, a source expression ({*limit}) or a call's name
+// ({strconv.Itoa()}). The Matcher reads it there; the walk itself finds its
+// spans by their marks (markSpan), never by this pattern. A label always
+// holds a character other than a digit or a comma, since digits and commas
+// alone are a readable constant or no Go expression, and never a brace.
+// Braces around digits and commas alone are SQL's own, a regular expression's
+// repeat count ({40}, {2,4}, {2,}) among them, and so is the empty array
+// literal '{}'; the text keeps each literally.
 var Unread = regexp.MustCompile(`\{[^{}]*[^{}0-9,][^{}]*\}`)
 
 // Matcher compiles this result's runtime text alternatives, not its migrations.

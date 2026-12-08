@@ -245,7 +245,7 @@ func (r *ssaValueReader) runtimeOperand(value ssa.Value, state *ssaExecution) (s
 	}
 	switch value := value.(type) {
 	case *ssa.Const:
-		return state.fromData(ssaData{constant: value.Value, typ: value.Type(), origins: []ssa.Value{value}}), nil
+		return state.fromData(sourceConstantSSA(value)), nil
 	case *ssa.Function:
 		return ssaRuntimeValue{function: value, data: ssaData{typ: value.Type()}}, nil
 	case *ssa.Global:
@@ -849,6 +849,8 @@ func (r *ssaValueReader) runtimeBuiltin(name string, args []ssaRuntimeValue, res
 			if name == "cap" {
 				length = argument.sequence.cap
 			}
+		} else if argument.data.spanned() {
+			return unknown(spanOperationSSA(name))
 		} else if text, known := argument.data.string(); known {
 			length = len(text)
 		} else if argument.address != nil {

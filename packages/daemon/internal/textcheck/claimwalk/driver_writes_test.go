@@ -325,7 +325,7 @@ func TestSSADriverFieldWritesOfEscapedRelationsRefuse(t *testing.T) {
 	}
 }
 
-// A driver SQL field whose text parses in no reading refuses the write at its
+// A driver SQL field whose reading does not parse refuses the write at its
 // line, just as it refuses a send. This covers each whole-SQL driver field;
 // the three TxOptions mode fields take their closed standard-value lists.
 func TestSSADriverFieldWritesOfTextsThatParseInNoReadingRefuse(t *testing.T) {

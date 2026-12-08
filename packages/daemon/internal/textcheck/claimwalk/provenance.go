@@ -326,13 +326,13 @@ func (u *ssaSourceUses) describe(expression ast.Expr) string {
 
 // unread lists the source uses of table text that reached no listed
 // statement: each string constant expression that names the table as a
-// relation (tableRelation.namesRelation) and no listed text reads, the
-// arguments of unconsumed calls the reader read such a text for, and the
+// relation (tableRelation.namesRelationInConstant) and no listed text reads,
+// the arguments of unconsumed calls the reader read such a text for, and the
 // unconsumed calls of input functions whose result can be such a text.
 func (u *ssaSourceUses) unread(relation *tableRelation, reader *ssaValueReader) []string {
 	unread := map[ast.Expr]bool{}
 	for expression, value := range u.types {
-		if value.Value == nil || value.Value.Kind() != constant.String || u.read[expression] || !relation.namesRelation(constant.StringVal(value.Value)) {
+		if value.Value == nil || value.Value.Kind() != constant.String || u.read[expression] || !relation.namesRelationInConstant(constant.StringVal(value.Value)) {
 			continue
 		}
 		covered := false
@@ -341,7 +341,7 @@ func (u *ssaSourceUses) unread(relation *tableRelation, reader *ssaValueReader) 
 			if !ok {
 				break
 			}
-			if value := u.types[outer].Value; value != nil && value.Kind() == constant.String && !u.read[outer] && relation.namesRelation(constant.StringVal(value)) {
+			if value := u.types[outer].Value; value != nil && value.Kind() == constant.String && !u.read[outer] && relation.namesRelationInConstant(constant.StringVal(value)) {
 				covered = true
 				break
 			}

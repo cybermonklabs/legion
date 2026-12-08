@@ -67,6 +67,9 @@ func (r *ssaValueReader) lookup(value *ssa.Lookup, index int, frame *ssaReadFram
 			return oneSSAData(unknownSSAData(value, entries.data.reason)), nil
 		}
 		for _, key := range keys {
+			if key.data.spanned() {
+				return oneSSAData(unknownSSAData(value, spanOperationSSA("a map lookup"))), nil
+			}
 			combined := combineSSA(entries, key)
 			matched := false
 			for i, candidate := range entries.data.keys {

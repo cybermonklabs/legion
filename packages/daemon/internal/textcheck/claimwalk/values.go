@@ -145,6 +145,19 @@ func stringSSAData(text string) ssaData {
 	return constantSSAData(constant.MakeString(text), types.Typ[types.String])
 }
 
+// sourceConstantSSA is the data of value, a constant of the input. A string
+// that holds a mark (reservedMarks), or that is not UTF-8, so that it can
+// join another string into one, is unread: only the walk writes a mark, so
+// the source cannot write a span that a reading would replace.
+func sourceConstantSSA(value *ssa.Const) ssaData {
+	if value.Value != nil && value.Value.Kind() == constant.String {
+		if text := constant.StringVal(value.Value); !utf8.ValidString(text) || strings.ContainsAny(text, reservedMarks) {
+			return unknownSSAData(value, "a string constant that holds U+E000, U+E001 or U+E002, which the walk reserves for its marks, or bytes that are not UTF-8")
+		}
+	}
+	return ssaData{constant: value.Value, typ: value.Type(), origins: []ssa.Value{value}}
+}
+
 // unknownSSAData is an unread value labelled by the source expression SSA
 // records for it, a call as its callee with "()", as an unread part is written.
 func unknownSSAData(value ssa.Value, reason string) ssaData {
@@ -179,6 +192,24 @@ func (data ssaData) string() (string, bool) {
 		return constant.StringVal(data.constant), true
 	}
 	return "", false
+}
+
+// spanned says whether data is a text that holds a span the walk marked
+// (markSpan). Its characters there are a label, not the value's, so the
+// reader reads such a text only through operations that copy it whole:
+// concatenation, a conversion between string types, %s and %v formatting,
+// strings.Join, strings.ToLower, strings.ToUpper and strings.TrimSpace, a
+// store, a pass and the send. Any other operation on it gives an unread
+// value (spanOperationSSA).
+func (data ssaData) spanned() bool {
+	text, known := data.string()
+	return known && holdsSpan(text)
+}
+
+// spanOperationSSA is the reason an operation on a text that holds a span
+// (spanned) gives an unread value.
+func spanOperationSSA(operation string) string {
+	return operation + " of a text that holds a part the walk could not read, whose characters the walk does not know"
 }
 
 func (data ssaData) integer() (int64, bool) {
@@ -263,9 +294,7 @@ func (r *ssaValueReader) read(value ssa.Value, frame *ssaReadFrame) (out []ssaAl
 		if value.Value == nil {
 			return oneSSAData(ssaData{typ: value.Type()}), nil
 		}
-		data := constantSSAData(value.Value, value.Type())
-		data.origins = []ssa.Value{value}
-		return oneSSAData(data), nil
+		return oneSSAData(sourceConstantSSA(value)), nil
 	case *ssa.ChangeType:
 		return r.read(value.X, frame)
 	case *ssa.Convert:
@@ -480,6 +509,9 @@ func binarySSAData(value *ssa.BinOp, a, b ssaData) (out ssaData) {
 	}
 	switch value.Op {
 	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+		if a.spanned() || b.spanned() {
+			return unknownSSAData(value, spanOperationSSA("a comparison"))
+		}
 		return constantSSAData(constant.MakeBool(constant.Compare(a.constant, value.Op, b.constant)), value.Type())
 	case token.ADD, token.SUB, token.MUL, token.QUO, token.REM, token.LAND, token.LOR:
 		return constantSSAData(constant.BinaryOp(a.constant, value.Op, b.constant), value.Type())
@@ -771,13 +803,14 @@ func computeOutsideSSA(name string, args []ssaData, typ types.Type) (out ssaData
 	switch name {
 	case "strconv.Itoa", "strconv.FormatInt":
 		// The digits of an integer in a base of 2 through 10, and its sign,
-		// cannot spell a table, so the text keeps a placeholder.
+		// cannot spell a table, so the text keeps a span for them, one whose
+		// value can start with '-'.
 		if name == "strconv.FormatInt" {
 			if base, known := args[1].integer(); !known || base < 2 || base > 10 {
 				return unread("FormatInt with an unread base or a base outside 2 through 10")
 			}
 		}
-		return stringSSAData("{" + name + "()}")
+		return stringSSAData(markSpan(name+"()", true))
 	}
 	texts := make([]string, len(args))
 	for i, argument := range args {
@@ -805,6 +838,9 @@ func computeOutsideSSA(name string, args []ssaData, typ types.Type) (out ssaData
 		}
 		return stringSSAData(strings.Join(parts, texts[1]))
 	case "strings.ReplaceAll":
+		if slices.ContainsFunc(texts, holdsSpan) {
+			return unread(spanOperationSSA("strings.ReplaceAll"))
+		}
 		return stringSSAData(strings.ReplaceAll(texts[0], texts[1], texts[2]))
 	case "strings.ToLower":
 		return stringSSAData(strings.ToLower(texts[0]))
@@ -835,7 +871,8 @@ func computeOutsideSSA(name string, args []ssaData, typ types.Type) (out ssaData
 
 // A formatted argument is the value its interface holds. value prints as the
 // program's argument does under verbs, or under every verb when verbs is empty;
-// placeholder stands for an unread integer or boolean under a plain directive.
+// placeholder stands for an unread integer or boolean, or for a text that
+// holds a span (holdsSpan), which fmt copies whole, under a plain directive.
 type formatArgumentSSA struct {
 	value       any
 	verbs       string
@@ -848,8 +885,13 @@ type formatArgumentSSA struct {
 // boolean type, the host's fmt formats the same values of the same types.
 // Otherwise each directive must consume one argument in order, so that a
 // defined type is checked against its verb and an unread value is replaced by
-// its placeholder without fmt naming a type the host value does not have.
+// its placeholder without fmt naming a type the host value does not have. A
+// format that holds a span (holdsSpan) gives no text: fmt would read the
+// span's label as format text.
 func formatSSA(format string, args []ssaData) (string, string) {
+	if holdsSpan(format) {
+		return "", spanOperationSSA("a format")
+	}
 	arguments := make([]formatArgumentSSA, len(args))
 	values := make([]any, len(args))
 	exact := true
@@ -874,6 +916,9 @@ func formatSSA(format string, args []ssaData) (string, string) {
 	for i, directive := range directives {
 		argument, text := arguments[i], format[directive.start:directive.end]
 		if argument.verbs != "" && !strings.ContainsRune(argument.verbs, directive.verb) || argument.placeholder != "" && len(text) != 2 {
+			if args[i].spanned() {
+				return "", spanOperationSSA("the directive " + text)
+			}
 			return "", fmt.Sprintf("the directive %s of a value of type %s, whose formatted text the walk does not read", text, args[i].typ)
 		}
 		if argument.placeholder == "" {
@@ -925,10 +970,20 @@ func formatArgumentOf(data ssaData) formatArgumentSSA {
 		if plain == "" {
 			return refuse("a formatted string the walk does not read")
 		}
+		if strings.ContainsAny(data.label, reservedMarks) {
+			return formatArgumentSSA{reason: "a formatted value the walk does not read, whose label holds U+E000, U+E001 or U+E002, which the walk reserves for its marks"}
+		}
 		if data.label == "" || strings.ContainsAny(data.label, "{}") {
 			return refuse("a formatted value the walk does not read and cannot name")
 		}
-		return formatArgumentSSA{verbs: plain, placeholder: "{" + data.label + "}"}
+		signed := basic.Info()&types.IsInteger != 0 && basic.Info()&types.IsUnsigned == 0
+		return formatArgumentSSA{verbs: plain, placeholder: markSpan(data.label, signed)}
+	}
+	if text, known := data.string(); known && holdsSpan(text) {
+		return formatArgumentSSA{verbs: "sv", placeholder: text}
+	}
+	if mark, known := data.integer(); known && mark >= 0 && mark <= utf8.MaxRune && strings.ContainsRune(reservedMarks, rune(mark)) {
+		return refuse("a formatted integer that %c would write as U+E000, U+E001 or U+E002, which the walk reserves for its marks")
 	}
 	value, ok := hostValueSSA(data.constant, basic.Kind())
 	if !ok {
@@ -1036,7 +1091,9 @@ func (r *ssaValueReader) builtin(call *ssa.Call, name string, frame *ssaReadFram
 		values, err := r.read(call.Call.Args[0], frame)
 		for i := range values {
 			data := &values[i].data
-			if text, known := data.string(); known {
+			if data.spanned() {
+				*data = unknownSSAData(call, spanOperationSSA(name))
+			} else if text, known := data.string(); known {
 				*data = constantSSAData(constant.MakeInt64(int64(len(text))), call.Type())
 			} else if data.reason == "" {
 				*data = constantSSAData(constant.MakeInt64(int64(len(data.elements))), call.Type())
@@ -1391,7 +1448,7 @@ func (r *ssaValueReader) field(value ssa.Value, field int, frame *ssaReadFrame, 
 // index reads the element of value that at selects, a load at load reading
 // it where value is a local allocation. Each index value selects its
 // element, out of range none, since the access panics; an unread index
-// selects every element.
+// selects every element. A byte of a string is unread.
 func (r *ssaValueReader) index(value, at ssa.Value, frame *ssaReadFrame, load ssa.Instruction) ([]ssaAlternative, error) {
 	sequences, err := r.contents(value, frame, load)
 	if err != nil {
@@ -1411,6 +1468,16 @@ func (r *ssaValueReader) index(value, at ssa.Value, frame *ssaReadFrame, load ss
 	for _, sequence := range sequences {
 		if sequence.data.reason != "" {
 			out = append(out, sequence)
+			continue
+		}
+		if text, isText := sequence.data.string(); isText {
+			reason := "an index of a string, whose bytes the reader does not read"
+			if holdsSpan(text) {
+				reason = spanOperationSSA("an index")
+			}
+			chosen := sequence
+			chosen.data = ssaData{typ: types.Typ[types.Byte], reason: reason}
+			out = append(out, chosen)
 			continue
 		}
 		for i, element := range sequence.data.elements {
@@ -1442,6 +1509,10 @@ func (r *ssaValueReader) slice(value *ssa.Slice, frame *ssaReadFrame) ([]ssaAlte
 	}
 	for i := range sequences {
 		data := &sequences[i].data
+		if data.spanned() {
+			*data = unknownSSAData(value, spanOperationSSA("a slice"))
+			continue
+		}
 		low, lowKnown := bound(value.Low, 0)
 		high, highKnown := bound(value.High, len(data.elements))
 		if !lowKnown || !highKnown || low < 0 || high < low || high > len(data.elements) {
