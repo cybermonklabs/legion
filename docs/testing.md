@@ -143,9 +143,12 @@ verdict reads the wall clock:
 
 - A claim whose caller's context has no deadline runs its rollback or its topic merge in
   `claimCleanupWindow` on the same timer clock.
+  A delete's history reconciliation (`reconcileDeleted`) runs its `bus.RequestTimeout` bound on
+  that same timer clock.
   `openOnScanClock` and `coldRegistry` give the
-  registry a timer clock that nothing moves, so that window never ends under the parallel tests'
-  load, and a case that starts one of the loops passes a timer clock of its own, which it moves.
+  registry a timer clock that nothing moves, so those bounds never end under the parallel tests'
+  load, and a case that starts one of the loops or ends a history read gives the registry a timer
+  clock of its own, which it moves.
 
 - A watcher a test builds fires its idle wait and its re-read through kvwatch's own seams
   (`kvwatch.WithAfterFunc`, `kvwatch.WithNow`), not a shortened `kvwatch.WithScanIdleTimeout`.
