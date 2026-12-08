@@ -29,6 +29,30 @@ type registrationSchemaCase struct {
 	open          func(t *testing.T) *store.Store
 }
 
+// upgradedSharedPrefixTemplate is this build's migrations from empty through 20261202061244, the
+// schema both upgraded-from-main templates copy, built once per test binary for both.
+var upgradedSharedPrefixTemplate = storetest.Built{
+	Key:       processestest.SharedPrefix20261202061244Key,
+	FromEmpty: true,
+	Build:     processestest.MigrateThrough20261202061244,
+}
+
+// upgradedFromMain8684184eTemplate and upgradedFromMain8e961bebTemplate are the two
+// upgraded-from-main databases, each a copy of the shared prefix that its Finish brings on. The
+// package's TestMain makes both before the tests (storetest.MainEagerBuilt).
+var (
+	upgradedFromMain8684184eTemplate = storetest.Built{
+		Key:   processestest.UpgradedFromMain8684184eKey,
+		From:  &upgradedSharedPrefixTemplate,
+		Build: processestest.FinishUpgradedFromMain8684184e,
+	}
+	upgradedFromMain8e961bebTemplate = storetest.Built{
+		Key:   processestest.UpgradedFromMain8e961bebKey,
+		From:  &upgradedSharedPrefixTemplate,
+		Build: processestest.FinishUpgradedFromMain8e961beb,
+	}
+)
+
 func registrationSchemaCases() []registrationSchemaCase {
 	return []registrationSchemaCase{
 		{
@@ -44,7 +68,7 @@ func registrationSchemaCases() []registrationSchemaCase {
 			upgraded: true,
 			open: func(t *testing.T) *store.Store {
 				t.Helper()
-				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, processestest.MigrateUpgradedFromMain8684184e)
+				return storetest.OpenBuilt(t, upgradedFromMain8684184eTemplate)
 			},
 		},
 		{
@@ -53,7 +77,7 @@ func registrationSchemaCases() []registrationSchemaCase {
 			keywordColumn: true,
 			open: func(t *testing.T) *store.Store {
 				t.Helper()
-				return storetest.OpenFrom(t, processestest.UpgradedFromMain8e961bebKey, processestest.MigrateUpgradedFromMain8e961beb)
+				return storetest.OpenBuilt(t, upgradedFromMain8e961bebTemplate)
 			},
 		},
 	}

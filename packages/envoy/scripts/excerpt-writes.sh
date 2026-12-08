@@ -226,22 +226,33 @@ table_present() {
   esac
 }
 
-# fleet_check is the registration check. Where the measured database holds
-# server_process_excerpts_owed_by_document (registration_table, table_present's answer), it fails
-# if a live server process (heartbeat within 15 s, processes.LiveWindow) has no row there: a build
-# that reads the excerpts a document owes from each refs row alone, beside which a version too
-# large to cut also sets every mention row null (processes.ExcerptsOwedByRow), as a roll does.
+# fleet_check is the registration check, in one psql session of its own. Where the measured
+# database holds server_process_excerpts_owed_by_document, it fails if a live server process
+# (heartbeat within 15 s, processes.LiveWindow) has no row there: a build that reads the excerpts a
+# document owes from each refs row alone, beside which a version too large to cut also sets every
+# mention row null (processes.ExcerptsOwedByRow), as a roll does.
 # A base schema without this registration table skips the check. This includes the original
 # reference_excerpt_owed migration, which registered the capability in a column instead.
+# psql reads the check on its standard input, since \gset and \if are psql's own and -c takes SQL
+# alone: the session looks for the table and, only where it is there, counts the live processes
+# and those with no row, so the check starts one psql where a look and a count would start two.
 fleet_check() {
   local counts live unregistered
-  if ((registration_table == 0)); then
+  counts="$(psql "$database_url" -X -A -t -q -v ON_ERROR_STOP=1 -f - <<'PSQL'
+select to_regclass('public.server_process_excerpts_owed_by_document') is not null as present \gset
+\if :present
+select count(*) || ' ' || count(*) filter (where not exists (
+    select from server_process_excerpts_owed_by_document e where e.instance = p.instance))
+  from server_processes p where p.heartbeat_at > now() - make_interval(secs => 15);
+\else
+select 'absent';
+\endif
+PSQL
+)"
+  if [[ "$counts" == absent ]]; then
     printf 'excerpt-writes: registration check skipped: the schema predates server_process_excerpts_owed_by_document\n'
     return 0
   fi
-  counts="$(sql "select count(*) || ' ' || count(*) filter (where not exists (
-      select from server_process_excerpts_owed_by_document e where e.instance = p.instance))
-    from server_processes p where p.heartbeat_at > now() - make_interval(secs => 15)")"
   [[ "$counts" =~ ^[0-9]+\ [0-9]+$ ]] || fail "server_processes answered '$counts' for its live processes and those with no registration row"
   read -r live unregistered <<<"$counts"
   ((unregistered == 0)) || fail "registration check refused: $unregistered of the $live live server processes have no row in server_process_excerpts_owed_by_document, so a version too large to cut would also set every mention row null"
@@ -252,7 +263,6 @@ fleet_check() {
 if [[ -n "$registration_url" ]]; then
   command -v psql >/dev/null || fail "psql is required"
   database_url=$registration_url
-  registration_table="$(table_present server_process_excerpts_owed_by_document)"
   fleet_check
   exit 0
 fi
