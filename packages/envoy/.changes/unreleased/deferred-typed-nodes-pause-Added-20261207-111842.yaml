@@ -31,7 +31,7 @@ body: |-
   the census reads each of its blocks again. A debt that stays unpaid past a bound is
   itself a difference: a document the census leaves a difference out of, whose uninterrupted debt
   is older than twenty of the reconciliation's intervals (ten minutes, `docs.BlockIndexOwedBound`,
-  which every caller of `graphcensus.StoreCensus` now passes), prints as a
+  which deployed callers of `graphcensus.StoreCensus` pass), prints as a
   `census: store owed_past_bound difference at document <id>` line with its owed age, and refuses
   the census. The age runs from the earlier of the document's mark (`store_owed_at`) and its first
   markdown version above the newest version it was indexed at.
