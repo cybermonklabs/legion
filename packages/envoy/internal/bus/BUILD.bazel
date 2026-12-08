@@ -137,6 +137,7 @@ go_test(
         "listener_names_test.go",
         "listener_state_keys_test.go",
         "log_url_test.go",
+        "lost_stream_wait_test.go",
         "main_test.go",
         "name_test.go",
         "narrowed_filter_cluster_test.go",
