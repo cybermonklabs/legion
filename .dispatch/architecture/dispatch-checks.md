@@ -1,5 +1,5 @@
 ---
-title: Dispatch checks and results
+title: Dispatch check results
 parent: dispatch-server
 depends_on: [dispatch-documents, dispatch-issues, dispatch-github, dispatch-lib, dispatch-platform]
 paths:
