@@ -1,6 +1,8 @@
 kind: Fixed
 body: |-
-  Keep Send in place while the composer's reference pills, notices and send state redraw.
+  Hold the composer's non-empty redraw group at its starting minimum height during a page press.
+  Release that height one task after the press ends, so disappearing content cannot clamp document scrolling during the press.
+  Reference pills, notices and send state still update during the hold, and the group's order still handles growth.
   Keep reference choices open through a pointer press that moves focus, until its click or cancellation.
   A drag's end, a context menu and loss of window focus also end that press.
   A later keyboard focus change closes the choices immediately.

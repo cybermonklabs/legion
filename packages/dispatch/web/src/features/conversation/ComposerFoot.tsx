@@ -1,6 +1,7 @@
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useRef } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
+import { hearPresses } from "../issue-page/focus-keeper";
 import { DraftPills } from "./draft-pills";
 
 /**
@@ -10,8 +11,10 @@ import { DraftPills } from "./draft-pills";
  * and what the host hands as `children`, its kept offers, delivery notices and send state, which
  * change as a read, a send or an upload answers. The group is drawn where `redrawOrder` puts it
  * (`composerRedrawOrder`): on the side of Send away from the edge the composer's box is held at,
- * so a press of Send stays on Send while the group redraws. A reader of the document hears Send
- * with the line that names it (`footId`) and then the group. A compact composer draws neither the
+ * so growth does not move Send. During a page press, a non-empty group keeps at least its starting
+ * height until one task after the press ends. Its contents still redraw, but shrinking cannot
+ * clamp the document's scroll range during the press. A reader of the document hears Send with
+ * the line that names it (`footId`) and then the group. A compact composer draws neither the
  * paste line nor the pills.
  */
 export function ComposerFoot({
@@ -50,6 +53,43 @@ export function ComposerFoot({
   readonly submitReason: string | undefined;
   readonly title: string;
 }): ReactNode {
+  const redrawGroup = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const group = redrawGroup.current;
+    if (group === null) return;
+    let holding = false;
+    let releaseTimer: number | undefined;
+    const release = () => {
+      releaseTimer = undefined;
+      holding = false;
+      group.style.removeProperty("min-height");
+      group.style.removeProperty("display");
+    };
+    const unhear = hearPresses(
+      group.ownerDocument,
+      () => {
+        window.clearTimeout(releaseTimer);
+        releaseTimer = undefined;
+        const height = group.getBoundingClientRect().height;
+        if (height === 0) return;
+        holding = true;
+        group.style.minHeight = `${height}px`;
+        // Even an emptied group keeps its flex item and gap despite `empty:hidden`.
+        group.style.display = "flex";
+      },
+      () => {
+        if (!holding) return;
+        // As in IssueTitleRow, wait until the native click task ends before allowing shrinkage.
+        releaseTimer = window.setTimeout(release, 0);
+      }
+    );
+    return () => {
+      unhear();
+      window.clearTimeout(releaseTimer);
+      release();
+    };
+  }, []);
+
   return (
     <>
       {compact ? null : (
@@ -70,8 +110,8 @@ export function ComposerFoot({
           {title}
         </RefusableButton>
         {hint}
-        {/* With nothing to show the group is no flex item, so it adds no gap. */}
-        <div className={`flex flex-col ${gap} empty:hidden ${redrawOrder}`}>
+        {/* Outside a press hold, an empty group is no flex item and adds no gap. */}
+        <div className={`flex flex-col ${gap} empty:hidden ${redrawOrder}`} ref={redrawGroup}>
           {compact ? null : <DraftPills pills={pills} />}
           {children}
         </div>

@@ -209,8 +209,9 @@ export function composerFootGap(compact: boolean, docked: boolean): string {
  * Where a composer's foot draws the parts that redraw without the reader's own act - the draft's
  * pills once the typing rests, the kept offers and the delivery notices once a read answers, the
  * send state once a send, an upload or the host's read answers (`ComposerFoot`'s group): on the
- * side of Send away from the edge the composer's box is held at. A redraw there changes the box on
- * its free side only, so Send stays under a press of it while they redraw.
+ * side of Send away from the edge the composer's box is held at. Growth then changes only the
+ * box's free side. Ordering cannot prevent document scroll clamping when the group shrinks.
+ * `ComposerFoot` holds the group's minimum height through a page press to prevent that shrinkage.
  *
  * A box in the page's flow, or stuck to the top of the screen, is held at its top and grows
  * downward: the parts go after Send, in the document's order. A box fixed at the foot of the screen
