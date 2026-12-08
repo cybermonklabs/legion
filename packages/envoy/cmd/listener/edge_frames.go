@@ -458,7 +458,7 @@ var (
 // nothing else (the keys directMessageEventKeys and directMessageKeys name); an event naming a
 // document, a message aimed at another session or in another session's thread, or an event of any
 // other type is none, and is withheld as a frame the edge cannot place in a project. A comment
-// mention's event names its project on every send (lockEventOwner stamps the first send's event,
+// mention's event names its project on every send (store.QueueOwnerRow stamps the first send's event,
 // and a re-send reads it back), so it never reaches here; one whose event names no project is a
 // comment.created event, which this refuses.
 func dispatchDirectMessage(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {

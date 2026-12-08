@@ -130,8 +130,7 @@ jobs:
       pi_legion: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:pi_legion')) && steps.select.outputs.pi_legion || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       pi_legion_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_legion_build }}
-      # The dashboard's and the proof editor's fast checks: no label term, only the
-      # every-job one above, so they come back on every push.
+      # why: .github/ci-notes/ci.md#why-dispatch-ui-carries-no-label-term
       dispatch_ui: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_ui }}
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
       dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser')) && steps.select.outputs.dispatch_browser || 'false' }}
@@ -145,14 +144,14 @@ jobs:
       envoy_infra_go: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_infra_go')) && steps.select.outputs.envoy_infra_go || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       envoy_infra_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_infra_build }}
-      # The checks whose subject is text, in a job with no database: no label term, only
-      # the every-job one above, since it is one of the cheapest jobs of the file.
+      # why: .github/ci-notes/ci.md#why-text-checks-carries-no-label-term
       text_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.text_checks }}
       envoy_go_race: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race')) && steps.select.outputs.envoy_go_race || 'false' }}
       envoy_go_race_api: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')) && steps.select.outputs.envoy_go_race_api || 'false' }}
       envoy_go_claim_model: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_claim_model')) && steps.select.outputs.envoy_go_claim_model || 'false' }}
       envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_docs')) && steps.select.outputs.envoy_go_race_docs || 'false' }}
       dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_memory')) && steps.select.outputs.dispatch_memory || 'false' }}
+      dispatch_lock_order: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_lock_order }}
       dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_multiprocess')) && steps.select.outputs.dispatch_multiprocess || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
       dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_two_builds')) && steps.select.outputs.dispatch_two_builds || 'false' }}
@@ -172,8 +171,7 @@ jobs:
       # why: .github/ci-notes/ci.md#why-the-tool-fallback-proof-carries-no-label-term
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tool_fallback }}
       proof_sdk_offline: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.proof_sdk_offline }}
-      # bazel/bazel-select.sh's answer: each unit of each job that runs, with its legs, and
-      # whether the first job could not answer, which ci-ok fails.
+      # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
       bazel_units: ${{ steps.select.outputs.bazel_units }}
       selector_failed: ${{ steps.select.outputs.selector_failed }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -217,8 +215,6 @@ jobs:
           echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
           echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
-      # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
-      # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
@@ -272,8 +268,7 @@ jobs:
         with:
           job: changes
           bazel-diff: true
-          # changes runs only bazel query and bazel mod (bazel-diff, bazel/affected.sh), which
-          # execute no actions and never read the disk cache.
+          # why: .github/ci-notes/ci.md#why-changes-skips-the-bazel-disk-cache
           restore-disk-cache: 'false'
       - name: Ask bazel-diff which tests the change reaches
         id: affected
@@ -569,8 +564,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # The secrets broker's TypeScript client, which packages/envoy-client's broker credential
-  # imports. It has no build: its consumers read its sources through the workspace.
+  # why: .github/ci-notes/ci.md#why-broker-client-has-no-build
   broker-client:
     needs: changes
     if: needs.changes.outputs.broker_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -837,6 +831,22 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-dispatch-memory.yaml
     with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: dispatch-memory
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#the-lock-order-job-records-what-the-concurrent-write-tests-take
+  dispatch-lock-order:
+    needs: changes
+    if: needs.changes.outputs.dispatch_lock_order == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-dispatch-memory.yaml
+    with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: dispatch-lock-order
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-dispatch-servers-two-process-tests
@@ -1104,8 +1114,7 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
       - name: Warn about added changelog fragments
-        # A dispatch that names migration-base checks the fragments added since that commit, the
-        # base its changes job measured it against: the script reads the input from this variable.
+        # why: .github/ci-notes/ci.md#how-migration-base-sets-the-base-commit
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
@@ -1178,6 +1187,7 @@ jobs:
       - envoy-go-claim-model
       - envoy-go-race-docs
       - dispatch-memory
+      - dispatch-lock-order
       - dispatch-multiprocess
       - dispatch-two-builds
       - listener-server-change
@@ -1239,8 +1249,7 @@ jobs:
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
           NEEDS: ${{ toJSON(needs) }}
-          # A run that selects as a pull request is judged as one: `changes` says so, and a real
-          # pull request whose `changes` wrote nothing is still read off its event.
+          # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
           EVENT: ${{ needs.changes.outputs.pull_request == 'true' && 'pull_request' || github.event_name }}
           SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
           PULL_REQUEST_ONLY: ${{ steps.classes.outputs.pull_request_only }}

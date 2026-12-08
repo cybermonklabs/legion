@@ -1018,7 +1018,7 @@ const threadReadMoves = `login = $1 and thread_id = $2 and read_through < least(
 // transaction id, which takes the thread's owner lock and then the project's and reads the row
 // under them, and a write phase of the row's update and the event's append, back to back. The
 // project is what the event is owned by, so its lock is the one the append would otherwise be
-// the first to take (events' lockEventOwner), after the update had already given this
+// the first to take (store.QueueOwnerRow), after the update had already given this
 // transaction a transaction id to wait on it with.
 //
 // The owner is taken exclusively (store.LockOwnerAndRead), where this route once took it in

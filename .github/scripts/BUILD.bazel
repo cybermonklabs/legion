@@ -1,3 +1,4 @@
+load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
@@ -1195,6 +1196,42 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
+# Job dispatch-lock-order (.github/workflows/ci-job-dispatch-memory.yaml): the Dispatch server's
+# concurrent write tests with the advisory-lock registry's recorder on, then every test of
+# advisorystore, which judges the recorded lock order and runs the registry's key, row, migration
+# and timer tests. Runs in packages/envoy outside the sandbox against the job's Postgres.
+go_srcs(
+    name = "dispatch_lock_order_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/internal/dispatch/access:access_test",
+        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/dispatch/events:events_test",
+        "//packages/envoy/internal/dispatch/prioritystore:prioritystore_test",
+        "//packages/envoy/internal/dispatch/store:store_test",
+        "//packages/envoy/internal/dispatch/store/advisorystore:advisorystore_test",
+    ],
+)
+
+step_test(
+    name = "dispatch_lock_order",
+    timeout = "eternal",
+    command = ["../../.github/scripts/dispatch-lock-order.sh"],
+    data = [
+        "dispatch-lock-order.sh",
+        ":dispatch_lock_order_go_srcs",
+        "//:.dispatch/architecture/dispatch-store.md",
+        "//:go_work",
+        "//packages/envoy/cmd/dispatch:tree",
+        "//packages/envoy/internal/dispatch:tree",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 filegroup(
     name = "reads_claude_envoy_build",
     # claude-envoy's scripts/verify-build.sh runs its check-built.
@@ -1263,6 +1300,7 @@ exports_files(
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-verdict.sh",
         "dispatch-browser-visual-suite.sh",
+        "dispatch-lock-order.sh",
         "dispatch-modules-mode.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",

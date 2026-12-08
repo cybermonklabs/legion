@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // This file stores a room's browser updates in batches on the room-appends pool
@@ -169,9 +170,12 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	defer release()
 
 	trips := 0
+	// locks tracks the opening pipeline's take of the room's lock; every other batch send queues
+	// none, and Batch.Send passes a batch with no tracked take through as it is.
+	var locks advisorystore.Batch
 	send := func(ctx context.Context, batch *pgx.Batch) error {
 		trips++
-		return conn.SendBatch(ctx, batch).Close()
+		return locks.Send(ctx, conn, batch).Close()
 	}
 	open := false
 	// land lands credit and the credits of given (UpdateCredit.landed, which lands a credit once).
@@ -216,7 +220,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 
 	opening := &pgx.Batch{}
-	opening.Queue(`select pg_advisory_lock(hashtext($1))`, room)
+	locks.Queue(opening, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session))
 	opening.Queue(`begin`)
 	gate := queueAppendGate(opening, room, nil)
 	// finish is deferred only once the opening pipeline, which takes the session lock, has

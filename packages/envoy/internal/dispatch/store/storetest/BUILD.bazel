@@ -8,9 +8,11 @@ go_library(
         "holds.go",
         "large_arguments.go",
         "leases.go",
+        "lockorder.go",
         "locks.go",
         "log.go",
         "machine_login_revocations.go",
+        "ownerlock.go",
         "plans.go",
         "question_map_revisions.go",
         "second.go",
@@ -38,6 +40,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
@@ -94,6 +97,7 @@ go_test(
     embed = [":storetest"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",

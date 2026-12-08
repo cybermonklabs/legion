@@ -607,6 +607,22 @@ job_steps_test(
     ],
 )
 
+# dispatch-lock-order: .github/workflows/ci-job-dispatch-memory.yaml's dispatch-lock-order job.
+job_steps_test(
+    name = "dispatch-lock-order_steps",
+    data = [
+        ":action_bazel_test",
+        ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_install_gotestsum",
+        ":action_setup_bazel",
+        ":postgres_service_settings",
+        "//.github/scripts:dispatch-lock-order.sh",
+        "//.github/scripts:postgres-service-address.sh",
+        "//packages/envoy:go.mod",
+    ],
+)
+
 # dispatch-multiprocess: .github/workflows/ci-job-dispatch-multiprocess.yaml.
 job_steps_test(
     name = "dispatch-multiprocess_steps",

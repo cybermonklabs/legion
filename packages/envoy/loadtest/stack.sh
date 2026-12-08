@@ -90,20 +90,22 @@
 # checkout holding this script); LOADTEST_DISPATCH_SRC (default LOADTEST_SRC: the checkout
 # envoy-dispatch is built from); the ports, which follow LOADTEST_ROOT (common.sh: the root's block
 # k of the path's sha256 modulo 200 gives postgres B+10k, proxy B+1+10k, nats B+2+10k,
-# nats_monitor B+3+10k, listener B+4+10k, dispatch B+5+10k, pprof B+6+10k, metrics B+7+10k,
+# nats_monitor B+3+10k, listener B+4+10k, dispatch B+5+10k, pprof B+6+10k (B+7+10k stays unused),
 # proxy_stats B+8+10k, envoy_proxy B+9+10k, where B is 10000 unless the ephemeral range,
 # ip_local_port_range, starts below 12000, and then the 2000 ports just below it, so no stack port
 # is inside that range; setup refuses when no 2000 ports fit below it above 1023), so two roots on
-# one machine hold the same 10 ports about 1 pair in 200 and otherwise none, and a collision is
+# one machine hold the same 9 ports about 1 pair in 200 and otherwise none, and a collision is
 # refused by start, not shared; setup moves a port stack.json recorded inside the machine's
 # ephemeral range to the root's default and refuses one a LOADTEST_*_PORT sets inside it
 # (common.sh: check_ephemeral_ports), which an outbound connection would take from the stack, and
 # start refuses a port inside it (check_port); LOADTEST_PORT_RANGE_FILE reads the range from
 # another file than /proc/sys/net/ipv4/ip_local_port_range, for a test; LOADTEST_PG_PORT,
 # LOADTEST_PROXY_PORT, LOADTEST_PROXY_STATS_PORT (the proxy's wire counts), LOADTEST_NATS_PORT,
-# LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT,
-# LOADTEST_METRICS_PORT and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
-# into stack.json (`stack.sh status` prints them); LOADTEST_PROXY_RTT (1ms);
+# LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT
+# and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
+# into stack.json (`stack.sh status` prints them); LOADTEST_METRICS_PORT and DISPATCH_METRICS_ADDR,
+# which named the retired metrics listener, set nothing and draw a warning
+# (warn_retired_metrics_variables); LOADTEST_PROXY_RTT (1ms);
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
@@ -238,10 +240,11 @@ port() {
   jq -er --arg n "$1" '.ports[$n]' "$STACK"
 }
 
-# recorded_ports: the ports stack.json records, "KEY PORT" a line, as stack_ports prints them.
+# recorded_ports: the ports stack.json records, "KEY PORT" a line, as stack_ports prints them. A
+# retired ports.metrics that setup keeps (write_stack_json) is no active port, and is not among them.
 recorded_ports() {
   need_stack
-  jq -r '(.ports // {}) | to_entries[] | "\(.key) \(.value)"' "$STACK"
+  jq -r '(.ports // {}) | del(.metrics) | to_entries[] | "\(.key) \(.value)"' "$STACK"
 }
 
 stack_name() { jq -er .name "$STACK"; }
@@ -270,8 +273,11 @@ set_pid() { stack_set '.pids[$n] = $p' --arg n "$1" --argjson p "$2"; }
 # variable this environment sets, and those inside the ephemeral range (port_in_ephemeral), which a
 # stack recorded before its blocks moved below that range holds: those take this root's default. So
 # a rerun with no port variable set keeps the stack's ports. It adds a port key that stack.json
-# lacks (one that a newer stack.sh added, such as metrics) even while the stack runs, but refuses
-# to move or drop a port stack.json holds while the stack runs. The name, tokens and pids are kept.
+# lacks (one that a newer stack.sh added) even while the stack runs, but refuses to move or drop a
+# port stack.json holds while the stack runs. A stack.json that still records ports.metrics, the
+# retired metrics listener's port, keeps it for this release, with a warning
+# (warn_retired_metrics_port): it is no active port, so it is neither moved, dropped nor checked,
+# whether or not the stack runs, and a new stack.json has none. The name, tokens and pids are kept.
 write_stack_json() {
   local ports k p var defaults args=()
   defaults=$(stack_ports "$ROOT") || die "no block of the stack's ports fits below this machine's ephemeral range (common.sh, port_base, says why above)"
@@ -290,6 +296,7 @@ write_stack_json() {
   fi
   local -A recorded=()
   while read -r k p; do recorded[$k]=$p; done < <(jq -r '(.ports // {}) | to_entries[] | "\(.key) \(.value)"' "$STACK")
+  [ -z "${recorded[metrics]+set}" ] || warn_retired_metrics_port
   while read -r k p; do
     var=${PORT_VAR[$k]}
     if [ -n "${!var:-}" ]; then
@@ -301,18 +308,40 @@ write_stack_json() {
     fi
   done <<<"$defaults"
   ports=$(jq -n "${args[@]}" '$ARGS.named')
-  if [ "$(jq -c .ports "$STACK")" != "$(jq -c . <<<"$ports")" ]; then
+  if [ "$(jq -c '.ports | del(.metrics)' "$STACK")" != "$(jq -c . <<<"$ports")" ]; then
     local moved
-    moved=$(jq -r --argjson ports "$ports" '.ports | to_entries | map(select($ports[.key] != .value) | .key) | join(", ")' "$STACK")
+    moved=$(jq -r --argjson ports "$ports" '.ports | del(.metrics) | to_entries | map(select($ports[.key] != .value) | .key) | join(", ")' "$STACK")
     if [ -n "$moved" ]; then
       for k in "${PROCESSES[@]}"; do
         running "$k" && die "the port variables in the environment, or the ephemeral range, move ports of $STACK ($moved) while $k is running; stack.sh stop first"
       done
     fi
-    stack_set '.ports = $ports' --argjson ports "$ports"
+    stack_set '.ports = $ports + ((.ports // {}) | if has("metrics") then {metrics} else {} end)' --argjson ports "$ports"
     note "ports in $STACK updated from the environment and the ephemeral range ($(ephemeral_range)): $(jq -c . <<<"$ports")"
   fi
   stack_set '.root = $root' --arg root "$ROOT"
+}
+
+warn_retired_metrics_port() {
+  note "WARNING: $STACK records ports.metrics. Read ports.dispatch instead. Dispatch serves /metrics on its API port. The old key remains unused (field=ports.metrics replacement=ports.dispatch would_refuse=true)"
+}
+
+# warn_retired_metrics_variable NAME [FILE]: FILE is the LOADTEST_DISPATCH_ENV file that holds a
+# NAME line. No value is printed, since that file holds Dispatch's keys.
+warn_retired_metrics_variable() {
+  if [ -n "${2:-}" ]; then
+    note "WARNING: $2 holds a $1 line. $1 is retired. Remove that line from $2. Use ports.dispatch for /metrics (variable=$1 file=$2 replacement=ports.dispatch would_refuse=true)"
+  else
+    note "WARNING: $1 is retired. Unset it and use ports.dispatch for /metrics (variable=$1 replacement=ports.dispatch would_refuse=true)"
+  fi
+}
+
+warn_retired_metrics_variables() {
+  local var
+  for var in LOADTEST_METRICS_PORT DISPATCH_METRICS_ADDR; do
+    [ -n "${!var+set}" ] || continue
+    warn_retired_metrics_variable "$var"
+  done
 }
 
 # ---- processes ---------------------------------------------------------------------------------------
@@ -481,7 +510,7 @@ port_holder() {
 # check_port NAME PORT_KEY: refuse a port another process holds, naming it when this PID namespace
 # can see it, and saying that it cannot when it cannot. A port this namespace cannot see is most
 # often another Legion role of the pod whose LOADTEST_ROOT hashed into this root's block of ports
-# (common.sh: a block out of 200, so about 1 pair of roots in 200 collides), and then all 10 ports
+# (common.sh: a block out of 200, so about 1 pair of roots in 200 collides), and then all 9 ports
 # are the same, so the refusal names the block and both remedies. It says that only of a port this
 # root's block still sets: a port stack.json recorded under another block, or one a LOADTEST_*_PORT
 # overrides, is held by whoever holds it, which this root's block says nothing about. It refuses
@@ -500,14 +529,14 @@ check_port() {
   block=$(port_block "$LOADTEST_ROOT")
   [ "$p" = "$(default_port "$key" "$block")" ] ||
     die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This port is not the default of this root's port block $block (stack.json records it, or ${PORT_VAR[$key]} sets it). Stop whatever holds it and rerun stack.sh start, or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
-  die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This root is in port block $block of $PORT_BLOCKS (the block is the hash of $LOADTEST_ROOT modulo $PORT_BLOCKS), and a second root in block $block holds these same 10 ports. Stop that stack from the role that started it and rerun stack.sh start; or set the LOADTEST_*_PORT variables (${PORT_VAR[$key]} for this one) to ports no one holds and rerun stack.sh setup with them set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup); or move this stack to another LOADTEST_ROOT, which picks another block with probability $((PORT_BLOCKS - 1))/$PORT_BLOCKS, and run stack.sh setup and stack.sh start there"
+  die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This root is in port block $block of $PORT_BLOCKS (the block is the hash of $LOADTEST_ROOT modulo $PORT_BLOCKS), and a second root in block $block holds these same ${#PORT_KEYS[@]} ports. Stop that stack from the role that started it and rerun stack.sh start; or set the LOADTEST_*_PORT variables (${PORT_VAR[$key]} for this one) to ports no one holds and rerun stack.sh setup with them set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup); or move this stack to another LOADTEST_ROOT, which picks another block with probability $((PORT_BLOCKS - 1))/$PORT_BLOCKS, and run stack.sh setup and stack.sh start there"
 }
 
 ports_of() {
   case $1 in
     proxy) printf '%s\n' proxy proxy_stats ;;
     nats) printf '%s\n' nats nats_monitor ;;
-    dispatch) printf '%s\n' dispatch pprof metrics ;;
+    dispatch) printf '%s\n' dispatch pprof ;;
     *) printf '%s\n' "$1" ;;
   esac
 }
@@ -641,7 +670,6 @@ launch_dispatch() {
   procs=$(gomaxprocs) || exit 1
   check_port dispatch dispatch
   check_port dispatch pprof
-  check_port dispatch metrics
   local pg_port envoy_port
   pg_port=$(port proxy)
   if [ "$direct" = true ]; then
@@ -664,9 +692,8 @@ launch_dispatch() {
   mkdir -p -- "$webdist" "$STACK_HOME"
   # scripts/e2e/dispatch-session-settings.sh's Dispatch, on the stack's ports and tokens. No
   # DISPATCH_SIGNING_KEY: Dispatch keeps its key under the stack's HOME (XDG_DATA_HOME), so it is the
-  # same across steps. No AWS_*: no Bedrock calls. The 5 s sampler scrapes /metrics at
-  # DISPATCH_METRICS_ADDR. A build that does not read it serves nothing there, and each scrape
-  # is a failed read. The replay seed's build (35efd326) lacks pprof.go, so the overlay's
+  # same across steps. No AWS_*: no Bedrock calls. The 5 s sampler scrapes Dispatch's own /metrics
+  # on its API port. The replay seed's build (35efd326) lacks pprof.go, so the overlay's
   # LOADTEST_DISPATCH_PPROF_PORT stands in for DISPATCH_PPROF_PORT.
   # shellcheck disable=SC2034
   local dispatch_env=("${base_env[@]}"
@@ -679,7 +706,6 @@ launch_dispatch() {
     "DISPATCH_SERVER_URL=http://127.0.0.1:$(port dispatch)"
     "DISPATCH_WEB_DIST=$webdist"
     "$pprof_var=$(port pprof)"
-    "DISPATCH_METRICS_ADDR=127.0.0.1:$(port metrics)"
     "GOMAXPROCS=$procs"
     "NATS_URLS=nats://127.0.0.1:$(port nats)"
     "ENVOY_URL=http://127.0.0.1:$envoy_port"
@@ -695,6 +721,9 @@ launch_dispatch() {
     while IFS= read -r line; do
       case $line in '' | '#'*) continue ;; esac
       [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV holds a line that is not NAME=value: $line"
+      case ${line%%=*} in
+        DISPATCH_METRICS_ADDR | LOADTEST_METRICS_PORT) warn_retired_metrics_variable "${line%%=*}" "$LOADTEST_DISPATCH_ENV" ;;
+      esac
       dispatch_env+=("$line")
     done <"$LOADTEST_DISPATCH_ENV"
   fi
@@ -703,7 +732,7 @@ launch_dispatch() {
   stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s' \
     --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds"
   wait_for "Dispatch /healthz to report ok and NATS" "$healthz_seconds" dispatch "$log" dispatch_healthy
-  note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), metrics $(port metrics), postgres via port $pg_port, listener via port $envoy_port; log $log"
+  note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), postgres via port $pg_port, listener via port $envoy_port; log $log"
 }
 
 # ---- builds ------------------------------------------------------------------------------------------
@@ -818,6 +847,7 @@ install_btree_gin() {
 
 cmd_setup() {
   local commit=""
+  warn_retired_metrics_variables
   if [ -n "${LOADTEST_DISPATCH_COMMIT:-}" ]; then
     commit=$(resolve_commit "$LOADTEST_DISPATCH_COMMIT") || exit 1
   fi
@@ -1177,6 +1207,7 @@ esac
 case ${1:-} in
   start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)
     [ ! -f "$STACK" ] || server_cpus_check "stack.sh $1"
+    warn_retired_metrics_variables
     ;;
 esac
 case ${1:-} in

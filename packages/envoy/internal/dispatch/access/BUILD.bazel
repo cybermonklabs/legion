@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/principal",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -47,6 +48,7 @@ go_test(
         "store_test.go",
     ],
     embed = [":access"],
+    visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/events",

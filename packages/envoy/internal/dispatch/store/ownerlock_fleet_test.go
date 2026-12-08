@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -443,9 +444,13 @@ func raceWriter(ctx context.Context, t *testing.T, s *Store, shape writerShape, 
 			return false, err
 		}
 	case advisoryWriter:
-		// The advisory statement alone, whatever its fleet read answers: the writer whose fleet
-		// read found no earlier build.
-		if _, err := tx.Exec(ctx, ownerLockExclusive.statement, ownerLockArgs(lockKeys(owners))...); err != nil {
+		// Take this build's advisory locks without the rows, whatever the fleet reads answer.
+		groups, count := ownerLockKeyGroups(ownerLockExclusive, owners)
+		batch := &pgx.Batch{}
+		for _, keys := range groups[:count] {
+			batch.Queue(ownerLockStatement, ownerLockArgs(keys)...)
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return false, err
 		}
 	case fleetModeWriter:
@@ -478,7 +483,7 @@ func raceWriter(ctx context.Context, t *testing.T, s *Store, shape writerShape, 
 	for _, owner := range touch {
 		table, column := ownerRowTable(owner)
 		if shape != rowFirstWriter {
-			if _, err := tx.Exec(ctx, ownerLock, OwnerLockNamespace, owner.LockKey()); err != nil {
+			if _, err := tx.Exec(ctx, ownerWriteLock, OwnerLockNamespace, owner.LockKey()); err != nil {
 				return legacy, err
 			}
 			if _, err := tx.Exec(ctx, `select 1 from `+table+` where `+column+`::text = $1 for no key update`, owner.Key); err != nil {
@@ -738,7 +743,12 @@ func (m *modeTx) note(legacy bool) {
 // readPhaseOwnerLock reports whether sql is a read-phase owner lock statement: that of one of the
 // three levels lockOwnersAt runs.
 func readPhaseOwnerLock(sql string) bool {
-	return sql == ownerLockExclusive.statement || sql == ownerLockShared.statement || sql == ownerLockTry.statement
+	for _, level := range []*ownerLockLevel{ownerLockExclusive, ownerLockShared, ownerLockTry} {
+		if statement, _ := advisorystore.OwnerLocks(level.mode, nil, 0, 0).SQL(); sql == statement {
+			return true
+		}
+	}
+	return false
 }
 
 // Query runs sql in the transaction and, when it is a read-phase owner lock statement, answers its
@@ -1017,4 +1027,17 @@ func TestTryLockOwnersSkipsAnOwnerWhoseRowAWriterOfAnEarlierBuildHolds(t *testin
 			}
 		})
 	}
+}
+
+// ownerLockStatement and ownerWriteLock are the statements of the read phase's owner lock and of a
+// write phase's owner lock, which a test sends itself to hold an owner's lock as a writer does.
+var (
+	ownerLockStatement, _ = advisorystore.OwnerLocks(advisorystore.Exclusive, nil, 0, 0).SQL()
+	ownerWriteLock, _     = advisorystore.OwnerWrite(IssueOwner("").LockKey()).SQL()
+)
+
+// ownerLockArgs is the arguments of the read phase's owner lock statement (ownerLockStatement)
+// for the lock keys keys.
+func ownerLockArgs(keys []string) []any {
+	return []any{OwnerLockNamespace, keys, OwnerLockLegacyWindow.Seconds(), OwnerLockMarkWindow.Seconds()}
 }

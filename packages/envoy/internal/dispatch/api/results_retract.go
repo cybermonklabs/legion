@@ -98,8 +98,8 @@ func (s *server) retractCheckResultAs(
 	// another project. The pre-handler check asked about both before any other layer ran
 	// (withinProjectScope, projectOfRetractedCheck), so a check of a private project that the
 	// credential does not name got the answer of a result that does not exist, whatever the
-	// request holds. The transaction asks again below, once it has read the result and before it
-	// takes the owner lock of the check's issue (refuseRetractionOfUncoveredCheck).
+	// request holds. The transaction asks again below, once it has read the result and taken the
+	// owner lock of the check's issue (refuseRetractionOfUncoveredCheck).
 	callerProject, _ := s.callerProject(r)
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -111,9 +111,9 @@ func (s *server) retractCheckResultAs(
 	// The read phase holds no transaction id (INFRA-636). The result's row is read plainly, for
 	// the owner it names: nothing ever updates a check_results row, and its one writer, the
 	// record route, inserts it under that same owner's lock (results.go, lockIssueOwners), so
-	// the row read here holds still. The owner's lock comes after the check of the owner's
+	// the row read here holds still. The owner's lock comes before the check of the owner's
 	// project below, and it is the lock the event's append would otherwise be the first to take
-	// (store.LockOwner, events' lockEventOwner): advisory, so this route waits for it holding no
+	// (store.LockOwner, store.QueueOwnerRow): advisory, so this route waits for it holding no
 	// transaction id, where a `select ... for update` of the result taken first would have held
 	// one across the wait and across every read below it.
 	//
@@ -126,13 +126,15 @@ func (s *server) retractCheckResultAs(
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	// The check of the check's issue's project again, in the transaction that appends the
-	// retraction to that issue, before it takes that issue's owner lock.
-	if err := refuseRetractionOfUncoveredCheck(r.Context(), tx, callerProject, result.CheckIssueKey); err != nil {
+	if err := store.LockOwner(r.Context(), tx, store.IssueOwner(result.CheckIssueKey)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if err := store.LockOwner(r.Context(), tx, store.IssueOwner(result.CheckIssueKey)); err != nil {
+	// The check of the check's issue's project again, in the transaction that appends the
+	// retraction to that issue, under that issue's owner lock: a fresh snapshot after the lock
+	// reads what a write that held it committed, so a project that turned private while this
+	// route waited is read private.
+	if err := refuseRetractionOfUncoveredCheck(r.Context(), tx, callerProject, result.CheckIssueKey); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
@@ -245,13 +247,11 @@ func claimingSession(ctx context.Context, q queryer, key string) (string, error)
 }
 
 // readRetractedResult reads the result a retraction names, before the route takes the owner's
-// lock: the result names that owner (check_issue_key). The route's one other read before that
-// lock is the check of the owner's project for a credential that names one
-// (refuseRetractionOfUncoveredCheck). This read takes no row lock, so it leaves the transaction
-// without a transaction id for the wait on that lock. A row lock here would serialise nothing the
-// owner's lock does not: check_results is written once, by the record route under the check
-// issue's owner lock, and two retractions of one result are taken one after the other because
-// both hold that lock while they read and write (retractCheckResult).
+// lock: the result names that owner (check_issue_key). This read takes no row lock, so it leaves
+// the transaction without a transaction id for the wait on that lock. A row lock here would
+// serialise nothing the owner's lock does not: check_results is written once, by the record route
+// under the check issue's owner lock, and two retractions of one result are taken one after the
+// other because both hold that lock while they read and write (retractCheckResult).
 func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedResult, error) {
 	var result retractedResult
 	err := tx.QueryRow(ctx, `
@@ -272,7 +272,7 @@ func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedRe
 // the result's check's issue, checkIssue, whether the request's credential covers that issue's
 // project, with the visibility of that project read in the same statement (checkIssueProject).
 // caller is the one project the credential names, empty for a credential that names none, which
-// is refused nothing here. retractCheckResult asks it before it takes the owner lock of
+// is refused nothing here. retractCheckResult asks it once it holds the owner lock of
 // checkIssue. The pre-handler check refused a check of a private project that the credential
 // does not name already (withinProjectScope, projectOfRetractedCheck), so this one refuses it
 // only where its project became private between the two reads, with the same answer: the answer

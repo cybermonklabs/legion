@@ -764,6 +764,7 @@ go_library(
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/workflowstore",
@@ -814,10 +815,13 @@ go_test(
         "a_new_issue_always_has_an_assignee_test.go",
         "access_log_bench_test.go",
         "access_log_test.go",
+        "access_reads_under_locks_test.go",
         "acting_agent_test.go",
         "advances_collation_test.go",
         "advances_inheritance_test.go",
         "advances_relation_test.go",
+        "advisory_lock_guard_sql_functions_test.go",
+        "advisory_lock_guard_test.go",
         "agent_activity_test.go",
         "agent_artifacts_list_test.go",
         "agent_artifacts_test.go",
@@ -1736,9 +1740,12 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # The database skip counter's harness compiles this package's tests (go_srcs of
-    # //packages/envoy/scripts:database_skips_go_srcs).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    # The database skip counter's harness (//packages/envoy/scripts:database_skips_go_srcs) and the
+    # lock-order job (//.github/scripts:dispatch_lock_order_go_srcs) compile this package's tests.
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],  # keep
     deps = [
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
@@ -1835,6 +1842,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
@@ -2020,6 +2028,7 @@ go_test_part(
             "TestEveryReviewReadOrdersByReviewOrder",
             "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
             "TestEveryRouteThatWritesADocumentChecksItsWriter",
+            "TestNoAdvisoryLockOutsideTheRegistry",
             "TestNoForUpdateOnOwnerTables",
             "TestNoServerPackageImportsTheFixtureWriters",
             "TestNoV2HandlerReadsTheRawQuery",
@@ -2029,6 +2038,8 @@ go_test_part(
             "TestOnlyTheFormGateOpensOrAnswersAPersonsApproval",
             "TestOnlyTheIssuePatchWritesTheRoute",
             "TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent",
+            "TestTheAdvisoryLockGuardRefusesACallOfEveryLockTakingSQLFunction",
+            "TestTheAdvisoryLockGuardSeesWhatItGuards",
             "TestTheDecisionBlockGuardSeesWhatItGuards",
             "TestTheGuardReadsABodyStringOffARequestType",
             "TestTheJudgedWriterGuardSeesAPlantedWriter",

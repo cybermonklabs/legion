@@ -703,7 +703,7 @@ var ErrRunGone = errors.New("the run is not stored")
 // clears unfetchable_at/unfetchable_reason.
 //
 // One statement locks the run for no key update, then upserts its jobs in name order, then takes
-// the change log's advisory lock in its triggers (lockChangesStatement). Its primary query, which
+// the change log's advisory lock in its triggers (advisorystore.DeliveryChangeLog). Its primary query, which
 // answers whether it found the run, reads the locked run, and Postgres runs it before the writes
 // of its WITH list. The insert reads the locked run too, so it cannot reach a job row first.
 // Taking the run first keeps the order of the previous release and of the repository rename pass.

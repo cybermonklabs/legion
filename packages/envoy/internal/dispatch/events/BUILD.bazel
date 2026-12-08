@@ -7,7 +7,6 @@ go_library(
         "horizon.go",
         "horizon_sharing.go",
         "identity.go",
-        "owner_rows.go",
         "reset.go",
         "stream.go",
         "thread_logins.go",
@@ -37,6 +36,7 @@ go_test(
         "stream_test.go",
     ],
     embed = [":events"],
+    visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",

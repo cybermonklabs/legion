@@ -51,8 +51,9 @@ type sample struct {
 	MemStatsHeapInuse float64   `json:"heap_inuse,omitzero"`
 	HeapAt            time.Time `json:"heap_at,omitzero"`
 	HeapInWindow      bool      `json:"heap_in_window,omitempty"`
-	// Metrics is Dispatch's /metrics: every dispatch_* series, by metricKey; absent when the
-	// scrape failed.
+	// Metrics is Dispatch's /metrics: every dispatch_* series, by metricKey. It is absent when the
+	// scrape failed, and also when a scrape that worked held no dispatch_* series; FailedReads
+	// tells the two apart. The advisory-lock timers are kept apart (lockScrapes).
 	Metrics  map[string]float64 `json:"metrics,omitempty"`
 	NATS     map[string]float64 `json:"nats"`
 	InWindow bool               `json:"in_window"`
@@ -107,6 +108,7 @@ type sampler struct {
 	pulls   *pullSpy
 	mu      sync.Mutex
 	samples []sample
+	locks   lockScrapes
 	exits   map[string]stackExit // by name, the stack processes found gone
 	// restarting names the process stack.sh is restarting: its absence is not an exit.
 	restarting string
@@ -546,7 +548,7 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 			s.mu.Unlock()
 			return
 		}
-		s.samples = append(s.samples, sm)
+		s.keep(sm)
 		s.mu.Unlock()
 		ticks.Next()
 	}
@@ -616,6 +618,22 @@ func (s *sampler) all() []sample {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]sample(nil), s.samples...)
+}
+
+// keep appends sm to the step's samples, with s.mu held. It moves the advisory-lock series out of
+// sm.Metrics first, and keeps them only from an in-window scrape that worked (lockScrapes).
+func (s *sampler) keep(sm sample) {
+	locks := takeLockSeries(sm.Metrics)
+	if sm.InWindow && sm.Metrics != nil {
+		s.locks.add(locks)
+	}
+	s.samples = append(s.samples, sm)
+}
+
+func (s *sampler) advisoryLocks() lockScrapes {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.locks
 }
 
 var shortClient = &http.Client{Timeout: 10 * time.Second}

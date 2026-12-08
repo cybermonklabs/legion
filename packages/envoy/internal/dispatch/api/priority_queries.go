@@ -317,7 +317,7 @@ const (
 // inside a bound. An event that Dispatch appends takes the start of its transaction as its
 // created_at (the now() default of events.created_at, store/migrations/0001_init.up.sql). Each
 // write of an issue holds the issue's lock from before it takes its seq until it commits
-// (store.LockOwner, and the issue's row in lockEventOwner of events/broker.go), so the seq follows
+// (store.LockOwner, and the issue's row in store.QueueOwnerRow), so the seq follows
 // the order in which the writes of the issue commit, and the event of last_seq is that of the
 // write that committed last. Its time is earlier than the time of another event of the issue only
 // when its transaction began before that other write committed, and then it is earlier by less

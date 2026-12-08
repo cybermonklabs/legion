@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // DecisionStep is the step of this release's boot and of a tick of its own that brings what the
@@ -229,17 +230,26 @@ func (s *DecisionStep) log() *slog.Logger {
 	return logTo(s.logger)
 }
 
-// decisionStepLock is the session advisory lock the step's first two phases take ("DDECISNS"), a
-// single 64-bit key apart from every other single-key advisory lock of the server.
+// decisionStepLock is the session key the step's first two phases take ("DDECISNS").
 // kept for one release: decisions-step
-const decisionStepLock int64 = 0x4444454349534E53
+const decisionStepLock = advisorystore.DecisionStepKey
 
-// decisionRestoreLock is the session advisory lock the step's third phase takes ("DRESTORE"), a
-// single 64-bit key apart from decisionStepLock and every other single-key advisory lock of the
-// server: a pass of the third phase holds it, and never the step's own lock, which a booting
-// process waits for while phase 1 owes a row (Boot).
+// decisionRestoreLock is the session key the step's third phase takes ("DRESTORE"), apart from
+// decisionStepLock: a pass of the third phase holds it, and never the step's own lock, which a
+// booting process waits for while phase 1 owes a row (Boot).
 // kept for one release: decisions-step
-const decisionRestoreLock int64 = 0x44524553544F5245
+const decisionRestoreLock = advisorystore.DecisionRestoreKey
+
+// kept for one release: decisions-step
+func stepTake(key int64, mode advisorystore.Mode) advisorystore.Take {
+	switch key {
+	case decisionStepLock:
+		return advisorystore.LockDecisionStep(mode)
+	case decisionRestoreLock:
+		return advisorystore.LockDecisionRestore(mode)
+	}
+	panic(fmt.Sprintf("dispatch: the decisions step takes no session lock %#x", key))
+}
 
 // stepConn is the connection the step holds its session locks on, one of the shared pool's, so it
 // is one store.ConnectionsPerProcess already counts, and held names the lock it may hold there
@@ -273,13 +283,13 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		if _, err := c.conn.Exec(ctx, `select pg_advisory_lock($1)`, key); err != nil {
+		if _, err := stepTake(key, advisorystore.Exclusive).Exec(ctx, c.conn); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	var locked bool
-	if err := c.conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, key).Scan(&locked); err != nil {
+	locked, err := stepTake(key, advisorystore.Tried).Try(ctx, c.conn)
+	if err != nil {
 		return false, err
 	}
 	if !locked {
@@ -298,7 +308,7 @@ func (c *stepConn) release(logger *slog.Logger) {
 		c.conn.Release()
 		return
 	}
-	err := duty.FreeSessionLock(c.conn, `select pg_advisory_unlock($1)`, c.held)
+	err := duty.FreeSessionLock(c.conn, stepTake(c.held, advisorystore.Exclusive).Unlock())
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -426,7 +436,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 // otherwise tries once, reporting whether it took it, as a tick does.
 // kept for one release: decisions-step
 func (c *stepConn) takeRestoreLock(ctx context.Context, wait bool) (bool, error) {
-	if _, err := c.conn.Exec(ctx, `select pg_advisory_unlock($1)`, decisionStepLock); err != nil {
+	if _, err := advisorystore.LockDecisionStep(advisorystore.Exclusive).Unlock().Try(ctx, c.conn); err != nil {
 		return false, fmt.Errorf("release the decision step's lock: %w", err)
 	}
 	c.held = 0

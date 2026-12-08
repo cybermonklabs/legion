@@ -174,15 +174,16 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // listed on the template as fill returns: noSessionLeftOpen waits for them to end rather than take
 // them for sessions fill left open.
 //
-// Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
-// production configuration and takes no hook, so the store fill is given is a second pool opened
-// from the configuration of throughStore's, with the record added. The pools the given store opens
-// on demand (store.Pool.Rooms and the rest) copy its configuration, record included, as does a
-// pool fill opens from database.Pool.Config(); a pool fill leaves open closes nothing, so its
-// connections are in no record. throughStore's own pool holds only the connection store.Open
-// pinged on, recorded before fill runs, and closes as throughStore returns. A connection no pool
-// closes and the count below does not see is in no record either: one fill opens otherwise and
-// closes itself.
+// Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open's
+// configuration has no record: its BeforeClose is advisorystore.ReportClosed, which ends the lock
+// holds of a connection its pool destroys. So the store fill is given is a second pool opened from
+// the configuration of throughStore's, whose BeforeClose records the connection and then calls that
+// hook. The pools the given store opens on demand (store.Pool.Rooms and the rest) copy its
+// configuration, record included, as does a pool fill opens from database.Pool.Config(); a pool
+// fill leaves open closes nothing, so its connections are in no record. throughStore's own pool
+// holds only the connection store.Open pinged on, recorded before fill runs, and closes as
+// throughStore returns. A connection no pool closes and the count below does not see is in no
+// record either: one fill opens otherwise and closes itself.
 //
 // A store's Close returns only once every connection acquired from its pools is given back
 // (pgxpool's Close). Closed at once, the store of a fill that returned with a pgx.Rows it did not
@@ -219,7 +220,13 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 			connection.Release()
 		}
 		config := opened.Pool.Config()
-		config.BeforeClose = closed.record
+		reportClosed := config.BeforeClose
+		config.BeforeClose = func(conn *pgx.Conn) {
+			closed.record(conn)
+			if reportClosed != nil {
+				reportClosed(conn)
+			}
+		}
 		// store.Open's configuration carries the store's own tracer (withArgumentRelease, never
 		// nil), which New keeps under each tracer interface it implements, so the Fill's pools keep
 		// it. held traces only acquires and releases, which pgxpool reads from ConnConfig.Tracer,

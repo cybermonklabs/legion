@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestTablesMarkAStepWhoseStackProcessExited(t *testing.T) {
@@ -145,7 +147,7 @@ func TestTablesRenderTheSamplersAndTheirFailedReads(t *testing.T) {
 		Resources: &resourcesSummary{XIDsPerS: &xids},
 		Live:      liveSummary{Frames: 1200, OrderViolations: 2, FrameMsFromCreatedAt: stat{N: 1200, P50: 40, P99: 300}, FrameMsFromWriteResponse: stat{N: 400, P50: 5, P99: 60}},
 		UngrantedLocks: ungrantedSummary{Samples: 100, ShareWithAny: 0.97, Groups: []ungrantedGroup{{
-			LockType: "advisory", Target: "commit_order_lock", Mode: "ExclusiveLock", WaitersP50: 12, WaitersMax: 40, ShareWithWaiter: 0.96,
+			LockType: "advisory", Target: "100:200", Mode: "ExclusiveLock", WaitersP50: 12, WaitersMax: 40, ShareWithWaiter: 0.96,
 			TopPairs: []waitPair{{WaiterQuery: "select a | b", BlockerQuery: "", Count: 800}},
 		}}},
 		XIDHolds: &xactSummary{IntervalMs: 10, Samples: 17000, SamplesPerS: 94.4, XIDHolders: 640, CommittedEvents: 700,
@@ -153,14 +155,13 @@ func TestTablesRenderTheSamplersAndTheirFailedReads(t *testing.T) {
 			IdleInXactWithXIDMs: stat{N: 640, P50: 120, P99: 1500, Max: 2000}, IdleInXactNoXIDMs: stat{N: 640, P50: 0, P99: 300, Max: 450},
 			LongestXIDHolders: []xidHolder{{HoldMs: 2400, XactMs: 3100, Query: "update a | b"}, {HoldMs: 2100, XactMs: 2500, Query: ""}}},
 	}
-	// Samplers that failed: the lock probe and the transaction-id hold sampler never connected, the
-	// ungranted-lock sampler's reads all failed, the transaction-id probe has no rate.
+	// Samplers that failed: the transaction-id hold sampler never connected, the ungranted-lock
+	// sampler's reads all failed, the transaction-id probe has no rate.
 	failed := summary{
-		Config:          summaryConfig{Step: "failed"},
-		Resources:       &resourcesSummary{},
-		CommitOrderLock: lockSummary{Errors: 1},
-		XIDHolds:        &xactSummary{IntervalMs: 10, Errors: 1},
-		UngrantedLocks:  ungrantedSummary{Errors: 160},
+		Config:         summaryConfig{Step: "failed"},
+		Resources:      &resourcesSummary{},
+		XIDHolds:       &xactSummary{IntervalMs: 10, Errors: 1},
+		UngrantedLocks: ungrantedSummary{Errors: 160},
 	}
 	// The transaction-id hold sampler turned off (-xact-interval 0).
 	off := summary{Config: summaryConfig{Step: "off"}, XIDHolds: &xactSummary{}}
@@ -168,8 +169,7 @@ func TestTablesRenderTheSamplersAndTheirFailedReads(t *testing.T) {
 
 	for _, c := range []struct{ title, failed, cur string }{
 		{"Delivery from sending, and live socket frames", "| failed | - | - | - | 0 | 0 |", "| new | 120 / 900 | 40 / 300 | 5 / 60 | 1,200 | 2 |"},
-		{"Commit-order lock", "| failed (1 failed read) | - | - | - | - | - |", "| new | - | - | - | - | - |"},
-		{"Ungranted locks", "| failed (160 failed reads) | - | - | - |", `| new | 97% | advisory commit_order_lock ExclusiveLock 96%, 12 / 40 | select a \| b → (none) (800) |`},
+		{"Ungranted locks", "| failed (160 failed reads) | - | - | - |", `| new | 97% | advisory 100:200 ExclusiveLock 96%, 12 / 40 | select a \| b → (none) (800) |`},
 		{"Transaction ids", "| failed | - |", "| new | 412.3 |"},
 		{"Transaction-id holds", "| failed (1 failed read) | - | - | - | - | - | - | - |",
 			`| new | 10 (94) | 640 / 700 | 180 / 1,900 / 2,400 | 400 / 2,600 / 3,100 | 120 / 1,500 / 2,000 | 0 / 300 / 450 | 2,400 update a \| b; 2,100 (none) |`},
@@ -181,7 +181,6 @@ func TestTablesRenderTheSamplersAndTheirFailedReads(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ title, view, key string }{
-		{"Commit-order lock", "pg_locks", "commit_order_lock.errors"},
 		{"Ungranted locks", "pg_locks", "ungranted_locks.errors"},
 		{"Transaction-id holds", "pg_stat_activity", "xid_holds.errors"},
 	} {
@@ -368,7 +367,7 @@ func TestTablesDoNotShowUnreadCommitsAsZero(t *testing.T) {
 		t.Errorf("the unread step's events/s: %q, want the target and offered rates and - committed", rate)
 	}
 	// The tables that no commit row feeds carry no mark.
-	for _, title := range []string{"Commit-order lock", "Ungranted locks", "Transaction ids"} {
+	for _, title := range []string{"Advisory locks", "Ungranted locks", "Transaction ids"} {
 		if strings.Contains(section(md, title), commitsUnreadMark) {
 			t.Errorf("section %q, which no commit row feeds, carries the mark:\n%s", title, md)
 		}
@@ -716,6 +715,47 @@ func TestTablesReadTheOlderLiveTransport(t *testing.T) {
 		t.Errorf("no note of the transport column names summary.json `live.transport`:\n%s", text)
 	}
 	checkRowWidths(t, md)
+}
+
+// A summary.json that a loadgen before the advisory-lock registry wrote holds commit_order_lock,
+// the reading of the commit-order lock probe, which went with the lock it watched. readStep, which
+// tables, curves and step-check read a step through, takes the file and warns once, naming the key
+// and advisory_locks, where Dispatch's per-lock waits and holds now are, with would_refuse=true
+// and nothing of the old reading; a summary.json without the key draws no warning.
+func TestAStepWhoseSummaryHoldsTheRetiredCommitOrderLockIsReadWithAWarning(t *testing.T) {
+	// Not parallel: it captures the process's default logger (logtest.SetDefault).
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	read := func(body string) (stepData, string) {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "summary.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := readStep(dir)
+		if err != nil {
+			t.Fatalf("summary.json %s was refused: %v", body, err)
+		}
+		return st, path
+	}
+	older, path := read(`{"config": {"step": "older"}, "commit_order_lock": {"samples": 7919, "held_fraction": 0.4213}}`)
+	if older.name != "older" {
+		t.Errorf("the older step reads as %q, want its config.step", older.name)
+	}
+	warnings := rolloutWarnings(logs)
+	if len(warnings) != 1 {
+		t.Fatalf("the older step logged %d rollout warnings, want 1: %v", len(warnings), warnings)
+	}
+	checkRolloutWarning(t, warnings[0], "commit_order_lock", "advisory_locks", path, "7919", "0.4213")
+
+	current, _ := read(`{"config": {"step": "current"}, "advisory_locks": {}}`)
+	if current.name != "current" {
+		t.Errorf("the current step reads as %q, want its config.step", current.name)
+	}
+	if warnings = rolloutWarnings(logs); len(warnings) != 1 {
+		t.Fatalf("a summary.json without commit_order_lock drew rollout warnings: %v", warnings[1:])
+	}
 }
 
 // TestTablesShowEachPopulationOfATwoPopulationStep: a step that drove both populations

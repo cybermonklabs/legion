@@ -1,0 +1,36 @@
+kind: Changed
+body: |-
+  Every advisory lock that Dispatch takes is one row of one registry,
+  `internal/dispatch/store/advisorystore`: its name, key form, modes, scopes, what it guards and,
+  for a lock of the whole deployment, why one lock serves it. Each Go call takes its lock through
+  its row with the statement text and keys of the build before, so the two builds of a roll share
+  every lock; a test refuses two rows with one key, a migration lock that no row names, and a
+  `pg_advisory`/`pg_try_advisory` call outside the registry.
+  `/metrics` gives `envoy_dispatch_advisory_lock_wait_seconds{lock}` and
+  `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name, with 20 ms and
+  50 ms among the buckets; the load test's report reads them from the server's own `/metrics`,
+  and its commit-order lock probe, whose lock no build takes any more, is gone.
+  A `summary.json` that still holds the probe's `commit_order_lock` is read with a warning that
+  names the key and `advisory_locks` and says to rerun the step against a Dispatch build with the
+  registry. The stack's standalone metrics port is gone too: `loadgen`
+  scrapes `/metrics` on Dispatch's API port (`ports.dispatch`). A `stack.json` that records
+  `ports.metrics` keeps the key, unused and outside every port check, and `stack.sh setup` and
+  each `loadgen` command that reads the file warn of it;
+  `stack.sh` warns of `LOADTEST_METRICS_PORT` and `DISPATCH_METRICS_ADDR` too, naming the variable
+  and not its value, and starts no listener at either. A `LOADTEST_DISPATCH_ENV` line that sets
+  either still reaches Dispatch, and its warning names the file too and says to remove the line.
+  Each warning records `would_refuse=true`.
+  A call that waits for owner locks takes one statement for each owner kind, documents, then
+  issues, then projects, so an Inbox mark and a write over one issue and one document no longer
+  deadlock in one build; a try (`store.TryLockOwners`) never waits and keeps one statement.
+  A deadlock of a write of this build and a write of the build before stays possible during a
+  roll, as the spec's decision accepts.
+  A create reads a scoped caller's project visibility again under the project's owner lock, and
+  results retraction reads the check's project again under the check's issue's owner lock, so a project
+  that turns private while either waits refuses it.
+  CI's `dispatch-lock-order` job runs the server's concurrent write tests with the registry's
+  recorder on and fails on a lock-order cycle that the registry does not list, on a listed cycle
+  that no longer occurs, and on an edge against the published order.
+time: 2026-12-03T20:09:50Z
+custom:
+    Issue: INFRA-7303

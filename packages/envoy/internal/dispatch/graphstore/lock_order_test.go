@@ -713,7 +713,7 @@ var storeLockOrderClauses = []string{
 	"the event is appended before the tuples whose cause it is",
 	"a graph_nodes write touching several nodes takes them in ascending (kind, id)",
 	"a writer under the revision fence",
-	"takes the document's owner lock, through lockartifactowner or events.lockownerrows, then the document's document_block_versions row `for no key update`",
+	"takes the document's owner lock, through lockartifactowner or store.lockownerrows, then the document's document_block_versions row `for no key update`",
 	"appending a tuple locks no row of another table",
 	"takes no owner lock at all",
 	"a frame of a run takes the run's interaction graph_nodes row `for no key update` first",

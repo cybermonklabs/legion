@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -413,7 +414,7 @@ func awaitMarksWrite(t *testing.T, holder pgx.Tx, login string, answered <-chan 
 			  and database = (select oid from pg_database where datname = current_database())
 			  and classid = ($1::bigint & 4294967295)::oid
 			  and objid = (hashtext($2)::bigint & 4294967295)::oid
-		`, int64(personMarksLockNamespace), login).Scan(&pid)
+		`, int64(advisorystore.PersonMarksNamespace), login).Scan(&pid)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, false
 		}

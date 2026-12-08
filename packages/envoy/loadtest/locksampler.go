@@ -13,10 +13,11 @@ import (
 
 // lockWait is one ungranted heavyweight lock in pg_locks: what the waiter runs and what its
 // blocker runs (a granted holder of the same lock, ungrantedLocksQuery). Waits group by lock type, target and mode. The
-// target is a label for the two locks this harness tracks (commit_order_lock: Dispatch's
-// commit-order advisory lock; notify_commit_lock: Postgres's NOTIFY commit lock, the database-0
-// object lock PreCommit_Notify takes), a relation name, row_wait for a transaction-id wait (a row
-// lock held by another transaction), and the raw ids otherwise.
+// target is a label for the one lock this harness names (notify_commit_lock: Postgres's NOTIFY
+// commit lock, the database-0 object lock PreCommit_Notify takes), classid:objid for an advisory
+// lock, a relation name, row_wait for a transaction-id wait (a row lock held by another
+// transaction), and the raw ids otherwise. Dispatch times each of its advisory locks by name on
+// its own /metrics (summarizeAdvisoryLocks).
 type lockWait struct {
 	locktype, mode, target string
 	relDB                  string // a relation or tuple outside the connection's database: its database,
@@ -44,7 +45,6 @@ const ungrantedLockInterval = time.Second
 // ungrantedLocksQuery reads pg_locks once per sample, in one materialized CTE, and names each
 // waiter's blocker from that same scan: a granted holder of the same lock (the lowest pid). It
 // never calls pg_blocking_pids, which takes exclusive access to the lock manager's shared state.
-// $1 and $2 are the commit-order lock's classid and objid.
 const ungrantedLocksQuery = `
 with l as materialized (
   select locktype, mode, pid, granted, database, relation, page, tuple, virtualxid, transactionid,
@@ -67,7 +67,6 @@ w as (
 )
 select w.locktype, w.mode,
   case
-    when w.locktype = 'advisory' and w.classid = $1 and w.objid = $2 then 'commit_order_lock'
     when w.locktype = 'advisory' then w.classid::text || ':' || w.objid::text
     when w.locktype = 'object' and w.classid = 'pg_database'::regclass and w.objid = 0 then 'notify_commit_lock'
     when w.locktype in ('relation', 'tuple') and w.database in (0, (select oid from pg_database where datname = current_database())) then w.relation::regclass::text
@@ -86,7 +85,7 @@ left join pg_stat_activity b on b.pid = w.blocker`
 // loop samples every ungrantedLockInterval from from to to over a direct Postgres connection.
 func (p *lockSampler) loop(ctx context.Context, url string, from, to time.Time, lg *log.Logger) {
 	p.errors = pollPG(ctx, url, from, to, ungrantedLockInterval, "locksampler", lg, func(ctx context.Context, conn *pgx.Conn) error {
-		rows, err := conn.Query(ctx, ungrantedLocksQuery, commitOrderLockClassID, commitOrderLockObjID)
+		rows, err := conn.Query(ctx, ungrantedLocksQuery)
 		if err != nil {
 			return err
 		}

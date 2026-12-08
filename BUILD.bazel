@@ -344,7 +344,9 @@ exports_files(
         ".dispatch/architecture/dispatch-store.md",
     ],
     visibility = [
+        "//.github/scripts:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/internal/dispatch/store/advisorystore:__pkg__",
     ],
 )
 
@@ -969,6 +971,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/specresults:all_files",
         "//packages/envoy/internal/dispatch/startup:all_files",
         "//packages/envoy/internal/dispatch/store:all_files",
+        "//packages/envoy/internal/dispatch/store/advisorystore:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",

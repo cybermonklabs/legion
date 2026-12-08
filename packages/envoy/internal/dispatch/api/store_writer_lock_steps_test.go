@@ -93,7 +93,7 @@ const storeStepWait = 20 * time.Second
 // negative cause (storetest.RequireNoMarkedCause).
 //
 // Every event these paths append is an issue's or a project document's, so its owner's row is the
-// one its owner lock stands for (events.Broker's lockEventOwner), and its project_key is null.
+// one its owner lock stands for (store.QueueOwnerRow), and its project_key is null.
 // None of them locks the event's project row, and every run is held to locking no projects row,
 // with two exceptions. The issue's create writes an issue that does not exist before it, so its
 // owner is its project, whose row it numbers the issue with (projectOwner). A new document's row
@@ -1379,7 +1379,7 @@ func ownerLockStep(owner store.Owner) storeStep {
 				t.Fatalf("hold %s's owner lock: %v", owner.LockKey(), err)
 			}
 		},
-		at: store.OwnerLockStatement,
+		at: storetest.OwnerLockStatement,
 	}
 }
 

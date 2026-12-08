@@ -156,8 +156,8 @@ func TestFarmChangeLockHolds(t *testing.T) {
 	judgeFarmHolds(r, o, writers, holds, waits, drainTakes)
 }
 
-// The change log's lock: the two-key transaction advisory lock (6900, 0) (delivery's
-// lockChangesStatement).
+// The change log's lock: the two-key transaction advisory lock (6900, 0)
+// (advisorystore.DeliveryChangeLog).
 const (
 	changeLockClass  = 6900
 	changeLockObject = 0

@@ -755,7 +755,7 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 //
 // The rows' and the filings' triggers record their changes in the change log's outbox (migrations
 // 20261117100002 and 20261117100019) and take no lock, so the transaction never takes the change
-// log's lock (6900, delivery's lockChangesStatement); once it has committed, the pass moves them
+// log's lock (6900, advisorystore.DeliveryChangeLog); once it has committed, the pass moves them
 // into the log (delivery.DrainPending). A drain that fails is logged and fails nothing: the rows committed, and
 // the next drain of any process moves their changes (delivery.DrainPending states the bound). The
 // drain's notification is also the wake of the other process of a roll, whose build the project's

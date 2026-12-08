@@ -222,9 +222,10 @@ setup they had in envoy-go-build's job), go-envoy-test (envoy-go, whose Bazel te
 builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
-whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
-ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which runs no host go), and
-dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+whose ceiling step and twobuild test step build out of it too, the dispatch-memory and
+dispatch-lock-order jobs of ci-job-dispatch-memory.yaml (not dispatch-memory-cistore, which runs
+no host go), and dispatch-multiprocess;
+.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
 build: net and os/user build other files without cgo, so they and every package above them have
@@ -2093,11 +2094,13 @@ test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
-Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
-`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
-ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
-reads `skipped` under it.
+ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
+dispatch-memory and dispatch-lock-order call ci-job-dispatch-memory.yaml.
+Such a file holds at least one job per caller and takes a `job` input. Each of its jobs starts its
+`if:` with `inputs.job == '<caller id>'`, joined by `&&` to its unit's presence in `bazel_units`
+where it runs a Bazel unit, and each caller passes `job: <its own id>`. Each job ends with the
+ci-ok-report step under its caller's id. A call runs the jobs for its caller whose units are
+reached, and the others read `skipped` under it.
 
 `.github/scripts/ci-bazel-jobs.test.sh` and rule 16 of `.github/scripts/check-workflow-files.sh`
 hold part of that shape: `bazel/bazel-select.sh units`, which ci-bazel-jobs.test.sh runs, holds
@@ -2109,6 +2112,11 @@ dispatch-browser and dispatch-browser-pr, and its jobs carry no `if: inputs.job 
 lane input and the caller's units in `bazel_units` decide which of them run, and the caller's id,
 its `job` input, names its artifacts, its read of its own jobs and its report
 (.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file).
+ci-job-dispatch-memory.yaml holds two units for its dispatch-memory caller: the server's
+dispatch-memory unit and the CI store's cistore unit, which run beside each other
+(.github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own).
+Each sub-job checks both its caller's id and its unit's presence in `bazel_units`.
+The dispatch-lock-order caller has its own unit and reports ci-ok under its own id.
 
 ## What the tooling-checks job runs
 
@@ -3041,6 +3049,33 @@ cannot run at all or at full size", and the xid window tests, whose gap bound on
 judges, in envoy-go-alone's step "Test the xid window rows, the API's issue-list
 bound and the auth service's storm, alone", on a runner nothing else loads.
 
+## The lock-order job records what the concurrent write tests take
+
+dispatch-lock-order runs `.github/scripts/dispatch-lock-order.sh` as the Bazel target
+`//.github/scripts:dispatch_lock_order` through `bazel-test`: the Dispatch server's concurrent
+write tests, every top-level test of each file its `LOCK_ORDER_TESTS` names, by name, one go test
+for each package,
+with `DISPATCH_LOCK_ORDER_RECORD` set, so the advisory-lock registry writes what each take held
+(packages/envoy/internal/dispatch/store/advisorystore/recorder.go); then every test of that
+package, with `DISPATCH_LOCK_ORDER_PACKAGES` naming each test binary that must have written a
+record. The order tests fail on a cycle of the graph that the registry's `KnownCycles` does not
+hold, a cycle through a listed cycle's exempt edge among them, on a listed cycle no record shows,
+and on an edge that runs against the published `Order`; a failed run uploads the records as
+`lock-order-records`. The package's other tests are the registry's key, row, migration and timer
+tests: the package is in an envoy-go leg too, but
+envoy-go is held back on a pull request, so this job is where a pull request that changes the
+server runs them. `LOCK_ORDER_TESTS` is the list of tests the script runs, and a file it names that
+is gone or holds no test fails the step; a package added to `LOCK_ORDER_TESTS` also goes into
+`.github/scripts/BUILD.bazel#dispatch_lock_order_go_srcs` so Bazel tracks its transitive Go
+sources outside the two Dispatch `:tree` targets. The tests are the access package's, the API's,
+events', the store's and prioritystore's, the packages a pull request to the Dispatch server
+changes, and the job compiles
+five test binaries of them, and the order tests' own, and runs some ninety tests, so it runs on
+the pull request rather than being held back for the
+queue. It shares ci-job-dispatch-memory.yaml with dispatch-memory and dispatch-memory-cistore
+(.github/ci-notes/ci.md#two-jobs-that-call-one-file) and restores go-envoy-test, as that job does
+(.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test).
+
 ## The real-process memory tests, and why they are a job of their own
 
 The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
@@ -3164,20 +3199,23 @@ outside the module cache on its directory.
 
 ## Why the envoy lanes with a database restore go-envoy-test
 
-dispatch-memory and dispatch-multiprocess restore go-envoy-test and save nothing, as the
-two-builds jobs do; envoy-go-race and envoy-go-race-api restore go-envoy-race, which holds the
-same modules, the ceiling program's objects and their race objects
-(.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family). Without an entry, a ceiling step's
-`go run ./internal/dispatch/store/cmd/connections` downloads 17 modules and compiles the store
-from nothing, 19 to 20 s of the step at the median against 1 s with go-envoy-test restored. Each
-push to main fills go-envoy-test with the test binary of every package of the envoy module, so it
-holds every module those jobs' host go downloads and the objects of every package it builds
-(their own tests are Bazel runs, whose test binaries Bazel's caches hold). The restore costs the
-entry's download: 17 to 21 s in envoy-go on an arm64 runner for 676 MiB, the module zips
-included, which the fill deletes.
-ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no database, restores
-none: it runs no ceiling step and no host go, and its one Go step, the CI store's memory test
-under `--config=memory`, is a Bazel run, whose test binary Bazel's caches hold.
+dispatch-memory, dispatch-lock-order and dispatch-multiprocess restore go-envoy-test and save
+nothing, as the two-builds jobs do; envoy-go-race and envoy-go-race-api restore go-envoy-race,
+which holds the same modules, the ceiling program's objects and their race objects
+(.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family).
+Without an entry, a ceiling step's `go run ./internal/dispatch/store/cmd/connections` downloads
+17 modules and compiles the store from nothing, 19 to 20 s of the step at the median against
+1 s with go-envoy-test restored.
+Each push to main fills go-envoy-test with the test binary of every package of the envoy module,
+so it holds every module those jobs' host go downloads and the objects of every package it builds.
+dispatch-lock-order's Bazel step target runs the recording script's host go commands, so it reads
+the same cache.
+The other jobs' test binaries are Bazel runs, whose binaries Bazel's caches hold.
+The restore costs the entry's download: 17 to 21 s in envoy-go on an arm64 runner for 676 MiB,
+the module zips included, which the fill deletes.
+ci-job-dispatch-memory.yaml's dispatch-memory-cistore job, which has no database, restores none:
+it runs no ceiling step and no host go, and its one Go step, the CI store's memory test under
+`--config=memory`, is a Bazel run, whose test binary Bazel's caches hold.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,
@@ -3965,3 +4003,29 @@ What stays the same: a branch's test code still runs in the job that writes the 
 still print a false verdict, as it could when the job wrote its results through the broker. The
 commit, the job and the check of each result are read from GitHub's record of the run and from
 the files at its commit, never from the job.
+
+## Why dispatch-ui carries no label term
+
+The dashboard's and the proof editor's fast checks carry no label term, only the every-job term,
+so they come back on every push.
+
+## Why text-checks carries no label term
+
+The checks whose subject is text run in a job with no database and carry no label term, only the
+every-job term, since it is one of the cheapest jobs of the file.
+
+## How migration-base sets the base commit
+
+A dispatch that names `migration-base` is measured against that commit in `changes`,
+`changelog-fragments`, `envoy-go-build` and `text-checks`: `.github/scripts/edited-migrations-base.sh`
+reads the input from `MIGRATION_BASE`.
+
+## Why changes skips the Bazel disk cache
+
+`changes` runs only `bazel query` and `bazel mod` (bazel-diff, `bazel/affected.sh`), which execute
+no actions and never read the disk cache.
+
+## Why broker-client has no build
+
+The secrets broker's TypeScript client, which `packages/envoy-client`'s broker credential imports,
+has no build: its consumers read its sources through the workspace.

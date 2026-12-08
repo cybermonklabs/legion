@@ -20,6 +20,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -30,6 +31,7 @@ go_library(
 go_test(
     name = "duty_test",
     srcs = [
+        "detached_hold_test.go",
         "exclusive_bounds_test.go",
         "exclusive_latency_test.go",
         "exclusive_test.go",
@@ -56,8 +58,10 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",

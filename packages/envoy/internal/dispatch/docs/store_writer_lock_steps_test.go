@@ -206,7 +206,7 @@ type docsRun struct {
 var (
 	// docsOwnerStatement is store.LockOwners' advisory lock of an owner, which lockArtifactOwner
 	// and refs.LockCommentOwners take.
-	docsOwnerStatement = store.OwnerLockStatement
+	docsOwnerStatement = storetest.OwnerLockStatement
 )
 
 const (

@@ -705,9 +705,12 @@ type summary struct {
 	// seed.json beside the spec loop's from the loop seed. Events and Requests above count the
 	// two together, which is what the pass rule reads (curves.go). It is absent for a step that
 	// drove one population, whose whole load is already counted above.
-	Populations     []populationSummary `json:"populations,omitempty"`
-	Resources       *resourcesSummary   `json:"resources"`
-	CommitOrderLock lockSummary         `json:"commit_order_lock"`
+	Populations []populationSummary `json:"populations,omitempty"`
+	Resources   *resourcesSummary   `json:"resources"`
+	// AdvisoryLocks is each Dispatch advisory lock that the window's samples of /metrics saw
+	// move, by its registry row's name: the waits and holds the server timed over the window
+	// (summarizeAdvisoryLocks). Absent when no scrape held the lock timers.
+	AdvisoryLocks map[string]advisoryLockTimes `json:"advisory_locks,omitempty"`
 	// XIDHolds is the transaction-id hold sampler's summary; null only in a summary.json written
 	// by a loadgen without the sampler.
 	XIDHolds       *xactSummary     `json:"xid_holds"`
@@ -1442,14 +1445,13 @@ func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 	return rt, rt.render(is, project)
 }
 
-// probes are the 5 s sampler, the lock probe (1 s), the ungranted-lock sampler (1 s), the
+// probes are the 5 s sampler, the ungranted-lock sampler (1 s), the
 // accept-backlog sampler (1 s), the transaction-id hold sampler (-xact-interval), the
 // transaction-id probe, the profiles, the rooms' and the pod's cpu.stat window readings and, in a
 // step with editors, the room sampler (100 ms).
 type probes struct {
 	smp      *sampler
 	smpDone  chan struct{} // closed when the sampler, which runs until ctx ends, has returned
-	lp       *lockProbe
 	ls       *lockSampler
 	acc      *acceptSampler
 	xs       *xactSampler
@@ -1465,13 +1467,13 @@ type probes struct {
 	throttleStart, throttleEnd cpuThrottle
 }
 
-// startProbes starts the probes. The two lock samplers run from 20 s into the window to its end,
+// startProbes starts the probes. The ungranted-lock sampler runs from 20 s into the window to its end,
 // the accept-backlog sampler from the step's start to the window's end, the room sampler from the
 // window's start to its end, and the transaction-id hold sampler, unless -xact-interval 0 turned
 // it off, over the whole window. The sampler reads pulls' counts at each sample, when pulls is not
 // nil, and Dispatch's heap every 15 s under -heap-samples.
 func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
-	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), lp: &lockProbe{}, ls: &lockSampler{},
+	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), ls: &lockSampler{},
 		acc: newAcceptSampler(st.cfg.ep.dispatch), xs: &xactSampler{tr: newXactTracker(st.cfg.xactInterval)}}
 	p.smp.pulls = pulls
 	p.smp.heapSamples = st.cfg.heapSamples
@@ -1485,7 +1487,6 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		lockFrom = st.winStart
 	}
 	pg := st.cfg.ep.pg
-	p.wg.Go(func() { p.lp.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
 	p.wg.Go(func() { p.ls.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
 	if st.cfg.xactInterval > 0 {
 		p.wg.Go(func() { p.xs.loop(ctx, pg, "dispatch", st.winStart, st.winEnd, st.lg) })
@@ -1625,10 +1626,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
 		},
-		CommitOrderLock: summarizeLock(pr.lp.samples, pr.lp.errors),
-		UngrantedLocks:  summarizeUngranted(pr.ls.samples, pr.ls.errors),
-		Live:            summarizeLive(frames, ws, commits),
-		LiveBytes:       live.sockets.bytes.Load(),
+		UngrantedLocks: summarizeUngranted(pr.ls.samples, pr.ls.errors),
+		Live:           summarizeLive(frames, ws, commits),
+		LiveBytes:      live.sockets.bytes.Load(),
 	}
 	if cfg.liveResume {
 		recs := live.sockets.reconnects()
@@ -1691,6 +1691,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		}
 	}
 	sum.Metrics = summarizeMetrics(ss, sum.Requests.Answered+sum.Events.Answered)
+	sum.AdvisoryLocks = summarizeAdvisoryLocks(pr.smp.advisoryLocks())
 	if len(cfg.schedule) >= 2 {
 		sum.Recovery = computeRecovery(cfg.schedule, st.winStart, st.winEnd, reqs, ws, commits, cfg.recoveryRefP99)
 	}
@@ -1800,7 +1801,7 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 // (errStackExits), the run's commit rows were not read (events.commits_error), so its committed,
 // receipt and delivery columns measure nothing, or the stream gained more consumers over the step
 // than its sessions account for (errStreamConsumers). The other reads of the run's database, the
-// lock probe, the ungranted-lock sampler, the 5 s sampler's pg_stat_activity, the transaction-id
+// ungranted-lock sampler, the 5 s sampler's pg_stat_activity, the transaction-id
 // probe and the Postgres version, feed none of those columns: a failure of one marks its own
 // table, or meta.json, and does not fail the step.
 func stepFailure(sum summary) error {

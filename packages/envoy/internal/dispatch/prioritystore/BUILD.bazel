@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -21,6 +22,7 @@ go_test(
     name = "prioritystore_test",
     srcs = ["prioritystore_test.go"],
     embed = [":prioritystore"],
+    visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",

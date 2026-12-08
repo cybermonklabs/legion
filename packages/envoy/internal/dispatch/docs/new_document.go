@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The artifact upload handler (api's storeArtifact) and CreateDocument share the functions that
@@ -76,7 +77,7 @@ type NewArtifact struct {
 // a title correction or removal of a project document (beginArtifactWrite). These writes take
 // the project lock before any row lock, room lock or document owner lock.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`, project); err != nil {
+	if _, err := advisorystore.LockProjectArtifacts(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)
 	}
 	return nil
@@ -295,6 +296,13 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 	artifact, node, err := QueueNewArtifact(ctx, ledger, row)
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err
+	}
+	// No other transaction can hold the room of the document this transaction creates, nor the
+	// owner lock of one that no issue owns: the lock-order recorder takes their takes as classes of
+	// their own.
+	ctx = advisorystore.CreatedRoom(ctx, artifact.ID)
+	if row.IssueKey == nil {
+		ctx = advisorystore.CreatedOwner(ctx, store.ArtifactOwner(artifact.ID).LockKey())
 	}
 	written, err := WriteDocumentText(withVersionedSeed(ctx), documents, artifact.ID, markdown, row.CreatedBy, nil, true, nil)
 	if err != nil {

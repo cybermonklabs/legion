@@ -1097,7 +1097,7 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 // the backend waiting on the owner-lock statement behind holder is the title change's.
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) {
 	t.Helper()
-	storetest.WaitForStatementBehind(t, database, holder, store.OwnerLockStatement)
+	storetest.WaitForStatementBehind(t, database, holder, storetest.OwnerLockStatement)
 }
 
 // renameIssue changes the issue's title as the test's login and returns the status Dispatch

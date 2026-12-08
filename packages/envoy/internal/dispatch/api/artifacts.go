@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -930,6 +931,17 @@ func (s *server) storeArtifact(
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		// No other transaction can hold the room of a document this transaction creates, whose id
+		// QueueNewArtifact made, nor, for a document no issue owns and so its own owner, its owner
+		// lock: the lock-order recorder takes their takes, the document service's and the event
+		// append's, as classes of their own.
+		r = r.WithContext(advisorystore.CreatedRoom(r.Context(), artifact.ID))
+		documentCtx = advisorystore.CreatedRoom(documentCtx, artifact.ID)
+		if target.IssueKey == nil {
+			created := store.ArtifactOwner(artifact.ID).LockKey()
+			r = r.WithContext(advisorystore.CreatedOwner(r.Context(), created))
+			documentCtx = advisorystore.CreatedOwner(documentCtx, created)
 		}
 	} else if err != nil {
 		s.writeHandlerError(w, r, err)

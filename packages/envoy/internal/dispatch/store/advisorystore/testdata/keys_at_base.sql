@@ -1,0 +1,422 @@
+-- Dispatch advisory locks at a304f0d2cfb3d7dc86955283c1de62c4102db891.
+-- On a fresh database migrated at that commit, run from packages/envoy:
+-- psql "$DB" -X -q -A -F '|' -v ON_ERROR_STOP=1 -f internal/dispatch/store/advisorystore/testdata/keys_at_base.sql
+-- To capture the new rows alone on a database migrated at the newer head, add
+-- -v fixture_base=false. Keep the original captures as they are.
+-- Line format: row|take mode|scope|inputs|locktype|classid|objid|objsubid|pg_locks.mode
+-- Inputs are semicolon-separated name=value pairs (empty for a constant key).
+-- A tried take can grant either ExclusiveLock or ShareLock; the last column records which.
+-- For test-hook, pid is this capture's backend PID, not a fixed key to replay.
+-- Source paths are relative to packages/envoy. Where a statement has parameters,
+-- the fixed arguments below stand in for the base's pgx bindings.
+
+\pset tuples_only on
+\set issue ACME-1
+\set artifact 00000000-0000-4000-8000-000000000001
+\set project ACME
+\set login alice
+\set email ' Alice@Example.com '
+\set group_name release-reviewers
+\set session fixture-session
+\set root ACME-2
+\set repo example/acme
+\set lease ci-reconcile
+
+create temporary view fixture_advisory_locks as
+select locktype, classid, objid, objsubid, mode
+from pg_locks
+where pid = pg_backend_pid() and locktype = 'advisory';
+
+\if :{?fixture_base}
+\else
+\set fixture_base true
+\endif
+\if :fixture_base
+
+-- internal/dispatch/store/ownerlock.go:26,78-79,137,177-179,184-185
+-- public.owner_lock takes the gate as well; capture the gate separately below.
+prepare fixture_owner_exclusive as
+select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock;
+prepare fixture_owner_shared as
+select locked_key, legacy_fleet from public.owner_lock('shared', $1, $2::text[], $3, $4) as owner_lock;
+prepare fixture_owner_tried as
+select locked_key, legacy_fleet from public.owner_lock('try', $1, $2::text[], $3, $4) as owner_lock;
+
+begin;
+execute fixture_owner_exclusive(0x4F574E52, array['issue:' || :'issue'], 600, 3600) \g /dev/null
+select 'owner-lock/issue', 'exclusive', 'transaction', 'issue=' || :'issue', *
+from fixture_advisory_locks where classid <> 0x4F574E47;
+rollback;
+
+begin;
+execute fixture_owner_shared(0x4F574E52, array['issue:' || :'issue'], 600, 3600) \g /dev/null
+select 'owner-lock/issue', 'shared', 'transaction', 'issue=' || :'issue', *
+from fixture_advisory_locks where classid <> 0x4F574E47;
+rollback;
+
+begin;
+execute fixture_owner_tried(0x4F574E52, array['issue:' || :'issue'], 600, 3600) \g /dev/null
+select 'owner-lock/issue', 'tried', 'transaction', 'issue=' || :'issue', *
+from fixture_advisory_locks where classid <> 0x4F574E47;
+rollback;
+
+begin;
+execute fixture_owner_exclusive(0x4F574E52, array['artifact:' || :'artifact'], 600, 3600) \g /dev/null
+select 'owner-lock/artifact', 'exclusive', 'transaction', 'artifact=' || :'artifact', *
+from fixture_advisory_locks where classid <> 0x4F574E47;
+rollback;
+
+begin;
+execute fixture_owner_shared(0x4F574E52, array['artifact:' || :'artifact'], 600, 3600) \g /dev/null
+select 'owner-lock/artifact', 'shared', 'transaction', 'artifact=' || :'artifact', *
+from fixture_advisory_locks where classid <> 0x4F574E47;
+rollback;
+
+begin;
+execute fixture_owner_tried(0x4F574E52, array['artifact:' || :'artifact'], 600, 3600) \g /dev/null
+select 'owner-lock/artifact', 'tried', 'transaction', 'artifact=' || :'artifact', *
+from fixture_advisory_locks where classid <> 0x4F574E47;
+rollback;
+
+begin;
+execute fixture_owner_exclusive(0x4F574E52, array['project:' || :'project'], 600, 3600) \g /dev/null
+select 'owner-lock/project', 'exclusive', 'transaction', 'project=' || :'project', *
+from fixture_advisory_locks where classid <> 0x4F574E47;
+rollback;
+
+begin;
+execute fixture_owner_shared(0x4F574E52, array['project:' || :'project'], 600, 3600) \g /dev/null
+select 'owner-lock/project', 'shared', 'transaction', 'project=' || :'project', *
+from fixture_advisory_locks where classid <> 0x4F574E47;
+rollback;
+
+begin;
+execute fixture_owner_tried(0x4F574E52, array['project:' || :'project'], 600, 3600) \g /dev/null
+select 'owner-lock/project', 'tried', 'transaction', 'project=' || :'project', *
+from fixture_advisory_locks where classid <> 0x4F574E47;
+rollback;
+
+-- internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql:163
+begin;
+select public.owner_lock_fleet(600, 3600) \g /dev/null
+select 'owner-lock-gate', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql:106,123-124
+-- Protocol 0 fires the base's exclusive arrival trigger.
+begin;
+insert into public.dashboard_builds (build, entry, owner_lock_protocol)
+values ('fixture-build', 'index.html', 0);
+select 'owner-lock-gate', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/store/access_rule.go:50,73,97-100
+begin;
+select count(pg_advisory_xact_lock(hashtext('dispatch-session-owner'), hashtext(lost.login)))
+from (select distinct tied.login from unnest(array[:'login']::text[]) as tied (login)
+      order by tied.login offset 0) as lost \g /dev/null
+select 'session-owner', 'exclusive', 'transaction', 'login=' || :'login', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/access/store.go:704-715; internal/dispatch/events/broker.go:315,321
+begin;
+with locked as (
+    select pg_advisory_xact_lock_shared(hashtext('dispatch-session-owner'), hashtext(:'login'::text))
+), written as (
+    insert into session_owners (session_id, login)
+    select :'session', :'login' from locked
+    where not exists (
+        select 1 from session_owners recorded where recorded.session_id = :'session' and recorded.login = :'login')
+    returning 1
+)
+select count(*), (select pg_notify('dispatch_session_access_changed', '') from written limit 1) from written \g /dev/null
+select 'session-owner', 'shared', 'transaction', 'login=' || :'login' || ';session=' || :'session', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/store/machine_login_revocations.go:53,62
+begin;
+select pg_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim(:'email')), 0)) \g /dev/null
+select 'machine-login-approvals', 'exclusive', 'transaction', 'email=' || :'email', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/store/machine_login_revocations.go:53,107
+begin;
+select pg_try_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim(:'email')), 0)) \g /dev/null
+select 'machine-login-approvals', 'tried', 'transaction', 'email=' || :'email', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/access/store.go:101
+begin;
+select pg_advisory_xact_lock(hashtextextended('access_group:' || :'group_name', 0)) \g /dev/null
+select 'access-group-name', 'exclusive', 'transaction', 'name=' || :'group_name', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/access/store.go:399
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0) \g /dev/null
+select 'slack-channels', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/access/store.go:952
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext(:'login')) \g /dev/null
+select 'group-owner', 'exclusive', 'transaction', 'owner=' || :'login', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/api/agent_artifacts.go:82
+begin;
+select pg_advisory_xact_lock(hashtext('agent-artifacts:' || :'session')) \g /dev/null
+select 'agent-artifacts', 'exclusive', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/api/issue_parent.go:173
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext(:'project')) \g /dev/null
+select 'project-issue-dependencies', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/api/issue_parent.go:209
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
+select 'deployment-issue-dependencies', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/api/issue_rank.go:20
+begin;
+select pg_advisory_xact_lock(hashtext('issue-rank:' || :'project')) \g /dev/null
+select 'issue-rank', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/api/spec_terms.go:55
+begin;
+select pg_advisory_xact_lock(hashtext('spec-terms:' || :'root')) \g /dev/null
+select 'spec-terms', 'exclusive', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/api/state.go:654,673
+begin;
+select pg_advisory_xact_lock(0x4D41524B, hashtext(:'login'::text)) \g /dev/null
+select 'person-marks', 'exclusive', 'transaction', 'login=' || :'login', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/api/state.go:654,671
+begin;
+select pg_advisory_xact_lock_shared(0x4D41524B, hashtext(:'login'::text)) \g /dev/null
+select 'person-marks', 'shared', 'transaction', 'login=' || :'login', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/api/test_hooks_fanout.go:56,181-184
+select pg_try_advisory_lock(0x484F4F4B, pg_backend_pid()) \g /dev/null
+select 'test-hook', 'tried', 'session', 'pid=' || pg_backend_pid(), * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- internal/dispatch/dashboard/dashboard.go:40,123
+begin;
+select pg_advisory_xact_lock_shared(hashtext('dispatch-dashboard-assets')) \g /dev/null
+select 'dashboard-assets', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/dashboard/dashboard.go:40,293
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-dashboard-assets')) \g /dev/null
+select 'dashboard-assets', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/delivery/groups.go:147
+begin;
+select pg_advisory_xact_lock(hashtext('delivery-session-groups')) \g /dev/null
+select 'delivery-session-groups', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/docs/conditional_edit_queue.go:32,47,176
+begin;
+select pg_advisory_xact_lock(0x51554555, hashtext(:'artifact')) \g /dev/null
+select 'conditional-edit-queue', 'exclusive', 'transaction', 'artifact=' || :'artifact', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/docs/copied_asks.go:238,250,300
+begin;
+select pg_advisory_xact_lock(0x434F5059, hashtext(:'project')) \g /dev/null
+select 'project-copies', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/docs/decision_step.go:124,158
+select pg_advisory_lock(0x4444454349534E53) \g /dev/null
+select 'decision-step', 'exclusive', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- internal/dispatch/docs/decision_step.go:124,164
+select pg_try_advisory_lock(0x4444454349534E53) \g /dev/null
+select 'decision-step', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- internal/dispatch/docs/new_document.go:78
+begin;
+select pg_advisory_xact_lock(hashtext('project-artifacts:' || :'project')) \g /dev/null
+select 'project-artifacts', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/docs/persistence.go:331; also docs/service.go:2580 under a lock timeout
+begin;
+select pg_advisory_xact_lock(hashtext(:'artifact')) \g /dev/null
+select 'document-room', 'exclusive', 'transaction', 'room=' || :'artifact', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/docs/persistence.go:944; also docs/room_appends.go:210 in the opening batch
+select pg_advisory_lock(hashtext(:'artifact')) \g /dev/null
+select 'document-room', 'exclusive', 'session', 'room=' || :'artifact', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- internal/dispatch/docs/persistence.go:949
+select pg_try_advisory_lock(hashtext(:'artifact')) \g /dev/null
+select 'document-room', 'tried', 'session', 'room=' || :'artifact', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- internal/dispatch/duty/exclusive.go:42,48,318
+select pg_try_advisory_lock(0x4C4F4F50, hashtext(:'lease')) \g /dev/null
+select 'duty-lease', 'tried', 'session', 'lease=' || :'lease', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- internal/dispatch/embedqueue/counts.go:93,248
+begin;
+select pg_advisory_xact_lock(hashtext('search-coverage-counts')) \g /dev/null
+select 'search-coverage-counts', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/files/backfill.go:32,47
+select pg_try_advisory_lock(0x4C4547494F4E3532) \g /dev/null
+select 'files-backfill', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- internal/dispatch/prioritystore/rank.go:99
+begin;
+select pg_advisory_xact_lock(hashtext('priority-rank')) \g /dev/null
+select 'priority-rank', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/processes/processes.go:83,362,505
+begin;
+select pg_advisory_xact_lock(0x4450524F43524547) \g /dev/null
+select 'process-registry', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/startup/started.go:81,193,277
+begin;
+select pg_try_advisory_xact_lock(0x44414E4E4F554E43) \g /dev/null
+select 'build-announce', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/store/repo_rename_pass.go:64,196
+begin;
+select pg_advisory_xact_lock(0x524E414D, 0) \g /dev/null
+select 'repo-rename', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- internal/dispatch/store/store.go:314,347
+select pg_try_advisory_lock(8150001) \g /dev/null
+select 'migration', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- internal/dispatch/store/migrations/0100_delivery_changes.up.sql:31-38,107
+begin;
+select delivery_change_log('settings', null, null, null, null, null) \g /dev/null
+select 'delivery-change-log', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+\else
+
+-- fbf8cf6f internal/dispatch/legion/store.go:96
+prepare fixture_observations as select pg_advisory_xact_lock($1, 0);
+begin;
+execute fixture_observations(6901) \g /dev/null
+\echo '# captured at fbf8cf6f (internal/dispatch/legion/store.go:96)'
+select 'legion-observations', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- fbf8cf6f internal/dispatch/store/search_items.go:362
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0) \g /dev/null
+\echo '# captured at fbf8cf6f (internal/dispatch/store/search_items.go:362)'
+select 'search-items', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 7481eb71 internal/dispatch/delivery/pull_request_heads.go:311
+prepare fixture_link_read as
+select pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)) from (values ($2::bigint)) pr(number);
+begin;
+execute fixture_link_read(:'repo', 7) \g /dev/null
+\echo '# captured at 7481eb71 (internal/dispatch/delivery/pull_request_heads.go:311)'
+select 'pull-request-link-read', 'exclusive', 'transaction', 'repo=' || :'repo' || ';number=7', * from fixture_advisory_locks;
+rollback;
+
+-- 7481eb71 internal/dispatch/mergewindow/evaluator_state.go:76
+prepare fixture_post_budget as select pg_advisory_xact_lock($1,hashtext($2));
+\set installation 4711
+begin;
+execute fixture_post_budget(1297568340, :'installation') \g /dev/null
+\echo '# captured at 7481eb71 (internal/dispatch/mergewindow/evaluator_state.go:76)'
+select 'merge-window-post-budget', 'exclusive', 'transaction', 'installation=' || :'installation', * from fixture_advisory_locks;
+rollback;
+-- 3dbd603c internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:76-79, the
+-- body of priority_members_lock, which store/priority_members_fill.go and the recompute call
+begin;
+select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-members'), 0) \g /dev/null
+\echo '# captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:78)'
+select 'priority-members', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- dd5508d2 internal/dispatch/store/migrations/20261206010100_priority_members_fields.up.sql:67-74,
+-- the body of priority_members_lock_shared, with dispatch.priority_members_exclusive unset
+begin;
+select priority_members_lock_shared() \g /dev/null
+\echo '# captured at dd5508d2 (internal/dispatch/store/migrations/20261206010100_priority_members_fields.up.sql:72)'
+select 'priority-members', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- e8ab7618 internal/dispatch/docs/decision_step.go:242,276,433
+select pg_advisory_lock(0x44524553544F5245) \g /dev/null
+\echo '# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:242,276)'
+select 'decision-restore', 'exclusive', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- e8ab7618 internal/dispatch/docs/decision_step.go:242,282,433
+select pg_try_advisory_lock(0x44524553544F5245) \g /dev/null
+\echo '# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:242,282)'
+select 'decision-restore', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 87ea56b8 internal/dispatch/delivery/deploys.go:78, the deploy lock of one program
+\set program renderer
+begin;
+select pg_advisory_xact_lock(hashtextextended('deploy:' || :'repo' || ':' || :'program', 0)) \g /dev/null
+\echo '# captured at 87ea56b8 (internal/dispatch/delivery/deploys.go:78)'
+select 'deploy-program', 'exclusive', 'transaction', 'repo=' || :'repo' || ';program=' || :'program', * from fixture_advisory_locks;
+rollback;
+
+-- e957641d internal/dispatch/store/storetest/server_template.go:50-51,262,368,513, under
+-- storetest's production scheme and a template name of its form
+\set build_class 'envoy dispatch storetest template build'
+\set hold_class 'envoy dispatch storetest template hold'
+\set template dispatch_shared_v1_0123456789abcdef_0123456789ab
+select pg_advisory_lock(hashtext(:'build_class'), 0) \g /dev/null
+\echo '# captured at e957641d (internal/dispatch/store/storetest/server_template.go:368)'
+select 'storetest-template-build', 'exclusive', 'session', 'class=' || :'build_class', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+select pg_advisory_lock_shared(hashtext(:'hold_class'), hashtext(:'template')) \g /dev/null
+\echo '# captured at e957641d (internal/dispatch/store/storetest/server_template.go:262)'
+select 'storetest-template-hold', 'shared', 'session', 'class=' || :'hold_class' || ';template=' || :'template', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+select pg_try_advisory_lock(hashtext(:'hold_class'), hashtext(:'template')) \g /dev/null
+\echo '# captured at e957641d (internal/dispatch/store/storetest/server_template.go:513)'
+select 'storetest-template-hold', 'tried', 'session', 'class=' || :'hold_class' || ';template=' || :'template', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 5e25760c internal/dispatch/graphstore/lens_catalogue.go:84
+\set lens_kind fixture-kind
+begin;
+select pg_advisory_xact_lock(hashtext('lens-kind:' || :'lens_kind')) \g /dev/null
+\echo '# captured at 5e25760c (internal/dispatch/graphstore/lens_catalogue.go:84)'
+select 'lens-kind', 'exclusive', 'transaction', 'id=' || :'lens_kind', * from fixture_advisory_locks;
+rollback;
+\endif

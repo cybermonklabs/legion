@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,7 +37,7 @@ func isolatePG(t *testing.T) {
 func testStack() *stackFile {
 	return &stackFile{
 		Name: "loadtest-abc", DispatchToken: "agent-secret", ListenerToken: "listener-secret",
-		Ports: stackPorts{Postgres: 15432, Proxy: 15433, ProxyStats: 15434, NATS: 14222, NATSMonitor: 18222, Listener: 19120, Dispatch: 18777, Pprof: 16061, Metrics: 16062},
+		Ports: stackPorts{Postgres: 15432, Proxy: 15433, ProxyStats: 15434, NATS: 14222, NATSMonitor: 18222, Listener: 19120, Dispatch: 18777, Pprof: 16061},
 		PIDs:  stackPIDs{Postgres: 11, Dispatch: 12},
 	}
 }
@@ -65,12 +67,12 @@ func TestGuardRefusesAFlagThatDiffersFromTheStack(t *testing.T) {
 
 func TestGuardTakesEndpointsFromTheStack(t *testing.T) {
 	isolatePG(t)
-	e, err := resolveEndpoints(endpointFlags{url: "http://127.0.0.1:18777/", metrics: "http://127.0.0.1:16062/"}, testStack())
+	e, err := resolveEndpoints(endpointFlags{url: "http://127.0.0.1:18777/", metrics: "http://127.0.0.1:18777/"}, testStack())
 	if err != nil {
 		t.Fatalf("a flag equal to the stack's value was refused: %v", err)
 	}
 	if e.dispatch != "http://127.0.0.1:18777" || e.pg != "postgres://postgres@127.0.0.1:15432/dispatch?sslmode=disable" ||
-		e.listenerToken != "listener-secret" || e.natsServerName != "loadtest-abc" || e.metrics != "http://127.0.0.1:16062" {
+		e.listenerToken != "listener-secret" || e.natsServerName != "loadtest-abc" || e.metrics != "http://127.0.0.1:18777" {
 		t.Fatalf("endpoints %+v do not come from the stack", e)
 	}
 	if e.pids["postgres"] != 11 || e.pids["dispatch"] != 12 {
@@ -81,6 +83,129 @@ func TestGuardTakesEndpointsFromTheStack(t *testing.T) {
 	}
 	if e.proxyStats != "http://127.0.0.1:15434" {
 		t.Fatalf("proxy stats %q, want the stack's proxy_stats port", e.proxyStats)
+	}
+}
+
+// The server serves /metrics on its API port (cmd/dispatch's dispatchHandler), so a step with no
+// -metrics scrapes the stack's Dispatch API, where the lock timers are; a stack.json written
+// before keeps a metrics port that nothing reads
+// (TestAStackJSONWithTheRetiredMetricsPortIsReadWithOneWarning).
+func TestTheStacksMetricsAreDispatchsOwnPort(t *testing.T) {
+	isolatePG(t)
+	e, err := resolveEndpoints(endpointFlags{}, testStack())
+	if err != nil {
+		t.Fatalf("the stack's own endpoints were refused: %v", err)
+	}
+	if e.metrics != "http://127.0.0.1:18777" || e.metrics != e.dispatch {
+		t.Fatalf("the default -metrics is %q, want the stack's Dispatch API %q", e.metrics, e.dispatch)
+	}
+}
+
+type rolloutWarning struct {
+	level slog.Level
+	msg   string
+	attrs map[string]slog.Value
+}
+
+func rolloutWarnings(logs *logtest.Recorder) []rolloutWarning {
+	var out []rolloutWarning
+	for _, record := range logs.Records() {
+		w := rolloutWarning{level: record.Level, msg: record.Message, attrs: map[string]slog.Value{}}
+		record.Attrs(func(a slog.Attr) bool {
+			w.attrs[a.Key] = a.Value.Resolve()
+			return true
+		})
+		if _, ok := w.attrs["would_refuse"]; ok {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// File values can contain credentials. Check the warning's fields without logging those values.
+func checkRolloutWarning(t *testing.T, w rolloutWarning, field, replacement, file string, values ...string) {
+	t.Helper()
+	refuse := w.attrs["would_refuse"]
+	if w.level != slog.LevelWarn || w.attrs["field"].String() != field || w.attrs["replacement"].String() != replacement ||
+		w.attrs["file"].String() != file || refuse.Kind() != slog.KindBool || !refuse.Bool() {
+		t.Errorf("logged %s %q %v; want a warning with field=%s replacement=%s file=%s would_refuse=true",
+			w.level, w.msg, w.attrs, field, replacement, file)
+	}
+	for _, value := range values {
+		held := strings.Contains(w.msg, value)
+		for key, attr := range w.attrs {
+			held = held || key != "file" && strings.Contains(attr.String(), value)
+		}
+		if held {
+			t.Errorf("the warning %q %v prints %q, a value of %s", w.msg, w.attrs, value, file)
+		}
+	}
+}
+
+// The initial read warns. Subsequent PID refreshes must not repeat the warning.
+func TestAStackJSONWithTheRetiredMetricsPortIsReadWithOneWarning(t *testing.T) {
+	// Not parallel: it captures the process's default logger (logtest.SetDefault), and isolatePG sets environment variables (t.Setenv).
+	isolatePG(t)
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	dir := t.TempDir()
+	write := func(name, metrics string, dispatchPID int) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		body := fmt.Sprintf(`{"name": "loadtest-abc", "dispatch_token": "agent-secret", "listener_token": "listener-secret",
+  "ports": {"postgres": 15432, "proxy": 15433, "nats": 14222, "nats_monitor": 18222, "listener": 19120,
+            "dispatch": 18777, "pprof": 16061%s},
+  "pids": {"postgres": 11, "dispatch": %d}}`, metrics, dispatchPID)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	values := []string{"agent-secret", "listener-secret", "16062"}
+	old := write("old.json", `, "metrics": 16062`, 12)
+
+	e, err := endpointFlags{stack: old}.resolve()
+	if err != nil {
+		t.Fatalf("a stack.json that records ports.metrics was refused: %v", err)
+	}
+	if e.metrics != "http://127.0.0.1:18777" || e.metrics != e.dispatch {
+		t.Fatalf("the default -metrics is %q, want the stack's Dispatch API %q, never the retired port", e.metrics, e.dispatch)
+	}
+	warnings := rolloutWarnings(logs)
+	if len(warnings) != 1 {
+		t.Fatalf("the first read logged %d rollout warnings, want 1: %v", len(warnings), warnings)
+	}
+	checkRolloutWarning(t, warnings[0], "ports.metrics", "ports.dispatch", old, values...)
+
+	// The sampler reads the file again at each sample for the pids stack.sh moves.
+	write("old.json", `, "metrics": 16062`, 13)
+	smp := newSampler(e)
+	smp.refreshPIDs()
+	if pid := smp.currentPIDs()["dispatch"]; pid != 13 {
+		t.Fatalf("the sampler's reread of a stack.json that records ports.metrics took dispatch pid %d, want 13", pid)
+	}
+	if n := len(rolloutWarnings(logs)); n != 1 {
+		t.Fatalf("after the sampler's reread, %d rollout warnings in all, want the first read's one alone", n)
+	}
+
+	if url, _, _, err := backlogTarget(old, ""); err != nil || url != "nats://127.0.0.1:14222" {
+		t.Fatalf("backlog's read of a stack.json that records ports.metrics: %q, %v; want the stack's NATS", url, err)
+	}
+	warnings = rolloutWarnings(logs)
+	if len(warnings) != 2 {
+		t.Fatalf("backlog's first read logged %d rollout warnings in all, want 2: %v", len(warnings), warnings)
+	}
+	checkRolloutWarning(t, warnings[1], "ports.metrics", "ports.dispatch", old, values...)
+
+	current := write("current.json", "", 12)
+	if _, err := (endpointFlags{stack: current}).resolve(); err != nil {
+		t.Fatalf("a stack.json without ports.metrics was refused: %v", err)
+	}
+	if _, _, _, err := backlogTarget(current, ""); err != nil {
+		t.Fatalf("backlog refused a stack.json without ports.metrics: %v", err)
+	}
+	if warnings = rolloutWarnings(logs); len(warnings) != 2 {
+		t.Fatalf("a stack.json without ports.metrics drew rollout warnings: %v", warnings[2:])
 	}
 }
 

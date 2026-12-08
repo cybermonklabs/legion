@@ -179,7 +179,7 @@ var itemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
-			"opens (lockAskOwners, events.LockOwnerRows)",
+			"opens (lockAskOwners, store.LockOwnerRows)",
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
@@ -254,7 +254,7 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 // given holds one of the stored repository fields repoRenameLines lists, none of them an item
 // row: the pass writes no comment, message or ask and no block-state row of one, so there is no
 // owner lock for it to take. The only advisory lock it takes is its own, one line at a time
-// (repoRenameLockNamespace), and cmd/dispatch runs it once at boot, before the process serves.
+// (advisorystore.LockRepoRename), and cmd/dispatch runs it once at boot, before the process serves.
 const repoRenamePassException = "none, and none to take: these build the statements of the boot " +
 	"rename pass (store.RewriteRenamedRepositories), whose tables are those of the stored " +
 	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +

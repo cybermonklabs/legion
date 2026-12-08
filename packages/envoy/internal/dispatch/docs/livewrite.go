@@ -33,7 +33,7 @@ import (
 // (lockProjectCopies) where a settlement or an answer takes one; then the document's advisory lock
 // (lockDocumentRoom, which the transaction's one read of the document takes with the head,
 // readFork). None of these is a row lock, so none gives the transaction a transaction id. The
-// owner row itself is locked only by a write - the events' lockEventOwner, `for no key update`,
+// owner row itself is locked only by a write - store.QueueOwnerRow, `for no key update`,
 // when the transaction appends, or an update of the row - always under the owner's advisory lock,
 // so no other Dispatch writer holds it then. A joined read, which waits for the slot but writes
 // nothing, takes the owner lock alone. Postgres cannot see a wait for the slot, which is in

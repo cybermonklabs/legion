@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Settings is one project's Legion setting: the daemon Dispatch reads that project's state from.
@@ -67,8 +68,8 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 // (ObservationsLockKey, 0) that every insert this build makes into legion_observations takes
 // immediately before it draws its ids, and holds to its commit (QueueLockObservations): a whole
 // read's (recordObservations), a batch of state events' (recordEvents) and a seeded history's
-// (legiontest's seeding.write). It is the change log's lock in shape (delivery's
-// lockChangesStatement, (6900, 0)) under the next key, which no other lock of the module takes. An
+// (legiontest's seeding.write). It is the change log's lock in shape (advisorystore.DeliveryChangeLog,
+// (6900, 0)) under the next key, which no other lock of the module takes. An
 // id this build draws is therefore drawn only once every row of this build below it has committed
 // or rolled back, so a reader that pages the table by id, the Legion facts consumer's cursor
 // (legionfacts' readObservationPage), never meets a row of this build below one it has read.
@@ -87,13 +88,15 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 // either reaches this lock; FOR KEY SHARE on its projects row (its inserts' foreign keys), which
 // waits only for FOR UPDATE, a delete or a change of the key, none of which a writer takes; and the
 // notification queue's lock, which a transaction takes only as it commits.
-const ObservationsLockKey int32 = 6901
+const ObservationsLockKey = advisorystore.ObservationsLockKey
 
 // QueueLockObservations queues the observations' lock (ObservationsLockKey) into batch, so the
 // insert queued after it runs under it in the batch's one round trip and holds it to the commit of
 // the transaction the batch is sent in.
-func QueueLockObservations(batch *pgx.Batch) {
-	store.QueueExec(batch, "take the Legion observations' lock", `select pg_advisory_xact_lock($1, 0)`, ObservationsLockKey)
+func QueueLockObservations(batch *pgx.Batch, locks *advisorystore.Batch) {
+	take := advisorystore.LockLegionObservations()
+	sql, args := take.SQL()
+	locks.Track(store.QueueExec(batch, "take the Legion observations' lock", sql, args...), take)
 }
 
 // insertObservations runs insert, a statement that inserts into legion_observations, in tx under
@@ -101,13 +104,14 @@ func QueueLockObservations(batch *pgx.Batch) {
 // rows it inserted.
 func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...any) (int64, error) {
 	batch := &pgx.Batch{}
-	QueueLockObservations(batch)
+	var locks advisorystore.Batch
+	QueueLockObservations(batch, &locks)
 	var inserted int64
 	batch.Queue(insert, args...).Exec(func(tag pgconn.CommandTag) error {
 		inserted = tag.RowsAffected()
 		return nil
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := locks.Send(ctx, tx, batch).Close(); err != nil {
 		return 0, err
 	}
 	return inserted, nil

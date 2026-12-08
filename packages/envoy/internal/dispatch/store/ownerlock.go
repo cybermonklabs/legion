@@ -1,29 +1,25 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-// OwnerLockNamespace is the first key of every owner lock ("OWNR"). Postgres keeps the two-key
-// advisory key space apart from the single-key one, and within it the other namespaces of this
-// module are the owner lock gate's (OwnerLockGateNamespace, "OWNG"), the copy locks'
-// (docs.copiedAsksLockNamespace, "COPY"), the duty leases' (duty.leaseNamespace, "LOOP"), a
-// conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test
-// hooks' (api.testHookLockNamespace, "HOOK"), the API's person marks locks'
-// (api.personMarksLockNamespace, "MARK"), the boot's repository rename pass's
-// (repoRenameLockNamespace, "RNAM") and the hashtext of a name (the dependency locks), none of
-// which is this value, so an owner lock never waits on one of those whatever its owner hashes to.
+// OwnerLockNamespace is the first key of every owner lock, defined in advisorystore.
 // It is exported, with LockKey, so a test reads an owner's lock out of pg_locks by the keys this
 // file takes it with rather than by spelling them again (api/files_test.go).
-const OwnerLockNamespace int32 = 0x4F574E52
+const OwnerLockNamespace = advisorystore.OwnerLockNamespace
 
 // OwnerLockGateNamespace and OwnerLockGateKey are the two keys of the owner lock gate ("OWNG", 0),
 // a transaction advisory lock that migration 20261115200014_owner_lock_legacy_gate's functions take
@@ -34,12 +30,10 @@ const OwnerLockNamespace int32 = 0x4F574E52
 // registration (public.owner_lock_legacy_registration) for at most 5 seconds - so that arrival
 // waits for every transaction that holds it. A try that fails, because an arrival holds the gate
 // or waits for it, reads as an earlier build in the fleet, so no owner lock waits on an arrival.
-// Its first key is a namespace of its own among the module's two-key locks (OwnerLockNamespace's
-// list). They are exported, and spelled here as the migration spells them, so a test reads the
-// gate out of pg_locks.
+// The keys are defined in advisorystore and exported so a test reads the gate out of pg_locks.
 const (
-	OwnerLockGateNamespace int32 = 0x4F574E47
-	OwnerLockGateKey       int32 = 0
+	OwnerLockGateNamespace = advisorystore.OwnerLockGateNamespace
+	OwnerLockGateKey       = advisorystore.OwnerLockGateKey
 )
 
 // OwnerLockProtocol is the owner lock protocol this build registers in server_processes
@@ -87,13 +81,10 @@ const (
 	OwnerProject  OwnerKind = "project"
 )
 
-// ownerRowKinds is the order the owner rows of several kinds are taken in (lockOwnerRows):
-// documents, then issues, then projects, which is the order of the kinds' names. A build that
-// serialises on the owner row orders the owners of one transaction by `<kind>:<key>` as Go
-// compares strings (its events.lockOwners; its Inbox takes documents, then issues), so taking the
-// rows in the same order, and each kind's keys in byte order, takes any two rows in the order
-// that build takes them, and no cycle forms between the two.
-var ownerRowKinds = []OwnerKind{OwnerArtifact, OwnerIssue, OwnerProject}
+// ownerRowKinds orders both advisory statements and row-lock statements: documents, issues,
+// projects. Each advisory statement sorts by hashtext. The row locks sort each kind by key
+// instead, matching a build that serialises on the owner row (its events.lockOwners and Inbox).
+var ownerRowKinds = [...]OwnerKind{OwnerArtifact, OwnerIssue, OwnerProject}
 
 type Owner struct {
 	Kind OwnerKind
@@ -124,6 +115,18 @@ func OwnerOf(issueKey, artifactID *string) *Owner {
 	return nil
 }
 
+// OwnerOfEvent is the owner of an event that names an issue, document or project. An event
+// naming none has no lock. The event broker rejects events naming more than one.
+func OwnerOfEvent(issueKey, artifactID, projectKey *string) (Owner, bool) {
+	if owner := OwnerOf(issueKey, artifactID); owner != nil {
+		return *owner, true
+	}
+	if projectKey != nil {
+		return ProjectOwner(*projectKey), true
+	}
+	return Owner{}, false
+}
+
 // LockKey is the text whose hashtext is the lock's second key: `<kind>:<key>`, the same spelling
 // the event broker orders owners by. It is exported, with OwnerLockNamespace, for a test that
 // reads an owner's lock out of pg_locks (api/files_test.go).
@@ -138,12 +141,13 @@ type OwnerLocker interface {
 	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 }
 
-// The owner lock statements. Each names what it calls owner_lock and spells its keys' text type,
-// so a session waiting on one is told apart in pg_stat_activity from a wait on the copy lock
-// (docs.projectCopiesLock), and no scan of this module's SQL mistakes one for the other.
+// The owner lock statements (the statements advisorystore.OwnerLocks and advisorystore.OwnerWrite
+// take). Each names what it calls owner_lock and spells its keys' text type, so a session waiting on
+// one is told apart in pg_stat_activity from a wait on the copy lock
+// (advisorystore.LockProjectCopies), and no scan of this module's SQL mistakes one for the other.
 //
 // A read phase's owner lock is one call of public.owner_lock (migration
-// 20261115200014_owner_lock_legacy_gate), its arguments ownerLockArgs': $1 OwnerLockNamespace, $2
+// 20261115200014_owner_lock_legacy_gate), its arguments: $1 OwnerLockNamespace, $2
 // the owners' lock keys, $3 OwnerLockLegacyWindow and $4 OwnerLockMarkWindow in seconds. It runs
 // the fleet read first (public.owner_lock_fleet): whether an earlier build is in the fleet, a
 // server_processes row at owner lock protocol 0 that heartbeated within the one window or the mark
@@ -165,18 +169,6 @@ type OwnerLocker interface {
 //
 // The write phase's statement (QueueLockOwner), which takes again a lock the transaction holds,
 // carries no fleet read and takes no gate: the transaction's read phase took both.
-const (
-	ownerLock        = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
-	ownersLock       = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
-	ownersLockShared = `select locked_key, legacy_fleet from public.owner_lock('shared', $1, $2::text[], $3, $4) as owner_lock`
-	ownersTryLock    = `select locked_key, legacy_fleet from public.owner_lock('try', $1, $2::text[], $3, $4) as owner_lock`
-)
-
-// ownerLockArgs is the arguments of the read phase's owner lock statements above for the lock
-// keys keys.
-func ownerLockArgs(keys []string) []any {
-	return []any{OwnerLockNamespace, keys, OwnerLockLegacyWindow.Seconds(), OwnerLockMarkWindow.Seconds()}
-}
 
 // The head of each kind's row lock (ownerLockLevel.rowLocks): the rows of kind's owners named by
 // $1, each answering its key as text (an artifact's id canonical), whose `order by` takes them in
@@ -190,27 +182,26 @@ const (
 
 // ownerLockLevel is a level a read phase takes its owners' locks at, with both locks the level
 // decides in one value, so that the advisory lock and the row lock of one level cannot drift
-// apart: statement, the owner lock statement above that takes the owners' advisory locks at it,
-// and rowLocks, by kind, the statements that take the owners' rows at it beside an earlier build
+// apart: mode selects the advisory lock statement, and rowLocks holds, by kind, the statements
+// that take the owners' rows beside an earlier build
 // (lockOwnerRows), each with the clause that build takes the row with for the same work. At a
 // level that skips, an owner whose lock or row another transaction holds is left out of what the
 // lock answers rather than waited for. named is what the level's failures say after the owners
 // they name. Every read-phase owner lock runs at one of the three levels below, through
 // lockOwnersAt.
 type ownerLockLevel struct {
-	statement string
-	rowLocks  map[OwnerKind]string
-	skips     bool
-	named     string
+	mode     advisorystore.Mode
+	rowLocks map[OwnerKind]string
+	skips    bool
+	named    string
 }
 
 // The three levels. Each spells its row locks whole, a kind's head and the level's clause in one
 // constant expression, so api.TestNoForUpdateOnOwnerTables reads each owner table with its lock
-// clause in one statement. These and the write phase's events.lockEventOwner are the only
-// statements of this module that lock an owner row.
+// clause in one statement. These and QueueOwnerRow are the owner lock's row-lock statements.
 var (
 	ownerLockExclusive = &ownerLockLevel{
-		statement: ownersLock,
+		mode: advisorystore.Exclusive,
 		rowLocks: map[OwnerKind]string{
 			OwnerArtifact: ownerRowsArtifacts + " for no key update",
 			OwnerIssue:    ownerRowsIssues + " for no key update",
@@ -218,7 +209,7 @@ var (
 		},
 	}
 	ownerLockShared = &ownerLockLevel{
-		statement: ownersLockShared,
+		mode: advisorystore.Shared,
 		rowLocks: map[OwnerKind]string{
 			OwnerArtifact: ownerRowsArtifacts + " for share",
 			OwnerIssue:    ownerRowsIssues + " for share",
@@ -227,7 +218,7 @@ var (
 		named: " for share",
 	}
 	ownerLockTry = &ownerLockLevel{
-		statement: ownersTryLock,
+		mode: advisorystore.Tried,
 		rowLocks: map[OwnerKind]string{
 			OwnerArtifact: ownerRowsArtifacts + " for no key update skip locked",
 			OwnerIssue:    ownerRowsIssues + " for no key update skip locked",
@@ -248,9 +239,8 @@ func (level *ownerLockLevel) failed(owners []Owner, err error) error {
 // scan reads rows, the answer of level's owner lock statement for owners, whose lock keys are
 // keys, to their end, which runs the statement to its end and so takes every lock it names. It
 // answers the owners whose locks the statement took - every one at a level that waits, those its
-// rows name at one that skips - and the fleet read, which it records (noteOwnerLockMode). A try
-// that took none answers no row and so no fleet read, and nothing is recorded.
-func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) ([]Owner, bool, error) {
+// rows name at one that skips - and whether it answered a fleet read.
+func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) (held []Owner, legacy, answered bool, err error) {
 	defer rows.Close()
 	var byKey map[string]Owner
 	if level.skips {
@@ -259,34 +249,28 @@ func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) 
 			byKey[keys[index]] = owner
 		}
 	}
-	var held []Owner
-	legacy, answered := false, false
 	for rows.Next() {
 		if !level.skips {
 			if err := rows.Scan(nil, &legacy); err != nil {
-				return nil, false, err
+				return nil, false, false, err
 			}
 			answered = true
 			continue
 		}
 		var key string
 		if err := rows.Scan(&key, &legacy); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		answered = true
 		held = append(held, byKey[key])
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
-	if !answered {
-		return nil, false, nil
-	}
-	noteOwnerLockMode(legacy)
-	if !level.skips {
+	if answered && !level.skips {
 		held = owners
 	}
-	return held, legacy, nil
+	return held, legacy, answered, nil
 }
 
 type ownerLockMode int32
@@ -356,7 +340,7 @@ func noteOwnerLockMode(legacy bool) {
 // That row lock assigns the transaction its id from there on, which is the cost of a fleet with an
 // earlier build in it. The order is the lock and then the row, never the other way round: a writer
 // of this build in the advisory mode holds the lock and takes the row in its write phase
-// (events.lockEventOwner), so taking the row first would wait for it while it waits for the lock.
+// (QueueOwnerRow), so taking the row first would wait for it while it waits for the lock.
 //
 // While no earlier build is in the fleet, the statement tries the owner lock gate shared before
 // the lock (OwnerLockGateNamespace) and holds it to the transaction's end, so an earlier build that
@@ -372,19 +356,16 @@ func noteOwnerLockMode(legacy bool) {
 // The statement after the lock takes a fresh snapshot, which holds every commit of that holder.
 // LockOwnerAndRead sends the two in one round trip.
 //
-// A transaction that locks several owners takes them all through LockOwners, which orders them by
-// lock key. Taking the lock again in the transaction that holds it returns at once.
+// A transaction that locks several owners takes them all through LockOwners. Taking the lock
+// again in the transaction that holds it returns at once.
 func LockOwner(ctx context.Context, q OwnerLocker, owner Owner) error {
 	return LockOwners(ctx, q, owner)
 }
 
-// LockOwners takes the locks of every owner in owners (LockOwner) in one statement, sorted and
-// deduplicated by the lock's key rather than by the owner's name: two owners whose names hash to
-// the same key share one lock, and ordering by name could take that lock before a third owner's in
-// one transaction and after it in another, a cycle Postgres breaks with `deadlock detected`. Sorted
-// by key, every transaction takes any two keys in the same order. As with LockOwner, the reads the
-// locks guard come in statements after this one, and while the fleet read answers that an earlier
-// build is in the fleet, the owners' rows are taken between the two (lockOwnerRows).
+// LockOwners takes the locks of every owner in owners (LockOwner), one statement per kind in
+// documents, issues, projects order. Postgres sorts and deduplicates the keys within each
+// statement by hashtext. The statements go in one round trip. The reads they guard come after
+// them; while an earlier build is in the fleet, the owners' rows are taken first (lockOwnerRows).
 func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 	if len(owners) == 0 {
 		return nil
@@ -394,67 +375,84 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 }
 
 // lockOwnersAt is every read-phase owner lock, and the one place its rule is written. It takes the
-// advisory locks of owners at level in one statement, behind the fleet read and the gate
-// (level.statement), and while that fleet read answers that an earlier build is in the fleet, the
-// owners' rows at level in the round trip right after it (lockOwnerRows): that build's writers
-// serialise on the row and never take the advisory lock, so the row alone excludes them. It answers
-// the owners whose locks the transaction now holds - every one of owners, or at a level that
-// skips, those whose lock it took and, beside an earlier build, whose row it took too - and the
-// fleet read. With no earlier build in the fleet the lock is that one statement, which assigns the
-// transaction no transaction id.
+// advisory locks of owners at level, behind the fleet read and gate in each statement. If any
+// statement answers that an earlier build is in the fleet, it takes every held owner's row in the
+// round trip right after them (lockOwnerRows): that build's writers serialise on the row and
+// never take the advisory lock. It answers the owners whose locks the transaction now holds -
+// all owners, or at a level that skips, those whose lock it took and whose row it took if needed -
+// and the combined fleet read. With no earlier build, the lock assigns no transaction id.
 //
 // Only a test reads the fleet read it answers: raceWriter (ownerlock_fleet_test.go), whose writers
 // in the owner lock's races run at once and so each need their own transaction's answer, which
 // latestOwnerLockMode, the latest of the process's, is not. Every caller here drops it.
 //
 // read, when it is not nil, is the statement the locks guard, sent with them (LockOwnersAndRead):
-// in one batch behind the advisory lock's statement, one round trip. The batch is sent before the
+// in one batch behind the advisory statements, one round trip. The batch is sent before the
 // fleet read is answered, so read has already run when the answer says the owners' rows must be
 // taken too: read then ran before the rows were locked, and a process of an earlier build may have
 // been writing them. So in that mode its answer is dropped unread, and the round trip that takes
 // the rows runs read again behind them: one more round trip, in that mode alone.
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, bool, error) {
-	keys := lockKeys(owners)
-	var (
-		rows    pgx.Rows
-		results pgx.BatchResults
-		err     error
-	)
-	if read == nil {
-		rows, err = q.Query(ctx, level.statement, ownerLockArgs(keys)...)
+	groups, count := ownerLockKeyGroups(level, owners)
+	legacySeconds, markSeconds := OwnerLockLegacyWindow.Seconds(), OwnerLockMarkWindow.Seconds()
+	var results pgx.BatchResults
+	var held []Owner
+	var legacy, answered bool
+	scan := func(rows pgx.Rows, err error, keys []string) error {
+		if err != nil {
+			return err
+		}
+		taken, besideLegacy, hasAnswer, err := level.scan(rows, owners, keys)
+		if hasAnswer {
+			held, legacy, answered = taken, legacy || besideLegacy, true
+		}
+		return err
+	}
+	if count == 1 && read == nil {
+		rows, err := advisorystore.OwnerLocks(level.mode, groups[0], legacySeconds, markSeconds).Query(ctx, q)
+		if err := scan(rows, err, groups[0]); err != nil {
+			return nil, false, level.failed(owners, err)
+		}
 	} else {
 		batch := &pgx.Batch{}
-		batch.Queue(level.statement, ownerLockArgs(keys)...)
-		batch.Queue(read.sql, read.args...)
-		results = q.SendBatch(ctx, batch)
-		rows, err = results.Query()
-	}
-	var held []Owner
-	legacy := false
-	if err == nil {
-		held, legacy, err = level.scan(rows, owners, keys)
-	}
-	if err != nil {
-		if read != nil {
-			results.Close()
+		var locks advisorystore.Batch
+		var items [len(ownerRowKinds)]advisorystore.QueuedTake
+		for i, keys := range groups[:count] {
+			items[i] = locks.Queue(batch, advisorystore.OwnerLocks(level.mode, keys, legacySeconds, markSeconds))
 		}
-		return nil, false, level.failed(owners, err)
+		if read != nil {
+			batch.Queue(read.sql, read.args...)
+		}
+		results = locks.Send(ctx, q, batch)
+		for i, item := range items[:count] {
+			rows, err := item.Query(results)
+			if err := scan(rows, err, groups[i]); err != nil {
+				results.Close()
+				return nil, false, level.failed(owners, err)
+			}
+		}
+	}
+	if answered {
+		noteOwnerLockMode(legacy)
 	}
 	if legacy && len(held) > 0 {
-		if read != nil {
-			// read ran ahead of the row locks: drop its answer (Close reads it and keeps only its
-			// failure) and run it again behind them.
+		if results != nil {
+			// Close drains the batch, discarding the result of any read that ran before the
+			// row locks but keeping its failure. Run that read again behind the row locks.
 			if err := results.Close(); err != nil {
 				return nil, legacy, err
 			}
 		}
-		held, err = lockOwnerRows(ctx, q, level, held, read)
+		held, err := lockOwnerRows(ctx, q, level, held, read)
 		return held, legacy, err
 	}
 	if read != nil {
-		err = read.scan(results)
+		return held, legacy, read.scan(results)
 	}
-	return held, legacy, err
+	if results != nil {
+		return held, legacy, results.Close()
+	}
+	return held, legacy, nil
 }
 
 // LockOwnerAndRead takes owner's lock (LockOwner) and then runs read with args, the statement the
@@ -468,8 +466,8 @@ func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, 
 }
 
 // LockOwnersAndRead is LockOwnerAndRead for the locks of several owners, taken as LockOwners takes
-// them, in one statement ahead of read. Beside an earlier build read runs again behind the
-// owners' rows, one round trip more (lockOwnersAt).
+// them, in one batch ahead of read. Beside an earlier build read runs again behind the owners'
+// rows, one round trip more (lockOwnersAt).
 func LockOwnersAndRead(ctx context.Context, tx pgx.Tx, owners []Owner, read string, args []any, dest ...any) error {
 	_, _, err := lockOwnersAt(ctx, tx, ownerLockExclusive, owners, &guardedRead{sql: read, args: args, dest: dest})
 	return err
@@ -498,7 +496,97 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 // transaction took it in its read phase, which returns at once. It carries no fleet read: the
 // transaction's read phase made the one it acts on. Its failure is wrapped as LockOwner wraps it.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
-	b.Queue(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
+	b.queueAdvisory(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), advisorystore.OwnerWrite(owner.LockKey()))
+}
+
+// QueueOwnerRow queues the event's advisory lock and then locks its owner row for no key update.
+// The row read has its own snapshot, taken after the lock is granted, and scans the owner's
+// project. It also takes the transaction ID before the event insert draws an event ID.
+func QueueOwnerRow(batch *WriteBatch, owner Owner, project *string) {
+	var what, row string
+	switch owner.Kind {
+	case OwnerIssue:
+		what = "issue"
+		row = `select project_key, pg_current_xact_id() from issues where key = $1 for no key update`
+	case OwnerArtifact:
+		what = "unlinked artifact"
+		row = `
+			select project_key, pg_current_xact_id()
+			from artifacts
+			where id = $1 and issue_key is null
+			for no key update
+		`
+	default:
+		what = "project"
+		row = `select key, pg_current_xact_id() from projects where key = $1 for no key update`
+	}
+	QueueLockOwner(batch, owner)
+	batch.Queue("", row, owner.Key).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(project, nil); err != nil {
+			return fmt.Errorf("lock %s for event: %w", what, err)
+		}
+		return nil
+	})
+}
+
+// OwnerRows is the set of owners a writer takes before writing their rows.
+type OwnerRows map[Owner]struct{}
+
+// Add records the issue that owns a row, or the document if the row stands under no issue.
+// A row with neither stands under no owner.
+func (o OwnerRows) Add(issue, artifact string) {
+	if issue != "" {
+		o[IssueOwner(issue)] = struct{}{}
+	} else if artifact != "" {
+		o[ArtifactOwner(artifact)] = struct{}{}
+	}
+}
+
+// LockOwnerRows takes the owner locks in the same order as the event broker. It also takes the
+// rows while a build that serialises on the owner row is in the fleet. A row that disappeared
+// or changed owner is no error: callers re-read the row under the lock before they write.
+func LockOwnerRows(ctx context.Context, tx pgx.Tx, owners OwnerRows) error {
+	locks := slices.SortedFunc(maps.Keys(owners), func(a, b Owner) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Key, b.Key))
+	})
+	if err := LockOwners(ctx, tx, locks...); err != nil {
+		return fmt.Errorf("lock the owners of %d rows: %w", len(locks), err)
+	}
+	return nil
+}
+
+// ownerLockKeyGroups gives each blocking statement one kind's keys, in ownerRowKinds order.
+// A try never waits, so it keeps one statement and the caller's key order.
+func ownerLockKeyGroups(level *ownerLockLevel, owners []Owner) (groups [len(ownerRowKinds)][]string, count int) {
+	if !level.skips {
+		for i := 1; i < len(owners); i++ {
+			if owners[i].Kind != owners[0].Kind {
+				return mixedOwnerLockKeys(owners)
+			}
+		}
+	}
+	groups[0] = lockKeys(owners)
+	return groups, 1
+}
+
+func mixedOwnerLockKeys(owners []Owner) (groups [len(ownerRowKinds)][]string, count int) {
+	keys := make([]string, 0, len(owners))
+	for _, kind := range ownerRowKinds {
+		start := len(keys)
+		for _, owner := range owners {
+			if owner.Kind == kind {
+				keys = append(keys, owner.LockKey())
+			}
+		}
+		if len(keys) > start {
+			groups[count] = keys[start:]
+			count++
+		}
+	}
+	if len(keys) != len(owners) {
+		panic("store: unknown owner kind")
+	}
+	return groups, count
 }
 
 // lockKeys is each owner's lock key, in owners' order.
@@ -629,28 +717,16 @@ func (l ownerRowLock) take(results pgx.BatchResults, level *ownerLockLevel, take
 	return nil
 }
 
-// OwnersLockShared is the statement LockOwnersShared runs, exported so a test can watch for a
-// session waiting on it in pg_stat_activity (api/inbox_dismiss_race_test.go).
-const OwnersLockShared = ownersLockShared
-
-// OwnerLockStatement is the statement LockOwner and LockOwners run in a read phase, for one owner
-// or several, exported so a test can find a session waiting on it in pg_stat_activity
-// (cmd/dispatch/shutdown_test.go).
-const OwnerLockStatement = ownersLock
-
-// LockOwnersShared takes the locks of every owner in owners in shared mode, in one statement. A
-// shared lock conflicts with LockOwner's exclusive one exactly as `for share` conflicted with the
+// LockOwnersShared takes the locks of every owner in owners in shared mode. A shared lock
+// conflicts with LockOwner's exclusive one exactly as `for share` conflicted with the
 // writers' `for no key update` on the owner row, and not with another shared one: a transaction
 // that writes only rows every owner writer orders itself against, and must not interleave with
 // one (the Inbox's Mark all read and its dismissal, api's lockInboxReadOwners), waits for the
 // writer that holds the owner and holds off the next one. The reads it guards come in statements
-// after this one, as LockOwner's do, and while the fleet read answers that an earlier build is in
-// the fleet, the owners' rows are taken `for share` between the two (lockOwnerRows),
-// which is the lock that build's Inbox takes. The owners are sorted and deduplicated by the lock's
-// key as LockOwners sorts them, so a transaction taking several waits for them in the one order
-// every other transaction does. It runs the same statement however many owners it takes, so a
-// session waiting on it is told apart by the owners it named rather than by its text. Owners of
-// none takes nothing.
+// after the locks, as LockOwner's do. While an earlier build is in the fleet, the owners' rows
+// are taken `for share` before the reads (lockOwnerRows), which is the lock that build's Inbox
+// takes. The advisory statements use the same kind and key order as LockOwners. Owners of none
+// takes nothing.
 func LockOwnersShared(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 	if len(owners) == 0 {
 		return nil

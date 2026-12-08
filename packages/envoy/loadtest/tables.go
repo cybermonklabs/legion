@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"os"
@@ -76,14 +77,24 @@ func runTables(args []string) error {
 	return nil
 }
 
+// Keep the retired field in this reader only, not in the summary writer.
 func readStep(dir string) (stepData, error) {
 	st := stepData{name: filepath.Base(filepath.Clean(dir))}
-	b, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	path := filepath.Join(dir, "summary.json")
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return st, fmt.Errorf("step %s: %w", dir, err)
 	}
-	if err := json.Unmarshal(b, &st.sum); err != nil {
+	file := struct {
+		*summary
+		CommitOrderLock json.RawMessage `json:"commit_order_lock"`
+	}{summary: &st.sum}
+	if err := json.Unmarshal(b, &file); err != nil {
 		return st, fmt.Errorf("step %s: summary.json: %w", dir, err)
+	}
+	if len(file.CommitOrderLock) > 0 {
+		slog.Warn("loadgen: commit_order_lock is retired. Read advisory_locks for per-lock waits and holds. To record them, rerun the step against a Dispatch build that has the advisory-lock registry. A step on an older Dispatch build, or without two working /metrics scrapes, records none.",
+			"file", path, "field", "commit_order_lock", "replacement", "advisory_locks", "would_refuse", true)
 	}
 	if st.sum.Config.Step != "" {
 		st.name = st.sum.Config.Step
@@ -253,7 +264,7 @@ func renderTables(steps []stepData) string {
 	resourcesTable(&md, steps)
 	poolsTable(&md, steps)
 	sessionDeliveryTable(&md, steps)
-	commitOrderLockTable(&md, steps)
+	advisoryLocksTable(&md, steps)
 	liveTable(&md, steps)
 	ungrantedTable(&md, steps)
 	xidTable(&md, steps)
@@ -662,39 +673,6 @@ func failedReadsNote(md *markdown, marked bool, what, keys string) {
 	if marked {
 		md.line("\n(<n> failed reads), or (1 failed read): %s failed n times (summary.json %s); those reads enter no statistic, and a cell with no successful read shows `-`, not 0.", what, keys)
 	}
-}
-
-func commitOrderLockTable(md *markdown, steps []stepData) {
-	md.line("\n## Commit-order lock\n")
-	md.line("Sampled every 20 ms from 20 s into the window to its end.\n")
-	columns := []string{"step", "time held", "waiters p50 / max", "hold ms p50 / p90 / p99", "holds seen", "what the holder was doing (share of held samples)"}
-	md.header(columns...)
-	marked := false
-	for _, s := range steps {
-		l := s.sum.CommitOrderLock
-		marked = marked || l.Errors > 0
-		if l.Samples == 0 {
-			md.emptyRow(withFailedReads(s.label(), l.Errors), len(columns))
-			continue
-		}
-		holds := "-"
-		if l.HoldMs.N > 0 {
-			holds = fmt.Sprintf("%s / %s / %s", num(l.HoldMs.P50, 0), num(l.HoldMs.P90, 0), num(l.HoldMs.P99, 0))
-		}
-		var doing []string
-		for i, d := range l.HolderDoing {
-			if i == 4 {
-				break
-			}
-			what := d.What
-			if len(what) > 70 {
-				what = what[:70]
-			}
-			doing = append(doing, fmt.Sprintf("%s %s%%", mdEscape(what), num(100*d.Share, 0)))
-		}
-		md.row(withFailedReads(s.label(), l.Errors), num(100*l.HeldFraction, 0)+"%", pair(l.Waiters, p50, smax, 0), holds, num(float64(l.HoldsObserved), 0), strings.Join(doing, "; "))
-	}
-	failedReadsNote(md, marked, "the probe's connect or read of pg_locks", "`commit_order_lock.errors`")
 }
 
 // liveTransport is the dashboard stream the step's streams ran on, from summary.json's
@@ -1347,7 +1325,7 @@ var frameArgs = regexp.MustCompile(`\([^()]*\)$`)
 
 // goroutineSummary summarizes a goroutine dump (/debug/pprof/goroutine?debug=2): the
 // goroutines waiting for a shared-pool connection (pgx pool Acquire), those in
-// events.(*Broker).Append (waiting for or holding the commit-order lock), other request and
+// events.(*Broker).Append (waiting for or holding an event owner's lock), other request and
 // document goroutines, and the top states.
 func goroutineSummary(step, dump string) string {
 	const pkg = "github.com/sjawhar/envoy/internal/dispatch/"
@@ -1423,7 +1401,7 @@ func goroutineSummary(step, dump string) string {
 		}
 	}
 	section("waiting for a shared-pool connection (puddle Acquire)", acq, 15)
-	section("in events.(*Broker).Append (waiting for or holding the commit-order lock)", lock, 8)
+	section("in events.(*Broker).Append (waiting for or holding an event owner's lock)", lock, 8)
 	b.WriteString("\n## other request/document goroutines (top)\n")
 	section("", other, 15)
 	return b.String()

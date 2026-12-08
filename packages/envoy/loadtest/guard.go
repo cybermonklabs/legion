@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -35,7 +36,7 @@ import (
 //	  "dispatch_token": "<random>",  Dispatch's DISPATCH_AGENT_TOKEN
 //	  "listener_token": "<random>",  the listener's ENVOY_API_TOKEN
 //	  "ports": {"postgres": 10000, "proxy": 10001, "nats": 10002, "nats_monitor": 10003,
-//	            "listener": 10004, "dispatch": 10005, "pprof": 10006, "metrics": 10007,
+//	            "listener": 10004, "dispatch": 10005, "pprof": 10006,
 //	            "proxy_stats": 10008, "envoy_proxy": 10009},
 //	  "pids": {"postgres": <postmaster>, "proxy": 0, "nats": 0, "listener": 0, "envoy_proxy": 0,
 //	           "dispatch": 0},
@@ -47,11 +48,14 @@ import (
 //
 // The ports above are a root whose port block is 0: each default is 10000 + 10k + the key's
 // offset, for the root's block k, and a LOADTEST_*_PORT variable replaces one (common.sh).
-// Every process listens on 127.0.0.1. The loadgen samplers and the lock probe always reach
+// Every process listens on 127.0.0.1. The loadgen samplers always reach
 // Postgres directly (ports.postgres, database dispatch), never through the proxy, and loadgen
 // reaches the listener directly (ports.listener), never through envoy_proxy. ports.proxy_stats
 // is the proxy's wire counts (proxy.go); a stack.json from before it has none, and a step on it
-// reports its round trips as not measured.
+// reports its round trips as not measured. A stack.json from before the stack lost its metrics
+// port still records ports.metrics, which stack.sh setup keeps for this release and nothing
+// listens on: loadgen reads only that the key is there, to warn (warnRetiredStackKeys), and
+// scrapes /metrics on ports.dispatch.
 type stackFile struct {
 	Name          string     `json:"name"`
 	Root          string     `json:"root"`
@@ -70,9 +74,10 @@ type stackPorts struct {
 	NATS        int `json:"nats"`
 	NATSMonitor int `json:"nats_monitor"`
 	Listener    int `json:"listener"`
-	Dispatch    int `json:"dispatch"`
+	Dispatch    int `json:"dispatch"` // its API port, which also serves /metrics
 	Pprof       int `json:"pprof"`
-	Metrics     int `json:"metrics"` // Dispatch's DISPATCH_METRICS_ADDR port
+	// Metrics is the retired metrics port's key, read for its presence alone (above).
+	Metrics json.RawMessage `json:"metrics,omitempty"`
 }
 
 type stackPIDs struct {
@@ -109,7 +114,7 @@ func loadStack(path string) (*stackFile, error) {
 		{"name", st.Name == ""}, {"dispatch_token", st.DispatchToken == ""}, {"listener_token", st.ListenerToken == ""},
 		{"ports.postgres", st.Ports.Postgres == 0}, {"ports.nats", st.Ports.NATS == 0},
 		{"ports.nats_monitor", st.Ports.NATSMonitor == 0}, {"ports.listener", st.Ports.Listener == 0},
-		{"ports.dispatch", st.Ports.Dispatch == 0}, {"ports.pprof", st.Ports.Pprof == 0}, {"ports.metrics", st.Ports.Metrics == 0},
+		{"ports.dispatch", st.Ports.Dispatch == 0}, {"ports.pprof", st.Ports.Pprof == 0},
 	} {
 		if field.empty {
 			missing = append(missing, field.name)
@@ -121,11 +126,20 @@ func loadStack(path string) (*stackFile, error) {
 	return &st, nil
 }
 
+// Initial command reads warn here. PID refreshes use loadStack without repeating the warning.
+func warnRetiredStackKeys(path string, st *stackFile) {
+	if st == nil || len(st.Ports.Metrics) == 0 {
+		return
+	}
+	slog.Warn("loadgen: ports.metrics is retired. Read ports.dispatch instead. Dispatch serves /metrics on its API port.",
+		"file", path, "field", "ports.metrics", "replacement", "ports.dispatch", "would_refuse", true)
+}
+
 // endpoints is every address and credential a seed or a step uses.
 type endpoints struct {
 	dispatch, listener, nats, natsMon, pprof, pg string
-	// metrics is Dispatch's metrics base URL (GET <metrics>/metrics); empty under -allow-foreign
-	// without -metrics, and then the sampler scrapes nothing.
+	// metrics is Dispatch's base URL for GET <metrics>/metrics, its API by default; empty under
+	// -allow-foreign without -metrics, and then the sampler scrapes nothing.
 	metrics              string
 	token, listenerToken string
 	// natsServerName is the /varz server_name the guard expects; empty skips that check.
@@ -174,7 +188,7 @@ func (f *endpointFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.nats, "nats", "", "NATS URL (default: the stack's)")
 	fs.StringVar(&f.natsMon, "nats-mon", "", "NATS monitoring URL (default: the stack's)")
 	fs.StringVar(&f.pprof, "pprof", "", "Dispatch pprof base URL (default: the stack's)")
-	fs.StringVar(&f.metrics, "metrics", "", "Dispatch metrics base URL, which serves /metrics (default: the stack's; optional with -allow-foreign)")
+	fs.StringVar(&f.metrics, "metrics", "", "Dispatch base URL that serves /metrics (default: the stack's Dispatch API; optional with -allow-foreign)")
 	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the dispatch database, with no password in it (default: the stack's)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer (default: the stack's)")
@@ -628,6 +642,7 @@ func (f endpointFlags) resolve() (endpoints, error) {
 			return endpoints{}, fmt.Errorf("read stack: %w", err)
 		}
 	}
+	warnRetiredStackKeys(path, st)
 	e, err := resolveEndpoints(f, st)
 	e.stack = path
 	return e, err
@@ -668,7 +683,7 @@ func resolveEndpoints(f endpointFlags, st *stackFile) (endpoints, error) {
 		{"-nats", f.nats, local("nats", sv.Ports.NATS), &e.nats, false},
 		{"-nats-mon", strings.TrimRight(f.natsMon, "/"), local("http", sv.Ports.NATSMonitor), &e.natsMon, false},
 		{"-pprof", strings.TrimRight(f.pprof, "/"), local("http", sv.Ports.Pprof), &e.pprof, false},
-		{"-metrics", strings.TrimRight(f.metrics, "/"), local("http", sv.Ports.Metrics), &e.metrics, true},
+		{"-metrics", strings.TrimRight(f.metrics, "/"), local("http", sv.Ports.Dispatch), &e.metrics, true},
 		{"-pg", f.pg, fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", sv.Ports.Postgres), &e.pg, false},
 		{"-token-file", f.token, sv.DispatchToken, &e.token, false},
 		{"-listener-token-file", f.listenerToken, sv.ListenerToken, &e.listenerToken, false},

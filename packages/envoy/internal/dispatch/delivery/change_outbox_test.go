@@ -31,7 +31,7 @@ import (
 // The outbox and lock-order tests assert which writes take the change log's lock and when.
 // They log hold times without asserting them, since the build farm measures the timing bound.
 
-// The two keys of the change log's lock, pg_advisory_xact_lock(6900, 0) (lockChangesStatement).
+// The two keys of the change log's lock, pg_advisory_xact_lock(6900, 0) (advisorystore.DeliveryChangeLog).
 const (
 	changeLockClass  = 6900
 	changeLockObject = 0
@@ -1036,7 +1036,7 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 		"trigger delivery_settings.delivery_settings_changed":                           direct,
 		"trigger delivery_session_groups.delivery_session_groups_changed":               groups,
 		"trigger delivery_session_group_members.delivery_session_group_members_changed": groups,
-		"Go changes.go:queueLockChanges -> lockChangesStatement":                        groups,
+		"Go changes.go:queueLockChanges -> LockDeliveryChangeLog":                       groups,
 		"Go groups.go:writeSessionGroup -> queueLockChanges":                            groups,
 		"Go groups.go:DeleteSessionGroup -> queueLockChanges":                           groups,
 	}
@@ -1084,7 +1084,7 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 			}
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
 				id, ok := node.(*ast.Ident)
-				if ok && (id.Name == "queueLockChanges" || id.Name == "lockChangesStatement") {
+				if ok && (id.Name == "queueLockChanges" || id.Name == "LockDeliveryChangeLog") {
 					check(fmt.Sprintf("Go %s:%s -> %s", path, fn.Name.Name, id.Name))
 				}
 				return true
