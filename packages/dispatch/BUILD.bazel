@@ -503,7 +503,10 @@ filegroup(
 # into that package. The empty glob remains valid after the move.
 # keep
 exports_files(
-    glob(["e2e/acceptance/**"], allow_empty = True),
+    glob(
+        ["e2e/acceptance/**"],
+        allow_empty = True,
+    ),
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
