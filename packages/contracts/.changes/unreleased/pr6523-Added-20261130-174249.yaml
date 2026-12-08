@@ -12,4 +12,4 @@ body: |-
   Default operation answers and `/api/v2` answers do not change.
 time: 2026-11-30T17:42:49Z
 custom:
-    Issue: first-load-options
+    Issue: pr6523

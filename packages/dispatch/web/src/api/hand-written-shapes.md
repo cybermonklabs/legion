@@ -99,6 +99,12 @@ Neither option changes the no-option or `/api/v2` response.
   the dev sign-in's cookie cache, and the argument record the typed call seam takes.
   `ApprovalRequested` is `Result<"/api/v1/artifacts/{id}/approval-requests", "post">`, read from
   the document.
+- **`__tests__/stub-recordings.test.ts`'s contract reader** — `OpenApiDocument`, `OpenApiOperation`
+  and `ResponseShape` describe the JSON Schema document, not Dispatch response bodies.
+  The recorded route, query values and status select one response arm before AJV validates it.
+  Default requests cannot use `x-narrowed` arms, and thread pages cannot use ordinary list arms.
+  Both normal validation and display-tree validation use that selection.
+  `GoResponseFixture` is the Go fixture file's envelope. Its body stays `unknown` until validation.
 - **Every other declaration under `e2e/`** is a fixture or a harness type of the test that holds
   it (`FakeSession`, `Seeded`, `ProbeLine`, the Playwright re-exports). None is a Dispatch
   request or response.

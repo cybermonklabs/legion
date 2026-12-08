@@ -18,4 +18,4 @@ body: |-
   Requests without an option and all `/api/v2` answers are unchanged.
 time: 2026-11-30T17:42:49Z
 custom:
-    Issue: first-load-options
+    Issue: pr6523

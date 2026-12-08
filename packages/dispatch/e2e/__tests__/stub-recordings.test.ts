@@ -58,6 +58,7 @@ interface OpenApiDocument {
 }
 
 interface OpenApiOperation {
+  parameters?: { name: string; in: string; schema?: { enum?: string[] } }[];
   responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
 }
 
@@ -120,6 +121,111 @@ function schemaPointer(root: string, route: string, method: string, code: string
     `${root}#/paths/${step(route)}/${method}/responses/${step(code)}` +
     `/content/${step("application/json")}/schema`
   );
+}
+
+interface ResponseShape {
+  $ref?: string;
+  items?: { $ref?: string };
+  anyOf?: ResponseShape[];
+  "x-narrowed"?: boolean;
+}
+
+/** Select the wire shape before validation. A union of default and narrowed answers would let
+ * omitted default fields pass. Filtering agents or outline messages does not change row shape. */
+function responseShape(root: string, route: string, method: string, status: string, url: URL) {
+  const operation = document.paths[route]?.[method];
+  const declared = operation?.responses ?? {};
+  const code = declared[status] === undefined ? "default" : status;
+  const schema = declared[code]?.content?.["application/json"]?.schema as ResponseShape | undefined;
+  const pointer = schemaPointer(root, route, method, code);
+  if (schema === undefined || method !== "get" || status !== "200") return { schema, pointer };
+
+  const option = (name: string): string | undefined => {
+    const values = url.searchParams.getAll(name);
+    if (values.length === 0) return undefined;
+    const parameter = operation?.parameters?.find(
+      (parameter) => parameter.in === "query" && parameter.name === name
+    );
+    const value = values[0];
+    if (
+      values.length !== 1 ||
+      value === undefined ||
+      value === "" ||
+      parameter === undefined ||
+      (parameter.schema?.enum !== undefined && !parameter.schema.enum.includes(value))
+    ) {
+      throw new Error(`${url.pathname}: invalid recorded ${name} mode: ${JSON.stringify(values)}`);
+    }
+    return value;
+  };
+  const incompatible = (reason: string): never => {
+    throw new Error(`${url.pathname}: incompatible recorded modes: ${reason}`);
+  };
+  let name: string;
+  switch (route) {
+    case "/api/v1/issues/{key}":
+      name = option("artifacts") === undefined ? "IssueDetails" : "IssueBriefDetail";
+      break;
+    case "/api/v1/issues/{key}/asks": {
+      const page = option("order") !== undefined;
+      const thread = option("thread") !== undefined;
+      const heads = option("replies") !== undefined;
+      const wordless = option("words") !== undefined;
+      if (heads && (!page || !thread))
+        incompatible("replies=heads needs order=activity and thread=1");
+      if (wordless && (page || thread))
+        incompatible("words=none needs an unpaged, non-thread list");
+      name = page
+        ? heads
+          ? "AskThreadHeadsPage"
+          : "AskThreadPage"
+        : wordless
+          ? "AskWordsOmitted"
+          : "IssueAskRow";
+      break;
+    }
+    case "/api/v1/issues/{key}/comments":
+    case "/api/v1/issues/{key}/messages": {
+      const page = option("order") !== undefined;
+      const heads = option("replies") !== undefined;
+      if (heads && !page) incompatible("replies=heads needs order=activity");
+      const messages = route.endsWith("/messages");
+      if (messages && option("outline") !== undefined && page)
+        incompatible("outline=true needs an unpaged list");
+      name = page
+        ? `${messages ? "Message" : "Comment"}Thread${heads ? "Heads" : ""}Page`
+        : messages
+          ? "MessageRead"
+          : "CommentWithTrees";
+      break;
+    }
+    case "/api/v1/issues/{key}/coverage":
+      name = option("words") === undefined ? "IssueCoverage" : "IssueCoverageWordsOmitted";
+      break;
+    case "/api/v1/issues/{key}/events":
+      name = option("fields") === undefined ? "Event" : "EventFeedMark";
+      break;
+    case "/api/v1/issues/{key}/decisions":
+      name = option("outline") === undefined ? "IssueDecisions" : "IssueDecisionsOutline";
+      break;
+    case "/api/v1/issues/{key}/results": {
+      // These options can coexist. All select the same narrowed response arm.
+      const modes = [option("results"), option("check_words"), option("check")];
+      name = modes.some((mode) => mode !== undefined)
+        ? "NarrowedCheckResults"
+        : "IssueCheckResults";
+      break;
+    }
+    default:
+      if (schema.anyOf?.some((arm) => arm["x-narrowed"] === true))
+        throw new Error(`${route}: no recorded response selector for its narrowed arms`);
+      return { schema, pointer };
+  }
+  const ref = `#/components/schemas/${name}`;
+  const index = schema.anyOf?.findIndex((arm) => (arm.$ref ?? arm.items?.$ref) === ref);
+  if (index === undefined || index < 0)
+    throw new Error(`${route}: the contract holds no response arm for ${name}`);
+  return { schema: schema.anyOf?.[index], pointer: `${pointer}/anyOf/${index}` };
 }
 
 /** One stored text the document declares a display tree beside: the schema that declares the
@@ -430,21 +536,10 @@ const eventRefs = new Set(
     .map(([name]) => `#/components/schemas/${name}`)
 );
 
-/** Whether this response schema answers a list of events. The three routes that answer one - an
- *  issue's feed, an artifact's and the project log - each declare it as an array of `$ref`s into
- *  `components`, which is how the generator writes a slice of a named type. A route with a
- *  first-load option declares its own answer beside the option's as `anyOf`, the option's arm
- *  marked `x-narrowed` (the issue feed's `fields=marks`, dispatch://INFRA-6679): the route's own
- *  answer is the arm left once those are set aside, as `packages/contracts/scripts/gen-api.ts`
- *  renders it, and a recording of the route answers that arm. */
+/** Whether the selected response arm answers full events with their payload trees. Marks have
+ * no stored payload texts to check. The route's query already decided which arm applies. */
 function isEventList(schema: unknown): boolean {
   if (schema === null || typeof schema !== "object") return false;
-  if ("anyOf" in schema && Array.isArray(schema.anyOf)) {
-    const own = schema.anyOf.filter(
-      (arm: unknown) => arm === null || typeof arm !== "object" || !("x-narrowed" in arm)
-    );
-    return own.length === 1 && own.length < schema.anyOf.length && isEventList(own[0]);
-  }
   if (!("items" in schema)) return false;
   const items = schema.items;
   if (items === null || typeof items !== "object" || !("$ref" in items)) return false;
@@ -497,12 +592,11 @@ function checkTrees(file: string): number {
     // this passes over - a route the contract does not cover, an answer that is no JSON - is one
     // they have already refused, so nothing is left unguarded by the quiet `continue`s here.
     if (entry.response.status !== 200) continue;
-    const route = routeOf(new URL(entry.request.url).pathname);
+    const url = new URL(entry.request.url);
+    const route = routeOf(url.pathname);
     if (route === undefined) continue;
     const method = entry.request.method.toLowerCase();
-    const declared = document.paths[route]?.[method]?.responses ?? {};
-    const code = declared["200"] === undefined ? "default" : "200";
-    const schema = declared[code]?.content?.["application/json"]?.schema;
+    const { schema, pointer } = responseShape("trees", route, method, "200", url);
     const body = entry.response.content.text;
     if (
       schema === undefined ||
@@ -512,9 +606,10 @@ function checkTrees(file: string): number {
     ) {
       continue;
     }
-    const validate = withTrees.getSchema(schemaPointer("trees", route, method, code));
+    const validate = withTrees.getSchema(pointer);
+    const where = `${entry.request.method} ${url.pathname} in ${file}`;
+    expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
     if (validate === undefined) continue;
-    const where = `${entry.request.method} ${new URL(entry.request.url).pathname} in ${file}`;
     const answered: unknown = JSON.parse(body);
     expect(
       validate(answered),
@@ -538,6 +633,143 @@ function checkTrees(file: string): number {
   }
   return events;
 }
+
+interface GoResponseFixture {
+  request: string;
+  status: number;
+  body: unknown;
+}
+
+function goResponseFixture(file: string): GoResponseFixture {
+  return JSON.parse(
+    readFileSync(
+      new URL(`../../../envoy/internal/dispatch/api/testdata/first_load/${file}`, import.meta.url),
+      "utf8"
+    )
+  ) as GoResponseFixture;
+}
+
+describe("recorded requests select their wire response before schema validation", () => {
+  for (const [root, engine] of [
+    ["dispatch", ajv],
+    ["trees", withTrees],
+  ] as const) {
+    const validateFor = (fixture: GoResponseFixture, url?: URL) => {
+      const [method, path] = fixture.request.split(" ");
+      const request = url ?? new URL(path ?? "", recordedOrigin);
+      const route = routeOf(request.pathname);
+      if (method === undefined || route === undefined)
+        throw new Error(`No recorded route: ${fixture.request}`);
+      const { pointer } = responseShape(
+        root,
+        route,
+        method.toLowerCase(),
+        String(fixture.status),
+        request
+      );
+      const validate = engine.getSchema(pointer);
+      if (validate === undefined) throw new Error(`The contract holds no schema at ${pointer}`);
+      return validate;
+    };
+
+    test(`${root}: a default events answer cannot omit payload`, () => {
+      const fixture = goResponseFixture("events.json");
+      const validate = validateFor(fixture);
+      expect(validate(fixture.body)).toBe(true);
+      const body = structuredClone(fixture.body) as Record<string, unknown>[];
+      expect(body.length).toBeGreaterThan(0);
+      for (const event of body) delete event.payload;
+      expect(validate(body)).toBe(false);
+      expect(validate.errors?.some((error) => error.params.missingProperty === "payload")).toBe(
+        true
+      );
+    });
+
+    for (const [file, mode] of [
+      ["events.fields-marks.json", "fields"],
+      ["issue.artifacts-brief.json", "artifacts"],
+      ["asks.words-none.json", "words"],
+      ["coverage.words-none.json", "words"],
+      ["results.check-words-none.json", "check_words"],
+      ["decisions.outline.json", "outline"],
+      ["comments-threads.replies-heads.json", "replies"],
+      ["messages-threads.replies-heads.json", "replies"],
+      ["asks-threads.replies-heads.json", "replies"],
+    ] as const) {
+      test(`${root}: ${file} needs its recorded response mode`, () => {
+        const fixture = goResponseFixture(file);
+        const selected = validateFor(fixture);
+        expect(selected(fixture.body), engine.errorsText(selected.errors)).toBe(true);
+        const ordinary = new URL(fixture.request.split(" ")[1] ?? "", recordedOrigin);
+        ordinary.searchParams.delete(mode);
+        expect(validateFor(fixture, ordinary)(fixture.body)).toBe(false);
+      });
+    }
+
+    for (const family of ["asks", "comments", "messages"]) {
+      test(`${root}: ${family} arrays and default thread pages are not interchangeable`, () => {
+        const list = goResponseFixture(`${family}.json`);
+        const page = goResponseFixture(`${family}-threads.json`);
+        const listShape = validateFor(list);
+        const pageShape = validateFor(page);
+        expect(listShape(list.body), engine.errorsText(listShape.errors)).toBe(true);
+        expect(pageShape(page.body), engine.errorsText(pageShape.errors)).toBe(true);
+        expect(listShape(page.body)).toBe(false);
+        expect(pageShape(list.body)).toBe(false);
+      });
+    }
+
+    test(`${root}: results, check_words and check can select the same response arm together`, () => {
+      const fixture = goResponseFixture("results.standing.check-words-none.json");
+      const url = new URL(fixture.request.split(" ")[1] ?? "", recordedOrigin);
+      url.searchParams.set("check", "k-drawn");
+      const validate = validateFor(fixture, url);
+      expect(validate(fixture.body), engine.errorsText(validate.errors)).toBe(true);
+    });
+
+    test(`${root}: filtering agents and outline messages preserves their full row contract`, () => {
+      const agents = goResponseFixture("agents.id-role.json");
+      const messages = goResponseFixture("messages.outline.json");
+      expect(validateFor(agents)(agents.body)).toBe(true);
+      expect(validateFor(messages)(messages.body)).toBe(true);
+      const agentRows = structuredClone(agents.body) as Record<string, unknown>[];
+      expect(agentRows.length).toBeGreaterThan(0);
+      for (const row of agentRows) delete row.title;
+      expect(validateFor(agents)(agentRows)).toBe(false);
+      const rows = structuredClone(messages.body) as { message: Record<string, unknown> }[];
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) delete row.message.body;
+      expect(validateFor(messages)(rows)).toBe(false);
+    });
+
+    test(`${root}: unknown, repeated or incompatible successful modes are refused`, () => {
+      const events = goResponseFixture("events.fields-marks.json");
+      for (const query of ["fields=unknown", "fields=", "fields=marks&fields=marks"]) {
+        const url = new URL(`/api/v1/issues/FLD-1/events?${query}`, recordedOrigin);
+        expect(() => validateFor(events, url)).toThrow("invalid recorded fields mode");
+      }
+      for (const [file, path] of [
+        ["asks.words-none.json", "asks?words=none&thread=1"],
+        ["asks-threads.replies-heads.json", "asks?replies=heads&order=activity"],
+        ["comments-threads.replies-heads.json", "comments?replies=heads"],
+        ["messages.outline.json", "messages?outline=true&order=activity"],
+      ] as const) {
+        expect(() =>
+          validateFor(
+            goResponseFixture(file),
+            new URL(`/api/v1/issues/FLD-1/${path}`, recordedOrigin)
+          )
+        ).toThrow("incompatible recorded modes");
+      }
+      const url = new URL("/api/v1/issues/FLD-1/events?fields=unknown", recordedOrigin);
+      const error = validateFor({ ...events, status: 400 }, url);
+      expect(
+        error({ code: "INVALID_QUERY", error: "fields must be absent, or named once as marks" })
+      ).toBe(true);
+      expect(error(events.body)).toBe(false);
+    });
+  }
+});
 
 describe("every committed recording answers what the generated contract declares", () => {
   // An empty recordings directory is the state of this tree before the first family moved, and a
@@ -678,7 +910,7 @@ describe("every committed recording answers what the generated contract declares
         ) {
           continue;
         }
-        const pointer = schemaPointer("dispatch", route, method, code);
+        const { pointer } = responseShape("dispatch", route, method, status, url);
         const validate = ajv.getSchema(pointer);
         expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
         if (validate === undefined) continue;

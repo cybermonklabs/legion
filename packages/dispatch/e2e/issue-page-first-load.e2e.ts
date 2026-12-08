@@ -3,7 +3,7 @@
 
 import { type Browser, devices, type Page } from "@playwright/test";
 import { setLiveSessions } from "./agents";
-import { getArtifact, getIssue, listComments } from "./api";
+import { getIssue, listComments } from "./api";
 import { FIRST_LOAD_ACTS, runFirstLoadAct } from "./first-load-acts";
 import { expectCanonicalView, seedFirstLoad, VIEWS, viewPath } from "./first-load-fixture";
 import { nextFrames } from "./frames";
@@ -213,7 +213,10 @@ for (const moved of MOVED_READS) {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: 1440, height: 900 });
     const seed = await seedWholeIssue();
-    const plan = await getArtifact(seed.planArtifactId);
+    const plan =
+      moved.old === undefined
+        ? (await getIssue(seed.key)).artifacts?.find(({ id }) => id === seed.planArtifactId)
+        : undefined;
     for (const view of moved.views) {
       const traffic = watchApiRequests(page);
       await gotoIssue(page, viewPath(seed.key, view));
@@ -224,6 +227,7 @@ for (const moved of MOVED_READS) {
         .map(({ path }) => path);
       if (moved.old !== undefined) expect(paths).not.toContain(moved.old(seed.key));
       else {
+        if (plan === undefined) throw new Error("The issue holds no Plan artifact");
         // Literal folded/unshown node for each view. Plan legitimately names its tasks, but no
         // check. The other views must not batch task t7 solely because it exists in the issue.
         const forbidden =
@@ -317,7 +321,8 @@ test("K6: Conversation draws the cited document's own name from the issue read w
   page,
 }) => {
   const seed = await seedWholeIssue();
-  const spec = await getArtifact(seed.specArtifactId);
+  const spec = (await getIssue(seed.key)).artifacts?.find(({ id }) => id === seed.specArtifactId);
+  if (spec === undefined) throw new Error("The issue holds no Spec artifact");
   const traffic = watchApiRequests(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await gotoIssue(page, viewPath(seed.key, "conversation"));
@@ -380,7 +385,10 @@ for (const variant of TIMING_VARIANTS) {
   test(`${variant.title}: a link to a Plan task reads no whole results`, async ({ browser }) => {
     await withVariant(browser, variant, async (page) => {
       const seed = await seedWholeIssue();
-      const plan = await getArtifact(seed.planArtifactId);
+      const plan = (await getIssue(seed.key)).artifacts?.find(
+        ({ id }) => id === seed.planArtifactId
+      );
+      if (plan === undefined) throw new Error("The issue holds no Plan artifact");
       await page.setViewportSize(variant.viewport);
       const traffic = watchApiRequests(page);
       await gotoIssue(page, `${viewPath(seed.key, "plan")}#b-${seed.planTasks[0]}`);

@@ -2,7 +2,14 @@ import type { Page, Request } from "@playwright/test";
 
 import { type ActPaint, armAct, installActTiming, judgeActTiming, readAct } from "./act-timing";
 import { setLiveSessions } from "./agents";
-import { createComment, createIssue, getIssue, listIssueMessages } from "./api";
+import {
+  createComment,
+  createIssue,
+  getIssue,
+  listIssueMessages,
+  listMyReplies,
+  markThreadRead,
+} from "./api";
 import { mainHolds, seedDashboard, seedMetStatements } from "./dashboard-seed";
 import { itemsOf, nextFive, TILES, waitingOf } from "./dashboard-support";
 import {
@@ -86,7 +93,7 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
     title: `Details from ${view === "spec" ? "Spec" : "Plan"} reads history once, keeps Files' version count, and reads no earlier result body`,
     async prepare(page) {
       const seed = await seedFirstLoad();
-      await seedRefusedCheck(page, seed);
+      const refusedCheck = await seedRefusedCheck(page, seed);
       const issue = await getIssue(seed.key);
       const versions = issue.artifacts?.find((artifact) => artifact.id === seed.specArtifactId)
         ?.versions?.length;
@@ -104,24 +111,35 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
             "events?exclude_types=comment.answered%2Ccomment.created%2Ccomment.deleted%2Ccomment.edited%2Cmessage.accepted%2Cmessage.answered%2Cmessage.created%2Cmessage.deleted%2Cmessage.edited&limit=200&order=desc",
             "handoffs",
             "steps",
-            `results?check=${seed.checks.passed}&results=none`,
+            `results?check=${refusedCheck}&results=none`,
           ]);
           // Paint dependencies are explicit. A quick comments answer cannot hide slow messages,
           // asks, or the refused check's own answer.
           const comments = `/api/v1/issues/${seed.key}/comments`;
           const messages = `/api/v1/issues/${seed.key}/messages`;
           const asks = `/api/v1/issues/${seed.key}/asks?state=all`;
-          const refused = `/api/v1/issues/${seed.key}/results?check=${seed.checks.passed}&results=none`;
+          const refused = `/api/v1/issues/${seed.key}/results?check=${refusedCheck}&results=none`;
           return {
             input: detailControl,
             scope: "body",
             reads,
             paints: [
               p("[data-history-item]", FIRST_LOAD_WORDS.history, [comments]),
-              framePaint("[data-pin]", FIRST_LOAD_WORDS.pinnedMessage, [messages]),
+              framePaint(
+                `[data-testid="issue-pins"] [data-pin="message:${seed.pinnedMessage}"]`,
+                FIRST_LOAD_WORDS.pinnedMessage,
+                [messages]
+              ),
               view === "plan"
-                ? framePaint("[data-pin]", FIRST_LOAD_WORDS.pinnedAsk, [asks])
-                : heldPaint("[data-pin]", FIRST_LOAD_WORDS.pinnedAsk),
+                ? framePaint(
+                    `[data-testid="issue-pins"] [data-pin="ask:${seed.pinnedAsk}"]`,
+                    FIRST_LOAD_WORDS.pinnedAsk,
+                    [asks]
+                  )
+                : heldPaint(
+                    `[data-testid="issue-pins"] [data-pin="ask:${seed.pinnedAsk}"]`,
+                    FIRST_LOAD_WORDS.pinnedAsk
+                  ),
               view === "plan"
                 ? framePaint("[data-event-seq]", FIRST_LOAD_WORDS.pinnedAsk, [asks])
                 : heldPaint("[data-event-seq]", FIRST_LOAD_WORDS.pinnedAsk),
@@ -173,8 +191,6 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
               expect(opening).toContain(`v${versions}`);
               await expect(page.getByTestId("issue-files")).toContainText(`v${versions}`);
               await expect(historyPanel(page)).not.toContainText(FIRST_LOAD_WORDS.earlier);
-              // Keep a literal assertion for the comments read as well as the paints it enables.
-              expect(reads).toContain(comments);
             },
           };
         },
@@ -253,7 +269,7 @@ function transitionNames(
   const cited = `${root}/artifact/${seed.documents.cited}`;
   // addDocumentBlocks keeps the summary callout at /artifact/<slug>, unlike requirements.
   const summary = `${root}/artifact/${seed.specSlug}#b-summary`;
-  const decisions = seed.decisions.map((id) => `${root}/artifact/decisions-md#b-${id}`);
+  const decisions = seed.decisions.map((id) => `${root}/spec#b-${id}`);
   const asks = [`${root}/ask/${seed.answeredAskId}`, `${root}/ask/${seed.openQuestion.askId}`];
   if (to === "spec") return namesPath([root, summary, ...statements, cited]);
   if (to === "verification")
@@ -441,7 +457,7 @@ const mention: FirstLoadAct = {
     ]);
     return {
       key: seed.key,
-      path: viewPath(seed.key, "spec"),
+      path: viewPath(seed.key, "conversation"),
       async ready() {
         const field = composerField(page);
         await expect(field).toBeVisible();
@@ -514,6 +530,17 @@ const newThread: FirstLoadAct = {
   },
 };
 
+/** All keeps already-read records in the same list. These acts isolate partial-to-whole loading,
+ * not the independent dwell/read-mark behavior, which the existing Threads rows cover. */
+async function prepareReadPartialRecord(key: string, root: string): Promise<void> {
+  const unread = await listMyReplies({ issue: key, state: "unread" });
+  const row = unread.rows?.find((row) => row.thread_id === root);
+  if (row !== undefined) await markThreadRead(root, row.reply.created_at);
+  expect(
+    (await listMyReplies({ issue: key, state: "unread" })).rows?.map((row) => row.thread_id) ?? []
+  ).not.toContain(root);
+}
+
 const thread: FirstLoadAct = {
   id: "partial-thread",
   title: "a partial Threads record opens and unfolds its own reply words, not their quoted words",
@@ -527,6 +554,7 @@ const thread: FirstLoadAct = {
       },
       asPlanner
     );
+    await prepareReadPartialRecord(seed.key, seed.comments.text);
     return {
       key: seed.key,
       path: viewPath(seed.key, "threads"),
@@ -537,7 +565,7 @@ const thread: FirstLoadAct = {
         return {
           input: `[data-thread-row="${root}"] a`,
           scope: "[data-thread-record]",
-          reads: [read],
+          reads: [read, `/api/v1/me/replies?issue=${seed.key}&limit=200`],
           paints: [
             p(
               `[data-thread-entry="${seed.comments.textReply}"]`,
@@ -554,7 +582,7 @@ const thread: FirstLoadAct = {
             await expect(recordEntry(page, seed.comments.textQuote)).toContainText(
               "Which id, the root's?"
             );
-            await expect(recordEntry(page, seed.comments.textQuote)).not.toHaveText("larger id");
+            await expect(recordEntry(page, seed.comments.textQuote)).not.toContainText("larger id");
             await expect(openedRecord(page)).not.toHaveAttribute("aria-busy", "true");
           },
         };
@@ -573,6 +601,7 @@ function partialFamilyAct(kind: "message" | "ask"): FirstLoadAct {
       const reply = kind === "message" ? seed.messages.firstAgentReply : seed.asks.openReply;
       const words = kind === "message" ? "Yes, each author once." : "Which threads does it begin?";
       const read = `/api/v1/${kind === "message" ? "messages" : "asks"}/${root}`;
+      await prepareReadPartialRecord(seed.key, root);
       return {
         key: seed.key,
         path: viewPath(seed.key, "threads"),
@@ -581,7 +610,7 @@ function partialFamilyAct(kind: "message" | "ask"): FirstLoadAct {
           return {
             input: `[data-thread-row="${root}"] a`,
             scope: "[data-thread-record]",
-            reads: [read],
+            reads: [read, `/api/v1/me/replies?issue=${seed.key}&limit=200`],
             paints: [p(`[data-thread-entry="${reply}"]`, words, [read])],
             press: () => threadRow(page, root).getByRole("link").click(),
             async drawn() {

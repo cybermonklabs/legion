@@ -1,7 +1,7 @@
 /** @stack real inventories the routed app, its shell and real server answers. Deferred reads and
  * replies are consequences of real seeded writes, not mocked query answers. */
 import type { Preset } from "../web/src/features/issue-page/page-words";
-import { getArtifact } from "./api";
+import { getIssue } from "./api";
 import { FIRST_LOAD_ACTS, runFirstLoadAct } from "./first-load-acts";
 import { expectCanonicalView, namesPath, VIEWS, viewPath } from "./first-load-fixture";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
@@ -13,18 +13,22 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  * must change this inventory, even when another consumer already asks for the same route.
  * Read-mark PUTs are recorded alongside the inventory but are writes, not first-load reads. */
 async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<string[]> {
-  const [spec, plan, verification] = await Promise.all([
-    getArtifact(seed.specArtifactId),
-    getArtifact(seed.planArtifactId),
-    getArtifact(seed.verificationArtifactId),
-  ]);
+  const issue = await getIssue(seed.key);
+  const slugOf = (id: string) => {
+    const artifact = issue.artifacts?.find((artifact) => artifact.id === id);
+    if (artifact === undefined) throw new Error(`The issue holds no artifact ${id}`);
+    return artifact.slug;
+  };
+  const specSlug = slugOf(seed.specArtifactId);
+  const planSlug = slugOf(seed.planArtifactId);
+  const verificationSlug = slugOf(seed.verificationArtifactId);
   const key = seed.key;
   const root = `dispatch://${key}`;
   const statement = (id: string) => `${root}/spec#b-${id}`;
   // addDocumentBlocks keeps the summary callout's artifact address; only requirements use /spec.
-  const summary = `${root}/artifact/${spec.slug}#b-summary`;
-  const task = (id: string) => `${root}/artifact/${plan.slug}#b-${id}`;
-  const check = (id: string) => `${root}/artifact/${verification.slug}#b-${id}`;
+  const summary = `${root}/artifact/${specSlug}#b-summary`;
+  const task = (id: string) => `${root}/artifact/${planSlug}#b-${id}`;
+  const check = (id: string) => `${root}/artifact/${verificationSlug}#b-${id}`;
   // A decision is a `decision` block of the spec, named by the spec's address the decisions read
   // answers for it (`DecisionEntry.ref`).
   const decision = statement;

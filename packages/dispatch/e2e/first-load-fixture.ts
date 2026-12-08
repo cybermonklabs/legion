@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 
 import { pinnedItemMarker } from "../web/src/features/issue/pins";
@@ -6,7 +7,6 @@ import {
   createComment,
   createMessage,
   editArtifact,
-  getArtifact,
   getArtifactText,
   getIssue,
   getIssueEvents,
@@ -47,12 +47,9 @@ export interface FirstLoadSeed extends WholeIssueSeed {
   readonly specSlug: string;
   readonly verificationSlug: string;
   readonly planSlug: string;
-  readonly repository: string;
   readonly pinnedAsk: string;
   readonly pinnedMessage: string;
-  readonly historyOnly: string;
   readonly earlierResult: string;
-  readonly latestResult: string;
 }
 
 /** Additive to seedWholeIssue. The canonical inventory deliberately uses seedWholeIssue itself. */
@@ -88,12 +85,12 @@ export async function seedFirstLoad(): Promise<FirstLoadSeed> {
       { as: "agent", actor: recorderActor }
     );
   const earlier = await result(FIRST_LOAD_WORDS.earlier);
-  const latest = await result(FIRST_LOAD_WORDS.latest);
+  await result(FIRST_LOAD_WORDS.latest);
   const ask = withOpenedAsk(
     await requestApproval(seed.planArtifactId, { summary: FIRST_LOAD_WORDS.pinnedAsk }, asPlanner)
   ).ask;
   expect(ask.question).toContain(FIRST_LOAD_WORDS.pinnedAsk);
-  const history = await createComment(seed.key, { body: FIRST_LOAD_WORDS.history }, asPlanner);
+  await createComment(seed.key, { body: FIRST_LOAD_WORDS.history }, asPlanner);
   const message = await createMessage(
     seed.key,
     {
@@ -107,11 +104,11 @@ export async function seedFirstLoad(): Promise<FirstLoadSeed> {
     seq: 2,
     dismissed: [pinnedItemMarker(`ask:${ask.id}`), pinnedItemMarker(`message:${message.id}`)],
   });
-  const [spec, verification, plan] = await Promise.all([
-    getArtifact(seed.specArtifactId),
-    getArtifact(seed.verificationArtifactId),
-    getArtifact(seed.planArtifactId),
-  ]);
+  const artifactSlug = (id: string) => {
+    const artifact = issue.artifacts?.find((artifact) => artifact.id === id);
+    if (artifact === undefined) throw new Error(`The issue holds no artifact ${id}`);
+    return artifact.slug;
+  };
   // Fail in the fixture, rather than measuring a button over no earlier results.
   const check = (await getIssueResults(seed.key)).checks?.find(
     (check) => check.block_id === seed.checks.passed
@@ -120,30 +117,52 @@ export async function seedFirstLoad(): Promise<FirstLoadSeed> {
     throw new Error("The earlier-results fixture must hold three real results");
   return {
     ...seed,
-    specSlug: spec.slug,
-    verificationSlug: verification.slug,
-    planSlug: plan.slug,
-    repository,
+    specSlug: artifactSlug(seed.specArtifactId),
+    verificationSlug: artifactSlug(seed.verificationArtifactId),
+    planSlug: artifactSlug(seed.planArtifactId),
     pinnedAsk: ask.id,
     pinnedMessage: message.id,
-    historyOnly: history.id,
     earlierResult: earlier.result.id,
-    latestResult: latest.result.id,
   };
 }
 
 /** The existing verification.e2e.ts live-editor refusal route, applied before the measured cold
  * navigation. REST edits correctly refuse invalid attributes and cannot seed block.invalid. */
-export async function seedRefusedCheck(page: Page, seed: FirstLoadSeed): Promise<void> {
+export async function seedRefusedCheck(page: Page, seed: FirstLoadSeed): Promise<string> {
+  const id = randomUUID();
   await editArtifact(seed.verificationArtifactId, {
-    ops: [{ block: seed.checks.passed, op: "delete" }],
+    ops: [
+      {
+        after: "end",
+        op: "insert",
+        markdown: `\n\n:::check{#${id} surface="browser" run="bun run e2e -- issue-page-first-load" negative_control="Remove the earlier result and the row fails."}\n${FIRST_LOAD_WORDS.refused}\n:::\n`,
+      },
+    ],
+  });
+  const earlier = await recordCheckResult(
+    seed.key,
+    {
+      check: id,
+      commit: HEAD_SHA,
+      failed: 0,
+      negative_control: "Removed the earlier result and the row failed.",
+      observed: FIRST_LOAD_WORDS.earlier,
+      role: "tester",
+      run: "bun run e2e -- issue-page-first-load",
+      surface: "browser",
+      verdict: "pass",
+    },
+    { as: "agent", actor: recorderActor }
+  );
+  await editArtifact(seed.verificationArtifactId, {
+    ops: [{ block: id, op: "delete" }],
   });
   await page.goto(`/issues/${seed.key}/artifacts/${seed.verificationSlug}?issue_page=new`);
   await expect(connectedDot(page)).toHaveText("connected");
   await placeCaret(page, "after", "How the issue page is proved.");
   await paste(page, {
     html: "",
-    text: `\n\n:::check{#${seed.checks.passed} ci_check="ci-ok" negative_control="Break it and the run fails."}\n${FIRST_LOAD_WORDS.refused}\n:::\n`,
+    text: `\n\n:::check{#${id} ci_check="ci-ok" negative_control="Break it and the run fails."}\n${FIRST_LOAD_WORDS.refused}\n:::\n`,
   });
   await expect
     .poll(async () => (await getArtifactText(seed.verificationArtifactId)).markdown)
@@ -151,14 +170,17 @@ export async function seedRefusedCheck(page: Page, seed: FirstLoadSeed): Promise
   await expect
     .poll(async () =>
       (await getIssueEvents(seed.key, { limit: 200 })).some(
-        (event) => event.type === "block.invalid" && event.payload.block_id === seed.checks.passed
+        (event) =>
+          event.type === "block.invalid" &&
+          event.payload.block_type === "check" &&
+          event.payload.block_id === id
       )
     )
     .toBe(true);
-  const check = (await getIssueResults(seed.key)).checks?.find(
-    (check) => check.block_id === seed.checks.passed
-  );
-  expect(check?.results).toHaveLength(3);
+  const check = (await getIssueResults(seed.key)).checks?.find((check) => check.block_id === id);
+  expect(check?.text).toContain(FIRST_LOAD_WORDS.refused);
+  expect(check?.results?.map((result) => result.id)).toEqual([earlier.result.id]);
+  return id;
 }
 
 export function viewPath(key: string, view: Preset): string {
@@ -217,7 +239,7 @@ export async function viewControl(page: Page, view: Preset): Promise<string> {
   if (state === "menu") {
     await presetChooser(page).click();
     await expect(presetMenuItem(page, view)).toBeVisible();
-    return `[role="dialog"] [role="radio"]`;
+    return `[role="dialog"] input[type="radio"][value="${view}"]`;
   }
   await expect(presetToggle(page, view)).toBeVisible();
   return `[data-testid="issue-presets"] button`;

@@ -1316,8 +1316,8 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
           sent.method === "GET" &&
           new URL(sent.path, "http://dispatch").pathname === `/api/v1/asks/${ask}`
       ),
-      "the open ask's replies are read through GET /api/v1/asks/{id}"
-    ).toEqual([]);
+      "the open ask held in part reads its whole thread other than once"
+    ).toHaveLength(1);
 
     // Answered in the ask body, the ask settles, and its record's foot draws a reply box.
     await body.locator("[data-ask-answer]").fill("Yes, leave them out.");
