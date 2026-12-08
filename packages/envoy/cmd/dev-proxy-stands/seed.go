@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
@@ -80,18 +80,26 @@ func seedPersonDecisions(ctx context.Context, database, name string, days int, i
 	return json.NewEncoder(out).Encode(decisions)
 }
 
+// fixtureMachine is a request machine on database under the stack broker's environment, reading
+// the secrets through the store's registry entry as cipherd does (backends.Lookup, OpenStore). Only
+// the development store, memory, is accepted (Backend.Development).
 func fixtureMachine(ctx context.Context, database string) (*requests.Machine, error) {
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return nil, err
 	}
-	if os.Getenv("BROKER_SECRETS_STORE") != memory.Name {
-		return nil, errors.New("the fixture requires the memory development store")
-	}
-	local, err := memory.Open(os.Getenv("BROKER_MEMORY_SECRETS_FILE"))
+	backend, err := backends.Lookup(cfg.Secrets.Store())
 	if err != nil {
 		return nil, err
 	}
+	if !backend.Development() {
+		return nil, errors.New("the fixture requires the memory development store")
+	}
+	opened, err := backend.OpenStore(ctx, cfg.Secrets)
+	if err != nil {
+		return nil, err
+	}
+	local := opened.Store
 	var profiles policy.Profiles
 	if cfg.ProfilesFile != "" {
 		data, err := os.ReadFile(cfg.ProfilesFile)

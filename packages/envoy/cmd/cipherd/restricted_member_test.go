@@ -78,6 +78,14 @@ const (
 func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
+	binary := buildBroker(t)
+	// The head broker's full migration operation first, as every serving row of
+	// multiprocess_test.go runs it (startBrokerFleet): a serving boot applies no migration from
+	// the first non-transactional one on (store.Migrate), and both brokers read columns of later
+	// migrations.
+	if out, err := migrationCommand(t, binary, databaseURL, migrateCommand).CombinedOutput(); err != nil {
+		t.Fatalf("migrate the brokers' database: %v\n%s", err, out)
+	}
 	cluster := oidctest.New(t)
 	uiToken := accountToken(t, cluster, cluster.PublishKey(t, "cluster-key"), apiAccount)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
@@ -86,7 +94,7 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 		unaskedMember: projectaccess.MemberFull,
 	})
 	env := restrictedMemberEnv(t, databaseURL, cluster)
-	unchecked := startBroker(t, brokerOptions{Binary: buildBroker(t), Env: env})
+	unchecked := startBroker(t, brokerOptions{Binary: binary, Env: env})
 	unchecked.AwaitRecord(t, "project access check", map[string]any{"state": "off"})
 	before := restrictedMemberClient(t, unchecked.Addr, uiToken)
 

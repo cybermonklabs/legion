@@ -427,6 +427,7 @@ func TestAirlockConnectionAnswersTheEnrollmentsSessionAndRuntime(t *testing.T) {
 // judge decided the grant (decided_by a judge actor), and none for a grant a person decided, one
 // nobody decided, and a judged one whose request names no target.
 func TestAirlockTargetIsAJudgedGrantsTargetAlone(t *testing.T) {
+	t.Parallel()
 	judge := record.JudgeActor(judgeModel)
 	resource := func(kind, subscription, name string) record.Target {
 		return record.Target{Resource: record.Resource{Kind: kind, Subscription: subscription, Name: name}}
@@ -544,6 +545,7 @@ func TestAJudgedGrantsAirlockReleaseCarriesItsTarget(t *testing.T) {
 }
 
 func TestAirlockConnectionNamesAJudgedProbeWithNoTarget(t *testing.T) {
+	t.Parallel()
 	const name = "AIRLOCK_JUDGE_PROBE"
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule(name, "example")))
 	retag(t, m, policytest.Secret(name, fixtureOperator, policy.TierHuman, "probe-fixture"))

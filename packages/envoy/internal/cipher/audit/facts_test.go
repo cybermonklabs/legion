@@ -12,8 +12,9 @@ import (
 )
 
 // grantLogRowFields are store.GrantLogEvent's fields that are the audit row's own rather than
-// what the join reads beside it, and so no fact.
-var grantLogRowFields = []string{"ID", "At", "Kind", "Actor", "EnrollmentID", "RequestID", "GrantID", "Raw"}
+// what the join reads beside it, and so no fact: PolicyRevision and Raw are read from the row's
+// own detail.
+var grantLogRowFields = []string{"ID", "At", "Kind", "Actor", "EnrollmentID", "RequestID", "GrantID", "PolicyRevision", "Raw"}
 
 // TestFactsKeepTheGrantLogEventNames holds audit.Facts, which a row's facts column holds and the
 // export archives, to the fields store.GrantLogEvent answers beside each row: the same fields in

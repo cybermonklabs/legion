@@ -68,7 +68,8 @@ func SeedMonth(ctx context.Context, f Fixture) (out []Decision, err error) {
 		if _, err = f.Store.Pool.Exec(ctx, `insert into launcher_credentials (id,operator,host,key_thumbprint,public_jwk,expires_at) values ($1,$2,'replay-fixture',$3,'{}',now()+interval '30 days')`, credential, f.Requester, thumb); err != nil {
 			return nil, err
 		}
-		if _, err = f.Store.Pool.Exec(ctx, `insert into enrollments (id,kind,runtime_id,operator,thumbprint,launcher_credential_id,lease_expires_at,projects) values ($1,'session',$6,$2,$3,$4,now()+interval '1 hour',$5)`, enrollment, f.Requester, thumb, credential, f.Projects, "replay-"+enrollment); err != nil {
+		// A session naming no project holds the empty list, as enroll's insert writes it.
+		if _, err = f.Store.Pool.Exec(ctx, `insert into enrollments (id,kind,runtime_id,operator,thumbprint,launcher_credential_id,lease_expires_at,projects) values ($1,'session',$6,$2,$3,$4,now()+interval '1 hour',coalesce($5::text[], '{}'))`, enrollment, f.Requester, thumb, credential, f.Projects, "replay-"+enrollment); err != nil {
 			return nil, err
 		}
 		reason := f.Reason(k)

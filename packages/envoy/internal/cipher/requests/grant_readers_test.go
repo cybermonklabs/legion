@@ -27,7 +27,7 @@ import (
 )
 
 // The statements below are main's (mainProxyGrantsOfEnrollmentQuery with the code's tie-break
-// added to its order by), frozen as literals with their expiry tests,
+// added to its order by and the code's added columns), frozen as literals with their expiry tests,
 // grantAndEnrollmentLive("g", "e"), credentialColumns and holdsForItsSession written out, so a
 // later edit of a helper cannot move the oracle.
 
@@ -37,14 +37,19 @@ const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from gr
 
 // mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main, with p.name
 // and p.slot after g.id in its order by, as the statement orders them: with g.id alone the rows of
-// one grant tie, and two plans can answer them in two orders.
+// one grant tie, and two plans can answer them in two orders. Beside main's columns it answers
+// those the statement adds, written and joined as the statement writes them: the grant's request's
+// policy revision and each placeholder's name's recorded target, read from that name's
+// request_secrets row (account, repositories and locations).
 const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service,
+		coalesce(r.policy_revision::text, ''), coalesce(rs.target_account, ''), rs.target_repositories, rs.target_locations
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
 		join airlock_placeholders p on p.grant_id = g.id
+		join request_secrets rs on rs.request_id = r.id and rs.name = p.name
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where g.enrollment_id = $1 and g.id::text <> $2 and g.revoked_at is null and (g.expires_at is null or g.expires_at > now()) and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
 		and exists (select 1 from airlock_placeholders b where b.grant_id = g.id and b.name = any($3))

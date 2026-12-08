@@ -98,7 +98,10 @@ func newExportJudgedFixture(t *testing.T) *exportJudgedFixture {
 	for i := range exportJudgedEntries {
 		name := fmt.Sprintf("AUDIT_J%04d", i)
 		f.keys = append(f.keys, name)
-		secrets = append(secrets, secret{Name: testSecretsPrefix + fmt.Sprintf("audit-j%04d", i), Tags: map[string]string{"owner": "audit-owner@example.com", "tier": "human", "judge": "900"}, Value: "synthetic-judge-value"})
+		// A key the judge decides declares the kind of target it takes, or the loader refuses it
+		// (policy.JudgeScopeLacksTarget); a request that names no target is refused nowhere for
+		// it (requests' checkTarget), so prepare's request still stays pending.
+		secrets = append(secrets, secret{Name: testSecretsPrefix + fmt.Sprintf("audit-j%04d", i), Tags: map[string]string{"owner": "audit-owner@example.com", "tier": "human", "judge": "900", "target": record.TargetGitHubRepository}, Value: "synthetic-judge-value"})
 	}
 	body, err := json.Marshal(map[string]any{"secrets": secrets})
 	if err != nil {
