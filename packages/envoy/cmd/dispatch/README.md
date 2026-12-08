@@ -3553,7 +3553,7 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261208165141_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261208180235_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence — they count every project, and only the release before this one uses them (`20261128230939`, below) — nor on `search_items`, which holds searchable text of every project, is written only on the system pool, and is read by nothing in this release (`20261201082431`), nor on `pull_request_closes` or its identity sequence, which hold the close pass's attempts on the pull requests of every project's issues and are read and written only on the system pool, by the closer (`prclose`) and the boot's repository rename pass (`20261202061244`).
@@ -3806,7 +3806,7 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   It returns a read failure explicitly, so the claim can commit while its sender sends nothing and takes the existing frame-read retry.
   The function writes no table, answers only facts the read login may read itself, and joins both function-security censuses with no new `PUBLIC` exception.
   Its exception block needs `parallel unsafe`; `stable` keeps its reads in the caller's statement snapshot and forbids writes.
-  The migration writes only the catalog, so its census answers `0`; it expands the schema and sorts before `20261208165141_dispatch_app_role`, which remains last.
+  The migration writes only the catalog, so its census answers `0`; it expands the schema and sorts before `20261208180235_dispatch_app_role`, which remains last.
 
 - `20261206113005_row_security_issue_role_session_holders`, `20261206113006_row_security_pull_request_deploys` and `20261206113007_row_security_search_text_versions_spec` class the tables `main`'s migrations since `1b5ea0a0` add, one table each.
   `issue_role_session_holders` (class I) and `search_text_versions_spec` (class I) take the policy of the issue they name, and `pull_request_deploys` (class R-repo) its repository's, which holds it in lower case as `dispatch_repo_visible` compares it; `applied_deliveries` holds a GitHub delivery's id and an effect's name and stays class N.
@@ -3850,15 +3850,25 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261208164629_row_security_ask_rewrites`, `20261208164630_row_security_definitions`, `20261208164631_row_security_word_questions` and `20261208164632_row_security_event_write_ids` protect the new content tables, one table and one counted strong relation lock per migration.
   Rewrites follow their ask (K), definitions their visible ask or document (O) and the requesting person, words their source project (P), and UUID reservations their event (EC).
-  Definition routes keep person-owned reads on the request store; the separately writer-authorized reply and keyed replay use reviewed owner sections.
+  Definition routes keep person-owned reads on the request store; the separately writer-authorized reply and keyed replay use reviewed owner sections, then check the source ask or document under the caller's own viewer.
+  The reply's owner update repeats source admission, and replay reauthorizes the intended writer through the original actor rule: a key can belong to several sessions of one person.
+  A failed send clears the question but retains its intended writer internally for exact repeats of an earlier error report; public definition reads still name no session when no question was sent.
   The UUID primary key still refuses reuse globally and rolls the whole status write back.
 
 - `20261208164633_message_source_project` adds nullable internal source-project metadata for conversation-only messages.
   Replies, retry claims and queued sends retain it and check current recipient admission and current private transport; ordinary direct messages retain null and unchanged wire bytes.
+  A person's reply reads the inherited source before opening its transaction, so an expired recipient list can be refreshed before the transaction rechecks admission and copies the source.
   Define's side-question frame uses the same admission and transport rule without storing a message or event.
   The column has no default or constraint, reads and rewrites no row, and takes one counted lock on `messages`, under its existing measured `16s` drain bound.
 
-- `20261208165141_dispatch_app_role`, the role above, last: it sorts after `main`'s `20261207134734_event_write_ids`, the owner lookups, every policy, the source metadata and the restatements above, so its grants and revokes see every table and function the set makes.
+- `20261208173638_message_source_rules` applies the source-project condition beside the existing conversation-party rule, never instead of it.
+  Its keyed owner lookup reads `messages.source_project` by primary key and checks the viewer's current project visibility.
+  Message reads, message-owned blocks and history, graph nodes and tuples, references, embeddings and message events use that condition, including reads at a past time.
+  The graph node retains its conversation parties and no project owner: source membership does not grant access to the conversation.
+  Ownerless message events still form no outbox chain and publish no issue or project card.
+  This function-only migration changes no stored row and takes no counted strong relation lock.
+
+- `20261208180235_dispatch_app_role`, the role above, last: it sorts after `main`'s `20261207134734_event_write_ids`, the owner lookups, every policy, the source metadata and the restatements above, so its grants and revokes see every table and function the set makes.
   It grants `dispatch_app` `EXECUTE` on `question_owner_bump`, which `messages_search_items_queue` calls as its invoker under the request role since `main`'s `20261203165018` gave it the bumps of a message's owner, and `main`'s `refs_store_forms_owed` (class N) takes the grant on every table.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.

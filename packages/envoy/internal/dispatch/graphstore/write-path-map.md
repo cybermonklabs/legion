@@ -19,6 +19,16 @@ W138–W141 are added rows for the statements, `COPY`s and migrations that give 
 The pre-mortem conversion retires its document first, then writes the destination lens before it appends the incoming `moved_to` relation in that node write.
 Its clauses stand in W60, W108–W111, W115 and W124, in "R — Common reasoning/state-route admission", "Common lock-order additions" and the "Reused, not new kinds" row; no write path is added, so no row is.
 
+Conversation messages that carry a project's text use the existing W26 storage path and W28 reply path.
+`api/ask_rewrite.go:askRewriteSideQuestion` supplies internal `sourceProject`; `createStoredMessage` and `insertSessionReply` persist it as `messages.source_project`.
+`planMessageNode` still states the conversation's parties and no project owner.
+The message, node, tuple, reference and event read rules also check that source through a keyed owner lookup (`dispatch_message_source_visible`), so losing source access hides the text without granting the source project's other members the conversation.
+W30's attempts and W76's sweep read the source from the stored message for recipient admission and transport at every send; a queued unknown-session copy uses the same source.
+`api/definitions.go:sendSystemFrame` checks source admission and transport but writes no message, event, node or tuple.
+Its reply and keyed replay read the definition in narrow owner sections, then check the source ask or document under the caller's viewer.
+An exact keyed replay reauthorizes the stored intended writer through the original actor rule, because the key's person or service can hold more than one session.
+A failed Define send clears its question but retains that writer internally for an earlier error report's exact replay; no-question definition reads expose no session.
+
 **Review of a change to a row.** The review of each diff that adds or changes a row compares that row with its writer's code.
 A row and an index line added in one diff agree with each other whether or not the row is true, so the index proves nothing about a row; only that review does.
 No test checks this rule.

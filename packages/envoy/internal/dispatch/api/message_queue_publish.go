@@ -90,7 +90,7 @@ func (s *server) queueForUnknownSession(
 	if pending.limits.Failure != "" {
 		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, errors.New(pending.limits.Failure))}, nil
 	}
-	if withheld := s.withheldFromProject(ctx, pending.resolved.attemptSessionID, pending.project); withheld != "" {
+	if withheld := s.withheldFromMessage(ctx, pending.resolved.attemptSessionID, message, pending); withheld != "" {
 		return sendOutcome{failure: withheld}, nil
 	}
 	// The copy goes to the session's own subject, so its frame is what that session may read

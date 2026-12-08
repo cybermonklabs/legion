@@ -302,8 +302,9 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 // request's, so a client that leaves once the definition committed leaves it recorded all the
 // same. It writes nothing once the definition keeps an answer: a send that reports an error after
 // its frame reached the session, a receipt that timed out, can find the answer landed first, and
-// that answer keeps its question. It commits in a transaction of the shared pool, as the
-// definition's insert did.
+// that answer keeps its question. The intended writer remains internal authority for an exact
+// keyed repeat of an earlier error report; definitionColumns hides it when no question was sent.
+// It commits in a transaction of the shared pool, as the definition's insert did.
 func (s *server) recordSideQuestionNotSent(id string) error {
 	ctx := s.postContext()
 	tx, err := s.begin(ctx)
@@ -312,7 +313,7 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
-		update definitions set writer = null, agent_question = null where id = $1 and agent_answer is null`, id); err != nil {
+		update definitions set agent_question = null where id = $1 and agent_answer is null`, id); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -730,7 +731,7 @@ func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person stri
 // definitionColumns are the columns scanDefinition reads, in its order; $2 is the side
 // question's wait.
 const definitionColumns = `id::text, person, ask_id::text, artifact_id::text, version, words, inputs, definitions,
-	coalesce(failure, ''), calls, coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
+	coalesce(failure, ''), calls, case when agent_question is not null then coalesce(writer, '') else '' end, coalesce(agent_question, ''), coalesce(agent_answer, ''),
 	agent_answered_at, created_at, created_at + $2::interval, created_at + $2::interval > now()`
 
 // scanDefinition reads one row of definitionColumns, and into after each column the select names
@@ -846,7 +847,10 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 // session's answer, kept with the definition, and writes no message row and no event. It reports
 // whether id is a definition's, having answered the request. Only the session the side question
 // went to answers it, once, within the side question's wait; an error report records nothing.
-// Every 202 carries the answer the definition keeps, the first one, empty while it waits.
+// Every 202 carries the answer the definition keeps, the first one, empty while it waits. A
+// caller that does not read the ask, else the document, the definition is of, under its own
+// viewer (definitionSourceSeen), is answered as for an id no definition holds: the side question
+// carried that source's words, and a session that has lost its project since takes no part in it.
 func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input messageReplyInput) bool {
 	if s.deps.Store == nil {
 		return false
@@ -859,14 +863,16 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	var (
 		writer, question, answer string
 		open                     bool
+		askID, artifactID        *string
 	)
 	// A writer replies under its own credential, not the definition's requesting person.
-	// Read this one keyed row as owner, then enforce its stored writer before answering.
+	// Read this one keyed row as owner, then enforce its source and its stored writer before
+	// answering.
 	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
-				created_at + $2::interval > now()
-			from definitions where id = $1::uuid`, id, intervalOf(sideQuestionWait)).Scan(&writer, &question, &answer, &open)
+				created_at + $2::interval > now(), ask_id::text, artifact_id::text
+			from definitions where id = $1::uuid`, id, intervalOf(sideQuestionWait)).Scan(&writer, &question, &answer, &open, &askID, &artifactID)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
@@ -874,6 +880,14 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
+	}
+	seen, err := s.definitionSourceSeen(ctx, askID, artifactID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if !seen {
+		return false
 	}
 	switch {
 	case question == "" || writer != actor.ID:
@@ -900,15 +914,42 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	}
 	defer tx.Rollback(ctx)
 	// The definition keeps the first answer. Where another request's answer committed first, the
-	// update changes no row, and the read after it, a statement of its own, sees that answer.
+	// update changes no row, and the read after it, a statement of its own, sees that answer. That
+	// read also answers whether the caller still reads the definition's source, and masks the
+	// stored text where it does not: a definition whose source became hidden after the preflight
+	// is answered as a message nobody holds, and one deleted meanwhile, which the read does not
+	// find, as every route answers a row no statement finds (pgx.ErrNoRows, writeHandlerError).
+	// The fallback's OFFSET 0 keeps its visibility result from being inlined at each use, so it
+	// masks both text fields and reports the source's visibility from one evaluation.
 	var kept string
 	err = store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			update definitions set agent_answer = $2, agent_answered_at = now()
 			where id = $1::uuid and writer = $3 and agent_question is not null and agent_answer is null
+				and case when ask_id is not null then public.dispatch_ask_visible(ask_id)
+					else public.dispatch_artifact_visible(artifact_id) end
 			returning agent_answer`, id, *input.Body, actor.ID).Scan(&kept)
 		if errors.Is(err, pgx.ErrNoRows) {
-			err = tx.QueryRow(ctx, `select coalesce(agent_answer, '') from definitions where id = $1::uuid and writer = $2`, id, actor.ID).Scan(&kept)
+			var question string
+			var seen bool
+			err = tx.QueryRow(ctx, `
+				select case when held.seen then coalesce(held.agent_answer, '') else '' end,
+					case when held.seen then coalesce(held.agent_question, '') else '' end, held.seen
+				from (
+					select agent_answer, agent_question,
+						coalesce(case when ask_id is not null then public.dispatch_ask_visible(ask_id)
+							else public.dispatch_artifact_visible(artifact_id) end, false) as seen
+					from definitions where id = $1::uuid and writer = $2
+					offset 0
+				) held`, id, actor.ID).Scan(&kept, &question, &seen)
+			switch {
+			case err != nil:
+				return err
+			case !seen:
+				return errorf(apicode.MessageNotFound, "message not found")
+			case question == "":
+				return errorf(apicode.ReplyForbidden, "only the session a definition's side question went to answers it")
+			}
 		}
 		return err
 	})
@@ -928,22 +969,49 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 // kept answer names the definition id where a reply's kept answer names the reply
 // (rereadMessageReply): no message row has that id, so the repeat is answered the first answer as
 // the key kept it, {id, state, body} under its status, as a repeat is. It reports whether id is a
-// definition's, having answered the request.
+// definition's whose ask, else document, the caller still reads (definitionSourceSeen), having
+// answered the request: a repeat of a message's reply whose message the caller no longer reads is
+// answered as for a message nobody holds, and so is a repeat of this one.
 func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) bool {
 	if _, err := uuid.Parse(id); err != nil {
 		return false
 	}
-	var defined bool
-	// The keyed-write layer already matched this credential and exact request to its kept
-	// answer. Only test that answer's definition id here; person-owned route reads stay on Store.
-	if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, func(q store.Queryer) error {
-		return q.QueryRow(r.Context(), `select exists (select from definitions where id = $1::uuid)`, id).Scan(&defined)
-	}); err != nil {
+	var askID, artifactID *string
+	var writer string
+	// Keys belong to a person or service, not necessarily one session (requestKeyLogin). The
+	// digest matched the exact request, but this repeat must still pass the original handler's
+	// writer rule under its own credential. Retaining the intended writer also permits an exact
+	// repeat of an error report after a failed send cleared the question.
+	err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, func(q store.Queryer) error {
+		return q.QueryRow(r.Context(), `select ask_id::text, artifact_id::text, coalesce(writer, '') from definitions where id = $1::uuid`, id).Scan(&askID, &artifactID, &writer)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}
-	if !defined {
+	seen, err := s.definitionSourceSeen(r.Context(), askID, artifactID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if !seen {
 		return false
+	}
+	// A drained in-flight repeat has no body left (answerFromKeyAlone). Its exact digest
+	// already binds the first request; reauthorize its stored writer through the same actor
+	// rule as the handler instead of decoding the body again. A credential proving another
+	// session is refused, while a personal or shared token keeps its authority to name a
+	// session, as on the original route and every other same-login keyed reread.
+	actor, ok := s.requireActor(w, r, &model.Actor{Kind: "session", ID: writer})
+	if !ok {
+		return true
+	}
+	if actor.Kind != "session" || writer == "" || writer != actor.ID {
+		writeError(w, r, apicode.ReplyForbidden, "only the session a definition's side question went to answers it")
+		return true
 	}
 	var kept definitionAnswerRead
 	if err := json.Unmarshal(stored, &kept); err != nil {
@@ -952,4 +1020,18 @@ func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 	}
 	WriteJSON(w, status, kept)
 	return true
+}
+
+// definitionSourceSeen reports whether the request's caller reads the ask askID, else the document
+// artifactID, a definition is of, read on the request store under the caller's own viewer by each
+// table's primary key, so asks' and artifacts' own policies judge it: the side question of a
+// definition carries words of that source, and its reply and the reply's keyed repeat are taken
+// only from a caller that still reads them. With no private project, both policies' fast path
+// passes every caller.
+func (s *server) definitionSourceSeen(ctx context.Context, askID, artifactID *string) (bool, error) {
+	var seen bool
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select case when $1::uuid is not null then exists (select from asks where id = $1::uuid)
+			else exists (select from artifacts where id = $2::uuid) end`, askID, artifactID).Scan(&seen)
+	return seen, err
 }

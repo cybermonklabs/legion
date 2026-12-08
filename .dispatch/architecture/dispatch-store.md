@@ -198,7 +198,7 @@ The index stays with the table `repo_projects`, which this release still holds: 
 
 The store opens two pools on one login.
 The system pool (`store.Open`) runs as the login that owns the tables, so no policy applies to it: the migrations, every separate pool, the background loops, credential resolution and `access.Resolve` run on it.
-The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261208165141_dispatch_app_role` makes `NOLOGIN`.
+The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261208180235_dispatch_app_role` makes `NOLOGIN`.
 The same migration takes `PUBLIC`'s `EXECUTE` from each function that runs as its owner and writes a table, and grants it to `dispatch_app` only where a trigger function that runs as its invoker calls it under the request role, so a role that holds `SELECT` alone, such as the read login, writes no table through one.
 Before the server serves, its open checks that the role it runs as is `dispatch_app`, not `BYPASSRLS`, no superuser and the owner of no relation of schema `public`.
 Each of its transactions begins with the viewer's settings (`store.WithViewer`), sent with the begin in one round trip, and a statement of `Query`, `QueryRow`, `Exec` or `SendBatch` runs in a transaction of its own, sent as one pipeline.
@@ -214,6 +214,14 @@ The rewrite table follows its ask (class K), definitions follow their visible as
 The word cursor, writing audit and merge-group cancellation tables are owner-only (class X); the final role migration revokes their table and identity-sequence privileges.
 Conversation-only messages that carry source-project text retain nullable internal `messages.source_project` metadata through replies and every delivery attempt.
 It is not a public JSON field and adds no issue card; sends and queued copies use it for current recipient admission and public/private transport selection.
+Message reads still require the conversation's parties and also the source project (`dispatch_message_source_visible`, `20261208173638_message_source_rules`).
+The source check reads the message by primary key as owner, so messages, graph nodes and tuples do not recurse through each other's policies.
+The graph keeps the message's parties and no project owner; knowing the source project does not grant access to a conversation.
+Message-owned history and blocks, references, embeddings and ownerless message events take the same source condition, including at a past time.
+Definition replies and their exact keyed repeats use owner sections only to find the definition and its writer; the caller must still read its source ask or document on the request store.
+The owner update repeats the source rule and keeps only the first answer.
+An exact keyed repeat also reauthorizes the intended writer through `requireActor`, because keys belong to a person or service rather than one session.
+A failed send clears the question but retains that writer internally for repeats of an earlier error report; definition reads expose no session when the question is absent.
 A table with content of a project has row security enabled, not forced, and one policy named `viewer` that passes every role but `dispatch_app`, so the owner, the release before this one and the read login read every row.
 `dispatch_app` reads and writes a row only where the viewer passes the class's rule: the fast path of an open viewer while no project is private, else a function that runs as its owner (`security definer`) and applies the project rule, `dispatch_sees_project`, through the row's parent.
 Each id-keyed rule function looks up its parent row by key first and evaluates its visibility rule only on the row the key matches (`20261203163628_row_security_keyed_lookups`): a scalar subquery in the target list wrapped in `coalesce(..., false)` where the key is unique, or an `offset 0` barrier where the key is non-unique (`document_blocks.node_id` in `dispatch_ref_visible`), so a sequential scan of the parent table does not evaluate the rule on unmatched rows.

@@ -389,9 +389,12 @@ type pendingMessageDelivery struct {
 	// delete that committed while the claim waited on its lock took away.
 	message model.Message
 	// project is the project of the message's issue, read with the message under the claim's lock
-	// (recordPendingMessageDelivery), and "" for a message of no issue: the send names it when it
-	// is closing or private, and a copy Dispatch queues itself takes its private form then
-	// (sendResolvedDelivery, queueForUnknownSession).
+	// (recordPendingMessageDelivery); for a message of no issue, the project whose text it carries
+	// (messages.source_project, a Rewrite's side question and every reply in its thread), read from
+	// the same locked row, and "" for one that carries none, a direct message. Each try judges its
+	// session's sight of it (withheldFromProject), the send names it when it is closing or
+	// private, and a copy Dispatch queues itself takes its private form then (sendResolvedDelivery,
+	// queueForUnknownSession).
 	project string
 	// limits is read in this try's claim statement, never reused by its next try or queued copy.
 	limits deliverymask.Limits
@@ -1007,9 +1010,10 @@ func (s *server) deliverMessageWith(
 				outcome = sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, errors.New(pending.limits.Failure))}
 				return outcome.failure
 			}
-			// A session that does not see the message's project is sent nothing.
+			// A session that does not see the message's project, its issue's or the one whose text
+			// it carries, is sent nothing.
 			if pending.resolved.ResolveError == "" && pending.resolved.SessionID != nil {
-				if withheld := s.withheldFromProject(ctx, *pending.resolved.SessionID, pending.project); withheld != "" {
+				if withheld := s.withheldFromMessage(ctx, *pending.resolved.SessionID, message, pending); withheld != "" {
 					outcome = sendOutcome{failure: withheld}
 					return outcome.failure
 				}

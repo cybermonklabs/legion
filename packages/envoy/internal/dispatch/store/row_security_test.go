@@ -201,8 +201,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"decisions_documents": invoker,
 	// Argument-only parsing; a same-document approval walk under the invoker's row security;
 	// and assignment to NEW alone. None needs owner privileges.
-	"artifact_review_named_version":   invoker,
-	"artifact_review_carried_version": invoker,
+	"artifact_review_named_version":    invoker,
+	"artifact_review_carried_version":  invoker,
 	"artifact_reviews_carries_version": invoker,
 	// The relay reads only the deleted sources; insert triggers owe their transition rows.
 	// Their queues are class N and none needs owner privileges.
@@ -258,9 +258,10 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_pull_request_visible":         definer("the rule of a pull request for a row that holds no issue column, which pull_request_texts' and pull_request_reads_owed's policies ask: it reads the pull request's stored head row by its primary key as the owner and answers that row's own rule (dispatch_issue_or_repo_visible), or the repository rule where no head row is stored, so no policy reads pull_request_heads under row security"),
 	"dispatch_comment_visible":              definer("a row that belongs to a comment: reads the comment by id as the owner and asks dispatch_issue_or_document_visible, the rule comments' own policy asks"),
 	"dispatch_ask_visible":                  definer("a row that belongs to an ask: reads the ask by id as the owner and asks dispatch_issue_or_document_visible, the rule asks' own policy asks"),
-	"dispatch_message_row_visible":          definer("the one rule of a message, messages' policy: a message on an issue by dispatch_issue_visible, one on no issue by dispatch_message_visible"),
+	"dispatch_message_row_visible":          definer("the one rule of a message, messages' policy: a message on an issue by dispatch_issue_visible, one on no issue by dispatch_message_visible and dispatch_message_source_visible"),
 	"dispatch_message_id_visible":           definer("a row that belongs to a message: reads the message by id as the owner and asks dispatch_message_row_visible, the rule messages' own policy asks"),
-	"dispatch_event_row_visible":            definer("the one rule of an event, events' policy: by its project, its issue (dispatch_issue_visible), its document (dispatch_artifact_visible), open for a priority's or a group's write, else by dispatch_session_content_visible of the session it is addressed to"),
+	"dispatch_message_source_visible":       definer("a message on no issue that carries a project's text: reads the message's source_project by its primary key as the owner, so no policy reads messages under row security to reach it, and asks dispatch_sees_project of it; messages' rule, a message node's and a message event's ask it beside the conversation's"),
+	"dispatch_event_row_visible":            definer("the one rule of an event, events' policy: by its project, its issue (dispatch_issue_visible), its document (dispatch_artifact_visible), open for a priority's or a group's write, else by dispatch_session_content_visible of the session it is addressed to, and a message's event by dispatch_message_source_visible of the message it names as well"),
 	"dispatch_event_visible":                definer("a row that belongs to an event: reads the event by id as the owner and asks dispatch_event_row_visible, the rule events' own policy asks"),
 	"dispatch_check_result_visible":         definer("check_result_retractions' policy: reads the check result by id as the owner and asks dispatch_issue_visible of its issue, the rule check_results' own policy asks"),
 	"dispatch_priority_tuple_visible":       definer("priority_tuples' policy: applies the priority-tuple rule over both ends as the owner without inlining issues' policy into issue and priority listings"),
@@ -559,7 +560,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issues_search_items_queue":   invoker,
 	// main's 20261203165018 gives this function the owner bump of a message as well: it calls
 	// question_owner_bump with its own row's issue keys alone, which dispatch_app may call
-	// (20261208165141_dispatch_app_role) and which runs as its owner.
+	// (20261208180235_dispatch_app_role) and which runs as its owner.
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
 
@@ -759,7 +760,7 @@ func readsOnly(answers string) string {
 //
 // The rules that the policies call are here, since the read login runs every policy, and so are
 // the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
-// table loses PUBLIC's EXECUTE in 20261208165141_dispatch_app_role instead (ownerRunWriters in
+// table loses PUBLIC's EXECUTE in 20261208180235_dispatch_app_role instead (ownerRunWriters in
 // request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
 // function that runs as its invoker calls it under the request role.
 var reviewedPublicCalls = map[string]string{
@@ -784,6 +785,7 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_message_visible":           readsOnly("whether the viewer is a party of the conversation of a message on no issue, from the message's node and its thread root"),
 	"dispatch_message_row_visible":       readsOnly("whether the viewer passes a message's rule"),
 	"dispatch_message_id_visible":        readsOnly("whether the viewer passes the rule of the message of an id"),
+	"dispatch_message_source_visible":    readsOnly("whether the viewer sees the project whose text the message of an id carries, from that message's source_project"),
 	"dispatch_issue_visible":             readsOnly("whether the viewer sees an issue, from its project"),
 	"dispatch_artifact_row_visible":      readsOnly("whether the viewer passes a document's rule"),
 	"dispatch_artifact_visible":          readsOnly("whether the viewer passes the rule of the document of an id"),

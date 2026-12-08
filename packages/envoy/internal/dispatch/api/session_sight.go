@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -25,15 +26,20 @@ import (
 // stored: a session route set on an issue (writeIssue, both versions' PATCH), a session added to
 // an ask's followers (writeAskFollower, both versions' follow), a claim made in a session's name
 // (claimIssueAs, both versions' claim), a comment's mention of a session, or of a role whose holder
-// the mention resolves to a session, on an issue or a document (writeComment), and a targeted
-// issue message to a session, to a role whose holder is a session, or a person's reply that
-// inherits its thread's session target (createStoredMessage). Every such write is on an issue, an
-// ask or a document the writer reads, read as the writer reads it (projectSeenByWriter,
+// the mention resolves to a session, on an issue or a document (writeComment), a targeted issue
+// message to a session, to a role whose holder is a session, or a person's reply that inherits
+// its thread's session target (createStoredMessage). Every such write is on an issue, an ask or a
+// document the writer reads, read as the writer reads it (projectSeenByWriter,
 // askProjectSeenByWriter), so the refusal names a project the writer sees, and the session it
 // names is the one the writer named. It refuses only a session the writer sees
 // (access.SessionClause, refusalOfSeenSession): a refusal of one the writer cannot see would show
 // the writer that the session exists, so such a write is refused nothing and made, and its copies
 // are judged when they are sent, as below.
+//
+// A Rewrite's side question to the session that asked (askRewriteSideQuestion) is the server's
+// own write. It reads the ask's project on the system pool (readAskProject), with no viewer.
+// Dispatch sees every session, so its recipient-admission refusal stands (refusalOfSeenSession):
+// nothing is stored or sent, and the Rewrite runs without the question.
 //
 // The session's sight is the session's, never the writer's: it is read as the server, on the
 // system store before the write's transaction opens (readSight), or as the owner inside it where
@@ -243,10 +249,16 @@ func (s *server) sightRefusal(sight access.SessionSight, session, project, what 
 // alike, so a refusal of a session the writer cannot see would show the writer that the session
 // exists: such a write is refused nothing and made, and each of its copies is judged when it is
 // sent (withheldFromDelivery, withheldFromSession, and the outbox's destinations.withheld).
-// Whether the writer sees the session is read only for a session the rule refuses.
+// Whether the writer sees the session is read only for a session the rule refuses. The server's
+// own work carries no viewer (store.ViewerFrom), as a Rewrite's side question does: its writer is
+// Dispatch, which sees every session, so its refusal stands with no read. Read under the system
+// work's unset viewer settings, the rule would answer that no session is seen and drop it.
 func refusalOfSeenSession(ctx context.Context, q queryer, refusal error, session string) error {
 	if refusal == nil {
 		return nil
+	}
+	if _, viewed := store.ViewerFrom(ctx); !viewed {
+		return refusal
 	}
 	seen, err := sessionsSeenThrough(ctx, q, []string{session})
 	if err != nil {
@@ -366,8 +378,10 @@ type messageTargetJudgement struct {
 // holder is judged at its send (withheldFromDelivery). A person's reply that names no target
 // inherits its thread root's in the transaction, which judges it (refuseSessionOutsideProjectIn),
 // so the stored listener record is refreshed here, before that transaction opens
-// (refreshBeforeSightInTransaction). A direct message, an untargeted one, and one on an issue the
-// writer does not see, which the transaction answers as missing, judge nothing.
+// (refreshBeforeSightInTransaction). A reply on no issue reads its parent's immutable source
+// metadata by key under the writer's viewer before opening the transaction, so a source-bound
+// reply can refresh its recipient's listener list too. The transaction validates the whole parent
+// chain and copies the source again; an ordinary direct message has no source to judge.
 func (s *server) judgeMessageTarget(
 	ctx context.Context, issueKey *string, input createMessageInput, delivery string, actor model.Actor,
 ) (messageTargetJudgement, error) {
@@ -381,6 +395,17 @@ func (s *server) judgeMessageTarget(
 		project = *input.sourceProject
 	} else if issueKey != nil {
 		project, err = s.projectSeenByWriter(ctx, issueKey, nil)
+	} else if input.InReplyTo != nil {
+		// Invalid parents keep loadMessageReplyParent's original refusal. A hidden parent has
+		// no source here and is refused there exactly as a missing one.
+		if id, parseErr := uuid.Parse(*input.InReplyTo); parseErr == nil {
+			pool, readyErr := s.readyPool()
+			if readyErr != nil {
+				return messageTargetJudgement{}, readyErr
+			}
+			err = pool.QueryRow(ctx, `
+				select coalesce((select source_project from messages where id = $1::uuid), '')`, id.String()).Scan(&project)
+		}
 	}
 	if err != nil || project == "" {
 		return messageTargetJudgement{}, err
@@ -429,8 +454,9 @@ func (s *server) withheldFromSession(ctx context.Context, session string, issueK
 	return s.withheldFromProject(ctx, session, project)
 }
 
-// withheldFromProject applies the existing delivery admission rule to a known source project,
-// including a conversation-only side question that carries no issue or document owner.
+// withheldFromProject is withheldFromSession's verdict for a delivery whose project is known: ""
+// for a delivery of no project, and otherwise the failure its send records instead when session
+// does not see project now, or when that sight could not be read.
 func (s *server) withheldFromProject(ctx context.Context, session, project string) string {
 	if project == "" {
 		return ""
@@ -447,6 +473,20 @@ func (s *server) withheldFromProject(ctx context.Context, session, project strin
 		return deliverymask.WithheldText(session, project)
 	}
 	return ""
+}
+
+// withheldFromMessage is withheldFromSession for one try of a targeted message's attempt to
+// session, and for the copy Dispatch queues for it: a message of an issue by its issue's project
+// as the server reads it at this try (withheldFromSession), and a message of no issue by the
+// project whose text it carries (messages.source_project), which its claim read from the message's
+// locked row (pendingMessageDelivery.project) and which no write changes once the message is
+// stored. A message of no issue that carries none - a direct message, a broadcast's copy - is
+// judged by nothing, as before.
+func (s *server) withheldFromMessage(ctx context.Context, session string, message model.Message, pending pendingMessageDelivery) string {
+	if message.IssueKey != nil {
+		return s.withheldFromSession(ctx, session, message.IssueKey, nil)
+	}
+	return s.withheldFromProject(ctx, session, pending.project)
 }
 
 // withheldFromDelivery is withheldFromSession for one try's resolved target, before its send
