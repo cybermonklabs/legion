@@ -52,6 +52,9 @@ function replaceFirst(items: WireItem[], match: (item: WireItem) => boolean, cha
   if (index < 0) throw new Error("No wire item to change");
   return items.map((item, at) => (at === index ? { ...item, ...change } : item));
 }
+function refuse(changed: WireBlock, reason: string) {
+  expect(() => readModuleTimingRecords(writeBlock(changed))).toThrow(reason);
+}
 
 describe("evidence of one real run", () => {
   let run: FixtureRun;
@@ -69,8 +72,6 @@ describe("evidence of one real run", () => {
       // Positive controls: the producer's own bytes and their independent re-encoding both read.
       expect(readModuleTimingRecords(writeBlock(wire))).toEqual([observed]);
       expect(readModuleTimingRecords(writeBlock(encodeBlock(observed)))).toEqual([observed]);
-      const refuse = (changed: WireBlock, reason: string) =>
-        expect(() => readModuleTimingRecords(writeBlock(changed))).toThrow(reason);
       for (const ctx of ["missing-context", undefined, 7])
         for (const kind of ["records", "observations"] as const)
           refuse(
@@ -92,8 +93,6 @@ describe("evidence of one real run", () => {
   test(
     "the reader refuses redefined, mis-digested and unbound definitions",
     () => {
-      const refuse = (changed: WireBlock, reason: string) =>
-        expect(() => readModuleTimingRecords(writeBlock(changed))).toThrow(reason);
       const [context] = wire.contexts;
       const [manifest] = wire.manifests;
       if (!context || !manifest) throw new Error("No definition to change");

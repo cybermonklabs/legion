@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { valuesTakenAt } from "../playwright-argv";
+import { listsRows } from "../playwright-argv";
 import {
   type ModuleTimingBlock,
   type ModuleTimingObservation,
@@ -17,6 +17,14 @@ import { runBounded } from "./bounded-subprocess";
 
 export const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 export const fixtures = fileURLToPath(new URL("./fixtures/module-timing/", import.meta.url));
+/** The CI identity a fixture run hands its child. */
+export const fixtureCI = {
+  GITHUB_RUN_ID: "module-timing-proof",
+  GITHUB_RUN_ATTEMPT: "2",
+  GITHUB_JOB: "no-browser-proof",
+  RUNNER_NAME: "proof-runner",
+  GITHUB_SHA: "0123456789abcdef",
+};
 const config = join(fixtures, "playwright.config.ts");
 interface Witness {
   name: string;
@@ -125,11 +133,7 @@ export function fixtureRuns(options: {
         DISPATCH_E2E_MODULE_TIMING: "1",
         DISPATCH_E2E_MODULE_TIMING_CI: undefined,
         DISPATCH_E2E_MODULE_TIMING_HANDOFF: undefined,
-        GITHUB_RUN_ID: "module-timing-proof",
-        GITHUB_RUN_ATTEMPT: "2",
-        GITHUB_JOB: "no-browser-proof",
-        RUNNER_NAME: "proof-runner",
-        GITHUB_SHA: "0123456789abcdef",
+        ...fixtureCI,
         NODE_OPTIONS: `${process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : ""}${early ? `--require ${JSON.stringify(preload)}` : ""}`,
         TMPDIR: directory,
         PWTEST_CACHE_DIR: join(sourceRoot, "transform-cache"),
@@ -175,14 +179,8 @@ export function fixtureRuns(options: {
           .map((line) => JSON.parse(line) as Witness)
       );
       retain(`${name}.witnesses.json`, JSON.stringify(events, null, 2));
-      let listing = false;
-      for (let index = 0; index < args.length; index++) {
-        if (args[index] === "--") break;
-        if (args[index] === "--list") listing = true;
-        index += valuesTakenAt(args, index);
-      }
       const enabled =
-        !listing &&
+        !listsRows(args) &&
         (childEnv.GITHUB_ACTIONS === "true" || childEnv.DISPATCH_E2E_MODULE_TIMING === "1");
       let blocks: ModuleTimingBlock[] = [];
       let refusal: string | undefined;

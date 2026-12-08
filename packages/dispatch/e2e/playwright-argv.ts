@@ -146,3 +146,14 @@ export function valuesTakenAt(argv: readonly string[], index: number): number {
   while (!(argv[index + taken + 1] ?? "-").startsWith("-")) taken += 1;
   return taken;
 }
+
+/** Whether Playwright reads `argv` as list mode: a `--list` that is no option's value, before any
+ *  `--` that is none either. */
+export function listsRows(argv: readonly string[]): boolean {
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === "--") break;
+    if (argv[index] === "--list") return true;
+    index += valuesTakenAt(argv, index);
+  }
+  return false;
+}

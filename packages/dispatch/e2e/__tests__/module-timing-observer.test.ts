@@ -163,7 +163,6 @@ describe("a run whose global setup throws synchronously", () => {
       expect(outcome(unreadableLedger)).toEqual(outcome(unobserved));
       const reason = refusal(unreadableLedger);
       expect(reason).toContain("observer failure: worker ledger 1.jsonl: EISDIR");
-      // The throw left the observer's global-setup span through its synchronous catch.
       const setup = readWire(unreadableLedger.stderr).records.filter(
         (item) => item.phase === "global-setup"
       );

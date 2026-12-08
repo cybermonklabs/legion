@@ -646,12 +646,17 @@ function complete(block: ModuleTimingBlock): void {
       loadStarts.length > 0 && loadStarts.length === loadEnds.length,
       "missing hook load completion"
     );
+    const completions = new Map<string, number>();
+    for (const item of loadEnds) {
+      const key = JSON.stringify([item.loadSeq, item.url]);
+      completions.set(key, (completions.get(key) ?? 0) + 1);
+    }
     const urls = new Set<string>();
     for (const load of loadStarts) {
-      const completions = loadEnds.filter(
-        (item) => item.loadSeq === load.seq && item.url === load.url
+      requireField(
+        completions.get(JSON.stringify([load.seq, load.url])) === 1,
+        "missing hook load completion"
       );
-      requireField(completions.length === 1, "missing hook load completion");
       requireField(load.first === !urls.has(load.url), "first load membership");
       urls.add(load.url);
     }

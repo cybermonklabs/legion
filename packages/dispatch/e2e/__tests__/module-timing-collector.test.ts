@@ -15,6 +15,7 @@ import {
   dispatchPackage,
   eventsOf,
   type FixtureRun,
+  fixtureCI,
   fixtureRuns,
   fixtures,
   milliseconds,
@@ -33,13 +34,6 @@ const runs = fixtureRuns({
   from: import.meta.url,
   retained: process.env.MODULE_TIMING_PROOF_DIR,
 });
-const proofCI = {
-  GITHUB_RUN_ID: "module-timing-proof",
-  GITHUB_RUN_ATTEMPT: "2",
-  GITHUB_JOB: "no-browser-proof",
-  RUNNER_NAME: "proof-runner",
-  GITHUB_SHA: "0123456789abcdef",
-};
 
 describe("a run with global hooks, a reporter and awaited module work", () => {
   let standard: FixtureRun;
@@ -65,7 +59,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
         expect(item.outcome).toBe("settled");
       }
       expect(observed.provenance).toBe("ci");
-      expect(observed.ci).toEqual(proofCI);
+      expect(observed.ci).toEqual(fixtureCI);
       // Each process records the invocation and CI identity it observed itself; the reader binds
       // them to the header rather than trusting a worker's inherited handoff.
       const wire = readWire(standard.stderr);
@@ -74,7 +68,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
       );
       for (const context of wire.contexts) {
         expect(context.invocationId).toBe(observed.invocationId);
-        expect(context.ci).toEqual(proofCI);
+        expect(context.ci).toEqual(fixtureCI);
         expect(context.provenance).toBe("ci");
       }
     },
@@ -584,7 +578,7 @@ describe("activation by GitHub Actions and by the config import alone", () => {
     () => {
       expect(actions.code).toBe(0);
       expect(block(actions).provenance).toBe("ci");
-      expect(block(actions).ci).toEqual(proofCI);
+      expect(block(actions).ci).toEqual(fixtureCI);
     },
     rowLimit()
   );
@@ -687,12 +681,12 @@ describe("processes that are no Playwright run", () => {
 });
 
 describe("the worker-exit fixture of the browser-free Playwright suite", () => {
-  let spike: { code: number; stdout: string; stderr: string };
+  let workerExit: { code: number; stdout: string; stderr: string };
   beforeAll(async () => {
-    const spikeRoot = join(root, "spike");
-    mkdirSync(spikeRoot);
-    spike = await runs.probe(
-      "spike",
+    const workerExitRoot = join(root, "worker-exit");
+    mkdirSync(workerExitRoot);
+    workerExit = await runs.probe(
+      "worker-exit",
       [
         join(dispatchPackage, "node_modules/.bin/playwright"),
         "test",
@@ -709,18 +703,18 @@ describe("the worker-exit fixture of the browser-free Playwright suite", () => {
         DISPATCH_E2E_MODULE_TIMING_CI: undefined,
         DISPATCH_E2E_MODULE_TIMING_HANDOFF: undefined,
         NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
-        TMPDIR: spikeRoot,
-        PWTEST_CACHE_DIR: join(spikeRoot, "cache"),
-        WORKER_EXIT_OUTPUT: join(spikeRoot, "output"),
+        TMPDIR: workerExitRoot,
+        PWTEST_CACHE_DIR: join(workerExitRoot, "cache"),
+        WORKER_EXIT_OUTPUT: join(workerExitRoot, "output"),
       }
     );
   }, rowLimit("short"));
 
   test(
-    "the original no-browser fixture proves driver and worker loader boundaries",
+    "the worker-exit fixture proves driver and worker loader boundaries",
     () => {
-      expect(spike.code).toBe(0);
-      const observed = readModuleTimingRecords(spike.stderr)[0];
+      expect(workerExit.code).toBe(0);
+      const observed = readModuleTimingRecords(workerExit.stderr)[0];
       expect(observed?.provenance).toBe("local");
       expect(
         observed?.records

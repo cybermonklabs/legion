@@ -539,7 +539,7 @@ The reader refuses a missing, negative or non-finite counter, a non-integer CPU 
 These counters enter no cost or noise formula and attribute no span's cost to parsing, compilation, garbage collection or any other cause.
 The collector requires Node's synchronous `registerHooks` and Playwright's synchronous transform loader; unsupported loaders remain unknown.
 `bun test e2e/__tests__/module-timing-collector.test.ts`, `e2e/__tests__/module-timing-reader.test.ts` and `e2e/__tests__/module-timing-observer.test.ts` prove the mechanism without browsers: lifecycle and row witnesses, cache, failed, killed and replacement workers, activation modes, the reader's refusals and framing, and observer-only IO failures.
-Each `describe` starts only the fixture runs its rows read, so a filtered run starts no run it does not select.
+Each `describe` starts only the fixture runs its rows read.
 `MODULE_TIMING_PROOF_DIR` retains each subprocess's raw logs, witnesses and metadata, as `<group>.<run>.*`, outside the test's temporary-directory cleanup.
 
 The importer-order and planted awaited-cost contrasts are timing experiments, so no test file holds them: `bun run proof:module-timing <empty-output-directory>` runs them, and nothing else, in one process.
