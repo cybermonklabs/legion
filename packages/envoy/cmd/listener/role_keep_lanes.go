@@ -337,7 +337,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	if !head.left {
 		return true
 	}
-	holderCtx, cancelHolder := context.WithTimeout(ctx, roleKeepHolderBound())
+	holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())
 	resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
 	cancelHolder()
 	// The walk forwards to a live holder alone, and walks with no holder for every other

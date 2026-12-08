@@ -6,7 +6,8 @@
 import { inline } from "./markdown.ts";
 
 /** The vocabulary a table row's `required` is written in, the Dispatch settings table's
- *  (packages/envoy/cmd/dispatch/settings.go), which Legion's keytable.go holds itself to as well. */
+ *  (`setting` in packages/envoy/cmd/dispatch/settings.go, whose rows each feature declares in its
+ *  settings_<feature>.go), which Legion's keytable.go holds itself to as well. */
 export const REQUIRED = /^(yes|no|when .+)$/;
 
 export function capitalized(text: string, cell = false): string {
