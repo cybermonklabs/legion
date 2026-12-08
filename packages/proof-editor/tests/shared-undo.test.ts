@@ -692,7 +692,7 @@ function itemNumbers(doc: Node): string[] {
   return numbers;
 }
 
-test("U20: a caret move numbers a numbered list in the editors and the shared document, as no step and no change of its markdown", async () => {
+test("U20: a caret move numbers a numbered list in the editors and the shared document, as no step: it changes no markdown and takes no Redo", async () => {
   await withTwoEditors(
     "## Acceptance\n\n1. The migration ships.\n2. The error rate stays flat.",
     (room) => {
@@ -722,18 +722,42 @@ test("U20: a caret move numbers a numbered list in the editors and the shared do
       expect(itemNumbers(bob.state.doc)).toEqual(numbered);
       for (const doc of [bobDoc, server]) expect(shared(doc)).toEqual(numbered);
       for (const handle of [aliceHandle, bobHandle]) expect(handle.getMarkdown()).toBe(markdown);
-      // The next typing is one step, whose Undo leaves the numbers, and a caret move takes no Redo.
+      // The next typing is one step, whose Undo leaves the numbers.
       typeText(alice, "X");
       expect(manager.undoStack).toHaveLength(1);
       expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
       sync();
       expectText(room, "Acceptance", "The migration ships.The error rate stays flat.");
       for (const doc of [aliceDoc, bobDoc, server]) expect(shared(doc)).toEqual(numbered);
+      // A writer outside the editors, as Dispatch's server is, adds an item unnumbered. The next
+      // caret move numbers it, and that write is no step, so the Redo stays.
+      const list = server.getXmlFragment("prosemirror").get(1);
+      if (!(list instanceof Y.XmlElement) || list.nodeName !== "ordered_list") {
+        throw new Error("the room's document holds no numbered list");
+      }
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.setAttribute(BLOCK_ID_ATTR, crypto.randomUUID());
+      paragraph.insert(0, [new Y.XmlText("The dashboard stays green.")]);
+      const item = new Y.XmlElement("list_item");
+      item.setAttribute(BLOCK_ID_ATTR, crypto.randomUUID());
+      item.insert(0, [paragraph]);
+      list.push([item]);
+      sync();
+      expect(itemNumbers(alice.state.doc)).toEqual([...numbered, "• bullet"]);
       moveCaretTo("The migration ships.");
+      const renumbered = [...numbered, "3. ordered"];
+      expect(itemNumbers(alice.state.doc)).toEqual(renumbered);
+      expect(shared(aliceDoc)).toEqual(renumbered);
+      expect(manager.undoStack).toHaveLength(0);
       expect(manager.redoStack).toHaveLength(1);
       expect(pressKey(alice, "Mod-Shift-z").defaultPrevented).toBe(true);
       sync();
-      expectText(room, "Acceptance", "The migration ships.XThe error rate stays flat.");
+      expectText(
+        room,
+        "Acceptance",
+        "The migration ships.XThe error rate stays flat.The dashboard stays green."
+      );
+      for (const doc of [aliceDoc, bobDoc, server]) expect(shared(doc)).toEqual(renumbered);
     },
     SHARED_UNDO
   );
