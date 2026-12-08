@@ -76,9 +76,10 @@
 # is set; the model route; with RT_STORE, the runs an earlier pod of the Job stored (rig.sh
 # restore-stored); `bun install --frozen-lockfile`; for owner-walk, the capture of a real
 # plans read at the label checkout (rig.sh plans-capture), whose answer every owner-walk proxy
-# serves, its keys mapped to the run's; each label's tree (none for separate-pod's or
-# controller-p0's head, the checkout itself), its `bun install --frozen-lockfile`, and its profile;
-# each case's or world's batch; then the rows, the reach lines and the cells.
+# serves, its keys mapped to the run's; each label's tree (none for the head label of
+# separate-pod, controller-p0, forward-only or forward-owner, which is the checkout itself), its
+# `bun install --frozen-lockfile`, and its profile; each case's or world's batch; then the rows,
+# the reach lines and the cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts),
 # and standin-report on its scripted mode, a path check's. Without it, the gateway, through Oh My

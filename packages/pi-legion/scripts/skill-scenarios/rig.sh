@@ -32,7 +32,8 @@
 #                                                  <commit> of this checkout's repository under
 #                                                  <work>/label-trees/<name>/tree, each line of the
 #                                                  manifest applied (cmd_label_tree)
-#                                                  (forward labels use `revert` manifest lines)
+#                                                  (only ctl-thread's generated manifest uses
+#                                                  `revert` lines)
 #   rig.sh unpatch-holds <name> [<base>] <patch>   the label tree <name> differs from its commit,
 #                                                  or label tree <base> when given, in the
 #                                                  patch's lines alone, reversed
@@ -231,7 +232,7 @@
 #                   (`score.ts runs --run`), and decided in cells (`rig.sh forward-cell`).
 #                   scored-job.sh selects the worlds of each label. The forward-only head also
 #                   runs merge-stacked, whose GitHub fixture exposes a non-default base.
-#                   Its ctl-stacked control reverts the default-base text commit and its fixups.
+#                   Its ctl-stacked control unpatches controls/patches/forward-stacked.patch.
 #
 # A scenario measures its rule only if a label whose skills lack the rule scores lower than one
 # whose skills state it. So every comparison carries an ablate label: a checkout of the head with
