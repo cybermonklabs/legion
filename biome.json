@@ -77,6 +77,7 @@
       "!packages/envoy/internal/githubtest/testdata/issue-comment.json",
       "!packages/envoy/internal/githubtest/testdata/statuses-example.json",
       "!packages/envoy/internal/githubtest/testdata/statuses-recorded.json",
+      "!packages/envoy-client/test/kind-at-cut/captured/**",
       "!.github/scripts/testdata/dispatch-worker-image/**",
       "!packages/contracts/fixtures/capability-redaction-plugin-report.json",
       "!packages/daemon/internal/runtime/tmux/testdata/golden/launch-baseline-no-experiment.json",
