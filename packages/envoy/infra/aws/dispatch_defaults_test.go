@@ -238,14 +238,15 @@ func TestDispatchBootstrapRefusesPlainTextOutsideRDS(t *testing.T) {
 
 // The bootstrap verifies a server only where the RDS CA bundle holds its root, an RDS instance's or
 // cluster's endpoint, with the roots of the host's own region. An RDS Proxy serves a certificate
-// from AWS Certificate Manager, whose roots the bundle lacks, and gets sslmode=require as any other
-// host does.
+// from AWS Certificate Manager, whose roots the bundle lacks, and an Aurora global writer endpoint
+// names no region: each gets sslmode=require as any other host does.
 func TestDispatchBootstrapVerifiesOnlyWhatTheRDSBundleCovers(t *testing.T) {
 	for host, region := range map[string]string{
 		"exampledb.cluster-abc123.us-west-2.rds.amazonaws.com":    "us-west-2",
 		"exampledb.cluster-ro-abc123.eu-west-1.rds.amazonaws.com": "eu-west-1",
 		"exampledb-1.abc123.ap-southeast-4.rds.amazonaws.com":     "ap-southeast-4",
 		"exampledb.proxy-abc123.us-west-2.rds.amazonaws.com":      "",
+		"exampledb.global-abc123.global.rds.amazonaws.com":        "",
 		"db.example.internal": "",
 		"rds.amazonaws.com":   "",
 	} {

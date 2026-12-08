@@ -171,6 +171,9 @@ func TestSecretsBrokerTailnetNodeOutlivesItsTask(t *testing.T) {
 	definitions := task["containerDefinitions"].StringValue()
 	require.Contains(t, definitions, "?ephemeral=false&preauthorized=true")
 	require.Contains(t, definitions, `{"name": "TS_STATE_DIR", "value": "/var/lib/tailscale"}`)
+	// The sidecar's serve sets X-Forwarded-For to each caller's tailnet address, so the broker keys
+	// its rate limits on the caller rather than on the one proxy every request arrives from.
+	require.Contains(t, definitions, `{"name": "BROKER_TRUSTED_PROXY_HEADER", "value": "X-Forwarded-For"}`)
 	require.Contains(t, task["volumes"].ArrayValue()[0].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
 	service := children["agent-secrets-broker-service"]
 	require.Equal(t, 100.0, service.Inputs["deploymentMaximumPercent"].NumberValue())
@@ -184,9 +187,11 @@ func TestSecretsBrokerTailnetNodeOutlivesItsTask(t *testing.T) {
 }
 
 // An existing database replaces the Aurora the component makes; the bootstrap signs in as its
-// master and the grants name its resource id.
+// master and the grants name its resource id. The database is in the operator's VPC, so the broker
+// runs there too, behind its load balancer.
 func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
-	args := minimalBrokerArgs()
+	args := certificateBrokerArgs()
+	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
 	args.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
 		Endpoint: pulumi.String("db.internal.example"), MasterSecretArn: pulumi.String("arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-x"),
 		MasterUsername: "admin_user", SecurityGroupId: pulumi.String("sg-db"), ClusterResourceId: pulumi.String("cluster-ABC"),
@@ -298,6 +303,20 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 			a.ScheduleRoleBoundary, a.BackupScheduleBoundaryDescription = &off, "the boundary"
 		}},
 		{"a metadata statement id with no readers", "kmsMetadataReadsSid", func(a *envoyaws.SecretsBrokerArgs) { a.KmsMetadataReadsSid = "Reads" }},
+		// A group in the operator's VPC, which the component's own VPC cannot reach.
+		{"an existing database on the component's own network", "existingDatabase", func(a *envoyaws.SecretsBrokerArgs) {
+			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
+				Endpoint: pulumi.String("db"), MasterSecretArn: pulumi.String("arn:s"), MasterUsername: "admin",
+				SecurityGroupId: pulumi.String("sg"), ClusterResourceId: pulumi.String("cluster-x"),
+			}
+		}},
+		{"a peer on the component's own network", "peers", func(a *envoyaws.SecretsBrokerArgs) {
+			a.Peers = []envoyaws.DispatchPeerArgs{{Key: "nats", SecurityGroupId: pulumi.String("sg-nats"), Port: 4222}}
+		}},
+		// <name>-task-egress-https is the task's own HTTPS egress.
+		{"a peer keyed https", "peers[0].key", func(a *envoyaws.SecretsBrokerArgs) {
+			a.Peers = []envoyaws.DispatchPeerArgs{{Key: "https", SecurityGroupId: pulumi.String("sg-x"), Port: 8443}}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := minimalBrokerArgs()

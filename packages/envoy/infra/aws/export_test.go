@@ -17,3 +17,6 @@ var RdsHostRegion = rdsHostRegion
 
 // RegionCABundle is regionCABundle, the RDS roots of one region that a bootstrap writes.
 var RegionCABundle = regionCABundle
+
+// RdsGlobalBundle is the RDS CA bundle the components embed, which regionCABundle reads.
+var RdsGlobalBundle = rdsGlobalBundle

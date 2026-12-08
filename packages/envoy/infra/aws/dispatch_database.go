@@ -73,11 +73,14 @@ const rdsHostSuffix = ".rds.amazonaws.com"
 // rdsHostRegion is the region of host when the RDS CA bundle holds a root for its certificate, an
 // RDS instance's or cluster's endpoint, <name>.<id>.<region>.rds.amazonaws.com, and "" for any other
 // host. An RDS Proxy's endpoint (<name>.proxy-<id>.<region>...) serves a certificate from AWS
-// Certificate Manager, whose roots the bundle does not hold, and a host outside RDS has no root the
-// component holds. The region is the host's own, which may differ from the provider's.
+// Certificate Manager, whose roots the bundle does not hold; an Aurora global database's writer
+// endpoint (<name>.global-<id>.global...) names no region whose roots to take; and a host outside
+// RDS has no root the component holds. The region is the host's own, which may differ from the
+// provider's.
 func rdsHostRegion(host string) string {
 	labels := strings.Split(strings.TrimSuffix(host, rdsHostSuffix), ".")
-	if !strings.HasSuffix(host, rdsHostSuffix) || len(labels) < 3 || strings.HasPrefix(labels[len(labels)-2], "proxy-") {
+	if !strings.HasSuffix(host, rdsHostSuffix) || len(labels) < 3 || strings.HasPrefix(labels[len(labels)-2], "proxy-") ||
+		labels[len(labels)-1] == "global" {
 		return ""
 	}
 	return labels[len(labels)-1]

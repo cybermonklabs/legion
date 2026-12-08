@@ -312,8 +312,8 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	}
 	seen := map[string]bool{}
 	for i, p := range args.Peers {
-		if !peerKeyRe.MatchString(p.Key) || seen[p.Key] || p.Key == "database" {
-			return fail(fmt.Sprintf("peers[%d].key", i), "peers[%d].key %q is not a distinct lowercase key (database is the database's own)", i, p.Key)
+		if !peerKeyRe.MatchString(p.Key) || seen[p.Key] || p.Key == "database" || p.Key == "https" {
+			return fail(fmt.Sprintf("peers[%d].key", i), "peers[%d].key %q is not a distinct lowercase key (database is the database's own, and https names the task's own HTTPS egress, <name>-task-egress-https)", i, p.Key)
 		}
 		seen[p.Key] = true
 		if p.Port < 1 || p.Port > 65535 {
@@ -346,6 +346,18 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		}
 		if !identifierRe.MatchString(e.MasterUsername) {
 			return fail("existingDatabase.masterUsername", "existingDatabase.masterUsername %q is not a PostgreSQL role name", e.MasterUsername)
+		}
+	}
+	if args.SubnetIds == nil {
+		// As aws:Dispatch refuses them: a rule between the component's own VPC and a group in yours
+		// is one AWS refuses in the middle of an apply, after the VPC, the keys and the store exist.
+		for _, in := range []struct {
+			input string
+			set   bool
+		}{{"existingDatabase", args.ExistingDatabase != nil}, {"peers", len(args.Peers) > 0}} {
+			if in.set {
+				return fail(in.input, "%s names a security group in your VPC, and without vpcId and subnetIds the component makes a VPC of its own, which no rule can reach it from: give vpcId and subnetIds, which certificateArn serves on", in.input)
+			}
 		}
 	}
 	// Each of these sets a piece only another input makes, so given alone it would be dropped.

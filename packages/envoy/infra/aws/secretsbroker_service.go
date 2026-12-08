@@ -2,6 +2,7 @@ package aws
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -459,43 +460,49 @@ func (b *brokerBuild) newService() error {
 // Tailscale sidecar that serves it.
 func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 	s, args := b.s, b.args
-	values := []any{b.logs.Name, b.db.endpoint, b.key.Arn, b.region}
-	extra := map[string]int{}
-	add := func(key string, v pulumi.StringInput) {
-		if v != nil {
-			extra[key] = len(values)
-			values = append(values, v)
-		}
+	// Every value the containers read from another resource, by name, as aws:Dispatch's do: a name
+	// the renderer reads and this map does not hold stops the preview.
+	inputs := pulumi.StringMap{"logGroup": b.logs.Name, "database": b.db.endpoint, "key": b.key.Arn, "region": b.region}
+	if args.SignInClientSecretArn != nil {
+		inputs["signin"] = args.SignInClientSecretArn
 	}
-	add("signin", args.SignInClientSecretArn)
-	add("oidc", args.EksOidcIssuerUrl)
+	if args.EksOidcIssuerUrl != nil {
+		inputs["oidc"] = args.EksOidcIssuerUrl
+	}
 	if args.Tailnet != nil {
-		add("tailnet", args.Tailnet.ClientSecretArn)
+		inputs["tailnet"] = args.Tailnet.ClientSecretArn
 	}
-	return pulumi.All(values...).ApplyT(func(v []any) string {
-		str := func(i int) string { return v[i].(string) }
-		group, region := str(0), str(3)
+	return inputs.ToStringMapOutput().ApplyT(func(v map[string]string) (string, error) {
+		var missing []string
+		str := func(name string) string {
+			value, ok := v[name]
+			if !ok {
+				missing = append(missing, name)
+			}
+			return value
+		}
+		group, region := str("logGroup"), str("region")
 		env := []core.Object{
 			environment("AWS_REGION", region),
 			environment("BROKER_LISTEN_ADDR", "0.0.0.0:"+strconv.Itoa(brokerPort)),
 			environment("BROKER_PUBLIC_URL", s.publicURL),
 			environment("BROKER_SECRETS_PREFIX", s.secretsPrefix),
-			environment("BROKER_SECRETS_KMS_KEY_ARN", str(2)),
+			environment("BROKER_SECRETS_KMS_KEY_ARN", str("key")),
 		}
-		if i, ok := extra["oidc"]; ok {
+		if args.EksOidcIssuerUrl != nil {
 			env = append(env,
-				environment("BROKER_K8S_OIDC_ISSUER", "https://"+strings.TrimPrefix(str(i), "https://")),
+				environment("BROKER_K8S_OIDC_ISSUER", "https://"+strings.TrimPrefix(str("oidc"), "https://")),
 				environment("BROKER_K8S_OIDC_AUDIENCE", cmp.Or(args.PodTokenAudience, "agent-secrets")))
 		}
 		command, secrets := brokerStart, []core.Object{}
-		if _, ok := extra["signin"]; ok {
+		if args.SignInClientSecretArn != nil {
 			env = append(env,
 				environment("BROKER_SIGNIN_ISSUER", cmp.Or(args.SignInIssuer, googleIssuer)),
 				environment("BROKER_SIGNIN_CLIENT_ID", args.SignInClientId),
 				environment("BROKER_SIGNIN_CLIENT_SECRET_FILE", brokerSignInSecretFile),
 				environment("BROKER_SIGNIN_DOMAIN", args.SignInDomain))
 			command = brokerStartWithSignIn
-			secrets = append(secrets, secretFrom(brokerSignInSecretVariable, str(extra["signin"])))
+			secrets = append(secrets, secretFrom(brokerSignInSecretVariable, str("signin")))
 		} else {
 			env = append(env, environment("BROKER_SIGNIN", "off"))
 		}
@@ -505,16 +512,17 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 		if args.MachineLoginUrl != "" {
 			env = append(env, environment("BROKER_MACHINE_LOGIN_URL", args.MachineLoginUrl))
 		}
-		if b.lb != nil {
-			env = append(env, environment("BROKER_TRUSTED_PROXY_HEADER", "X-Forwarded-For"))
-		}
+		// Behind the load balancer, which sets it, and on a tailnet, whose sidecar's serve sets it to
+		// the caller's tailnet address, the header names the caller; the task's group admits nothing
+		// else. Without it every caller arrives from the one proxy and shares one rate-limit bucket.
+		env = append(env, environment("BROKER_TRUSTED_PROXY_HEADER", "X-Forwarded-For"))
 		if len(args.Services) > 0 {
 			env = append(env, environment("BROKER_SERVICES", joinPairs(args.Services, false)))
 		}
 		if len(args.ServiceLogins) > 0 {
 			env = append(env, environment("BROKER_SERVICE_LOGINS", joinPairs(args.ServiceLogins, true)))
 		}
-		env = append(env, environment("BROKER_DATABASE_URL", "postgres://"+brokerDatabaseUser+"@"+str(1)+":5432/"+brokerDatabaseName+
+		env = append(env, environment("BROKER_DATABASE_URL", "postgres://"+brokerDatabaseUser+"@"+str("database")+":5432/"+brokerDatabaseName+
 			"?sslmode=verify-full&sslrootcert="+brokerRDSCABundle))
 		container := core.Object{
 			{Key: "name", Value: s.logical("broker")},
@@ -533,9 +541,12 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 		}
 		containers := []core.Object{container}
 		if t := args.Tailnet; t != nil {
-			containers = append(containers, tailnetSidecar(t.Image, t.Tags, t.Hostname, str(extra["tailnet"]), group, region, brokerPort))
+			containers = append(containers, tailnetSidecar(t.Image, t.Tags, t.Hostname, str("tailnet"), group, region, brokerPort))
 		}
-		return core.PyJSON(containers, core.PyJSONOptions{})
+		if len(missing) > 0 {
+			return "", fmt.Errorf("%s: the broker's containers read %v, which the component resolved none of", secretsBrokerType, missing)
+		}
+		return core.PyJSON(containers, core.PyJSONOptions{}), nil
 	}).(pulumi.StringOutput)
 }
 

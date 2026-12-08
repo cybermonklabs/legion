@@ -4054,8 +4054,9 @@ The bootstrap signs in as the master and sends the login's password in its `CREA
 back to. On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
 verifies the server against the RDS roots of the endpoint's own region, which the component writes
 into the task (`sslmode=verify-full`). On an RDS Proxy's endpoint (`<name>.proxy-<id>.…`), whose
-certificate comes from AWS Certificate Manager rather than the RDS CA, and on any other server, for
-which the component holds no CA, it requires an encrypted connection (`sslmode=require`). Every
+certificate comes from AWS Certificate Manager rather than the RDS CA, on an Aurora global
+database's writer endpoint (`<name>.global-<id>.global.…`), which names no region, and on any other
+server, for which the component holds no CA, it requires an encrypted connection (`sslmode=require`). Every
 other task reads `DATABASE_URL`, which requires an encrypted connection and verifies no server: the
 restore and the backup's dump run a `postgres` image, which ships no RDS root to verify one with.
 
@@ -4213,9 +4214,11 @@ The bootstrap puts the broker's and the dump's logins in `rds_iam`, and on Postg
 the master that created them stays a member of each with `ADMIN OPTION` alone, which it cannot
 revoke. The bootstrap refuses to commit when the master could act as a member of `rds_iam`, but it
 allows that `ADMIN OPTION` membership, as AWS's own setup of an IAM database user does. Once, after
-the first bootstrap of a store, confirm that the master keeps its password login: sign in as the
-master with the password in its secret. A refusal there means RDS sends that login to IAM
-authentication because of those memberships, which no test of this package can show.
+the first bootstrap of a store, confirm that the master keeps its password login: replace the
+bootstrap's run-once Command (`pulumi up --replace` on `<N>-db-bootstrap`), which signs in as the
+master with the password in its secret, and read that it succeeds. A refusal of that sign-in means
+RDS sends the master's login to IAM authentication because of those memberships, which no test of
+this package can show.
 
 ### Inputs
 
@@ -4234,7 +4237,7 @@ authentication because of those memberships, which no test of this package can s
 | `metadataReaders`, `kmsMetadataReadsSid` | none, `MetadataReads` | Patterns that may describe both keys and nothing else, and that statement's id. |
 | `keyUserRoleArns`, `keyUserAccessTag` | none, `AgentSecretsAccess = manage` | Roles outside the component that, while their session carries the tag, may create and update agent secrets under the key through Secrets Manager. |
 | `secretPolicies` | none | Resource policies you keep on secrets you pass by ARN; the broker's task definition waits for them. |
-| `vpcId` + `subnetIds`, `peers` | own VPC; none | As `aws:Dispatch`: both or neither, and `tailnet` needs them unset. |
+| `vpcId` + `subnetIds`, `peers` | own VPC; none | As `aws:Dispatch`: both or neither, and `tailnet` needs them unset. `peers` and `existingDatabase` name groups in your VPC, so each needs `vpcId` and `subnetIds`, and so `certificateArn`: on the component's own VPC no rule could reach them. |
 | `clusterArn`, `alarmTopicArn` | own cluster; own topic | |
 | `existingDatabase` | own Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, clusterResourceId}`: a server holding the `agent_secrets` database; the bootstrap runs in it. Unset, the component makes `<N>-aurora` (Postgres 17, 0.5 to `databaseMaxCapacity` (2) ACUs, storage encrypted under the agent secrets' key, IAM sign-in, RDS-managed master secret under that key, 7-day backups, final snapshot, deletion-protected). |
 | `databaseStorageAwsManagedKey` | `false` | Keep the store's storage under the AWS-managed `aws/rds` key instead: the path for adopting a store already encrypted under it, since a change of a cluster's key replaces it. |
