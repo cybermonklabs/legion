@@ -135,7 +135,7 @@ func TestSignOffStartsTheMergerAndTheRetro(t *testing.T) {
 	}
 
 	mark := lastOutboxID(t, r.pool)
-	if result := signsOff(t, r.pool, r.engine, "LEGION-208", "sign-off-LEGION-208"); result.Refusal != nil {
+	if result := signsOff(t, r.pool, r.engine, "LEGION-208"); result.Refusal != nil {
 		t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 	}
 
@@ -189,7 +189,7 @@ func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 				nameClaimOnRoleRuns(t, r.pool, key, claim.RoleImplementer, agent)
 			}
 			mark := lastOutboxID(t, r.pool)
-			if result := signsOff(t, r.pool, r.engine, key, "sign-off-"+key); result.Refusal != nil {
+			if result := signsOff(t, r.pool, r.engine, key); result.Refusal != nil {
 				t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 			}
 			issueStandsIn(t, r.pool, key, phase.Merging)
@@ -584,7 +584,7 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Accepting)
 
 	mark := lastOutboxID(t, r.pool)
-	if result := signsOff(t, r.pool, r.engine, key, "sign-off-"+key); result.Refusal != nil {
+	if result := signsOff(t, r.pool, r.engine, key); result.Refusal != nil {
 		t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 	}
 	issueStandsIn(t, r.pool, key, phase.Verifying)

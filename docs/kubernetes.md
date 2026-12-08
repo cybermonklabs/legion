@@ -3886,7 +3886,7 @@ A deleted row is a hook's words that no worker reads for that move.
 The counts of moves back a task's row holds (`plan_tasks.backward_moves`) can keep a pair in another order; the release before reads the map and lists only its own pairs in a hook's words, so such a count stays and harms nothing.
 The outbox and the plan rows are shared by every project's daemon on the database, and each statement above takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen), so one project can roll back while another stays on this release.
 
-#### Rolling back the release that takes a role at two steps of one key
+#### Rolling back the release that takes a role at two steps of one task, keyed or unkeyed
 
 This release takes repeated steps of a role.
 Steps of one key run as one agent, as in `implementer:a reviewer implementer:a`; unkeyed steps have distinct agents, as in `implementer reviewer implementer`, whose last step runs as `implementer-2`.

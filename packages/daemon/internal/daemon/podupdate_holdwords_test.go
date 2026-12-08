@@ -24,14 +24,7 @@ import (
 // `implementer (suspended), implementer (suspended)`, and this test fails.
 func TestThePodWaitHeldNoticeNamesTwoHeldAgentsOfOneRoleApart(t *testing.T) {
 	t.Parallel()
-	first, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
-	if err != nil {
-		t.Fatalf("the role's own token: %v", err)
-	}
-	second, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
-	if err != nil {
-		t.Fatalf("the second agent's token: %v", err)
-	}
+	first, second := mustClaimToken(t, "LEGION-208", claim.RoleImplementer), agentClaimToken(t, "LEGION-208", "implementer-2")
 	view := pods.IdleView{Issue: "LEGION-208", Claims: []pods.IdleClaim{
 		{Token: first, Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator},
 		{Token: second, Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator},
@@ -66,14 +59,7 @@ func TestThePodWaitHeldNoticeNamesTwoHeldAgentsOfOneRoleApart(t *testing.T) {
 // the names `holds implementer` twice, and this test fails on both.
 func TestTwoSuspendedAgentsOfOneRoleAreNamedApartByTheirSlots(t *testing.T) {
 	t.Parallel()
-	first, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
-	if err != nil {
-		t.Fatalf("the role's own token: %v", err)
-	}
-	second, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
-	if err != nil {
-		t.Fatalf("the second agent's token: %v", err)
-	}
+	first, second := mustClaimToken(t, "LEGION-208", claim.RoleImplementer), agentClaimToken(t, "LEGION-208", "implementer-2")
 	held := []supervise.Claim{
 		{Token: first, Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator},
 		{Token: second, Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator},

@@ -12,6 +12,7 @@ import (
 )
 
 func TestAgentsLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 	l := newOwnerStepsLive(t, "scripts/e2e/agents.sh", 2)
 	twice, second := l.issues[0].key, l.issues[1].key
 	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s and %s; daemon at dispatch_url %s",
@@ -61,7 +62,7 @@ func (l *ownerStepsLive) printedFirstRuns(records []stepRecordRead) {
 		}
 		printed, err := parseSteps(l.key, out)
 		if err == nil {
-			err = printedAgents(printed, &agents)
+			agents, err = printedAgents(printed)
 		}
 		if err == nil || time.Now().After(deadline) {
 			if err != nil {
@@ -81,17 +82,15 @@ func (l *ownerStepsLive) printedFirstRuns(records []stepRecordRead) {
 	}
 }
 
-func printedAgents(printed stepsPrinted, agents *[3]string) error {
+// printedAgents is the agent printed on the first run of each of the three steps (findLine): one
+// line each on this plan of one task.
+func printedAgents(printed stepsPrinted) ([3]string, error) {
+	var agents [3]string
 	for place := range agents {
-		agents[place] = ""
-		for _, line := range printed.lines {
-			if line.kind == "step" && line.step == place+1 && line.attempt == 1 {
-				agents[place] = line.agent
-			}
-		}
+		agents[place] = findLine(printed.lines, stepWant{kind: "step", step: place + 1, attempt: 1}).agent
 		if agents[place] == "" || agents[place] == "-" {
-			return fmt.Errorf("no line of step %d names an agent", place+1)
+			return [3]string{}, fmt.Errorf("no line of step %d names an agent", place+1)
 		}
 	}
-	return nil
+	return agents, nil
 }

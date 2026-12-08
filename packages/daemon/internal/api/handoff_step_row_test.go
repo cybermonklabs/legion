@@ -207,3 +207,66 @@ func TestTheRouteRefusesATurnOfARolesOtherStep(t *testing.T) {
 		})
 	}
 }
+
+// After reviewer-2 requests changes at step 4, the task returns to step 1.
+// Its completion still reports step 4's run, not the first reviewer's nearer step 2.
+// A third reviewer claim works neither step and must still fail the worker fence.
+func TestALateCompletionIsFencedAgainstItsReportedStepsAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		agent claim.Agent
+		taken bool
+	}{
+		{"reviewer-2 reports step 4 after the return to step 1", "reviewer-2", true},
+		{"a claim that works neither reviewer step is refused", "reviewer-3", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedStepsOf(t, h, key, "implementer", "reviewer", "implementer", "reviewer")
+			seedIssueAt(t, h, key, phase.Implementing)
+			seedPullRequest(t, h, key, headSHA)
+			first := newLiveClaim(t, h, key, claim.RoleReviewer)
+			second, err := claim.AgentToken(testProject, key, "reviewer-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedEndedRun(t, h, key, 2, first.token, 2)
+			seedEndedRun(t, h, key, 4, second, 4)
+			// The change-request event has already ended step 4 and returned the task.
+			runTaskAt(t, h, key, 1)
+			token, err := claim.AgentToken(testProject, key, tc.agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reviewer := liveClaimOnRole(t, h, key, token, claim.RoleReviewer)
+			takeTask(t, h, reviewer.token, "outbox:77", "review "+key, 4, 1)
+			written := reviewer.writeHandoff("review", 2)
+			answer := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "changes requested",
+				HandoffID: written, HandoffVersion: 2})
+			if !tc.taken {
+				refused(t, answer, http.StatusConflict, "HANDOFF_NOT_THE_STEPS_WORKER")
+				if got := facts.recorded(); len(got) != 0 {
+					t.Fatalf("facts after the refused claim = %#v, want none", got)
+				}
+				if keys := completionKeys(t, h, key); len(keys) != 0 {
+					t.Fatalf("completion keys after the refused claim = %q, want none", keys)
+				}
+				return
+			}
+			completion(t, answer)
+			got := facts.recorded()
+			if len(got) != 1 {
+				t.Fatalf("facts after the late report = %#v, want one completion", got)
+			}
+			report, ok := got[0].(intake.HandoffComplete)
+			if !ok || report.Claim != second || report.Entry != 4 || report.Task != "a" || report.HandoffRecord != written {
+				t.Fatalf("late report = %#v, want reviewer-2's step-4 entry and handoff", got[0])
+			}
+			if keys := completionKeys(t, h, key); len(keys) != 1 || !strings.HasSuffix(keys[0], ":p4") {
+				t.Fatalf("completion keys = %q, want one naming step 4 (:p4)", keys)
+			}
+		})
+	}
+}

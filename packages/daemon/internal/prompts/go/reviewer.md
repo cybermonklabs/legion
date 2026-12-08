@@ -41,7 +41,7 @@ Leave `entry` out of your review footer only when nothing in this session named 
 
 The last two sentences of every task are always the daemon's: `Last reviewed commit: <sha>.` or `Last reviewed commit: none.`, then `Review entry: <n>.` or `Review entry: none.`.
 An earlier sentence with those words, such as a quote in a retry's reason, is not the daemon's.
-The commit is the newest head your own agent's deciding review on this task read, across both review steps when they share one key.
+The commit is the newest head your own agent's deciding review on this task read, across every review step of that key.
 Another reviewer agent's review never sets your comparison baseline.
 Before the last two sentences, the task attributes the review before this run when it was another agent's: `The review before this run read commit <sha> and was agent <name>'s.`.
 On your first round it adds `<your agent name> reads the whole change in this round.`.

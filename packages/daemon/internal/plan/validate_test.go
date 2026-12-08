@@ -904,7 +904,8 @@ func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 }
 
 // Repeated roles keep one agent for a key and get separate agents without one.
-// Restoring the roleTwice refusal makes these plans fail.
+// Refusals takes a role named at two steps or more of one task, keyed or not, so a rule that
+// refuses such a role fails these plans.
 func TestARoleCanStandAtTwoSteps(t *testing.T) {
 	t.Parallel()
 	checker := withRole("checker", TypeTesting)

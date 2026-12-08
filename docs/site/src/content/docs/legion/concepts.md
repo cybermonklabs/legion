@@ -565,7 +565,7 @@ and `plan.md` with its plan checks and its departures from the spec.
 
 A worker's completion names its record, and the daemon reads that record back from Dispatch before
 it moves the issue: it refuses a record another session wrote, one of another issue, phase or
-version, and a record the completing agent named before, at any step.
+version, and a record that a row of the completing agent's runs still holds.
 No handoff is a commit, so the
 issue branch carries only work, every push gets its own CI, and the merge brings no handoff onto
 the default branch. Retro commits nothing, so nothing of retro's sits above the head the issue's

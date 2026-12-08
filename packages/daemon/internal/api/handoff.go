@@ -192,7 +192,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt)
+	// This completion reports its handoff record or its commit (reported, below), each compared as
+	// the store keeps it. The position reads the runs that say whose row holds one only where a row
+	// of the role holds it (handoffPosition).
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt,
+		[]string{storetext.Text(req.HandoffID), storetext.Text(req.Commit)})
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -321,12 +325,20 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
 		return
 	}
-	// A completion from a claim that does not work its role's step is refused on the row the
-	// position read, before this route records the pull request GitHub shows
-	// (implementationPullRequest): it writes nothing. The workflow judges the rule again.
-	if refusal := intake.StepWorkerFence(grant.Issue, grant.Role, grant.Claim, position.stepClaim); refusal != nil {
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
+	// Fence the run this completion reports, not the role's nearest step where the
+	// task now stands: a later step's agent may report after the task moved back.
+	// Keep this before implementationPullRequest, so a refusal records nothing.
+	run := position.run(grant.Role, entry)
+	if run.row.StepTask != "" {
+		worker, err := position.stepWorker(s.project, grant.Role, run.entry)
+		if err != nil {
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
+			return
+		}
+		if refusal := intake.StepWorkerFence(grant.Issue, grant.Role, grant.Claim, worker); refusal != nil {
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+			return
+		}
 	}
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
@@ -335,7 +347,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// the role's step where the task stands for a completion of the phase the task stands in, and
 	// for one of a phase the task has left the step whose run raised the entry served, so a role at
 	// two steps is held to the step it reports.
-	run := position.run(grant.Role, entry)
 	if refusal := intake.EntryFence(*issue, stands, grant.Role, entry, run.entry.Entry.Entry, record.OtherRunEntry(position.entries, run.entry, entry), run.entry.Entry.MovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -447,7 +458,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// A completion naming a record any row of its agent holds is refused by the workflow
 	// (HANDOFF_NOT_NEW), so reading GitHub cannot change its answer. Compare stored text.
 	githubUnread := false
-	if grant.Role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers {
+	if position.asksPriorHandoff(grant.Role) {
 		_, namedBefore, err := record.PriorHandoff(position.rows, position.rowRuns, *issue, grant.Role, grant.Claim, storetext.Text(reported))
 		if err != nil {
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")

@@ -26,7 +26,7 @@ func TestASignOffAtASecondAcceptanceReadsTheStepBeforeIt(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 
-	if result := signsOff(t, pool, engine, root.Key, "sign-off-1-"+root.Key); result.Refusal != nil {
+	if result := signsOffAs(t, pool, engine, root.Key, "sign-off-1-"+root.Key); result.Refusal != nil {
 		t.Fatalf("the first sign-off, at step 2, was refused: %+v", result.Refusal)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
@@ -34,7 +34,7 @@ func TestASignOffAtASecondAcceptanceReadsTheStepBeforeIt(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 4})
 
-	if result := signsOff(t, pool, engine, root.Key, "sign-off-2-"+root.Key); result.Refusal != nil {
+	if result := signsOffAs(t, pool, engine, root.Key, "sign-off-2-"+root.Key); result.Refusal != nil {
 		t.Fatalf("the second sign-off, at step 4, was refused: %+v", result.Refusal)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 5})

@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// agentToken is the claim token of agent on LEGION-208 (claim.AgentToken), the token a keyed
-// agent's runs name.
-func agentToken(t *testing.T, agent claim.Agent) claim.Token {
-	t.Helper()
-	token, err := claim.AgentToken("legion", "LEGION-208", agent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return token
-}
-
 // completesAs applies role's completion of LEGION-208 from token, naming the handoff record
 // `<word>-<n>` at version n, at commit; a tester's carries the verdict pass.
 func completesAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, token claim.Token, word string, n int, commit string) {
@@ -68,7 +57,7 @@ func TestALateReportOfARolesLaterStepIsTakenOnThatStep(t *testing.T) {
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "reviewer:r", "implementer:a", "reviewer:r")
-			implementer := agentToken(t, "implementer")
+			implementer := agentClaim(t, "LEGION-208", "implementer")
 			reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			completesAs(t, pool, engine, claim.RoleImplementer, implementer, "implement", 1, "head")
@@ -114,10 +103,10 @@ func TestAMoveBackToAPhaseThatRunsTwiceReachesTheNearest(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "reviewer", "implementer:a", "tester")
-	implementer := agentToken(t, "implementer")
+	implementer := agentClaim(t, "LEGION-208", "implementer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	completesAs(t, pool, engine, claim.RoleImplementer, implementer, "implement", 1, "head")
-	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentClaim(t, "LEGION-208", "reviewer"), "review", 1, "head")
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	completesAs(t, pool, engine, claim.RoleImplementer, implementer, "implement", 2, "head")
 	assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(4))
@@ -149,8 +138,8 @@ func TestTheThirdStepsTaskNamesTheReportsOfStepsOneAndTwo(t *testing.T) {
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 1, "head")
-			completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+			completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 1, "head")
+			completesAs(t, pool, engine, claim.RoleReviewer, agentClaim(t, "LEGION-208", "reviewer"), "review", 1, "head")
 			move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(3))
 
@@ -163,14 +152,14 @@ func TestTheThirdStepsTaskNamesTheReportsOfStepsOneAndTwo(t *testing.T) {
 			}
 			runs := roleEntryRuns(t, pool, root.Key, claim.RoleImplementer)
 			first, again := runs[rowStep{"a", 1}], runs[rowStep{"a", 3}]
-			if first.Claim != agentToken(t, "implementer") || again.Claim != first.Claim {
+			if first.Claim != agentClaim(t, "LEGION-208", "implementer") || again.Claim != first.Claim {
 				t.Fatalf("the implementer's runs name the claims %q at step 1 and %q at step 3, want both %q: one key is one agent",
-					first.Claim, again.Claim, agentToken(t, "implementer"))
+					first.Claim, again.Claim, agentClaim(t, "LEGION-208", "implementer"))
 			}
 			if len(tc.steps) < 4 {
 				return
 			}
-			completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 2, "head")
+			completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 2, "head")
 			fourth := lastStart(t, pool, root.Key, claim.RoleTester)
 			want := " Step 1 (implementer:a) reported: implement version 1. Step 2 (reviewer) reported: review version 1." +
 				" Step 3 (implementer:a) reported: implement version 2."
@@ -225,7 +214,7 @@ func TestAStepsEntryRisesAboveEveryRowOfItsRole(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "tester", "implementer:a", "reviewer")
-	implementer, tester := agentToken(t, "implementer"), agentToken(t, "tester")
+	implementer, tester := agentClaim(t, "LEGION-208", "implementer"), agentClaim(t, "LEGION-208", "tester")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	completesAs(t, pool, engine, claim.RoleImplementer, implementer, "implement", 1, "head")
 	completesAs(t, pool, engine, claim.RoleTester, tester, "test", 1, "head")
@@ -252,11 +241,11 @@ func TestATurnOfARolesEarlierStepDoesNotCompleteItsLaterStep(t *testing.T) {
 	pool, engine := migratedPool(t), textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "reviewer", "implementer:a")
-	worker := agentToken(t, "implementer")
+	worker := agentClaim(t, "LEGION-208", "implementer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	served := roleEntryRuns(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}].Entry.Entry
 	completesAs(t, pool, engine, claim.RoleImplementer, worker, "implement", 1, "head")
-	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentClaim(t, "LEGION-208", "reviewer"), "review", 1, "head")
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	result := applyFacts(t, pool, engine)("implementer-step-1-turn", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
 		Claim: worker, Entry: served, Summary: "done", Commit: "head", HandoffRecord: "implement-9", HandoffVersion: 9})
@@ -272,14 +261,14 @@ func TestAReturnToARolesEarlierStepRefusesTheRecordOfItsLaterStep(t *testing.T) 
 	pool, engine := migratedPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "reviewer", "implementer:a", "tester")
-	worker := agentToken(t, "implementer")
+	worker := agentClaim(t, "LEGION-208", "implementer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	completesAs(t, pool, engine, claim.RoleImplementer, worker, "implement", 1, "head")
-	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentClaim(t, "LEGION-208", "reviewer"), "review", 1, "head")
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	completesAs(t, pool, engine, claim.RoleImplementer, worker, "implement", 3, "head")
 	apply := applyFacts(t, pool, engine)
-	if result := apply("tester-fails-to-step-1", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleTester, Claim: agentToken(t, "tester"),
+	if result := apply("tester-fails-to-step-1", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleTester, Claim: agentClaim(t, "LEGION-208", "tester"),
 		Summary: "fails", Commit: "head", Verdict: "fail", ReturnTo: 1, HandoffRecord: "test-1", HandoffVersion: 1}); result.Refusal != nil {
 		t.Fatalf("tester's return refused: %+v", result.Refusal)
 	}
@@ -304,16 +293,16 @@ func TestAnAgentIsRefusedARecordItNamedThoughAnotherAgentOfItsRoleNamedOneSince(
 	root := stepRoot(t, pool, phase.Admitted)
 	seedAgentLine(t, pool, "implementer", "reviewer", "implementer", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 1, "head")
-	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+	completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentClaim(t, "LEGION-208", "reviewer"), "review", 1, "head")
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer-2"), "implement", 3, "head")
-	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer-2"), "review", 2, "head")
+	completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer-2"), "implement", 3, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentClaim(t, "LEGION-208", "reviewer-2"), "review", 2, "head")
 	move(t, pool, engine, root.Key, TriggerReviewRejected, stepPlace(1), record.PhaseRow{})
-	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 4, "head")
+	completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 4, "head")
 	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
 	apply := applyFacts(t, pool, engine)
-	again := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer, Claim: agentToken(t, "reviewer"),
+	again := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, "LEGION-208", "reviewer"),
 		Summary: "done", Commit: "head", HandoffRecord: "review-1", HandoffVersion: 1}
 	if result := apply("review-1-again", again); result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_NEW" {
 		t.Fatalf("reviewer's old record = %+v, want HANDOFF_NOT_NEW", result.Refusal)
@@ -335,10 +324,10 @@ func TestAMoveBackBetweenTwoStepsOfOnePhaseFiresTheHookThatWatchesIt(t *testing.
 		Roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, Prompt: "Say what is in your way."}}
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "reviewer", "implementer:a")
-	worker := agentToken(t, "implementer")
+	worker := agentClaim(t, "LEGION-208", "implementer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	completesAs(t, pool, engine, claim.RoleImplementer, worker, "implement", 1, "head")
-	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentClaim(t, "LEGION-208", "reviewer"), "review", 1, "head")
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	if prompts := hookPrompts(t, pool); len(prompts) != 0 {
 		t.Fatalf("hook prompts before a move back = %+v", prompts)

@@ -1621,11 +1621,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	// The run keeps the entry, so the step the start opens must be the role's: a role whose step is
 	// not where the task stands (another role's step, or none the task gives it) raises nothing,
 	// where the start would put its number on a run another role works.
-	var task string
-	if s.walk.Stored {
-		task = s.walk.Task
-	}
-	if place, placed := record.RunPlaceAt(role, task, s.walk.Place, s.walk.Steps, s.walk.Merges, s.walk.placePhase()); placed && place != step.place || s.walk.Stored && !placed {
+	if place, placed := record.RunPlaceAt(role, storedTask(s.walk), s.walk.Place, s.walk.Steps, s.walk.Merges, s.walk.placePhase()); placed && place != step.place || s.walk.Stored && !placed {
 		return 0, "", fmt.Errorf("raise the %s's entry on %s: task %q stands at %s %d, a step the %s does not work, so no run of the %s's would keep the entry",
 			role, issue.Key, s.walk.Task, step.place.Kind, step.place.Place, role, role)
 	}
@@ -1670,10 +1666,9 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 			return 0, "", err
 		}
 	}
-	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return 0, "", err
-	}
+	// The issue's latest runs, read once and only where the row of the step (stepRunRow) or the
+	// agent's baseline (baselineTold) asks for them.
+	runs := e.onceLatestRuns(ctx, tx, issue.Key)
 	row, err := e.stepRunRow(ctx, tx, issue, s.walk, rows, entries, runs, record.RoleRowNow(rows, entries, issue.Key, role), role, token)
 	if err != nil {
 		return 0, "", err
@@ -1699,7 +1694,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		sent = namingTheReviewBefore(sent, agent, token, row.ReviewedHead, prior, priorRun)
 	}
 	sent = namingTheReviewRound(sent, role, works, row.ReviewedHead, named)
-	if err := e.baselineTold(ctx, tx, issue, w, agent, token); err != nil {
+	if err := e.baselineTold(ctx, tx, issue, w, agent, token, runs); err != nil {
 		return 0, "", err
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
@@ -1717,18 +1712,24 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 }
 
 // stepRunRow raises the row of the entered step. Each agent carries ReviewedHead only from
-// the rows of its own runs (record.AgentRows), on this task. One key at two review steps
-// therefore carries its latest review across both; a second agent's first round carries none.
-// A row of this agent keeps its LastHandoff, including a stopped step's spent record.
-// A new row or a row of another agent takes this agent's latest record instead.
-func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, entries, runs []record.Run, now record.PhaseRow,
-	role claim.Role, worker claim.Token,
+// the rows of its own runs (record.AgentRows, over the issue's latest runs), on this task. One
+// key at two review steps therefore carries its latest review across both; a second agent's
+// first round carries none. A row of this agent keeps its LastHandoff, including a stopped step's
+// spent record. A new row or a row of another agent takes this agent's latest record instead.
+// The role's row of no step that a task giving the role no place reads (record.RowNow) is kept as
+// it stands, and reads no runs.
+func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, entries []record.Run, runs latestRuns,
+	now record.PhaseRow, role claim.Role, worker claim.Token,
 ) (record.PhaseRow, error) {
 	row, place, found := roleRowIn(rows, w, role)
 	if found == record.RowNow {
 		return row, nil
 	}
-	of, err := record.AgentRows(rows, runs, issue, role, worker)
+	latestOfIssue, err := runs()
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	of, err := record.AgentRows(rows, latestOfIssue, issue, role, worker)
 	if err != nil {
 		return record.PhaseRow{}, err
 	}

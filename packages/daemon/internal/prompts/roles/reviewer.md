@@ -40,7 +40,7 @@ Never run `git fetch --deepen=<n>` for more history: it can mark a commit your c
 
 ## Later rounds
 
-The task of a later round names `Last reviewed commit: <sha>`, the head your agent's own newest deciding review on this task read, including both review steps of one key.
+The task of a later round names `Last reviewed commit: <sha>`, the head your agent's own newest deciding review on this task read, across every review step of that key.
 The daemon part below gives the full rule.
 The last two sentences of each task are always the daemon's: `Last reviewed commit: <sha>.` or `Last reviewed commit: none.`, then `Review entry: <n>.` or `Review entry: none.`.
 `Last reviewed commit: none.` means your agent has no comparison baseline, so read the whole change.

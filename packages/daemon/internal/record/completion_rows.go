@@ -43,8 +43,15 @@ func CompletionRow(rows []PhaseRow, runs []Run, issue string, generation uint64,
 // role's entry now (EntryRunAt of no place). It is the run a completion of the run row holds is
 // fenced against (intake.EntryFence) and whose started task says it ran unreported.
 func RowRun(runs []Run, issue string, generation uint64, row PhaseRow) Run {
+	place := row.Place()
+	return EntryRunAt(runs, issue, generation, row.Role, place, place.Task != "")
+}
+
+// Place is the step this row records: its task, kind and position. Place 0 is the
+// implementer's retro or the merger's merge. A row of no task has no place.
+func (row PhaseRow) Place() StepPlace {
 	if row.StepTask == "" {
-		return EntryRunAt(runs, issue, generation, row.Role, StepPlace{}, false)
+		return StepPlace{}
 	}
 	kind := PlaceStep
 	if row.StepPlace == 0 {
@@ -53,7 +60,23 @@ func RowRun(runs []Run, issue string, generation uint64, row PhaseRow) Run {
 			kind = PlaceMerge
 		}
 	}
-	return EntryRunAt(runs, issue, generation, row.Role, StepPlace{Task: row.StepTask, Kind: kind, Place: row.StepPlace}, true)
+	return StepPlace{Task: row.StepTask, Kind: kind, Place: row.StepPlace}
+}
+
+// EntryWorker is the claim that works a step: entry's claim when it belongs to
+// issue's generation and project, otherwise the claim a start of step will run on
+// (StepRunClaim). An older entry supplies a number, not a worker.
+func EntryWorker(project string, issue Issue, role claim.Role, entry Run, step PlanStep, planned bool) (claim.Token, error) {
+	project, err := claim.ProjectToken(project)
+	if err != nil {
+		return "", err
+	}
+	if entry.Ref.Generation() == issue.Generation {
+		if worker, ours := entry.ClaimOf(project); ours {
+			return worker, nil
+		}
+	}
+	return StepRunClaim(project, issue.Key, role, step, planned)
 }
 
 // RowsOfTask is the phases rows among rows of task's steps and the rows of no step, which stand for
@@ -104,6 +127,14 @@ func PriorHandoff(rows []PhaseRow, runs []Run, issue Issue, role claim.Role, wor
 	return PhaseRow{}, false, nil
 }
 
+// HoldsHandoff says whether a row of role among rows holds handoff as the record its agent named
+// last (PhaseRow.LastHandoff). PriorHandoff asks whose run such a row is and no other: where no
+// row of role holds handoff, it finds the record new whatever runs it is given, so a caller reads
+// those runs only where one does.
+func HoldsHandoff(rows []PhaseRow, role claim.Role, handoff string) bool {
+	return slices.ContainsFunc(rows, func(row PhaseRow) bool { return row.Role == role && row.LastHandoff == handoff })
+}
+
 // agentHasRow shares the ownership rule without allocating a filtered slice for a handoff read.
 func agentHasRow(row PhaseRow, runs []Run, issue Issue, role claim.Role, worker claim.Token) (bool, error) {
 	if row.Role != role {
@@ -116,14 +147,7 @@ func agentHasRow(row PhaseRow, runs []Run, issue Issue, role claim.Role, worker 
 	if row.StepTask == "" {
 		run, _ = RoleLastRun(runs, issue.Generation, role)
 	} else {
-		kind := PlaceStep
-		if row.StepPlace == 0 {
-			kind = PlaceRetro
-			if role == claim.RoleMerger {
-				kind = PlaceMerge
-			}
-		}
-		run, _ = RunOfStep(runs, issue.Key, RunningStep{Task: row.StepTask, Place: TaskPlace{Kind: kind, Position: row.StepPlace}})
+		run, _ = RunAtPlace(runs, issue.Key, row.Place())
 	}
 	if run.Role == role && run.Claim != "" {
 		return run.Claim == worker, nil
@@ -134,11 +158,7 @@ func agentHasRow(row PhaseRow, runs []Run, issue Issue, role claim.Role, worker 
 	if row.Claim != "" {
 		return row.Claim == worker, nil
 	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return false, err
-	}
-	own, err := claim.NewToken(project, issue.Key, role)
+	own, err := StepRunClaim(issue.Project, issue.Key, role, PlanStep{}, false)
 	return own == worker, err
 }
 

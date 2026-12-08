@@ -1285,7 +1285,7 @@ func TestACompletionWorkerReadsOnlyItsGenerationsRun(t *testing.T) {
 				if entry := position.roleEntry(claim.RoleTester); entry.Ref.Generation() != 1 || entry.Claim != keyed {
 					t.Fatalf("the tester's entry at generation %d = %+v, want generation 1's run under %s", generation, entry, keyed)
 				}
-				got, err := position.stepWorker(testProject, claim.RoleTester)
+				got, err := position.stepWorker(testProject, claim.RoleTester, position.roleEntry(claim.RoleTester))
 				if err != nil {
 					return err
 				}

@@ -69,19 +69,19 @@ func agentRReviewsAtStepFourAndReturns(t *testing.T, pool *pgxpool.Pool, engine 
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedAgentLine(t, pool, "implementer:a", "reviewer:r", "tester", "reviewer:r")
-	seedClaimSession(t, pool, agentToken(t, "reviewer"), "ses-r")
+	seedClaimSession(t, pool, agentClaim(t, "LEGION-208", "reviewer"), "ses-r")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	reviewPRAt(t, pool, firstRead)
-	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 1, firstRead)
+	completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 1, firstRead)
 	reviewsAs(t, pool, engine, 1, "approved", firstRead, "ses-r")
-	completesAs(t, pool, engine, claim.RoleTester, agentToken(t, "tester"), "test", 1, firstRead)
+	completesAs(t, pool, engine, claim.RoleTester, agentClaim(t, "LEGION-208", "tester"), "test", 1, firstRead)
 	four := reviewRunAt(t, pool, 4)
 	if !strings.HasSuffix(four.Entry.Task, reviewround.Sentences(firstRead, four.Entry.Entry)) {
 		t.Fatalf("step 4's first task = %q, want its own step-2 review %s", four.Entry.Task, firstRead)
 	}
 	reviewsAs(t, pool, engine, 2, "changes_requested", secondRead, "ses-r")
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
-	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 2, secondRead)
+	completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 2, secondRead)
 	return reviewRunAt(t, pool, 2)
 }
 
@@ -99,7 +99,7 @@ func TestALaterReviewerStepsNextRoundIsNamedItsAgentsNewerCommitOfAnEarlierStep(
 	pool, engine := migratedPool(t), textEngine()
 	agentRReviewsAtStepFourAndReturns(t, pool, engine)
 	reviewsAs(t, pool, engine, 3, "approved", thirdRead, "ses-r")
-	completesAs(t, pool, engine, claim.RoleTester, agentToken(t, "tester"), "test", 2, thirdRead)
+	completesAs(t, pool, engine, claim.RoleTester, agentClaim(t, "LEGION-208", "tester"), "test", 2, thirdRead)
 	four := reviewRunAt(t, pool, 4)
 	if !strings.HasSuffix(four.Entry.Task, reviewround.Sentences(thirdRead, four.Entry.Entry)) {
 		t.Fatalf("step 4's next task = %q, want own step-2 review %s", four.Entry.Task, thirdRead)
@@ -124,16 +124,16 @@ func TestAReviewAgentIsToldTheReviewBeforeItWasAnotherAgents(t *testing.T) {
 				reviewer, later = "reviewer:r", "reviewer"
 			}
 			seedAgentLine(t, pool, "implementer", reviewer, "implementer", reviewer)
-			seedClaimSession(t, pool, agentToken(t, "reviewer"), "ses-r")
+			seedClaimSession(t, pool, agentClaim(t, "LEGION-208", "reviewer"), "ses-r")
 			if !same {
-				seedClaimSession(t, pool, agentToken(t, later), "ses-r2")
+				seedClaimSession(t, pool, agentClaim(t, "LEGION-208", later), "ses-r2")
 			}
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			reviewPRAt(t, pool, firstRead)
-			completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 1, firstRead)
+			completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 1, firstRead)
 			reviewsAs(t, pool, engine, 1, "approved", firstRead, "ses-r")
 			reviewPRAt(t, pool, secondRead)
-			completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer-2"), "implement", 2, secondRead)
+			completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer-2"), "implement", 2, secondRead)
 			four := reviewRunAt(t, pool, 4)
 			baseline := ""
 			if same {
@@ -159,7 +159,7 @@ func TestAReviewAgentIsToldTheReviewBeforeItWasAnotherAgents(t *testing.T) {
 			reviewsAs(t, pool, engine, 2, "changes_requested", secondRead, session)
 			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
 			reviewPRAt(t, pool, thirdRead)
-			completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 3, thirdRead)
+			completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 3, thirdRead)
 			two := reviewRunAt(t, pool, 2)
 			twoBaseline := firstRead
 			if same {
@@ -169,7 +169,7 @@ func TestAReviewAgentIsToldTheReviewBeforeItWasAnotherAgents(t *testing.T) {
 				t.Fatalf("step 2's task = %q, want own baseline %s", two.Entry.Task, twoBaseline)
 			}
 			reviewsAs(t, pool, engine, 3, "approved", thirdRead, "ses-r")
-			completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer-2"), "implement", 4, thirdRead)
+			completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer-2"), "implement", 4, thirdRead)
 			four = reviewRunAt(t, pool, 4)
 			baseline = secondRead
 			if same {
@@ -196,27 +196,27 @@ func TestEachAgentOfTheReviewerIsNamedOnlyTheCommitItsOwnReviewsRead(t *testing.
 	pool, engine := migratedPool(t), textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedAgentLine(t, pool, "implementer", "reviewer", "implementer", "reviewer")
-	seedClaimSession(t, pool, agentToken(t, "reviewer"), "ses-r")
-	seedClaimSession(t, pool, agentToken(t, "reviewer-2"), "ses-r2")
+	seedClaimSession(t, pool, agentClaim(t, "LEGION-208", "reviewer"), "ses-r")
+	seedClaimSession(t, pool, agentClaim(t, "LEGION-208", "reviewer-2"), "ses-r2")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	reviewPRAt(t, pool, firstRead)
-	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 1, firstRead)
+	completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 1, firstRead)
 	reviewsAs(t, pool, engine, 1, "changes_requested", firstRead, "ses-r")
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
 	reviewPRAt(t, pool, secondRead)
-	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 2, secondRead)
+	completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 2, secondRead)
 	reviewsAs(t, pool, engine, 2, "approved", secondRead, "ses-r")
 	reviewPRAt(t, pool, thirdRead)
-	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer-2"), "implement", 3, thirdRead)
+	completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer-2"), "implement", 3, thirdRead)
 	four := reviewRunAt(t, pool, 4)
 	row := rolesRows(t, pool, root.Key, claim.RoleReviewer)[rowStep{"a", 4}]
-	if four.Claim != agentToken(t, "reviewer-2") || row.ReviewedHead != "" ||
+	if four.Claim != agentClaim(t, "LEGION-208", "reviewer-2") || row.ReviewedHead != "" ||
 		!strings.HasSuffix(four.Entry.Task, reviewround.Sentences("", four.Entry.Entry)) {
 		t.Fatalf("step 4's first run = %+v, row = %+v; want reviewer-2 with no own reviewed commit", four, row)
 	}
 	reviewsAs(t, pool, engine, 3, "changes_requested", thirdRead, "ses-r2")
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
-	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 4, thirdRead)
+	completesAs(t, pool, engine, claim.RoleImplementer, agentClaim(t, "LEGION-208", "implementer"), "implement", 4, thirdRead)
 	two := reviewRunAt(t, pool, 2)
 	if !strings.HasSuffix(two.Entry.Task, reviewround.Sentences(secondRead, two.Entry.Entry)) {
 		t.Fatalf("step 2's task = %q, want reviewer's own %s, not reviewer-2's %s", two.Entry.Task, secondRead, thirdRead)

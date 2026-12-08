@@ -220,7 +220,12 @@ func RoleLastRun(runs []Run, generation uint64, role claim.Role) (Run, bool) {
 // and true. It is the zero Run and false where runs hold none there: a step whose run is not among
 // them, such as a merge GitHub made, which no agent runs and the store keeps no run of.
 func RunOfStep(runs []Run, issue string, step RunningStep) (Run, bool) {
-	place := step.Place.StepPlace(step.Task)
+	return RunAtPlace(runs, issue, step.Place.StepPlace(step.Task))
+}
+
+// RunAtPlace is the first of runs that is of issue at place, and true; the zero Run and false where
+// runs hold none there (RunOfStep).
+func RunAtPlace(runs []Run, issue string, place StepPlace) (Run, bool) {
 	for _, run := range runs {
 		if run.Ref.Issue() == issue && run.Ref.Place() == place {
 			return run, true

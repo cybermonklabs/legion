@@ -1612,17 +1612,21 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return refused("HANDOFF_RECORD_REQUIRED", fmt.Sprintf("the %s's completion of phase %s of %s names no handoff record: write it with `dispatch handoff-write --issue %s --phase %s --body-file <file>`, then complete again; this completion changed nothing",
 				fact.Role, reported, issue.Key, issue.Key, word)), nil
 		}
-		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return intake.Result{}, err
-		}
-		holder, named, err := record.PriorHandoff(rows, runs, *issue, fact.Role, factClaim(*issue, fact.Role, fact.Claim), fact.HandoffRecord)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if named {
-			return refused("HANDOFF_NOT_NEW", fmt.Sprintf("the %s named handoff record %s in an earlier completion of %s, which %s holds, so it is no report of this run: write this phase's handoff with `dispatch handoff-write --issue %s --phase %s --body-file <file>` before completing",
-				fact.Role, fact.HandoffRecord, issue.Key, heldOn(holder), issue.Key, word)), nil
+		// Only a row of the role that holds the record can be this agent's earlier report, so the
+		// runs that say whose row it is are read only where one does (record.HoldsHandoff).
+		if record.HoldsHandoff(rows, fact.Role, fact.HandoffRecord) {
+			runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
+			if err != nil {
+				return intake.Result{}, err
+			}
+			holder, named, err := record.PriorHandoff(rows, runs, *issue, fact.Role, factClaim(*issue, fact.Role, fact.Claim), fact.HandoffRecord)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if named {
+				return refused("HANDOFF_NOT_NEW", fmt.Sprintf("the %s named handoff record %s in an earlier completion of %s, which %s holds, so it is no report of this run: write this phase's handoff with `dispatch handoff-write --issue %s --phase %s --body-file <file>` before completing",
+					fact.Role, fact.HandoffRecord, issue.Key, heldOn(holder), issue.Key, word)), nil
+			}
 		}
 		row.LastHandoff = fact.HandoffRecord
 	}
@@ -1725,11 +1729,12 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 
 // heldOn identifies the row of the agent's runs that already holds a completion's record.
 func heldOn(row record.PhaseRow) string {
+	place := row.Place()
 	switch {
-	case row.StepPlace > 0:
-		return fmt.Sprintf("its row of step %d of task %s", row.StepPlace, row.StepTask)
-	case row.StepTask != "":
-		return fmt.Sprintf("its row of task %s's retro", row.StepTask)
+	case place.Place > 0:
+		return fmt.Sprintf("its row of step %d of task %s", place.Place, place.Task)
+	case place.Task != "":
+		return fmt.Sprintf("its row of task %s's %s", place.Task, place.Kind)
 	}
 	return "its row of no step"
 }
@@ -5098,26 +5103,13 @@ func (e *Engine) taskWorkerNamed(ctx context.Context, tx pgx.Tx, s TaskScope, ro
 // Before a new generation's first raise of the role, entryRunIn answers the role's run of an
 // earlier generation, the number that raise rises above, whose claim works nothing now.
 func entryWorker(s TaskScope, role claim.Role, entry record.Run) (claim.Token, error) {
-	project, err := claim.ProjectToken(s.issue.Project)
-	if err != nil {
-		return "", err
-	}
-	if entry.Ref.Generation() == s.issue.Generation {
-		if worker, ofProject := entry.ClaimOf(project); ofProject {
-			return worker, nil
-		}
-	}
 	w := s.walk
-	var task string
-	if w.Stored {
-		task = w.Task
+	var step record.PlanStep
+	var planned bool
+	if place, placed := record.RunPlaceAt(role, storedTask(w), w.Place, w.Steps, w.Merges, w.placePhase()); placed {
+		step, planned = stepOf(w, record.TaskPlace{Kind: place.Kind, Position: place.Place})
 	}
-	place, placed := record.RunPlaceAt(role, task, w.Place, w.Steps, w.Merges, w.placePhase())
-	if !placed {
-		return stepClaim(s.issue, s.issue.Key, role)
-	}
-	step, planned := stepOf(w, record.TaskPlace{Kind: place.Kind, Position: place.Place})
-	return record.StepRunClaim(s.issue.Project, s.issue.Key, role, step, planned)
+	return record.EntryWorker(s.issue.Project, s.issue, role, entry, step, planned)
 }
 
 // issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch
