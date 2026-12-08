@@ -80,7 +80,7 @@ func (r *busRig) sessionReply(key, ask string, seq int64) busEvent {
 // fake Dispatch's event log: the catch-up applies a person's answer of the ask a root waits on and
 // marks both `awaiting-catch-up:event:<key>:<generation>:<seq>` and `dispatch-<id>`; the answer's
 // envelope then makes no read, writes the duplicate line, records the stream position, and leaves
-// the root as the catch-up left it. A catch-up that meets `dispatch-<id>` marked already applies
+// the root as the catch-up and admission left it. A catch-up that meets `dispatch-<id>` marked already applies
 // the event under its own row and commits: a root waiting on its question takes a session's reply
 // in the question's thread live, with its one read, and the next boot's catch-up applies the same
 // event; and a root of a finished run, set back to todo on the bus and admitted again in a second
@@ -158,7 +158,11 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 		if id := fmt.Sprintf("dispatch-%d", answer.ID); !r.processedAs("dispatch", id) {
 			t.Fatalf("processed_events holds no (dispatch, %s) beside the catch-up's own mark, want both: the live path applies the answer with no preparation", id)
 		}
-		before := r.recorded(caught)
+		// The catch-up marks the answer before admission resumes the root and clears its wait.
+		before := testwait.Until(t, caught+" to resume after its catch-up answer", func() (record.Issue, bool) {
+			root := r.recorded(caught)
+			return root, root.Phase == phase.Admitted && root.Awaiting == nil
+		})
 		seq := r.publish(answer)
 		r.handled(seq)
 		if reads := r.board.idReadsOf(answer.ID); len(reads) != 0 {
@@ -171,7 +175,7 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 			t.Fatalf("the Dispatch consumer's position = %d, want it at the duplicate's stream message %d or past it", position, seq)
 		}
 		if after := r.recorded(caught); after.Phase != before.Phase || after.LastDispatchSeq != before.LastDispatchSeq || waitShown(after) != waitShown(before) {
-			t.Fatalf("%s after the duplicate = %s at %d, want it as the catch-up left it, %s at %d", caught, waitShown(after), after.LastDispatchSeq,
+			t.Fatalf("%s after the duplicate = %s at %d, want it as the catch-up and admission left it, %s at %d", caught, waitShown(after), after.LastDispatchSeq,
 				waitShown(before), before.LastDispatchSeq)
 		}
 	})
