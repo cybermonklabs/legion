@@ -284,10 +284,11 @@ type socketArrival struct {
 }
 
 // arrival sends the next message but a heartbeat, or the socket's end, on a channel, for a wait
-// whose bound is not a clock (eventFeedFrame). It takes from frames on a goroutine of its own
-// until it has sent, so the caller takes from frames again only once it has received; the channel
-// is buffered, so the goroutine leaves even when nobody receives, at the latest when the test's
-// cleanup closes the socket.
+// the caller bounds itself: by the event log's horizon (eventFeedFrame) or by a deadline on the
+// wall clock (endedAsBy). It takes from frames on a goroutine of its own until it has sent, so the
+// caller takes from frames again only once it has received; the channel is buffered, so the
+// goroutine leaves even when nobody receives, at the latest when the test's cleanup closes the
+// socket.
 func (c *socketClient) arrival() <-chan socketArrival { return c.arrivalOf(false) }
 
 // arrivalOf is arrival, sending a heartbeat on too when heartbeats is set (take).
