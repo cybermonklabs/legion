@@ -541,6 +541,51 @@ func TestDispatchSecretAdministratorsLeadTheDeployers(t *testing.T) {
 	t.Fatal("no DenyMutationToNonAdministrators statement")
 }
 
+// Once deployers or administrators are named, each secret the component holds is readable only by
+// the roles whose tasks inject it and by the deployers: the execution role for each secret the
+// component generates, and the five task roles that read the database's credentials for those. A
+// reader left out of a policy keeps its task from starting.
+func TestDispatchSecretPoliciesLetTheirReadersRead(t *testing.T) {
+	args := minimalDispatchArgs()
+	const deployer = "arn:aws:iam::000000000000:role/example-deployer"
+	args.SecretDeployers = []string{deployer}
+	children, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
+	execution := "/" + children["dispatch-execution-role"].Inputs["name"].StringValue()
+	readersOf := func(name string) []string {
+		c, ok := children[name]
+		require.True(t, ok, "%s is registered", name)
+		var policy struct {
+			Statement []struct {
+				Sid       string
+				Condition map[string]map[string]any
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(c.Inputs["policy"].StringValue()), &policy))
+		for _, s := range policy.Statement {
+			if s.Sid == "BrokerReads" {
+				readers := []string{}
+				for _, r := range s.Condition["ArnLike"]["aws:PrincipalArn"].([]any) {
+					readers = append(readers, r.(string))
+				}
+				return readers
+			}
+		}
+		t.Fatalf("%s has no BrokerReads statement", name)
+		return nil
+	}
+	for _, generated := range []string{"dispatch-agent-token-policy", "dispatch-signing-key-policy"} {
+		readers := readersOf(generated)
+		require.Len(t, readers, 2, generated)
+		require.True(t, strings.HasSuffix(readers[0], execution), "%s: the execution role reads it, not %s", generated, readers[0])
+		require.Equal(t, deployer, readers[1], generated)
+	}
+	credentials := readersOf("dispatch-database-credentials-policy")
+	require.Len(t, credentials, 6, "the five task roles and the deployer")
+	require.True(t, strings.HasSuffix(credentials[0], execution))
+	require.Equal(t, deployer, credentials[5])
+}
+
 // With no namePrefix, a bucket name carries a suffix of up to 28 characters, so the resolver
 // measures the longest bucket it makes: pg-backups, unless backupBucketName names the backup
 // bucket, and then migration.

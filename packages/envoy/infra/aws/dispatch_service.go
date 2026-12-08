@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 
@@ -11,11 +12,12 @@ import (
 	"github.com/pulumi/pulumi-command/sdk/go/command/local"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The broker-caller container's token: where it writes it, how long it lasts and how often it is
-// renewed, and the line each write logs.
+// The broker-caller container: its name, where it writes its token and the line each write logs;
+// and the tailnet sidecar's state volume and the directory it mounts at.
 const (
 	brokerCallerContainer   = "broker-caller"
 	tailnetStateVolume      = "tsnet-state"
@@ -52,11 +54,11 @@ func (b *dispatchBuild) newService() error {
 		return err
 	}
 	readArns := []any{b.credentials.Arn, b.secrets.signingKey}
-	if b.secrets.signIn {
+	if args.SignIn != nil {
 		readArns = append(readArns, b.secrets.signInClientSecret)
 	}
 	readArns = append(readArns, b.secrets.agentToken, args.EnvoyApiTokenSecretArn)
-	if b.secrets.app {
+	if args.GithubAppPemSecretArn != nil {
 		readArns = append(readArns, b.secrets.appPem)
 	}
 	if args.Tailnet != nil {
@@ -123,8 +125,10 @@ func (b *dispatchBuild) newService() error {
 		waits = append(waits, tailnetState.write)
 		volumes = append(volumes, tailnetState.volume())
 	}
-	task, err := b.fargateDefinition("task", s.physical(""), "1024", "4096", b.roles.execution, b.roles.task,
-		definitions, volumes, "", waits, b.keptPolicies())
+	task, err := b.fargateDefinition("task", fargateTask{
+		family: s.physical(""), cpu: "1024", memory: "4096", executionRoleArn: b.roles.execution.Arn, taskRoleArn: b.roles.task.Arn,
+		containerDefinitions: definitions, tags: b.tags(""),
+	}, volumes, waits, b.keptPolicies())
 	if err != nil {
 		return err
 	}
@@ -141,7 +145,7 @@ func (b *dispatchBuild) newService() error {
 		EnableExecuteCommand: pulumi.Bool(true),
 		WaitForSteadyState:   pulumi.Bool(true),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
-			Subnets: b.subnets(), SecurityGroups: pulumi.StringArray{b.taskGroup}, AssignPublicIp: pulumi.Bool(false),
+			Subnets: b.subnetIds, SecurityGroups: pulumi.StringArray{b.taskGroup}, AssignPublicIp: pulumi.Bool(false),
 		},
 		Tags: b.tags(""),
 	}
@@ -246,8 +250,10 @@ func (b *dispatchBuild) newCensus(attachment, read pulumi.Resource) error {
 		}}, core.PyJSONOptions{EnsureASCII: true})
 	}).(pulumi.StringOutput)
 	before := append(append([]pulumi.Resource{attachment, read}, b.secretPolicies...), b.bootstrap)
-	task, err := b.fargateDefinition("census-task", s.physical("census"), "256", "512", b.roles.execution, nil,
-		definitions, nil, "-census", before, b.keptPolicies())
+	task, err := b.fargateDefinition("census-task", fargateTask{
+		family: s.physical("census"), cpu: "256", memory: "512", executionRoleArn: b.roles.execution.Arn,
+		containerDefinitions: definitions, tags: b.tags("-census"),
+	}, nil, before, b.keptPolicies())
 	if err != nil {
 		return err
 	}
@@ -271,12 +277,12 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		extra[key] = len(values)
 		values = append(values, v)
 	}
-	if b.secrets.signIn {
+	if args.SignIn != nil {
 		add("issuer", args.SignIn.Issuer)
 		add("clientId", b.signInClient.ID().ToStringOutput())
 		add("clientSecret", b.secrets.signInClientSecret)
 	}
-	if b.secrets.app {
+	if args.GithubAppPemSecretArn != nil {
 		add("appPem", b.secrets.appPem)
 	}
 	if br := args.Broker; br != nil {
@@ -296,13 +302,13 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment("DISPATCH_PORT", strconv.Itoa(dispatchPort)),
 			environment("DISPATCH_IDENTITY", "cookie"),
 		}
-		if b.secrets.signIn {
+		if args.SignIn != nil {
 			env = append(env,
 				environment("DISPATCH_SIGNIN_ISSUER", str(extra["issuer"])),
 				environment("DISPATCH_SIGNIN_CLIENT_ID", str(extra["clientId"])),
 				environment("DISPATCH_SIGNIN_GROUP", args.SignIn.Group))
 		}
-		if b.secrets.app {
+		if args.GithubAppPemSecretArn != nil {
 			env = append(env, environment("DISPATCH_APP_CLIENT_ID", args.GithubAppClientId))
 		}
 		if args.WebDist != "" {
@@ -328,11 +334,11 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			secretFrom("DATABASE_URL", str(2)+":database_url::"),
 			secretFrom("DISPATCH_SIGNING_KEY", str(3)),
 		}
-		if b.secrets.signIn {
+		if args.SignIn != nil {
 			secrets = append(secrets, secretFrom("DISPATCH_SIGNIN_CLIENT_SECRET", str(extra["clientSecret"])))
 		}
 		secrets = append(secrets, secretFrom("DISPATCH_AGENT_TOKEN", str(4)), secretFrom("ENVOY_TOKEN", str(6)))
-		if b.secrets.app {
+		if args.GithubAppPemSecretArn != nil {
 			secrets = append(secrets, secretFrom("DISPATCH_APP_PEM_B64", str(extra["appPem"])))
 		}
 		containers := []core.Object{{
@@ -423,7 +429,7 @@ func (b *dispatchBuild) newPrivateDns() error {
 	if p == nil {
 		return nil
 	}
-	logical := or(p.ServiceLogicalName, b.s.logical("internal-cloudmap"))
+	logical := cmp.Or(p.ServiceLogicalName, b.s.logical("internal-cloudmap"))
 	label := firstLabel(l.Hostname)
 	service, err := servicediscovery.NewService(b.ctx, logical, &servicediscovery.ServiceArgs{
 		Name: pulumi.String(label), NamespaceId: p.NamespaceId,
@@ -483,12 +489,9 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 		})
 	}
 	for _, a := range alarms {
-		if _, err := cloudwatch.NewLogMetricFilter(b.ctx, s.logical(a.filter), &cloudwatch.LogMetricFilterArgs{
-			LogGroupName: logs.Name, Pattern: pulumi.String(a.pattern),
-			MetricTransformation: cloudwatch.LogMetricFilterMetricTransformationArgs{
-				Name: pulumi.String(a.metric), Namespace: pulumi.String(s.metricNamespace), Value: pulumi.String("1"), DefaultValue: pulumi.String("0"),
-			},
-		}, b.child...); err != nil {
+		if err := newMetricFilter(b.ctx, rendering.MetricFilter{
+			LogicalName: s.logical(a.filter), Pattern: a.pattern, MetricName: a.metric, MetricNamespace: s.metricNamespace,
+		}, logs.Name, b.child); err != nil {
 			return err
 		}
 		args := &cloudwatch.MetricAlarmArgs{

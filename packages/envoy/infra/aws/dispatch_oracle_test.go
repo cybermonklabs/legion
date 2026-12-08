@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -328,7 +329,7 @@ func newDispatchMocks(t *testing.T, path string) *pulumitest.Mocks {
 			}
 			switch args.TypeToken {
 			case "aws:iam/role:Role":
-				out["arn"] = resource.NewProperty("arn:aws:iam::" + account + ":role" + or(str("path"), "/") + str("name"))
+				out["arn"] = resource.NewProperty("arn:aws:iam::" + account + ":role" + cmp.Or(str("path"), "/") + str("name"))
 			case "aws:ecs/taskDefinition:TaskDefinition":
 				family := "arn:aws:ecs:" + oracleRegion + ":" + account + ":task-definition/" + args.Name
 				out["arn"] = resource.NewProperty(family + ":7")
@@ -357,13 +358,6 @@ func newDispatchMocks(t *testing.T, path string) *pulumitest.Mocks {
 			return args.Args, nil
 		},
 	}
-}
-
-func or(v, def string) string {
-	if v == "" {
-		return def
-	}
-	return v
 }
 
 // runDispatch builds the four policies the deployment keeps on the secrets it passes, and the

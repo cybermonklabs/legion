@@ -1,7 +1,6 @@
 package aws
 
 import (
-	"maps"
 	"strings"
 
 	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
@@ -55,19 +54,11 @@ type dispatchBuild struct {
 // dispatchSecretArns are the ARNs of the secrets Dispatch's task reads, "" where it reads none.
 type dispatchSecretArns struct {
 	agentToken, signingKey, signInClientSecret, appPem pulumi.StringOutput
-	signIn, app                                        bool
 }
 
 // tags are a child's tags: baseTags and service, <name><suffix>.
 func (b *dispatchBuild) tags(suffix string) pulumi.StringMap {
-	t := map[string]string{"service": b.s.name + suffix}
-	maps.Copy(t, b.args.BaseTags)
-	return pulumi.ToStringMap(t)
-}
-
-// subnets are the task's subnets as one output.
-func (b *dispatchBuild) subnets() pulumi.StringArrayOutput {
-	return b.subnetIds
+	return serviceTags(b.args.BaseTags, b.s.name+suffix)
 }
 
 // keptPolicies orders a child after the operator's secretPolicies.
@@ -77,7 +68,7 @@ func (b *dispatchBuild) keptPolicies() pulumi.ResourceOption {
 
 // build registers every child, in the order each needs the ones before it.
 func (b *dispatchBuild) build() error {
-	b.region = providerRegion(b.ctx, b.invoke)
+	b.region = resolveRegion(b.ctx, "", b.invoke)
 	b.account = awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke).AccountId()
 	var err error
 	if b.args.SubnetIds != nil {
@@ -91,9 +82,7 @@ func (b *dispatchBuild) build() error {
 	if err := b.newTaskGroup(); err != nil {
 		return err
 	}
-	if b.args.ClusterArn != nil {
-		b.cluster = b.args.ClusterArn.ToStringOutput()
-	} else if b.cluster, err = newCluster(b.ctx, b.s.name, b.tags(""), b.child); err != nil {
+	if b.cluster, err = resolveCluster(b.ctx, b.s.name, b.args.ClusterArn, b.tags(""), b.child); err != nil {
 		return err
 	}
 	if b.args.AlarmTopicArn != nil {
@@ -247,23 +236,7 @@ func (b *dispatchBuild) newSecrets() error {
 		if err != nil {
 			return pulumi.StringOutput{}, err
 		}
-		secret, err := b.newSecret(part, description)
-		if err != nil {
-			return pulumi.StringOutput{}, err
-		}
-		if _, err := secretsmanager.NewSecretVersion(b.ctx, s.logical(part+"-version"), &secretsmanager.SecretVersionArgs{
-			SecretId: secret.ID(), SecretString: pulumi.ToSecret(value.Result).(pulumi.StringOutput),
-		}, b.child...); err != nil {
-			return pulumi.StringOutput{}, err
-		}
-		policy, err := b.restrictSecret(part, secret, true, b.roles.execution)
-		if err != nil {
-			return pulumi.StringOutput{}, err
-		}
-		if policy != nil {
-			b.secretPolicies = append(b.secretPolicies, policy)
-		}
-		return secret.Arn, nil
+		return b.newSecret(part, description, value.Result)
 	}
 	var err error
 	if args.AgentTokenSecretArn != nil {
@@ -277,34 +250,40 @@ func (b *dispatchBuild) newSecrets() error {
 		return err
 	}
 	if args.GithubAppPemSecretArn != nil {
-		b.secrets.app, b.secrets.appPem = true, args.GithubAppPemSecretArn.ToStringOutput()
+		b.secrets.appPem = args.GithubAppPemSecretArn.ToStringOutput()
 	}
 	if si := args.SignIn; si != nil {
-		b.secrets.signIn = true
 		if err := b.newSignIn(si); err != nil {
 			return err
 		}
 	}
-	policy, err := b.restrictSecret("database-credentials", b.credentials, true,
+	return b.restrictSecret("database-credentials", b.credentials,
 		b.roles.execution, b.roles.bootstrap, b.roles.backup, b.roles.restore, b.roles.backfill)
-	if err != nil {
-		return err
-	}
-	if policy != nil {
-		b.secretPolicies = append(b.secretPolicies, policy)
-	}
-	return nil
 }
 
-// newSecret registers <name>-<part>, a secret the component holds, named <secretNamePrefix><part>.
-func (b *dispatchBuild) newSecret(part, description string) (*secretsmanager.Secret, error) {
+// newSecret registers <name>-<part>, a secret the component holds, named <secretNamePrefix><part>,
+// with value as <name>-<part>-version and its policy naming the execution role (restrictSecret).
+// It returns the secret's ARN.
+func (b *dispatchBuild) newSecret(part, description string, value pulumi.StringOutput) (pulumi.StringOutput, error) {
 	args := &secretsmanager.SecretArgs{
 		Name: pulumi.String(b.s.secretPrefix + part), Description: pulumi.String(description), Tags: b.tags(""),
 	}
 	if b.s.disposable {
 		args.RecoveryWindowInDays = pulumi.Int(0)
 	}
-	return secretsmanager.NewSecret(b.ctx, b.s.logical(part), args, b.child...)
+	secret, err := secretsmanager.NewSecret(b.ctx, b.s.logical(part), args, b.child...)
+	if err != nil {
+		return pulumi.StringOutput{}, err
+	}
+	if _, err := secretsmanager.NewSecretVersion(b.ctx, b.s.logical(part+"-version"), &secretsmanager.SecretVersionArgs{
+		SecretId: secret.ID(), SecretString: pulumi.ToSecret(value).(pulumi.StringOutput),
+	}, b.child...); err != nil {
+		return pulumi.StringOutput{}, err
+	}
+	if err := b.restrictSecret(part, secret, b.roles.execution); err != nil {
+		return pulumi.StringOutput{}, err
+	}
+	return secret.Arn, nil
 }
 
 // newSignIn registers <name>-signin-client, the Cognito app client people sign in through with the
@@ -346,24 +325,8 @@ func (b *dispatchBuild) newSignIn(si *DispatchSignInArgs) error {
 		b.secrets.signInClientSecret = b.args.SignInClientSecretArn.ToStringOutput()
 		return nil
 	}
-	secret, err := b.newSecret("signin-client-secret", "The sign-in client secret of Dispatch "+s.base)
-	if err != nil {
-		return err
-	}
-	if _, err := secretsmanager.NewSecretVersion(b.ctx, s.logical("signin-client-secret-version"), &secretsmanager.SecretVersionArgs{
-		SecretId: secret.ID(), SecretString: pulumi.ToSecret(b.signInClient.ClientSecret).(pulumi.StringOutput),
-	}, b.child...); err != nil {
-		return err
-	}
-	policy, err := b.restrictSecret("signin-client-secret", secret, true, b.roles.execution)
-	if err != nil {
-		return err
-	}
-	if policy != nil {
-		b.secretPolicies = append(b.secretPolicies, policy)
-	}
-	b.secrets.signInClientSecret = secret.Arn
-	return nil
+	b.secrets.signInClientSecret, err = b.newSecret("signin-client-secret", "The sign-in client secret of Dispatch "+s.base, b.signInClient.ClientSecret)
+	return err
 }
 
 // firstLabel is hostname's first DNS label.

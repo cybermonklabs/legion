@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -388,21 +389,22 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		name:                  name,
 		prefix:                args.NamePrefix,
 		base:                  args.NamePrefix + name,
-		secretPrefix:          or(args.SecretNamePrefix, args.NamePrefix+name+"/"),
-		iamPath:               or(args.IamPath, "/"+name+"/"),
-		backupPrefix:          or(args.BackupLogicalNamePrefix, name+"-backup"),
-		metricNamespace:       or(args.MetricNamespace, "Dispatch/"+name),
-		backupMetricNamespace: or(args.BackupMetricNamespace, "Dispatch/"+name+"-backup"),
-		databaseName:          or(args.DatabaseName, "dispatch"),
-		databaseUser:          or(args.DatabaseUser, "dispatch"),
-		schedule:              or(args.BackupSchedule, "cron(0 0 * * ? *)"),
+		secretPrefix:          cmp.Or(args.SecretNamePrefix, args.NamePrefix+name+"/"),
+		iamPath:               cmp.Or(args.IamPath, "/"+name+"/"),
+		backupPrefix:          cmp.Or(args.BackupLogicalNamePrefix, name+"-backup"),
+		metricNamespace:       cmp.Or(args.MetricNamespace, "Dispatch/"+name),
+		backupMetricNamespace: cmp.Or(args.BackupMetricNamespace, "Dispatch/"+name+"-backup"),
+		databaseName:          cmp.Or(args.DatabaseName, "dispatch"),
+		databaseUser:          cmp.Or(args.DatabaseUser, "dispatch"),
+		schedule:              cmp.Or(args.BackupSchedule, "cron(0 0 * * ? *)"),
 		protect:               args.DeletionProtection == nil || *args.DeletionProtection,
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,
 		startService:          args.StartService == nil || *args.StartService,
-		taskGroupDescription:  or(args.TaskSecurityGroupDescription, "The Fargate tasks of Dispatch "+args.NamePrefix+name),
-		scheduleBoundaryDescription: or(args.BackupScheduleBoundaryDescription,
+		taskGroupDescription:  cmp.Or(args.TaskSecurityGroupDescription, "The Fargate tasks of Dispatch "+args.NamePrefix+name),
+		scheduleBoundaryDescription: cmp.Or(args.BackupScheduleBoundaryDescription,
 			"The boundary of the role that starts Dispatch's nightly backup: it may run the backup task and pass its two roles, and nothing else."),
+
 		minCapacity: 0.5,
 		maxCapacity: 4,
 	}
@@ -452,7 +454,7 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		s.publicURL = "https://" + args.Tailnet.DnsName
 	}
 	if args.SignIn != nil {
-		s.signInClientName = or(args.SignIn.ClientName, s.base)
+		s.signInClientName = cmp.Or(args.SignIn.ClientName, s.base)
 	}
 	return s, nil
 }

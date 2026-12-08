@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strconv"
@@ -152,7 +153,7 @@ func (b *brokerBuild) keptPolicies() pulumi.ResourceOption {
 
 // build registers every child, in the order each needs the ones before it.
 func (b *brokerBuild) build() error {
-	b.region = providerRegion(b.ctx, b.invoke)
+	b.region = resolveRegion(b.ctx, "", b.invoke)
 	b.resolveIDs()
 	var err error
 	if b.args.SubnetIds != nil {
@@ -165,9 +166,7 @@ func (b *brokerBuild) build() error {
 		}
 		b.vpcId, b.subnetIds = b.network.vpcId, pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
 	}
-	if b.args.ClusterArn != nil {
-		b.cluster = b.args.ClusterArn.ToStringOutput()
-	} else if b.cluster, err = newCluster(b.ctx, b.s.name, b.tags(""), b.child); err != nil {
+	if b.cluster, err = resolveCluster(b.ctx, b.s.name, b.args.ClusterArn, b.tags(""), b.child); err != nil {
 		return err
 	}
 	if b.args.AlarmTopicArn != nil {
@@ -486,12 +485,12 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 		if i, ok := extra["oidc"]; ok {
 			env = append(env,
 				environment("BROKER_K8S_OIDC_ISSUER", "https://"+strings.TrimPrefix(str(i), "https://")),
-				environment("BROKER_K8S_OIDC_AUDIENCE", or(args.PodTokenAudience, "agent-secrets")))
+				environment("BROKER_K8S_OIDC_AUDIENCE", cmp.Or(args.PodTokenAudience, "agent-secrets")))
 		}
 		command, secrets := brokerStart, []core.Object{}
 		if _, ok := extra["signin"]; ok {
 			env = append(env,
-				environment("BROKER_SIGNIN_ISSUER", or(args.SignInIssuer, googleIssuer)),
+				environment("BROKER_SIGNIN_ISSUER", cmp.Or(args.SignInIssuer, googleIssuer)),
 				environment("BROKER_SIGNIN_CLIENT_ID", args.SignInClientId),
 				environment("BROKER_SIGNIN_CLIENT_SECRET_FILE", brokerSignInSecretFile),
 				environment("BROKER_SIGNIN_DOMAIN", args.SignInDomain))

@@ -63,7 +63,8 @@ func pyRepr(s string) string {
 	return "'" + s + "'"
 }
 
-// runOnceScript returns the bash that runs t once and fails on a non-zero exit.
+// runOnceScript returns the bash that runs t once and fails on a non-zero exit t.passing does not
+// pass.
 func runOnceScript(t onceTask) string {
 	runTask := "aws ecs run-task --cluster " + pyRepr(t.cluster) + " --task-definition " + pyRepr(t.taskDefinitionArn) +
 		" --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[" + strings.Join(t.subnets, ",") +

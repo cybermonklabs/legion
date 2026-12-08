@@ -128,11 +128,12 @@ func secretResourcePolicy(readers, administrators []string) string {
 }
 
 // restrictSecret registers <name>-<part>-policy on secret when the operator named deployers or
-// administrators: roles' ARNs and the deployers read it (deployers only when Pulumi generates its
-// value), and the administrators and deployers change it. It returns the policy, nil when none.
-func (b *dispatchBuild) restrictSecret(part string, secret *secretsmanager.Secret, generated bool, roles ...*iam.Role) (pulumi.Resource, error) {
+// administrators, and adds it to secretPolicies: roles' ARNs and the deployers read it (Pulumi
+// generates the value of each secret the component holds), and the administrators and deployers
+// change it.
+func (b *dispatchBuild) restrictSecret(part string, secret *secretsmanager.Secret, roles ...*iam.Role) error {
 	if len(b.args.SecretDeployers) == 0 && len(b.args.SecretAdministrators) == 0 {
-		return nil, nil
+		return nil
 	}
 	arns := make([]any, len(roles))
 	for i, r := range roles {
@@ -150,12 +151,15 @@ func (b *dispatchBuild) restrictSecret(part string, secret *secretsmanager.Secre
 		for _, a := range v {
 			readers = append(readers, a.(string))
 		}
-		if generated {
-			readers = append(readers, b.args.SecretDeployers...)
-		}
+		readers = append(readers, b.args.SecretDeployers...)
 		return secretResourcePolicy(readers, administrators)
 	}).(pulumi.StringOutput)
-	return secretsmanager.NewSecretPolicy(b.ctx, b.s.logical(part+"-policy"), &secretsmanager.SecretPolicyArgs{
+	restricted, err := secretsmanager.NewSecretPolicy(b.ctx, b.s.logical(part+"-policy"), &secretsmanager.SecretPolicyArgs{
 		SecretArn: secret.Arn, Policy: policy,
 	}, b.child...)
+	if err != nil {
+		return err
+	}
+	b.secretPolicies = append(b.secretPolicies, restricted)
+	return nil
 }

@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"cmp"
 	_ "embed"
 	"fmt"
 	"regexp"
@@ -418,19 +419,20 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	s := brokerSettings{
 		name:                  name,
 		base:                  base,
-		iamPath:               or(args.IamPath, "/"+name+"/"),
-		secretsPrefix:         or(args.SecretsPrefix, base+"/"),
-		environment:           or(args.Environment, base),
-		metricNamespace:       or(args.MetricNamespace, "SecretsBroker/"+name),
-		backupMetricNamespace: or(args.BackupMetricNamespace, "SecretsBroker/"+name+"-backup"),
-		schedule:              or(args.BackupSchedule, "cron(30 0 * * ? *)"),
-		metadataSid:           or(args.KmsMetadataReadsSid, "MetadataReads"),
-		bootstrapSQL:          or(args.BootstrapSql, defaultBrokerBootstrapSQL),
-		albDescription:        or(args.AlbSecurityGroupDescription, "Internal load balancer of the secrets broker "+base),
-		taskGroupDescription:  or(args.TaskSecurityGroupDescription, "The task of the secrets broker "+base),
-		dbGroupDescription:    or(args.DatabaseSecurityGroupDescription, "The database of the secrets broker "+base+": admits its task alone"),
-		scheduleBoundaryDescription: or(args.BackupScheduleBoundaryDescription,
+		iamPath:               cmp.Or(args.IamPath, "/"+name+"/"),
+		secretsPrefix:         cmp.Or(args.SecretsPrefix, base+"/"),
+		environment:           cmp.Or(args.Environment, base),
+		metricNamespace:       cmp.Or(args.MetricNamespace, "SecretsBroker/"+name),
+		backupMetricNamespace: cmp.Or(args.BackupMetricNamespace, "SecretsBroker/"+name+"-backup"),
+		schedule:              cmp.Or(args.BackupSchedule, "cron(30 0 * * ? *)"),
+		metadataSid:           cmp.Or(args.KmsMetadataReadsSid, "MetadataReads"),
+		bootstrapSQL:          cmp.Or(args.BootstrapSql, defaultBrokerBootstrapSQL),
+		albDescription:        cmp.Or(args.AlbSecurityGroupDescription, "Internal load balancer of the secrets broker "+base),
+		taskGroupDescription:  cmp.Or(args.TaskSecurityGroupDescription, "The task of the secrets broker "+base),
+		dbGroupDescription:    cmp.Or(args.DatabaseSecurityGroupDescription, "The database of the secrets broker "+base+": admits its task alone"),
+		scheduleBoundaryDescription: cmp.Or(args.BackupScheduleBoundaryDescription,
 			"The boundary of the backup schedule role of the secrets broker "+base+": RunTask of its backup task and PassRole of its two roles only"),
+
 		storageAwsManagedKey: args.DatabaseStorageAwsManagedKey,
 		rulePriority:         args.RulePriority,
 		maxCapacity:          2,
