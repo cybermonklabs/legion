@@ -1190,7 +1190,30 @@ check_k10b() {
 	mkdir -p "$scratch/judge"
 	cp "$ENVOY_DIR"/internal/cipher/judge/*.go "$scratch/judge/"
 	rm -f "$scratch/judge"/*_test.go
-	printf 'module github.com/sjawhar/envoy\n\ngo 1.25.0\n' >"$scratch/go.mod"
+	# The scratch module takes the toolchain lines of the file governing the first listing, so this listing selects the same toolchain and fetches none of its own.
+	local governing_file go_version toolchain
+	governing_file="$(cd "$ENVOY_DIR" && go env GOWORK)"
+	if [ -z "$governing_file" ] || [ "$governing_file" = off ]; then
+		governing_file="$(cd "$ENVOY_DIR" && go env GOMOD)"
+	fi
+	go_version="$(sed -n '/^[[:space:]]*go[[:blank:]]/{s,//.*,,;s/^[[:space:]]*go[[:blank:]]*//;s/[[:space:]]*$//;p;q;}' "$governing_file")"
+	toolchain="$(sed -n '/^[[:space:]]*toolchain[[:blank:]]/{s,//.*,,;s/^[[:space:]]*toolchain[[:blank:]]*//;s/[[:space:]]*$//;p;q;}' "$governing_file")"
+	printf 'module github.com/sjawhar/envoy\n\ngo %s\n' "$go_version" >"$scratch/go.mod"
+	if [ -n "$toolchain" ] && [ "$toolchain" != default ] && jq -en \
+		--arg go "$go_version" --arg toolchain "$toolchain" '
+		# Go compares decimal fields without overflow, then prerelease kind and number.
+		# Since Go 1.21, a missing patch sorts before prereleases and explicit .0.
+		def decimal: [length, .];
+		def version:
+			capture("^(?<major>0|[1-9][0-9]*)(?:\\.(?<minor>0|[1-9][0-9]*)(?:\\.(?<patch>0|[1-9][0-9]*)|(?<kind>[a-z]+)(?<pre>0|[1-9][0-9]*)?)?)?$")
+			| .minor //= "0"
+			| .patch //= (if .kind != null or (.minor | decimal) >= ("21" | decimal) then "" else "0" end)
+			| [(.major | decimal), (.minor | decimal), (.patch | decimal), (.kind // ""), ((.pre // "") | decimal)];
+		($toolchain | ltrimstr("go") | sub("[ \t-].*$"; "") | version) >= ($go | version)
+			and $toolchain != ("go" + $go)
+		' >/dev/null; then
+		printf 'toolchain %s\n' "$toolchain" >>"$scratch/go.mod"
+	fi
 	printf 'package judge\n\nimport _ "github.com/anthropics/anthropic-sdk-go"\n' >"$scratch/judge/scratch_provider.go"
 	local control_imports control_found=""
 	# -mod=readonly has go list look up no module for the SDK import, which -e still lists.

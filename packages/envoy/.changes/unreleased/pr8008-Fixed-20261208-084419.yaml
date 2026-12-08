@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  `scripts/judge-check.sh k10b` lists its scratch SDK-import control with `-mod=readonly`, so
-  `go list` looks up no module for the unresolved import, whatever `GONOPROXY`, `GOPRIVATE` or
-  `go env -w` settings the machine has.
+  `scripts/judge-check.sh k10b` lists its scratch SDK-import control with `-mod=readonly` and
+  with the toolchain lines of the file that governs the package's own listing, so `go list`
+  looks up no module and fetches no toolchain of its own.
 time: 2026-12-08T08:44:19Z
 custom:
   Issue: pr8008
