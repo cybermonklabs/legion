@@ -2969,7 +2969,15 @@ The check's three controls of `serial-less-completion` act on the daemon's route
 A client that reads an absent serial as 0 (`internal/dispatch/wire.go`) fails `refusal` at `refused`: the route takes the completion, answered 200.
 A route that bypasses `CHECK_STATES_SERIAL_REQUIRED` and substitutes the contiguous serial the daemon already holds for the issue (`internal/api/handoff.go`) takes the completion of `state-ready-refusal`, answered 200, and the states the daemon holds move that issue from testing to reviewing.
 That row then fails at `refused`, its output holding the answer line with `status=200`, `GET /legion/v1/state` showing `reviewing`, and `workflow: phase changed` for the issue with `to=reviewing` after the completion: an answer 200 alone does not show the fault, so the row reads on for up to 10 seconds for both before it fails.
-A route that keys a completion otherwise than the release before (`internal/api/handoff.go`), looking up none of that release's keys, fails `resend`, `resend-after-pass` and `resend-after-fail` at `already-recorded`: each resent completion is refused `CHECK_STATES_SERIAL_REQUIRED`.
+A route that skips only its later answer `HANDOFF_ALREADY_RECORDED` to a completion the release before recorded (`internal/api/handoff.go`, its `recordedBefore` answer) lets that completion go on to the apply.
+That route still looks up the release before's keys and classifies the record's serial.
+It also keeps the fence, the authorization, the claim guards and the duplicate check of the current key.
+So in `resend` the daemon records that completion a second time and answers 200 `{}`, and the row fails at `already-recorded`.
+The control also adds a read-only observer, which reads the store after the apply commits and before the answer is sent.
+It joins the exact id of the new processed event to the tester's completed row, and finds both keys of the release before still processed.
+It logs that read as `api: serial-less completion control observed stored rows`: an answer 200 alone does not show the second completion.
+`resend-after-pass` and `resend-after-fail` also fail at `already-recorded`, each resent completion answered 409 `HANDOFF_NOT_CURRENT_PHASE`.
+The apply of either can store a receipt of that refusal, which is not a new completion.
 
 Two more controls hold the resend rows to what each proves, each run alone with the driver's own files unchanged: the first is built into the driver, and the second is packed into the panes' plugins from the checkout.
 A route that looks the release before's keys up at the issue's position now alone, the one this route made before `resend-after-pass` and `resend-after-fail` existed (`internal/api/handoff.go`, its `resent` false), fails `resend-after-pass` and `resend-after-fail` at `already-recorded`, each resent completion refused `CHECK_STATES_SERIAL_REQUIRED`, while `resend` passes.
@@ -4964,11 +4972,14 @@ The client is `executePhaseOp` with `createLegionDaemonClient`, run under Bun by
 - `control-client-look-unnamed` sends a report without `check_opened_at`.
   It must throw `409 CHECK_LOOK_NOT_SERVED`, and the operator's `legion state --json` must still show look 1 open.
 
+- `client-look-unnamed-verdict-not-taken` sends the same report with the verdict `pass`.
+  A phase completion carries no verdict, so the client must throw `VERDICT_NOT_TAKEN`, and the operator's `legion state --json` must still show look 1 open.
+
 - `client-look-named` reads the opening time and the look id from the task the fake runtime received, never from the store.
   A `pending` with that `check_opened_at`, that `look_id` and a `wake_at` must answer `{}`.
   The same CLI must show the check still open, `lookOpen: false`, and `nextWakeAt` equal to the wake.
 
-The refused call runs before the named call.
+The refused calls run before the named call.
 A daemon that chooses a report from the claim's served look records that unnamed report, so the control fails before the named call can pass.
 The proof stands in for GitHub and each worker's runtime; Dispatch, the daemon, its operator CLI, and the plugin's phase operation and HTTP client are real.
 
