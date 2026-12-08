@@ -637,8 +637,8 @@ func (p *Projection) publicFactsObject(ctx context.Context, w *publicWalk) error
 		}
 		role := publicFactsRoles[member]
 		if value.Kind == SpanNull {
-			// Null replaces a string, an integer or a session member with nothing, and sets
-			// the secrets nil.
+			// Null leaves earlier string, integer and session values unchanged and clears
+			// the secrets slice.
 			if role == publicSecrets {
 				f.members[member] = publicValue{key: keyAt.ordinal, value: valueAt}
 				f.chainArrays = 0

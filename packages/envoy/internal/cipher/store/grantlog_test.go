@@ -627,6 +627,7 @@ func publicEventRows() []publicEventRow {
 		{name: "empty facts", facts: new(`{}`)},
 		{name: "aliases", facts: new(`{"PERSON":"p","Lifetime_Seconds":7,"ſervice":"s","SESSION":{"\u212aind":"k","Session_ID":"i"},` +
 			`"lifetime-seconds":9,"Secrets":[{"NAME":"n","Decision":"d"}],"person ":"q","claimedservice":"c"}`)},
+		{name: "a null session keeps the earlier object", facts: new(`{"Session":{"kind":"pod","session_id":"s"},"session":null}`)},
 		{name: "duplicate aliases", facts: new(`{"Person":"a","person":null,"Session":{"kind":"pod"},"session":{"runtime_id":"r"},` +
 			`"SECRETS":[{"name":"a","decision":"b"},{"name":"c","decision":"d"}],"Secrets":[{"name":"e"}],"secrets":[{"name":"f"},null]}`)},
 		{name: "a later empty alias", facts: new(`{"Service":"s","service":"","DECIDED_BY":"x","decided_by":"y"}`)},
