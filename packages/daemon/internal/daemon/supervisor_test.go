@@ -780,6 +780,118 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 	}
 }
 
+// An architect's live turn does not hold another role's phase-task adoption: the architect can
+// supervise the issue while the planner adopts the shared working copy and receives its task.
+func TestAPlannerPhaseTaskAdoptsWhileTheArchitectIsInATurn(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	architect, overseeing := rig.ready(claim.RoleArchitect, fake.NewConn())
+	plannerConn := fake.NewConn()
+	planner, planning := rig.ready(claim.RolePlanner, plannerConn)
+
+	for _, ev := range []supervise.Event{
+		supervise.RequestDeliver{Claim: architect, Task: "check on the issue", ID: "outbox:1"},
+		supervise.StreamTurnStart{Claim: architect},
+	} {
+		if err := overseeing.Handle(rig.ctx, ev); err != nil {
+			t.Fatalf("handle %T for the architect: %v", ev, err)
+		}
+	}
+	overseeing.Wait()
+	if view := overseeing.View(); view.State != supervise.StateWorking || view.SendInFlight {
+		t.Fatalf("the architect is %s with send in flight = %v, want it working with no send in flight", view.State, view.SendInFlight)
+	}
+	adoptions := rig.adoptions()
+
+	if err := planning.Handle(rig.ctx, supervise.RequestDeliver{Claim: planner, Task: "write the plan", ID: "outbox:2",
+		Phase: phase.Planning, Generation: 1}); err != nil {
+		t.Fatalf("deliver the planner's task: %v", err)
+	}
+	planning.Wait()
+
+	if prompts := plannerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "write the plan" {
+		t.Fatalf("the planner was prompted %+v while the architect's turn was open, want its task once", prompts)
+	}
+	made := rig.rt.CallsOf("AdoptWorkingCopy")
+	if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-planner[bot]" {
+		t.Fatalf("adoptions = %+v, want one more, for the planner's App", made)
+	}
+	if view := overseeing.View(); view.State != supervise.StateWorking {
+		t.Fatalf("the architect is %s after the planner adopted, want its turn still open", view.State)
+	}
+}
+
+// Only an architect's live turn is exempt from holding adoption. While a prompt is still in flight
+// to the architect, another role's phase task still waits, and once that send finishes the task can
+// adopt even while the architect's turn stays open.
+func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	gated := newGatedPrompt()
+	architect, overseeing := rig.ready(claim.RoleArchitect, gated)
+	plannerConn := fake.NewConn()
+	planner, planning := rig.ready(claim.RolePlanner, plannerConn)
+
+	if err := overseeing.Handle(rig.ctx, supervise.RequestDeliver{Claim: architect, Task: "check on the issue", ID: "outbox:1"}); err != nil {
+		t.Fatalf("deliver the architect's task: %v", err)
+	}
+	select {
+	case <-gated.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the architect's send never reached its prompt")
+	}
+	adoptions := rig.adoptions()
+	if view := overseeing.View(); view.State != supervise.StateReady || !view.SendInFlight {
+		t.Fatalf("the architect is %s with its send in flight = %v, want it ready with a send in flight", view.State, view.SendInFlight)
+	}
+
+	if err := planning.Handle(rig.ctx, supervise.RequestDeliver{Claim: planner, Task: "write the plan", ID: "outbox:2",
+		Phase: phase.Planning, Generation: 1}); err != nil {
+		t.Fatalf("deliver the planner's task: %v", err)
+	}
+	planning.Wait()
+
+	if prompts := plannerConn.Prompts(); len(prompts) != 0 {
+		t.Fatalf("the planner was prompted %+v while the architect's send was in flight; want its task held", prompts)
+	}
+	if got := rig.adoptions(); got != adoptions {
+		t.Fatalf("adoptions = %d while the architect's send was in flight, want the %d made before it", got, adoptions)
+	}
+
+	// Once the architect's send finishes and enters its live turn, the planner's next adoption
+	// decision is no longer held by that turn.
+	close(gated.release)
+	overseeing.Wait()
+	if err := overseeing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: architect}); err != nil {
+		t.Fatalf("the architect's turn start: %v", err)
+	}
+	if view := overseeing.View(); view.State != supervise.StateWorking || view.SendInFlight {
+		t.Fatalf("the architect is %s with its send in flight = %v, want it working with no send in flight", view.State, view.SendInFlight)
+	}
+
+	loc := planning.Claim().Locator
+	if loc == nil {
+		t.Fatal("the planner records no process locator")
+	}
+	if err := planning.Handle(rig.ctx, supervise.RuntimeObservation{
+		Observation: runtime.Observation{Locator: *loc, Kind: runtime.Alive, At: stillClock{}.Now()},
+	}); err != nil {
+		t.Fatalf("observe the planner once the architect's send ended: %v", err)
+	}
+	planning.Wait()
+
+	if prompts := plannerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "write the plan" {
+		t.Fatalf("the planner was prompted %+v once the architect's send ended, want its own task once", prompts)
+	}
+	made := rig.rt.CallsOf("AdoptWorkingCopy")
+	if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-planner[bot]" {
+		t.Fatalf("adoptions = %+v, want one more, for the planner's App", made)
+	}
+	if view := overseeing.View(); view.State != supervise.StateWorking {
+		t.Fatalf("the architect is %s after the planner adopted, want its turn still open", view.State)
+	}
+}
+
 // supervisedMachine finds a claim's machine by its token without the supervisor's lock, from the
 // map add stores each new machine in. After each Create, every claim created so far, the ones
 // before it and the one it added, is found as the machine its Create returned, and a claim the
