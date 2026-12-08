@@ -859,8 +859,8 @@ test.each(["initial Send", "retry via Send"] as const)(
       }
       const { view } = renderCard(<Reply />);
       try {
-        const field = view.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
-        const send = view.getByRole<HTMLButtonElement>("button", { name: "Send" });
+        const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+        const send = view.getByRole("button", { name: "Send" }) as HTMLButtonElement;
         let refusedPress: WritePress = null;
         if (retry) {
           await user.click(field);
@@ -915,7 +915,8 @@ test.each(["initial Send", "retry via Send"] as const)(
           { body, delivery: "aside", reply_to: parent },
           expect.objectContaining({ key: expect.any(String) })
         );
-        expect(writePress).toBe(press);
+        // The capture runs in the write's mock, which control-flow narrowing does not follow.
+        expect(writePress as WritePress).toBe(press);
         expect(heldNotDisabled(send, "Send")).toBe(true);
         expect(field.readOnly).toBe(true);
         expect(send).toHaveFocus();
