@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph"
 )
 
 // filesAt is the set of spec files in dir at commit, read through git from the commit's tree and

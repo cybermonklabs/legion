@@ -15,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/routes"
 )
 
 // fakeHub is a Source over a hub held in memory: its pods, each pod's server id, routes, log and

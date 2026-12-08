@@ -35,8 +35,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/legionbench"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 const usage = "usage: legionbench load|standin|drive|compare [flags]; legionbench <subcommand> -h lists its flags"

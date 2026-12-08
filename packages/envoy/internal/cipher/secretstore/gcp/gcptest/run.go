@@ -5,7 +5,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/procgroup"
 )
 
 // Run runs cmd as the agent-secrets CLI's tracker of the children its forms start runs it

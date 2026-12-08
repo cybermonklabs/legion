@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc/idtoken"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/idtoken"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // A listener starts and serves while an identity token issuer cannot be read, and answers each

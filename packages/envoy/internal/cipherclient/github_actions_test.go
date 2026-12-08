@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 // runnerRequestToken is the bearer the stand-in runner endpoint takes, which no answer, error or

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // windowHeavyTook is the fake-clock duration of each query in windowHeavyPass: 11.1 s per 9 queries.
@@ -118,7 +118,7 @@ func windowHeavyPass(t *testing.T, share time.Duration) windowHeavyRead {
 			for i, n := range windowAliasNumbers(body.Variables) {
 				pull := windowTestPull(n, "main")
 				pull["latestOpinionatedReviews"] = map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}}
-				repository[fmt.Sprintf("p%d", i)] = pull
+				repository[fmt.Sprintf("p%d", i)] = windowWritersPull(body.Query, pull, nil, "")
 			}
 			data["repository"] = repository
 		}

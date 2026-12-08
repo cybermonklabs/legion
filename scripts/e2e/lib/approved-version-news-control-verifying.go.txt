@@ -7,6 +7,6 @@
 // so a step that waits for an issue to stand in it fails there at that wait.
 package daemon
 
-import "github.com/sjawhar/legion/daemon/internal/phase"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 
 const versionNewsVerifying = phase.Phase("verifying")
