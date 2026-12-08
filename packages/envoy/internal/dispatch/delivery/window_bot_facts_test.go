@@ -11,11 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The merge bot takes a pull request into a group only where a success stands at its current head
-// for ci-ok and for each required check, and where GitHub answers its merge MERGEABLE there
-// (the spec's readiness facts). The window accepts neutral and skipped required checks, but the
-// bot requires strict successes. The loader keeps those separately and pins the affirmative
-// mergeable answer to the current base commit.
+// The merge bot takes a pull request into a group only where strict successes stand at its
+// current head and GitHub answers MERGEABLE for that head and base branch. GitHub's baseRefOid
+// can predate the current base branch: the window's conflict worker checks current-base conflicts.
 func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -49,9 +47,8 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}
 	})
 
-	// An affirmative answer is current only at the recorded head and base commit. An UNKNOWN
-	// or absent answer clears it. The window separately retains a known conflict while GitHub
-	// computes the next answer; that remains not ready for the bot too.
+	// UNKNOWN or an absent answer clears an affirmative answer. The window separately retains
+	// a known conflict while GitHub computes the next answer; that remains not ready for the bot.
 	t.Run("GitHub's mergeable answer at the head and base", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -99,16 +96,16 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}
 	})
 
-	t.Run("a MERGEABLE answer names the base commit", func(t *testing.T) {
+	t.Run("a MERGEABLE answer does not require a live baseRefOid", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 		for _, tc := range []struct {
 			name, answerBase, currentBase, want string
 		}{
 			{"current base", "base", "base", mergewindow.MergeableYes},
-			{"base moved after the answer", "base", "base-next", mergewindow.MergeableUnknown},
-			{"answer for a different base", "base-other", "base", mergewindow.MergeableUnknown},
-			{"base commit absent", "", "base", mergewindow.MergeableUnknown},
+			{"base moved after the answer", "base", "base-next", mergewindow.MergeableYes},
+			{"baseRefOid predates the current base", "base-other", "base", mergewindow.MergeableYes},
+			{"base commit absent", "", "base", mergewindow.MergeableYes},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pull := windowTestPull(7, "main")
@@ -129,7 +126,7 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}
 	})
 
-	t.Run("a stacked MERGEABLE answer names its lower layer's head", func(t *testing.T) {
+	t.Run("a stacked MERGEABLE answer survives a lower layer's push", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "branch-7")
@@ -152,8 +149,8 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		if _, err := r.pool.Exec(t.Context(), `update pull_request_heads set head_sha = 'head-7-next' where repo = 'acme/widgets' and number = 7`); err != nil {
 			t.Fatal(err)
 		}
-		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableUnknown {
-			t.Fatalf("upper layer after its lower head moved = %q, want UNKNOWN", got)
+		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableYes {
+			t.Fatalf("upper layer's MERGEABLE answer after its lower head moved = %q, want MERGEABLE", got)
 		}
 	})
 }

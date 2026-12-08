@@ -1599,8 +1599,8 @@ func (r *WindowReconcile) readReviewDismissals(ctx context.Context, repo windowR
 // The read's mergeable answer goes in the same fenced write. CONFLICTING records its head and
 // base branch, MERGEABLE clears that conflict and records its head, base branch and base commit.
 // UNKNOWN or no answer clears the affirmative MERGEABLE record, but retains a known conflict
-// while GitHub computes the next answer. ReadWindow counts the affirmative answer only while
-// its base commit is still the repository's base or the selected lower layer's head.
+// while GitHub computes the next answer. The recorded baseRefOid is the base at the pull request's
+// last push, not the live base branch; ReadWindow pairs the answer by head and base branch alone.
 //
 // Where an approval check is configured, the read of it at the head this read answered goes in
 // the same fenced write too: checkRun and checkAnswered are p's answer of it
