@@ -211,18 +211,26 @@ var readOnlyAt = time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC).UnixMilli()
 // with readOnlySession in them, and only then default_transaction_read_only = on, so that no session
 // starts on it before the default does: a database default reaches only the sessions that start
 // after it, and on names.database it would make every later case read-only.
+//
+// One connection to the server's postgres database makes the roles and then the two databases,
+// and it closes before the schema work starts. Each create span starts after that connection
+// opens and ends after its database's testdb.WithoutJIT, and its one statement is the CREATE
+// DATABASE.
 func prepareLeftServer(t *testing.T, s leftServer) {
 	t.Helper()
 	ctx := context.Background()
 	n, noRights := s.names, noRightsRole(t)
 	login := func(role string) string { return "CREATE ROLE " + role + " LOGIN" }
-	exec := func(span *testdbcost.Span, address, statement string, more ...string) error {
+	connect := func(address string) *pgx.Conn {
+		t.Helper()
 		conn, err := pgx.Connect(ctx, address)
 		if err != nil {
-			return fmt.Errorf("connect to prepare the server: %w", err)
+			t.Fatalf("connect to prepare the server: %v", err)
 		}
-		defer func() { _ = conn.Close(ctx) }()
-		err = span.Statement(func() error {
+		return conn
+	}
+	exec := func(span *testdbcost.Span, conn *pgx.Conn, statement string, more ...string) error {
+		err := span.Statement(func() error {
 			_, err := conn.Exec(ctx, statement)
 			return err
 		})
@@ -238,25 +246,34 @@ func prepareLeftServer(t *testing.T, s leftServer) {
 	}
 	run := func(address string, statements ...string) {
 		t.Helper()
-		if err := exec(nil, address, statements[0], statements[1:]...); err != nil {
+		conn := connect(address)
+		defer func() { _ = conn.Close(ctx) }()
+		if err := exec(nil, conn, statements[0], statements[1:]...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	run(s.maintenance, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut))
-	database := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(n.database), testdbcost.Server(s.instanceID))
-	err := exec(database, s.maintenance, "create database "+n.database+" strategy file_copy", testdb.WithoutJIT(n.database))
-	database.End(err)
-	if err != nil {
-		t.Fatal(err)
-	}
-	readOnly := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(n.readOnly), testdbcost.Server(s.instanceID))
-	err = exec(readOnly, s.maintenance, "create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
-	readOnly.End(err)
-	if err != nil {
-		t.Fatal(err)
-	}
+	func() {
+		t.Helper()
+		conn := connect(s.maintenance)
+		defer func() { _ = conn.Close(ctx) }()
+		if err := exec(nil, conn, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut)); err != nil {
+			t.Fatal(err)
+		}
+		database := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
+			testdbcost.String("from", "empty"), testdbcost.DB(n.database), testdbcost.Server(s.instanceID))
+		err := exec(database, conn, "create database "+n.database+" strategy file_copy", testdb.WithoutJIT(n.database))
+		database.End(err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readOnly := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
+			testdbcost.String("from", "empty"), testdbcost.DB(n.readOnly), testdbcost.Server(s.instanceID))
+		err = exec(readOnly, conn, "create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
+		readOnly.End(err)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}()
 	schema := []string{"REVOKE ALL ON SCHEMA public FROM PUBLIC", "GRANT USAGE, CREATE ON SCHEMA public TO " + n.client}
 	run(s.admin, schema...)
 	run(s.adminRO, slices.Concat(schema, createTables, []string{
