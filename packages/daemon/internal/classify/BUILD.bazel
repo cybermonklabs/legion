@@ -1,0 +1,72 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "classify",
+    srcs = [
+        "attempts.go",
+        "decisions.go",
+        "hash_gate.go",
+        "run.go",
+        "settlement.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/classify",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/record",
+    ],
+)
+
+go_test(
+    name = "classify_test",
+    srcs = [
+        "conflict_needs_merge_test.go",
+        "decisions_export_test.go",
+        "deploy_order_test.go",
+        "fixtures_test.go",
+        "gate_basis_test.go",
+        "hash_gate_test.go",
+        "late_settlement_status_test.go",
+        "late_settlement_subset_test.go",
+        "merge_state_test.go",
+        "merge_wait_test.go",
+        "move_fuzz_test.go",
+        "repeat_test.go",
+        "run_fuzz_test.go",
+        "run_test.go",
+        "sender_fuzz_test.go",
+        "sender_test.go",
+        "settlement_replay_test.go",
+        "settlement_reset_property_test.go",
+        "settlement_test.go",
+        "skipped_decides_test.go",
+        "statuses_test.go",
+        "tree_steps_test.go",
+    ],
+    data = [
+        "//packages/contracts:files_fixtures_classification_all",  # keep
+        "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+    ],
+    embed = [":classify"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/record",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_any_go_but_all_any_test_go",
+    srcs = glob(
+        ["*.go"],
+        exclude = [
+            "**/*_test.go",
+        ],
+    ),
+    visibility = [
+        "//packages/daemon/internal/textcheck:__pkg__",
+    ],
+)
