@@ -556,17 +556,21 @@ func (r *doneByChecksRig) mergeOf(issue string, number int, commit string) time.
 // completes at the head its workspace stands on, the pull request's (a merger's completion names
 // its commit), and ends its turn. It answers the merge fact's time, and the daemon's status and
 // body for the completion, which lands in verifying once the merge has moved the issue there.
-// beforeFact, where set, runs after GitHub merged and before the daemon learns that merge.
-func (r *doneByChecksRig) mergeAndComplete(number int, commit string, beforeFact func()) (time.Time, int, string) {
+func (r *doneByChecksRig) mergeAndComplete(number int, commit string) (time.Time, int, string) {
+	r.t.Helper()
+	return r.mergeAndCompleteAfter(number, commit, func() {})
+}
+
+// mergeAndCompleteAfter is mergeAndComplete with beforeFact run after GitHub merged and before
+// the daemon learns that merge: an independent repair can merge in that window.
+func (r *doneByChecksRig) mergeAndCompleteAfter(number int, commit string, beforeFact func()) (time.Time, int, string) {
 	t := r.t
 	t.Helper()
 	merger := r.worker(claim.RoleMerger)
 	r.taskOf(merger)
 	t.Logf("the merger took its task: %s in session %s", merger.token, merger.session)
 	r.standIn.merge(number, commit)
-	if beforeFact != nil {
-		beforeFact()
-	}
+	beforeFact()
 	at := r.mergeFact(number)
 	pull, _ := r.standIn.pullRequest(number)
 	status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "merged #" + strconv.Itoa(number), Commit: pull.head})

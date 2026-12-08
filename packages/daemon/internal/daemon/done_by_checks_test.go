@@ -220,7 +220,7 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 	} else {
 		r.walkToMerging(doneByChecksPull, stepRecordsHead)
 	}
-	merged, status, body := r.mergeAndComplete(doneByChecksPull, doneByChecksMergeCommit, func() {
+	merged, status, body := r.mergeAndCompleteAfter(doneByChecksPull, doneByChecksMergeCommit, func() {
 		if scenario.missingPrimary {
 			r.person(http.MethodPost, "/api/v1/results/"+primaryPass+"/retract",
 				map[string]string{"reason": "The primary-head observation is withdrawn; only the independent repair was checked."},
@@ -477,7 +477,7 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 		}
 		return nil
 	})
-	merged, status, body := r.mergeAndComplete(doneByChecksPull, doneByChecksMergeCommit, nil)
+	merged, status, body := r.mergeAndComplete(doneByChecksPull, doneByChecksMergeCommit)
 	r.awaitCloseRead(first, "the first merge", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 	r.awaitIssue(first, "the entry into verifying", func(issue api.Issue) error {
 		switch {
@@ -731,7 +731,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksSecondHead}, phase.Testing)
 	r.walkTesting()
 	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
-	merged, status, body := r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge, nil)
+	merged, status, body := r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	if status != http.StatusOK {
 		t.Fatalf("the merger's completion of the change of %s in verifying = %d %s, want 200", first, status, body)
 	}
@@ -831,7 +831,7 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 	t.Helper()
 	r.on(sixth)
 	r.walkToMergingPassingBefore(doneByChecksPinsPull, doneByChecksPinsHead)
-	merged, status, body := r.mergeAndComplete(doneByChecksPinsPull, doneByChecksPinsMerge, nil)
+	merged, status, body := r.mergeAndComplete(doneByChecksPinsPull, doneByChecksPinsMerge)
 	if status != http.StatusOK {
 		t.Fatalf("the merger's completion of %s in verifying = %d %s, want 200", sixth, status, body)
 	}
@@ -886,7 +886,7 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 	r.walkImplementing(doneByChecksSecondHead)
 	r.walkTesting()
 	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
-	merged, status, body = r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge, nil)
+	merged, status, body = r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	if status != http.StatusOK {
 		t.Fatalf("the merger's completion of the change of %s in verifying = %d %s, want 200", sixth, status, body)
 	}
@@ -917,7 +917,7 @@ func TestANextChangeNeedsAPassAtItsOwnHead(t *testing.T) {
 	}})
 	key, branch := r.key, claim.IssueBranch(r.key)
 	r.walkToMergingPassingBefore(doneByChecksPull, stepRecordsHead)
-	merged, status, body := r.mergeAndComplete(doneByChecksPull, doneByChecksMergeCommit, nil)
+	merged, status, body := r.mergeAndComplete(doneByChecksPull, doneByChecksMergeCommit)
 	r.awaitCloseRead(key, "the first merge", merged, passesAt(doneByChecksBeforeCheck, stepRecordsHead))
 	failed := r.awaitResultFact(r.record("fail", r.standIn.commitOnMain(doneByChecksLaterCommit)))
 	r.awaitCloseRead(key, "the fail", failed, func(read doneByChecksRead) error {
@@ -954,7 +954,7 @@ func TestANextChangeNeedsAPassAtItsOwnHead(t *testing.T) {
 	r.walkTesting()
 	r.recordCheck(doneByChecksBeforeCheck, "pass", doneByChecksSecondHead)
 	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
-	merged, _, _ = r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge, nil)
+	merged, _, _ = r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	r.awaitCloseRead(key, "the second merge", merged, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
 	r.awaitIssue(key, "the second merge", func(issue api.Issue) error {
 		if issue.CloseWait == nil || issue.Phase != phase.Verifying {
