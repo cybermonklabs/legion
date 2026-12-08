@@ -588,8 +588,6 @@ type Service struct {
 	// rebuilding names the documents a rebuild holds (RebuildDocument): their rooms refuse
 	// loads and injections until the rebuild's transaction ends (Ledger.endRebuilds).
 	rebuilding sync.Map
-	// PLANTED FAULT FE: pre-edit document saved by finishBatch so settlement writes an undone version
-	plantedUndo sync.Map
 	// preloads holds, per room, the durable state a document socket's admission check decoded
 	// (*preloadedDocument), for the room load that socket makes next (takePreload).
 	preloads sync.Map
