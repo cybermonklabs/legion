@@ -4872,7 +4872,16 @@ The evidence also holds sanitized HTTP envelopes, version blocks, CLI output, ac
 Pinned captures include consistent-snapshot daemon and Dispatch database dumps and their SHA-256 records as full runtime evidence; those dumps stay outside the repository.
 The dump harness removes pgx pool settings through `testdb.DatabaseURL` and uses the loopback guard's libpq parser to populate the private `PG*` environment.
 Connection strings and passwords appear in neither process arguments nor dump diagnostics.
-Copy only the small sanitized captures and their manifest into `packages/contracts/fixtures/composed-workflows/`; keep logs and installed source archives out of the repository.
+Copy only the small sanitized captures and their producer records into `packages/contracts/fixtures/composed-workflows/`:
+
+- Reader files go in `readers/`.
+
+- Pinned-producer files go in `capture/`.
+
+Keep `producer-manifest.json` and `producer-archive.sha256` beside each set.
+Preserve the run's bytes.
+Biome excludes this directory.
+Keep logs, dumps and installed source archives out of the repository.
 The pinned capture overlays one `_test.go` harness on the producer's archive and changes no production source or generated code.
 It accepts only the two forms that producer can write, never owner/part or multi-task states.
 The reader case likewise adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch, to compile that release's `PlanDocument` as a test binary.

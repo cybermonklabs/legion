@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stderr": "",
+  "stdout": "Uploaded binding.md as version 1, a document (kind doc; artifact slug binding-md; dispatch://ACME-1/artifact/binding-md)\nACME-1 is still in triage — nobody can see its development status. See the `dispatch` skill, \"Issue status is yours to move\".\n"
+}

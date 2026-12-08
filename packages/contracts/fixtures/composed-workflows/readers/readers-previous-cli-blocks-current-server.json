@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stderr": "",
+  "stdout": "Blocks of binding.md, in document order, each indented under the block holding it: id, type, (token; anchored comments and asks), opening words, then a typed block's serves and needs. A table lists its rows by the index delete_row takes and its cells by the row and the column delete_column takes.\nchild plan_task (sha256:d7b67e38caebdf89e964945e452f8ee1d1adfc97be8f401464487b4d9c4237ee; 0 comments, 0 asks): :::plan_task{#child steps=\"implementer\" issue=\"dispatch://AC…\n  6f4beefb-63da-46e1-83bf-5ee383d9f8b5 paragraph (sha256:b0a88c61eb973edd5bd64da378e33b46c44394c6d86543cf03dc801ab8a1b97a; 0 comments, 0 asks): Build the parser.\n\nDocument token: sha256:0e109935d0db8350680419f7d1de6c8cadca295457676a038575b781b8026d88\nDocument version: 1\n"
+}
