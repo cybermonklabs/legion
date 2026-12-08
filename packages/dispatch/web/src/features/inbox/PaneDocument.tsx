@@ -25,13 +25,16 @@ import type { Artifact } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView } from "../doc/DocumentView";
+import { defineKey, documentPlace, useDocumentDefine } from "../doc/document-define";
 import { blockAsksOf, ownerAsksQueryOptions } from "../doc/document-queries";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { placeThread } from "../doc/thread-place";
 import { servedAskOfBlock } from "../doc/typed-block-drawing";
+import { useKeymap } from "../shell/keymap";
 import { holdSection, type SectionHold } from "./pane-placement";
 
 /** The document the column shows, under the document page's own key. */
@@ -158,6 +161,7 @@ export function PaneFrame({
       <section
         aria-label="Question body"
         className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+        data-inbox-pane-scroller=""
         data-testid="inbox-pane-scroller"
         ref={scroller}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
@@ -416,7 +420,7 @@ export function DocumentPane({
   label?: string;
   /** The document the skeleton says it is opening. */
   loadingName: string;
-  onAskAnswered: (askId: string) => void;
+  onAskAnswered?: AskAnswered;
   /** The `data-inbox-pane-body` mark the thread column puts on what it drew
    *  (`ThreadPane.tsx`); a question's body carries none. */
   paneBody?: "ask" | "document";
@@ -469,6 +473,14 @@ export function DocumentPane({
     ready,
     token: text?.token,
   });
+  const definePlace = documentPlace(artifact);
+  const { define, popover: definition } = useDocumentDefine(
+    atBlock.content,
+    definePlace,
+    blockAsks,
+    "d"
+  );
+  useKeymap("inbox", definePlace === undefined ? [] : [defineKey(atBlock.content, define)]);
   const project = artifact?.project;
   const slug = artifact?.slug;
   const owner = useMemo(
@@ -528,6 +540,7 @@ export function DocumentPane({
       scroller={document.scroller}
       sectionBar={document.sectionBar}
     >
+      {definition}
       {body()}
     </PaneFrame>
   );

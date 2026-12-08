@@ -13,6 +13,19 @@ type AnchorMarkSegment struct {
 	Range RenderSourceRange
 }
 
+// WithAttr is m with its attribute name set to value. A field m's type declares takes value as
+// that type's codec decodes it, and any other name is carried as written, so the served mark
+// writes it beside the fields it holds.
+func (m Mark) WithAttr(name string, value any) Mark {
+	attrs := m.Attrs.asMap(m.Type, false)
+	if attrs == nil {
+		attrs = make(map[string]any, 1)
+	}
+	attrs[name] = value
+	m.Attrs = decodeMarkAttrs(m.Type, attrs, false)
+	return m
+}
+
 // StampTopLevelBlockIDs pairs served blocks with the live top-level offsets of
 // the same Markdown. Warn, when non-nil, is the caller's artifact-scoped logger.
 func StampTopLevelBlockIDs(served *Node, sources DisplaySources, blocks []BlockOffset, warn func(string, ...any)) {
@@ -25,23 +38,19 @@ func StampTopLevelBlockIDs(served *Node, sources DisplaySources, blocks []BlockO
 			children[i] = servedBlock{null: true}
 			continue
 		}
-		held, present := node.Attrs[BlockIDAttr]
-		id, _ := held.(string)
-		children[i] = servedBlock{typ: node.Type, blockID: id, hasID: present}
+		id, _ := node.Attrs.BlockID.Get()
+		_, malformed := node.Attrs.carried[BlockIDAttr]
+		children[i] = servedBlock{typ: node.Type, blockID: id, hasID: node.Attrs.BlockID.Present() || malformed}
 	}
 	for i, stamp := range stampTopLevelBlockIDs(children, sources, blocks, warn) {
 		if !stamp.change {
 			continue
 		}
 		node := served.Children[i]
-		node.Attrs = cloneAttrs(node.Attrs)
 		if stamp.id == "" {
-			delete(node.Attrs, BlockIDAttr)
+			node.Attrs = node.Attrs.withoutID()
 		} else {
-			if node.Attrs == nil {
-				node.Attrs = make(Attrs, 1)
-			}
-			node.Attrs[BlockIDAttr] = stamp.id
+			node.Attrs = node.Attrs.withID(stamp.id)
 		}
 	}
 }
@@ -246,7 +255,7 @@ func StampAnchorMarks(served *Node, sources DisplaySources, blocks []BlockOffset
 	})
 	for i, offset := range refusedAt {
 		if offset >= 0 {
-			args := []any{"mark_id", segments[i].Mark.Attrs["id"], "offset", offset}
+			args := []any{"mark_id", segments[i].Mark.Attrs.ID().Value(), "offset", offset}
 			at := sort.Search(len(blocks), func(i int) bool { return blocks[i].To > offset })
 			if at < len(blocks) && blocks[at].From <= offset && blocks[at].ID != "" {
 				args = append(args, "block_id", blocks[at].ID)

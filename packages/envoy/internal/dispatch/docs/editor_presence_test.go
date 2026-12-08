@@ -128,17 +128,23 @@ var (
 	lapsedHeartbeat = fmt.Sprintf("clock_timestamp() - make_interval(secs => %g)", (processes.LiveWindow + time.Second).Seconds())
 )
 
-// insertProcessRow registers instance in server_processes by hand as a process of a build whose
-// room_editors is roomEditors (processes.RoomEditors for this build, 0 for an earlier build, the
-// column's default), its heartbeat at heartbeat, an SQL expression. It takes no owner lock gate
+// insertProcessRow registers instance in server_processes by hand, its heartbeat at heartbeat, an
+// SQL expression: as a process of this build where reportsEditors holds, with its row in
+// server_process_room_editors written in the same statement, as processes' admit writes it, and
+// otherwise as a process of an earlier build, which writes no such row. It takes no owner lock gate
 // (owner_lock_protocol 1, this build's).
-func insertProcessRow(t *testing.T, database *store.Store, instance string, roomEditors int, heartbeat string) {
+func insertProcessRow(t *testing.T, database *store.Store, instance string, reportsEditors bool, heartbeat string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, heartbeat_at, owner_lock_protocol, legion_state_intake, room_editors)
-		values ($1, `+heartbeat+`, 1, 1, $2)
-	`, instance, roomEditors); err != nil {
-		t.Fatalf("register process %s at room_editors %d: %v", instance, roomEditors, err)
+		with registered as (
+			insert into server_processes (instance, heartbeat_at, owner_lock_protocol, legion_state_intake)
+			values ($1, `+heartbeat+`, 1, 1)
+			returning instance
+		)
+		insert into server_process_room_editors (instance)
+		select instance from registered where $2::boolean
+	`, instance, reportsEditors); err != nil {
+		t.Fatalf("register process %s (reports its editors: %t): %v", instance, reportsEditors, err)
 	}
 }
 
@@ -151,10 +157,11 @@ func setHeartbeat(t *testing.T, database *store.Store, instance, heartbeat strin
 	}
 }
 
-// deleteProcessRow deregisters instance, as Registration.Deregister does.
+// deleteProcessRow deregisters instance, as an earlier build's Registration.Deregister does.
 func deleteProcessRow(t *testing.T, database *store.Store, instance string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, instance); err != nil {
+	if _, err := database.Pool.Exec(context.Background(),
+		`delete from server_processes where instance = $1`, instance); err != nil {
 		t.Fatalf("deregister process %s: %v", instance, err)
 	}
 }
@@ -494,10 +501,11 @@ func TestTheEditorCountCountsOnePersonOnTwoProcessesOnce(t *testing.T) {
 	requireEachCount(1, "bob alone")
 }
 
-// While a live process runs a build that does not report its editors - a server_processes row at
-// room_editors 0 whose heartbeat is within processes.LiveWindow - the count is not known, whatever
-// the rows say; an empty fleet, and a fleet of this build alone, count. The row's lapse makes the
-// count known again, its renewal unknown, and its deregistration known.
+// While a live process runs a build that does not report its editors - a server_processes row
+// with no row in server_process_room_editors, whose heartbeat is within processes.LiveWindow -
+// the count is not known, whatever the rows say; an empty fleet, and a fleet of this build alone,
+// count. The row's lapse makes the count known again, its renewal unknown, and its deregistration
+// known.
 func TestTheEditorCountIsUnknownWhileAnEarlierBuildServes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -507,11 +515,11 @@ func TestTheEditorCountIsUnknownWhileAnEarlierBuildServes(t *testing.T) {
 	insertEditorRow(t, database, artifactID, other, "alice", 0)
 	insertEditorRow(t, database, artifactID, other, "bob", 0)
 	requireEditorCount(t, service, artifactID, new(2), "an empty fleet and two editors of another process")
-	insertProcessRow(t, database, uuid.NewString(), processes.RoomEditors, liveHeartbeat)
+	insertProcessRow(t, database, uuid.NewString(), true, liveHeartbeat)
 	requireEditorCount(t, service, artifactID, new(2), "a live process of this build")
 
 	earlier := uuid.NewString()
-	insertProcessRow(t, database, earlier, 0, liveHeartbeat)
+	insertProcessRow(t, database, earlier, false, liveHeartbeat)
 	requireEditorCount(t, service, artifactID, nil, "a live process of an earlier build")
 	setHeartbeat(t, database, earlier, lapsedHeartbeat)
 	requireEditorCount(t, service, artifactID, new(2), "the earlier build's row lapsed out of the live window")
@@ -519,154 +527,6 @@ func TestTheEditorCountIsUnknownWhileAnEarlierBuildServes(t *testing.T) {
 	requireEditorCount(t, service, artifactID, nil, "the earlier build's lapsed row renewed")
 	deleteProcessRow(t, database, earlier)
 	requireEditorCount(t, service, artifactID, new(2), "the earlier build deregistered")
-}
-
-// registryLockKey is processes.registryLock ("DPROCREG"), the transaction advisory lock every
-// registration and every heartbeat's renewal of a server_processes row takes before it writes.
-const registryLockKey int64 = 0x4450524F43524547
-
-// An earlier build's server_processes row wakes every watch of this process (WatchDocument,
-// through dispatch_document_editors' `*`) as it joins, renews from outside the live window, or
-// leaves, since each changes whether the count is known; a renewal inside the window and a row of
-// this build wake nothing. One renewal crosses the expiry while it waits: it begins inside the
-// window, waits on the registry's lock while a second transaction holds it past the row's lapse,
-// and writes after: the trigger reads the clock as the write runs, not the renewal's now(), so it
-// wakes the watches, and the count reads null once they wake. Each watch that must not wake is read after a
-// notice for the other document alone, sent after the write, has woken that document's watch:
-// the hub delivers one channel's notices in order, so by then any wake the write sent has
-// arrived.
-func TestAnEarlierBuildsRowWakesEveryWatchAsItJoinsRenewsOrLeaves(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	service, _, watched, _ := newEditedDocument(t, database, nil)
-	bystander := createIssueDocument(t, database, 2, "Bystander.")
-	runRoomSync(t, newRoomSync(service))
-	wakeWatched, stopWatched := service.WatchDocument(watched)
-	testcleanup.Add(t, stopWatched)
-	wakeBystander, stopBystander := service.WatchDocument(bystander)
-	testcleanup.Add(t, stopBystander)
-
-	woken := func(what string) {
-		t.Helper()
-		testwait.Receive(t, what+": the watch of the document to wake", wakeWatched)
-		testwait.Receive(t, what+": the watch of another document to wake", wakeBystander)
-	}
-	quiet := func(what string) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentEditorsChannel, bystander); err != nil {
-			t.Fatalf("%s: notify the other document's editors: %v", what, err)
-		}
-		testwait.Receive(t, what+": the other document's own notice to wake its watch", wakeBystander)
-		select {
-		case <-wakeWatched:
-			t.Fatalf("%s woke the watch of the document", what)
-		default:
-		}
-	}
-	// The editors' lane wakes every watch as its LISTEN stands (wakeEveryWatch), which may come
-	// after the watches began. A notice for the other document, handled on that lane after it, is
-	// the bracket, and the watched document's wake is drained after it.
-	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentEditorsChannel, bystander); err != nil {
-		t.Fatalf("notify the other document's editors: %v", err)
-	}
-	testwait.Receive(t, "the other document's own notice to wake its watch", wakeBystander)
-	select {
-	case <-wakeWatched:
-	default:
-	}
-
-	earlier := uuid.NewString()
-	insertProcessRow(t, database, earlier, 0, liveHeartbeat)
-	woken("an earlier build's registration")
-	requireEditorCount(t, service, watched, nil, "an earlier build registered")
-	setHeartbeat(t, database, earlier, liveHeartbeat)
-	quiet("the earlier build's renewal inside the live window")
-	setHeartbeat(t, database, earlier, lapsedHeartbeat)
-	quiet("the earlier build's heartbeat set back past the window by an update from inside it")
-	requireEditorCount(t, service, watched, new(0), "the earlier build's row lapsed")
-	setHeartbeat(t, database, earlier, liveHeartbeat)
-	woken("the earlier build's renewal of its lapsed row")
-	requireEditorCount(t, service, watched, nil, "the earlier build's lapsed row renewed")
-	deleteProcessRow(t, database, earlier)
-	woken("the earlier build's deregistration")
-	requireEditorCount(t, service, watched, new(0), "the earlier build deregistered")
-
-	current := uuid.NewString()
-	insertProcessRow(t, database, current, processes.RoomEditors, liveHeartbeat)
-	quiet("a registration of this build")
-	setHeartbeat(t, database, current, lapsedHeartbeat)
-	quiet("this build's heartbeat set back past the window")
-	setHeartbeat(t, database, current, liveHeartbeat)
-	quiet("this build's renewal of its lapsed row")
-	deleteProcessRow(t, database, current)
-	quiet("this build's deregistration")
-
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the registry's lock: %v", err)
-	}
-	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLockKey); err != nil {
-		t.Fatalf("hold the registry's lock: %v", err)
-	}
-	crossing := uuid.NewString()
-	insertProcessRow(t, database, crossing, 0, fmt.Sprintf("clock_timestamp() - make_interval(secs => %g)", (processes.LiveWindow-5*time.Second).Seconds()))
-	woken("an earlier build's registration ten seconds into its window")
-	renewal, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the renewal: %v", err)
-	}
-	defer renewal.Rollback(ctx)
-	var began bool
-	if err := renewal.QueryRow(ctx, `select now() - heartbeat_at < make_interval(secs => $2) from server_processes where instance = $1`,
-		crossing, processes.LiveWindow.Seconds()).Scan(&began); err != nil || !began {
-		t.Fatalf("the renewal began with the row inside the window: %t (%v), want true, or nothing here is tested", began, err)
-	}
-	renewed := make(chan error, 1)
-	go func() {
-		if _, err := renewal.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLockKey); err != nil {
-			renewed <- fmt.Errorf("take the registry's lock: %w", err)
-			return
-		}
-		if _, err := renewal.Exec(ctx, `
-			insert into server_processes (instance, owner_lock_protocol, legion_state_intake) values ($1, 1, 1)
-			on conflict (instance) do update set heartbeat_at = now()
-		`, crossing); err != nil {
-			renewed <- fmt.Errorf("renew the row: %w", err)
-			return
-		}
-		renewed <- renewal.Commit(ctx)
-	}()
-	testwait.Until(t, "the renewal to wait on the registry's lock", func() (int, bool) {
-		var waiting int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks
-			where locktype = 'advisory' and not granted
-				and database = (select oid from pg_database where datname = current_database())
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("read the advisory lock waits: %v", err)
-		}
-		return waiting, waiting > 0
-	})
-	testwait.Until(t, "the waiting renewal's row to lapse out of the live window", func() (bool, bool) {
-		var lapsed bool
-		if err := database.Pool.QueryRow(ctx, `select clock_timestamp() - heartbeat_at > make_interval(secs => $2) from server_processes where instance = $1`,
-			crossing, processes.LiveWindow.Seconds()).Scan(&lapsed); err != nil {
-			t.Fatalf("read the row's age: %v", err)
-		}
-		return lapsed, lapsed
-	})
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the registry's lock: %v", err)
-	}
-	woken("the renewal that began inside the window and wrote once its row had lapsed")
-	requireEditorCount(t, service, watched, nil, "the earlier build's row renewed across its lapse")
-	if err := testwait.Receive(t, "the renewal to commit", renewed); err != nil {
-		t.Fatalf("the renewal: %v", err)
-	}
-	deleteProcessRow(t, database, crossing)
-	woken("the renewed earlier build's deregistration")
 }
 
 // An editor counts from the provider's join hook to its leave hook, never from its admission.

@@ -402,6 +402,18 @@ func registeredProcessColumn(t *testing.T, database *store.Store, process *dispa
 	}
 }
 
+// registeredProcessReportsEditors waits up to within for the registry's one server process, as
+// registeredProcessColumn does, and answers whether it registered a row in
+// server_process_room_editors: the statement that admits a process of a build that reports its
+// editors writes that row beside its server_processes row, in one transaction, and a build before
+// it writes none.
+func registeredProcessReportsEditors(t *testing.T, database *store.Store, process *dispatchProcess, name string, within time.Duration) bool {
+	t.Helper()
+	return registeredProcessColumn(t, database, process, name, within,
+		"(exists (select from server_process_room_editors r where r.instance = server_processes.instance))::int",
+		"editor registrations") == 1
+}
+
 // probedOwnerLockProtocols is the owner lock protocol each previous build registered when
 // previousBuildOwnerLockProtocol booted it, by the build's directory. It lasts as long as the test
 // binary, so the rows that ask boot one probe between them.

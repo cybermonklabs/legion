@@ -18,6 +18,7 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { TextAskCard } from "./markdown-cards";
@@ -803,7 +804,8 @@ export function useRenderedMarkdown(
       const finish = (drafted?: PreparedPaint, openFence = openMermaidFence): void => {
         const pending = settlePending();
         setAnchors(drafted ?? portalAnchors(element, decorate, references, host));
-        drawing.current = drawMermaidDiagrams(
+        const stopHighlighting = drawCodeHighlights(element);
+        const stopDiagrams = drawMermaidDiagrams(
           element,
           parsed,
           markdown,
@@ -821,6 +823,10 @@ export function useRenderedMarkdown(
           (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument, kept));
         if (kept === undefined || hosts.length === 0) keptAskSlots.current.clear();
         setAskHosts(hosts);
+        drawing.current = () => {
+          stopHighlighting();
+          stopDiagrams();
+        };
         notifyRendered(pending);
       };
       const layoutBatch = (): void => {

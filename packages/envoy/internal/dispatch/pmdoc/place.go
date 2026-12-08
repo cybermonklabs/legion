@@ -164,7 +164,7 @@ type placeText struct {
 }
 
 func readPlaceText(node *Node) placeText {
-	flat := buildFlattenedText(node)
+	flat := buildFlattenedText(node, false)
 	runes, spans := flat.normalizedForm()
 	return placeText{runes: runes, spans: spans, positions: flat.positions}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"maps"
 
 	"golang.org/x/sync/singleflight"
 
@@ -170,27 +169,26 @@ func (c currentTextField) stamp(tree json.RawMessage, sources pmdoc.DisplaySourc
 	}
 	var anchors []pmdoc.AnchorMarkSegment
 	for _, segment := range c.live.Anchors {
-		id, _ := segment.Mark.Attrs["id"].(string)
+		id := segment.Mark.Attrs.ID().Value()
 		kind := docs.MarkKind(segment.Mark.Type)
 		state, visible := marks[textAnchorKey{c.artifactID, id, kind}]
 		if !visible {
 			continue
 		}
 		anchor := segment.AnchorMarkSegment
-		anchor.Mark.Attrs = maps.Clone(anchor.Mark.Attrs)
 		if segment.CreatedAt != nil {
-			anchor.Mark.Attrs["createdAt"] = *segment.CreatedAt
+			anchor.Mark = anchor.Mark.WithAttr("createdAt", *segment.CreatedAt)
 		}
 		switch kind {
 		case docs.MarkComment:
-			anchor.Mark.Attrs["resolved"] = state.resolved
+			anchor.Mark = anchor.Mark.WithAttr("resolved", state.resolved)
 		case docs.MarkSuggestion:
 			if state.suggestion.Accepted == nil {
-				if suggestionKind := anchor.Mark.Attrs["kind"]; suggestionKind == "insert" || suggestionKind == "replace" {
-					anchor.Mark.Attrs["content"] = state.suggestion.ReplaceWith
+				if suggestion, _ := anchor.Mark.Attrs.Core.(pmdoc.SuggestionMarkAttrs); suggestion.Kind.Value() == "insert" || suggestion.Kind.Value() == "replace" {
+					anchor.Mark = anchor.Mark.WithAttr("content", state.suggestion.ReplaceWith)
 				}
 			}
-			anchor.Mark.Attrs["status"] = suggestionStatus(state.suggestion)
+			anchor.Mark = anchor.Mark.WithAttr("status", suggestionStatus(state.suggestion))
 		}
 		anchors = append(anchors, anchor)
 	}
@@ -238,7 +236,7 @@ func (r *displayTreeReader) readCurrentTextMarks() map[textAnchorKey]textAnchorR
 	for _, slot := range r.texts {
 		for _, current := range slot.current {
 			for _, segment := range current.live.Anchors {
-				id, _ := segment.Mark.Attrs["id"].(string)
+				id := segment.Mark.Attrs.ID().Value()
 				if id == "" {
 					continue
 				}

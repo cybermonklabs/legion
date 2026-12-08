@@ -1,14 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
+import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { useKeymap } from "../shell/keymap";
 import type { ChangeBaseline } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DocumentView } from "./DocumentView";
+import { defineKey, useDocumentDefine } from "./document-define";
 import type { Highlight } from "./highlight";
 import type { ServedAsk } from "./typed-block-drawing";
 
@@ -25,10 +28,16 @@ export interface VersionViewProps {
    *  is marked. */
   changeBaseline?: ChangeBaseline;
   createdAt: string | undefined;
+  /** Where the version's words stand, for Define (`documentPlace`), whose definitions name the
+   *  version drawn (`version`); undefined offers no Define. */
+  definePlace: DefinitionPlace | undefined;
   highlight: Highlight | undefined;
   /** The issue the document is on, which the version's text is a text of; null for a project
    *  document. */
   issueKey: string | null;
+  /** The scope of the page the version is drawn on, which its Define key `d` is registered in:
+   *  a document page's own, or the Inbox's for its reading column. */
+  keyScope: "document" | "inbox";
   /** The project document shown, for block asks with no issue to be referenced under. */
   owner: DocumentOwner | undefined;
   /** The server's read of the ask the block `blockId` shows (`ServedAsk`), which a block of a
@@ -45,12 +54,22 @@ export function VersionView({
   asks,
   changeBaseline,
   createdAt,
+  definePlace,
   highlight,
   issueKey,
+  keyScope,
   owner,
   servedAsk,
   version,
 }: VersionViewProps): ReactNode {
+  const root = useRef<HTMLDivElement>(null);
+  const { define, popover: definition } = useDocumentDefine(
+    root,
+    definePlace === undefined ? undefined : { ...definePlace, version },
+    asks,
+    "d"
+  );
+  useKeymap(keyScope, definePlace === undefined ? [] : [defineKey(root, define)]);
   // A past version draws its threads' anchor marks, so its read asks for them (`marks`), under a
   // key of its own: the compare, an earlier approval's diff and the Inbox's approval baseline read
   // the same version without them under `["artifact", id, "version", n]`.
@@ -82,27 +101,30 @@ export function VersionView({
       {renderError === undefined ? null : (
         <p role="alert">This version could not be rendered: {renderError}</p>
       )}
+      {definition}
       {renderError === undefined && highlight !== undefined && highlightMissing ? (
         <p role="status">{CHANGED_TEXT_SENTENCE}</p>
       ) : null}
-      <DocumentView
-        artifactId={artifactId}
-        blockAsks={asks}
-        changeBaseline={changeBaseline}
-        highlight={highlight}
-        issueKey={issueKey}
-        keepServerAttributes
-        mode="display"
-        onDrawn={() => setRefusal(undefined)}
-        onHighlightMissing={setHighlightMissing}
-        onRefused={(message) => setRefusal({ message, text })}
-        owner={owner}
-        readOnly
-        rowResolution={false}
-        servedAsk={servedAsk}
-        surface="document-version-body"
-        text={{ markdown: text.markdown, tree: text.markdown_tree }}
-      />
+      <div ref={root}>
+        <DocumentView
+          artifactId={artifactId}
+          blockAsks={asks}
+          changeBaseline={changeBaseline}
+          highlight={highlight}
+          issueKey={issueKey}
+          keepServerAttributes
+          mode="display"
+          onDrawn={() => setRefusal(undefined)}
+          onHighlightMissing={setHighlightMissing}
+          onRefused={(message) => setRefusal({ message, text })}
+          owner={owner}
+          readOnly
+          rowResolution={false}
+          servedAsk={servedAsk}
+          surface="document-version-body"
+          text={{ markdown: text.markdown, tree: text.markdown_tree }}
+        />
+      </div>
     </section>
   );
 }

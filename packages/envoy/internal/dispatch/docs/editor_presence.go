@@ -48,12 +48,14 @@ const (
 )
 
 // countEditorsSQL is EditorCount's one query: null while a live process of an earlier build
-// (room_editors 0) serves, else the distinct actors of the document's fresh rows. $2 is
-// processes.LiveWindow and $3 editorLiveWindow, each in seconds, on the database's clock.
+// serves - a server_processes row with no row in server_process_room_editors - else the distinct
+// actors of the document's fresh rows. $2 is processes.LiveWindow and $3 editorLiveWindow, each
+// in seconds, on the database's clock.
 const countEditorsSQL = `
 	select case when exists (
-		select from server_processes
-		where room_editors = 0 and heartbeat_at > now() - make_interval(secs => $2)
+		select from server_processes p
+		where p.heartbeat_at > now() - make_interval(secs => $2)
+			and not exists (select from server_process_room_editors r where r.instance = p.instance)
 	) then null else (
 		select count(*)::int from (
 			select distinct actor_kind, actor_id from document_room_editors
@@ -63,10 +65,12 @@ const countEditorsSQL = `
 
 // EditorCount is how many people edit artifactID's document on any process. It is nil, not
 // known, while any server_processes row whose heartbeat is within processes.LiveWindow of the
-// database's now() has room_editors = 0, a process of an earlier build that reports no editors;
-// else count(distinct (actor_kind, actor_id)) over the document's document_room_editors rows
-// whose seen_at is within editorLiveWindow of now(). An empty fleet, a service with no
-// registration, counts as complete. It is one query.
+// database's now() has no row in server_process_room_editors: a process of an earlier build,
+// which reports no editors, since the statement that admits a process of this build writes that
+// row beside its server_processes row (processes' admit, migration 20261204154738); else
+// count(distinct (actor_kind, actor_id)) over the document's document_room_editors rows whose
+// seen_at is within editorLiveWindow of now(). An empty fleet, a service with no registration,
+// counts as complete. It is one query.
 func (s *Service) EditorCount(ctx context.Context, artifactID string) (*int, error) {
 	if s.store == nil {
 		return nil, errors.New("count a document's editors: the document service has no store")

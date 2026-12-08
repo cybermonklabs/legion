@@ -4,20 +4,23 @@ package main
 
 // The quoted comment, the follower socket, the document view and its editor count beside the
 // previous build. Each row
-// starts the previous build's process first and reads which kind of build it is from the
-// room_editors value it registers in server_processes while its row is the registry's only one
-// (besidePairingOf), as twobuild_owner_lock_test.go reads owner_lock_protocol (ownerLockPairingOf),
-// never from a job's name, a variable or a commit: 0, the column's default, for a build before this
-// one, which reports no editors and serves none of the three, as dispatch-two-builds pairs this tree
-// with main; 1 for this tree's own build, as dispatch-two-builds-same pairs it. Each row asserts its
-// pairing's case: beside a build at 0, 404 NO_ROUTE on both quoted routes with nothing written, no
-// upgrade on the follow route with no socket of the document held there, INVALID_FRAME for the view,
-// and editors null on this build's view until that process has stopped, then a number; beside a
-// build at 1, 201 with the mark on the quoted block, a follower admitted readonly and not counted, a
-// document_start with a number, and a number throughout.
+// starts the previous build's process first and reads which kind of build it is from whether that
+// process registers a row in server_process_room_editors while its server_processes row is the
+// registry's only one (besidePairingOf, registeredProcessReportsEditors), as
+// twobuild_owner_lock_test.go reads owner_lock_protocol (ownerLockPairingOf), never from a job's
+// name, a variable or a commit: no row for a build before this one, which reports no editors and
+// serves none of the three, as dispatch-two-builds pairs this tree with main; a row for this tree's
+// own build, as dispatch-two-builds-same pairs it. Each row asserts its pairing's case: beside a
+// build that reports no editors, 404 NO_ROUTE on both quoted routes with nothing written, no
+// upgrade on the follow route with no socket of the document held there, INVALID_FRAME for the
+// view, and editors null on this build's view until that process has stopped, then a number; beside
+// a build that reports its editors, 201 with the mark on the quoted block, a follower admitted
+// readonly and not counted, a document_start with a number, and a number throughout.
 //
-// The rows reach the server through the wire and the harness main already has, so the file
-// compiles in a tree of main. In the pod they skip, as every row of this suite does without
+// The rows reach the server through the wire and the harness main already has, and through two
+// functions of twobuild_harness_test.go that main lacks: registeredProcessReportsEditors, and
+// registeredProcessColumn, through which it reads the registry. With those two, the file compiles
+// in a tree of main. In the pod the rows skip, as every row of this suite does without
 // DISPATCH_PREVIOUS_BUILD (openBuild).
 
 import (
@@ -42,54 +45,47 @@ import (
 
 // ───── which previous build ─────────────────────────────────────────────────
 
-// besidePairing is the case the rows run, by the room_editors the previous build registers
-// (besidePairingOf).
+// besidePairing is the case the rows run, by whether the previous build's process registers a row
+// in server_process_room_editors (besidePairingOf).
 type besidePairing int
 
 const (
-	// besideEarlierBuild is a previous build at room_editors 0: it reports no editors, so while it
-	// is live this build's views count none, and it serves no quoted comment, no follower socket
-	// and no document view.
+	// besideEarlierBuild is a previous build that registers no such row: it reports no editors, so
+	// while it is live this build's views count none, and it serves no quoted comment, no follower
+	// socket and no document view.
 	besideEarlierBuild besidePairing = iota + 1
-	// besideSameBuild is a previous build at room_editors 1, this tree's: it serves all three as
-	// this build does.
+	// besideSameBuild is a previous build that registers the row, as this tree's does: it serves
+	// all three as this build does.
 	besideSameBuild
 )
 
 func (p besidePairing) String() string {
 	switch p {
 	case besideEarlierBuild:
-		return "a build that reports no editors (room_editors 0)"
+		return "a build that reports no editors (no row in server_process_room_editors)"
 	case besideSameBuild:
-		return "a build that reports its editors (room_editors 1)"
+		return "a build that reports its editors (a row in server_process_room_editors)"
 	}
 	return fmt.Sprintf("besidePairing(%d)", int(p))
 }
 
-// besidePairingOf is the pairing of a previous build that registers roomEditors. No row states a
-// case for any other value, so for one it answers an error, which fails the row rather than
-// skipping it.
-func besidePairingOf(roomEditors int) (besidePairing, error) {
-	switch roomEditors {
-	case 0:
-		return besideEarlierBuild, nil
-	case 1:
-		return besideSameBuild, nil
+// besidePairingOf is the pairing of a previous build whose process registers a row in
+// server_process_room_editors where reportsEditors holds, and none where it does not.
+func besidePairingOf(reportsEditors bool) besidePairing {
+	if reportsEditors {
+		return besideSameBuild
 	}
-	return 0, fmt.Errorf("the previous build registers room_editors %d, and the document view rows state a case only for 0, a build that reports no editors, and 1, this tree's", roomEditors)
+	return besideEarlierBuild
 }
 
-// startBesideBuilds starts the previous build's process, reads its pairing from the room_editors
-// it registers while its row is the registry's only one, and then starts this tree's process
-// beside it.
+// startBesideBuilds starts the previous build's process, reads its pairing from whether it
+// registers a row in server_process_room_editors while its server_processes row is the registry's
+// only one, and then starts this tree's process beside it.
 func startBesideBuilds(t *testing.T) (*twoBuilds, besidePairing) {
 	t.Helper()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
-	pairing, err := besidePairingOf(registeredProcessColumn(t, builds.database, previous, builds.previousName(), 30*time.Second, "room_editors::int", "room_editors"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	pairing := besidePairingOf(registeredProcessReportsEditors(t, builds.database, previous, builds.previousName(), 30*time.Second))
 	t.Logf("the %s is %s", builds.previousName(), pairing)
 	builds.startCurrent(t, nil)
 	return builds, pairing
@@ -100,6 +96,10 @@ func startBesideBuilds(t *testing.T) (*twoBuilds, besidePairing) {
 const (
 	// besideLive is the bound on a frame while the processes are healthy (R1).
 	besideLive = 2 * time.Second
+	// besideReread is the bound on the frame of a change no notice brings, the previous build's
+	// process leaving the registry: the watch's 5 s reread (api's documentViewReread), and 2 s for
+	// its read and its send.
+	besideReread = 7 * time.Second
 	// besidePatience is how long a read the check sets no bound on waits.
 	besidePatience = 30 * time.Second
 )
@@ -382,9 +382,10 @@ const (
 
 // d-contract step (3): a quoted comment, read from this build's text read, posted to the previous
 // build's process on each quoted route - an issue's document through the issue's route, a project's
-// document through the document's route. Beside a build at 0 each answers 404 NO_ROUTE and writes no
-// comment and no mark (the token stands); beside a build at 1 each answers 201 with its mark on the
-// quoted words of the quoted block, as this build's served tree shows it.
+// document through the document's route. Beside a build that reports no editors each answers 404
+// NO_ROUTE and writes no comment and no mark (the token stands); beside a build that reports its
+// editors each answers 201 with its mark on the quoted words of the quoted block, as this build's
+// served tree shows it.
 func TestAQuotedCommentBesideThePreviousBuild(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -454,10 +455,10 @@ func TestAQuotedCommentBesideThePreviousBuild(t *testing.T) {
 	}
 }
 
-// d-contract step (4): a follower socket sent to the previous build's process. Beside a build at 0
-// it is not upgraded, and that process holds no room of the document; beside a build at 1 it is
-// admitted, answered readonly to the page's token, gets this build's edit, and this build's view
-// counts it nowhere: the frame of that edit says 0.
+// d-contract step (4): a follower socket sent to the previous build's process. Beside a build that
+// reports no editors it is not upgraded, and that process holds no room of the document; beside a
+// build that reports its editors it is admitted, answered readonly to the page's token, gets this
+// build's edit, and this build's view counts it nowhere: the frame of that edit says 0.
 func TestAFollowerSocketBesideThePreviousBuild(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -506,8 +507,8 @@ func TestAFollowerSocketBesideThePreviousBuild(t *testing.T) {
 }
 
 // d-contract step (4), beside it: a document view subscribed on the previous build's process.
-// Beside a build at 0 it is refused INVALID_FRAME; beside a build at 1 it is answered a
-// document_start with a number.
+// Beside a build that reports no editors it is refused INVALID_FRAME; beside a build that reports
+// its editors it is answered a document_start with a number.
 func TestTheDocumentViewBesideThePreviousBuild(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -534,9 +535,11 @@ func TestTheDocumentViewBesideThePreviousBuild(t *testing.T) {
 }
 
 // d-contract step (6): a document view on this build's process while the previous build's process
-// is live, then once it has stopped. Beside a build at 0 the start and the frame of an edit say
-// editors null, and the previous build's stop is a frame with a number; beside a build at 1 every
-// frame carries a number, the frame of an edit after that stop among them.
+// is live, then once it has stopped. Beside a build that reports no editors the start and the frame
+// of an edit say editors null, and the previous build's stop is a frame with a number, which no
+// notice brings: it comes at the view's next reread after the process has left the registry, so it
+// is waited for within besideReread of the process's exit. Beside a build that reports its editors
+// every frame carries a number, the frame of an edit after that stop among them.
 func TestTheEditorCountBesideThePreviousBuild(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -558,8 +561,9 @@ func TestTheEditorCountBesideThePreviousBuild(t *testing.T) {
 		requireBesideUnknown(t, "the frame of an edit, the "+builds.previousName()+" live", frame)
 		stopping := time.Now()
 		stop(t, previous)
-		t.Logf("the %s stopped %v after its SIGTERM", builds.previousName(), time.Since(stopping).Round(time.Millisecond))
-		frame = view.await(t, "doc", stopping, besidePatience, "the "+builds.previousName()+" stopped")
+		stopped := time.Since(stopping)
+		t.Logf("the %s stopped %v after its SIGTERM", builds.previousName(), stopped.Round(time.Millisecond))
+		frame = view.await(t, "doc", stopping, stopped+besideReread, "the "+builds.previousName()+" stopped")
 		if frame.Type != "document" {
 			t.Fatalf("the frame of the stop is %s, want a document frame", frame.raw)
 		}

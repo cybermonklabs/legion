@@ -8,10 +8,13 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { holdVersionReadsWhileLive, type LiveRoomHold } from "../../api/event-feed";
 import { artifactBlocksQuery } from "../../api/queries";
 import type { ArtifactBlock, AskWithTrees, RequirementCoverage } from "../../api/types";
+import type { AskAnswered } from "../ask-body/ask-writes";
+import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { watchPicturePath } from "../refs/reference-target";
 import type { TextSource } from "../refs/text-references";
+import { keyTokens, useKeymap } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
@@ -19,6 +22,7 @@ import { type ConnectionState, colorForLogin } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
+import { defineKey, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorHandle, EditorOptions } from "./editor";
 import { composerKindFor, selectionBarKindFor } from "./marks";
@@ -27,6 +31,9 @@ import { createPendingWaiter } from "./pending-waiter";
 import { RequirementMarks } from "./requirement-marks";
 import type { AskBlockHost, ServedAsk } from "./typed-block-drawing";
 import { type AdmissionBlock, type LiveEditorOptions, useLiveDocument } from "./useLiveDocument";
+
+/** Define's chord while the editor takes typed text; `d` is for a reading selection. */
+const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
 
 interface SearchHighlightSupport {
   readonly CSS?: {
@@ -37,28 +44,60 @@ interface SearchHighlightSupport {
   readonly Highlight?: new (...ranges: Range[]) => unknown;
 }
 
-function setSearchHighlights(root: HTMLElement, query: string): void {
+function setSearchHighlights(root: HTMLElement, query: string): boolean {
   const { CSS, Highlight } = window as unknown as SearchHighlightSupport;
-  if (CSS?.highlights === undefined || Highlight === undefined) {
-    return;
-  }
+  if (CSS?.highlights === undefined || Highlight === undefined) return false;
   const ranges: Range[] = [];
   if (query !== "") {
     const lowerQuery = query.toLowerCase();
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const text = node.nodeValue ?? "";
+    const nodes: Text[] = [];
+    let text = "";
+    const markRun = () => {
       const lowerText = text.toLowerCase();
+      let index = 0;
+      let offset = 0;
       for (let start = lowerText.indexOf(lowerQuery); start !== -1; ) {
+        while (offset + nodes[index].length <= start) {
+          offset += nodes[index].length;
+          index += 1;
+        }
         const range = document.createRange();
-        range.setStart(node, start);
-        range.setEnd(node, start + query.length);
+        range.setStart(nodes[index], start - offset);
+        const end = start + query.length;
+        while (offset + nodes[index].length < end) {
+          offset += nodes[index].length;
+          index += 1;
+        }
+        range.setEnd(nodes[index], end - offset);
         ranges.push(range);
-        start = lowerText.indexOf(lowerQuery, start + query.length);
+        start = lowerText.indexOf(lowerQuery, end);
+      }
+      nodes.length = 0;
+      text = "";
+    };
+    // Inline formatting shares a text run; blocks and hard breaks separate runs.
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let block: Element | undefined;
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node.nodeName === "BR") {
+        markRun();
+      } else if (node.nodeType === Node.TEXT_NODE) {
+        const owner =
+          node.parentElement?.closest(
+            "p, pre, h1, h2, h3, h4, h5, h6, li, td, th, div, section, article, blockquote"
+          ) ?? root;
+        if (owner !== block) {
+          markRun();
+          block = owner;
+        }
+        nodes.push(node as Text);
+        text += node.nodeValue ?? "";
       }
     }
+    markRun();
   }
   CSS.highlights.set("dispatch-search", new Highlight(...ranges));
+  return true;
 }
 
 // The query retains the full block listing for its other readers. This observer draws only the
@@ -88,6 +127,7 @@ interface LiveDocumentBodyProps {
   blockAsks: readonly AskWithTrees[];
   blockMarks: readonly BlockMark[];
   cancelEditorFocus(): void;
+  definePlace: DefinitionPlace | undefined;
   documentRef: string;
   focusInEditor(focus: () => void, refocus?: () => void): void;
   highlightTerm: string;
@@ -96,7 +136,7 @@ interface LiveDocumentBodyProps {
   insertMenus: boolean;
   isClosed: boolean;
   login: string;
-  onAskAnswered(askId: string): void;
+  onAskAnswered: AskAnswered;
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle(editor: EditorHandle | undefined): void;
   onFollowBlockHash(editor: EditorHandle): void;
@@ -120,6 +160,7 @@ export function LiveDocumentBody({
   blockAsks,
   blockMarks,
   cancelEditorFocus,
+  definePlace,
   documentRef,
   focusInEditor,
   highlightTerm,
@@ -142,6 +183,8 @@ export function LiveDocumentBody({
   const article = useRef<HTMLElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
+  const defineAction = useRef<(() => void) | undefined>(undefined);
+  const definable = definePlace !== undefined;
   // The room's hold on this document's version reads while it draws the current text, which
   // each edit in the room extends (`holdVersionReadsWhileLive`).
   const versionHold = useRef<LiveRoomHold | undefined>(undefined);
@@ -178,8 +221,8 @@ export function LiveDocumentBody({
         : [[blockId, "ask" in served ? served.ask.state : served.rendered.state] as const]
     )
   );
-  const latest = useRef({ highlightTerm, login, onQuoteRefused });
-  latest.current = { highlightTerm, login, onQuoteRefused };
+  const latest = useRef({ login, onQuoteRefused });
+  latest.current = { login, onQuoteRefused };
 
   // A closed issue takes comments by quote. On an open issue a read-only admission takes
   // neither edits nor comments until a reload.
@@ -203,6 +246,7 @@ export function LiveDocumentBody({
       askStateOf: (blockId) => askStates.current.get(blockId),
       heatMapMode: "hidden",
       onAskBlockHosts: setAskBlockHosts,
+      onDefine: definable ? () => defineAction.current?.() : undefined,
       onMarkAction: (action) => {
         switch (action.kind) {
           case "comment":
@@ -254,7 +298,7 @@ export function LiveDocumentBody({
       undo: sharedUndo ? "shared" : "local",
       documentRef,
     }),
-    [artifactId, documentRef, hasRequirementSlots, queryClient, sharedUndo]
+    [artifactId, definable, documentRef, hasRequirementSlots, queryClient, sharedUndo]
   );
 
   // Bind the drawn editor for as long as it is this article's editor. The library installs the
@@ -266,7 +310,6 @@ export function LiveDocumentBody({
     // False once this editor unbinds, so a queued focus cannot reach the destroyed view.
     let bound = true;
     onFollowBlockHash(handle);
-    setSearchHighlights(handle.view.dom, latest.current.highlightTerm);
     marginRef.current.registerDocument({
       artifactId,
       focusBlock: (blockId) => {
@@ -287,15 +330,6 @@ export function LiveDocumentBody({
     });
     const unbindRemoteMarks = bindRemoteMarks(connection.doc, handle);
     const fragment = connection.doc.getXmlFragment(FRAGMENT_NAME);
-    let searchFrame = 0;
-    const refreshSearchHighlights = () => {
-      cancelAnimationFrame(searchFrame);
-      searchFrame = requestAnimationFrame(() => {
-        setSearchHighlights(handle.view.dom, latest.current.highlightTerm);
-      });
-    };
-    refreshSearchHighlights();
-    fragment.observeDeep(refreshSearchHighlights);
     let frame = 0;
     let lastLayout: object | undefined;
     const publishPlacements = () => {
@@ -329,12 +363,10 @@ export function LiveDocumentBody({
       bound = false;
       cancelEditorFocus();
       cancelAnimationFrame(frame);
-      cancelAnimationFrame(searchFrame);
       resizeObserver.disconnect();
       unbindRemoteMarks();
       fragment.unobserveDeep(publishPlacements);
       fragment.unobserveDeep(noteEdit);
-      fragment.unobserveDeep(refreshSearchHighlights);
       marginRef.current.registerDocument(undefined);
     };
   };
@@ -361,6 +393,33 @@ export function LiveDocumentBody({
     },
     root,
   });
+  const { define, popover: definition } = useDocumentDefine(
+    root,
+    definePlace,
+    blockAsks,
+    editorAccess(schemaReadOnly) === "edit" ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ") : "d"
+  );
+  defineAction.current = define;
+  useKeymap(
+    "document",
+    !definable || pastVersion
+      ? []
+      : [
+          {
+            effect: "moves nothing",
+            id: "define-selection-in-editor",
+            inEditable: true,
+            keys: DEFINE_IN_EDITOR_KEYS,
+            label: "Define the selected words",
+            run: () => editorRef.current?.defineSelection(),
+            when: () => {
+              const view = editorRef.current?.view;
+              return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
+            },
+          },
+          defineKey(root, () => editorRef.current?.defineSelection()),
+        ]
+  );
   const roomSuppliesText = editorConnected && askBlockHosts.length === 0;
   useEffect(() => {
     onLiveState({ admission, connection, loadError, pending, roomSuppliesText, schemaReadOnly });
@@ -391,9 +450,23 @@ export function LiveDocumentBody({
     editorRef.current?.setBlockMarks(blockMarks);
   }, [blockMarks]);
   useEffect(() => {
-    const handle = editorRef.current;
-    if (handle !== undefined) setSearchHighlights(handle.view.dom, highlightTerm);
-  }, [highlightTerm]);
+    if (editor === undefined || pastVersion) return;
+    const root = editor.view.dom;
+    const refresh = () => setSearchHighlights(root, highlightTerm);
+    if (!refresh() || highlightTerm === "") return;
+    let frame = 0;
+    // Decorations can replace text nodes without changing the shared document.
+    const observer = new MutationObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(refresh);
+    });
+    observer.observe(root, { characterData: true, childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      setSearchHighlights(root, "");
+    };
+  }, [editor, highlightTerm, pastVersion]);
 
   const admissionHidesEditor = admission !== undefined && admission.kind !== "failed";
   // When the rail is drawn, leave 3rem for its 2.75rem button and a gap.
@@ -407,6 +480,7 @@ export function LiveDocumentBody({
 
   return (
     <>
+      {pastVersion ? null : definition}
       {insertMenus ? (
         <DocumentInsertions
           editor={editor}

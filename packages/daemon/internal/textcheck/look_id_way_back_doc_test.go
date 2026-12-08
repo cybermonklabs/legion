@@ -1,11 +1,5 @@
 package textcheck
 
-// This test reads the look id's migration through migrations.WayBack, and internal/store's
-// look_id_way_back_test.go and migration_20261127171352_test.go, which run that migration's way
-// back, read no text outside their package, so the guide and the rollback files are this one's rows.
-//ci:reads docs/kubernetes.md wayBackBlockOfTheGuide reads it under ../../../.. (shippedText) for TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide
-//ci:reads docs/rollbacks/*.md wayBackBlockOfTheGuide reads them under ../../../.. (shippedPages) for TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide
-
 import "testing"
 
 // The way back of the release whose look report gives its look id stands in two files: the header
@@ -16,8 +10,7 @@ import "testing"
 // TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain and
 // TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefuses run the header's
 // block over a store and read what it leaves; this test holds the guide's block to that one, so the
-// block an operator runs is the block those tests prove. The split keeps the guide out of the
-// daemon Go lane's filter, as the phase entry's way back does (way_back_doc_test.go).
+// block an operator runs is the block those tests prove.
 //
 // The header's block is read by the one reader of a migration's way back (migrations.WayBack),
 // which internal/store's tests run, so the text held to the guide is the text those tests run, and

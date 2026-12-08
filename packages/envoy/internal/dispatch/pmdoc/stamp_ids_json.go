@@ -9,37 +9,51 @@ import (
 	"unicode/utf8"
 )
 
-// These wire types match the node and mark layouts. Streaming conversion keeps the display
-// shape (including omitted defaults) without copying each node into a second tree or applying
-// live-document validation to a display fallback. Only the stamped answer uses this codec.
+// These wire types carry a node's and a mark's attributes as the display tree writes them: the
+// map decodeNodeAttrs and decodeMarkAttrs read, and asMap writes back with each attribute held,
+// null or left out as it was read. Streaming conversion keeps the display shape (including
+// omitted defaults) without copying each node into a second tree or applying live-document
+// validation to a display fallback. Only the stamped answer uses this codec.
 type servedTreeNode struct {
-	Type     string  `json:"type"`
-	Attrs    Attrs   `json:"attrs,omitempty"`
-	Text     string  `json:"text,omitempty"`
-	Marks    []Mark  `json:"marks,omitempty"`
-	Children []*Node `json:"content,omitempty"`
+	Type     string         `json:"type"`
+	Attrs    map[string]any `json:"attrs,omitempty"`
+	Text     string         `json:"text,omitempty"`
+	Marks    []Mark         `json:"marks,omitempty"`
+	Children []*Node        `json:"content,omitempty"`
 }
 
 type servedTreeMark struct {
-	Type  string `json:"type"`
-	Attrs Attrs  `json:"attrs,omitempty"`
+	Type  string         `json:"type"`
+	Attrs map[string]any `json:"attrs,omitempty"`
 }
 
 var servedTreeMarshalers = jsonv2.WithMarshalers(jsonv2.JoinMarshalers(
 	jsonv2.MarshalToFunc(func(out *jsontext.Encoder, node *Node) error {
-		return jsonv2.MarshalEncode(out, (*servedTreeNode)(node))
+		return jsonv2.MarshalEncode(out, &servedTreeNode{
+			Type: node.Type, Attrs: node.Attrs.asMap(node.Type, false), Text: node.Text, Marks: node.Marks, Children: node.Children,
+		})
 	}),
 	jsonv2.MarshalToFunc(func(out *jsontext.Encoder, mark *Mark) error {
-		return jsonv2.MarshalEncode(out, (*servedTreeMark)(mark))
+		return jsonv2.MarshalEncode(out, &servedTreeMark{Type: mark.Type, Attrs: mark.Attrs.asMap(mark.Type, false)})
 	}),
 ))
 
 var servedTreeUnmarshalers = jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
 	jsonv2.UnmarshalFromFunc(func(in *jsontext.Decoder, node *Node) error {
-		return jsonv2.UnmarshalDecode(in, (*servedTreeNode)(node))
+		var wire servedTreeNode
+		if err := jsonv2.UnmarshalDecode(in, &wire); err != nil {
+			return err
+		}
+		*node = Node{Type: wire.Type, Attrs: decodeNodeAttrs(wire.Type, wire.Attrs, false, false), Text: wire.Text, Marks: wire.Marks, Children: wire.Children}
+		return nil
 	}),
 	jsonv2.UnmarshalFromFunc(func(in *jsontext.Decoder, mark *Mark) error {
-		return jsonv2.UnmarshalDecode(in, (*servedTreeMark)(mark))
+		var wire servedTreeMark
+		if err := jsonv2.UnmarshalDecode(in, &wire); err != nil {
+			return err
+		}
+		*mark = Mark{Type: wire.Type, Attrs: decodeMarkAttrs(wire.Type, wire.Attrs, false)}
+		return nil
 	}),
 ))
 

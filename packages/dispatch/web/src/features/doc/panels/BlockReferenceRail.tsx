@@ -18,7 +18,8 @@ export function BlockReferenceRail({
   onFilterBlock(blockId: string): void;
   onFocusBlock(blockId: string): void;
 }): ReactNode {
-  const countChip = countChipClass(useTooltips());
+  const tooltips = useTooltips();
+  const countChip = countChipClass(tooltips);
   const buttons = [];
   for (const { count, id, top } of items) {
     if (count <= 0) continue;
@@ -26,7 +27,7 @@ export function BlockReferenceRail({
       <li key={id}>
         <button
           aria-label={`${count} references on block`}
-          className={`pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold ${countChip}`}
+          className={`pointer-events-auto absolute right-0 flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold ${countChip}${tooltips ? "" : " border"}`}
           data-block-references={id}
           onClick={() => {
             onFilterBlock(id);

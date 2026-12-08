@@ -4,13 +4,64 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTheEditorsTriggersNotifyEachTouchedArtifactAndAnEarlierBuildsRow(t *testing.T) {
+// registrationTableCatalog is server_process_room_editors' columns and its constraints, each a
+// line, a not-null constraint aside, which PostgreSQL 18 and later record in pg_constraint too.
+const registrationTableCatalog = `
+	select 'column ' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) ||
+		case when a.attnotnull then ' not null' else '' end
+	from pg_attribute a
+	where a.attrelid = 'server_process_room_editors'::regclass and a.attnum > 0 and not a.attisdropped
+	union all
+	select 'constraint ' || r.conname || ' ' || pg_get_constraintdef(r.oid)
+	from pg_constraint r where r.conrelid = 'server_process_room_editors'::regclass and r.contype <> 'n'`
+
+// The editors migration (20261204154738) locks no server_processes, which every page reads and
+// every process heartbeats into: server_processes is not among the tables its text touches
+// (pgmigrate.TouchedTables), which TestTouchedTablesOfEveryMigrationAreTheTablesItLocks holds to
+// the locks each migration takes. The table it creates, where a process states that it reports
+// its editors, holds the one column instance, as its primary key, and no other constraint, so no
+// foreign key, which would lock server_processes.
+func TestTheEditorsMigrationTakesNoLockOnServerProcesses(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := migratedEmptyStore(t)
+	const file = "20261204154738_document_room_editors.up.sql"
+	sql, err := migrationFiles.ReadFile("migrations/" + file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	if touched := pgmigrate.TouchedTables(string(sql)); slices.Contains(touched, "server_processes") {
+		t.Errorf("%s touches %v, want no server_processes among them", file, touched)
+	}
+
+	database := openMigratedTestStore(t, latestVersion)
+	rows, err := database.Pool.Query(ctx, registrationTableCatalog)
+	if err != nil {
+		t.Fatalf("read server_process_room_editors in the catalogs: %v", err)
+	}
+	registrations, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read server_process_room_editors in the catalogs: %v", err)
+	}
+	slices.Sort(registrations)
+	if want := []string{"column instance uuid not null", "constraint server_process_room_editors_pkey PRIMARY KEY (instance)"}; !slices.Equal(registrations, want) {
+		t.Errorf("server_process_room_editors holds %q, want only %q: no other column, and no foreign key", registrations, want)
+	}
+}
+
+// On a store Migrate brought up to date, document_room_editors' statement triggers (migration
+// 20261204154738) notify dispatch_document_editors once for each document an insert or a delete
+// touched, and an update of seen_at notifies nothing.
+func TestTheEditorsTriggersNotifyEachTouchedArtifact(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+
+	database := openMigratedTestStore(t, latestVersion)
 	const (
 		first   = "10000000-0000-4000-8000-000000000001"
 		second  = "10000000-0000-4000-8000-000000000002"
@@ -67,25 +118,4 @@ func TestTheEditorsTriggersNotifyEachTouchedArtifactAndAnEarlierBuildsRow(t *tes
 		update document_room_editors set seen_at = now() where process = $1`, nil, process)
 	writeAndRead("delete the editors of both documents", `
 		delete from document_room_editors where process = $1`, artifacts, process)
-
-	fleet := []string{"*"}
-	const expire = `update server_processes set heartbeat_at = clock_timestamp() - interval '16 seconds' where instance = $1`
-	const renew = `update server_processes set heartbeat_at = clock_timestamp() where instance = $1`
-	const remove = `delete from server_processes where instance = $1`
-	writeAndRead("register a build that does not report room editors", `
-		insert into server_processes (instance, heartbeat_at, owner_lock_protocol, legion_state_intake)
-		values ($1, 'infinity', 1, 1)`, fleet, process)
-	// The old heartbeat is live even though this update sets the new heartbeat outside the window.
-	writeAndRead("update an earlier build's row while its old heartbeat is live", expire, nil, process)
-	writeAndRead("renew an earlier build's expired heartbeat through admission", `
-		insert into server_processes (instance, owner_lock_protocol, legion_state_intake)
-		values ($1, 1, 1) on conflict (instance) do update set heartbeat_at = now()`, fleet, process)
-	writeAndRead("deregister a build that does not report room editors", remove, fleet, process)
-
-	writeAndRead("register a build that reports room editors", `
-		insert into server_processes (instance, heartbeat_at, owner_lock_protocol, legion_state_intake, room_editors)
-		values ($1, 'infinity', 1, 1, 1)`, nil, process)
-	writeAndRead("update a reporting build's live heartbeat", expire, nil, process)
-	writeAndRead("renew a reporting build's expired heartbeat", renew, nil, process)
-	writeAndRead("deregister a build that reports room editors", remove, nil, process)
 }

@@ -324,6 +324,45 @@ func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
 	}
 }
 
+// A source read has the same exact-pair boundary as a tree read, even when the unasked row's
+// sum and mode each occur elsewhere in the requested batch.
+func TestReadSourceKeysReturnsOnlyRequestedSumModePairs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	table := texttrees.New(storetest.Open(t).Pool)
+	const shared = "Both **document** modes."
+	var sources []texttrees.ModeSources
+	for _, text := range []texttrees.ModeText{
+		{Mode: pmdoc.DisplayLatest, Text: "The latest text."},
+		{Mode: pmdoc.DisplayVersion, Text: "The version text."},
+		{Mode: pmdoc.DisplayLatest, Text: shared},
+		{Mode: pmdoc.DisplayVersion, Text: shared},
+	} {
+		key := keyOf(text.Text, text.Mode)
+		tree, _, encoded := pmdoc.DisplayTreeWithSourcesToStore(key.Sum, text.Text, text.Mode)
+		sources = append(sources, texttrees.ModeSources{Key: key, Sources: encoded, Tree: tree})
+	}
+	if err := table.StoreModeSources(ctx, sources); err != nil {
+		t.Fatalf("store sources across modes: %v", err)
+	}
+	asked := []texttrees.Key{sources[0].Key, sources[1].Key, sources[3].Key}
+	got, err := table.ReadSourceKeys(ctx, asked)
+	if err != nil {
+		t.Fatalf("read sources across modes: %v", err)
+	}
+	for _, key := range asked {
+		if _, held := got[key]; !held {
+			t.Errorf("ReadSourceKeys omitted requested key %+v", key)
+		}
+	}
+	if len(got) != len(asked) {
+		t.Errorf("ReadSourceKeys returned %d rows, want only the %d requested pairs", len(got), len(asked))
+	}
+	if _, held := got[sources[2].Key]; held {
+		t.Errorf("ReadSourceKeys returned unasked key %+v", sources[2].Key)
+	}
+}
+
 // Two stores naming the same new texts in opposite orders both land, whichever starts first: the
 // insert takes the texts' sums in their own order (StoreModeTrees), so neither waits on the other
 // in a cycle, which Postgres ends by killing one of them (40P01). They are a read's store of the

@@ -11,6 +11,7 @@ import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
 import { pageMutedText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
@@ -19,6 +20,7 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { ConnectionState } from "./connection";
+import { documentPlace } from "./document-define";
 import { blockAsksOf, liveTextQueryOptions, ownerAsksQueryOptions } from "./document-queries";
 import type { EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
@@ -71,7 +73,7 @@ export interface ProofDocumentProps {
   showDiff: boolean;
   /** Called beside the document's own refresh once the server has recorded an answer written in
    *  one of its decision blocks, so a host that selected the question learns it was answered. */
-  onAskAnswered?(askId: string): void;
+  onAskAnswered?: AskAnswered;
   /** Called with the editor's view as the document constructs it, before its build draws a
    *  block: a host that acts on the view itself - a row of an issue's outline holds every edit
    *  of it to the row's own block (`issue-page/node-caret.ts`) - takes it here, so its hold
@@ -264,8 +266,8 @@ export function ProofDocument({
   // attributes when the answer is that version's whole change (the server's
   // changesAskAttributesAlone: text a person was editing in the browser can settle into the same
   // version), and a host that selected the question hears of its answer too.
-  const blockAnswered = useCallback(
-    (askId: string) => {
+  const blockAnswered = useCallback<AskAnswered>(
+    (askId) => {
       void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
       onAskAnswered?.(askId);
     },
@@ -509,6 +511,7 @@ export function ProofDocument({
           blockAsks={blockAsks}
           blockMarks={specMarks.marks}
           cancelEditorFocus={cancelEditorFocus}
+          definePlace={documentPlace(artifact)}
           documentRef={documentRef}
           focusInEditor={focusInEditor}
           highlightTerm={highlightTerm}
@@ -535,6 +538,7 @@ export function ProofDocument({
           asks={blockAsks}
           highlight={highlight}
           isError={versionQuery.isError}
+          isPending={versionQuery.isPending}
           liveMarkdown={liveMarkdown}
           owner={owner}
           servedAsk={servedAsk}

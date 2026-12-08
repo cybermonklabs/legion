@@ -35,7 +35,7 @@ func markedReadState(t *testing.T, count int) ([]byte, string) {
 		id := fmt.Sprintf("comment-%06d", index)
 		paragraph.Children = []*pmdoc.Node{
 			{Type: "text", Text: "Before "},
-			{Type: "text", Text: "marked words", Marks: []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": id, "by": "alice"}}}},
+			{Type: "text", Text: "marked words", Marks: []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(id), By: pmdoc.Some("alice")}}}}},
 			{Type: "text", Text: " after."},
 		}
 		switch index {
@@ -112,7 +112,7 @@ func TestAColdReadKeepsItsMarginTimesWithoutHoldingTheTree(t *testing.T) {
 				wantRange := pmdoc.RenderSourceRange{From: from, To: from + len("marked words"), OK: true}
 				wantTime := []*string{new(sourceCreatedAt), new(sourceLegacyAt), nil}[index]
 				wantType := []MarkKind{MarkComment, MarkComment, MarkAsk}[index]
-				if anchor.Mark.Type != string(wantType) || anchor.Mark.Attrs["id"] != fmt.Sprintf("comment-%06d", index) || anchor.Mark.Attrs["by"] != "alice" || anchor.Range != wantRange || !reflect.DeepEqual(anchor.CreatedAt, wantTime) {
+				if anchor.Mark.Type != string(wantType) || anchor.Mark.Attrs.ID().Value() != fmt.Sprintf("comment-%06d", index) || anchor.Mark.Attrs.By().Value() != "alice" || anchor.Range != wantRange || !reflect.DeepEqual(anchor.CreatedAt, wantTime) {
 					t.Errorf("anchor %d = %#v, want %s from alice over bytes %v with time %v", index, anchor, wantType, wantRange, wantTime)
 				}
 			}
@@ -349,7 +349,7 @@ func TestAnUnloadableAskedTextUsesOnlyProvedSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[1].Attrs["state"] = "answered"
+		pmdoc.AskOf(tree.Children[1]).SetState(pmdoc.AskStateAnswered)
 		return tree
 	})
 	waitForLandedAppends(t, service, artifactID)
@@ -367,7 +367,7 @@ func TestAnUnloadableAskedTextUsesOnlyProvedSources(t *testing.T) {
 	if err != nil || kept.Markdown != stored || kept.Sources.WrittenIDsOnly ||
 		len(kept.Sources.TopLevel) != 2 || kept.Sources.TopLevel[0].ID != anchor.BlockID ||
 		kept.Sources.TopLevel[1].ID != "ship" || len(kept.Sources.Anchors) != 1 ||
-		kept.Sources.Anchors[0].Mark.Attrs["id"] != markID {
+		kept.Sources.Anchors[0].Mark.Attrs.ID().Value() != markID {
 		t.Fatalf("byte-identical fallback = %#v, error %v, want its version's real blocks and mark", kept, err)
 	}
 	checkUnproved := func(label string, read func() (AskedText, error), markdown string) {

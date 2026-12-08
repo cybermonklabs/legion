@@ -13,7 +13,7 @@ import (
 )
 
 func stampIdentified(id string, node *Node) *Node {
-	node.Attrs = withAttr(node.Attrs, BlockIDAttr, id)
+	node.SetID(id)
 	return node
 }
 
@@ -21,7 +21,7 @@ func stampIdentified(id string, node *Node) *Node {
 // rule for an ask's children. The display reader draws its fences separately.
 func stampSplitDirective(body *Node) *Node {
 	return stampIdentified("ask-block", &Node{Type: "ask", Children: []*Node{
-		body, {Type: "heading", Attrs: Attrs{"level": 2}, Children: []*Node{synthText("Other")}},
+		body, {Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{synthText("Other")}},
 	}})
 }
 
@@ -96,7 +96,7 @@ func stampedAnchorText(t *testing.T, served *Node) []stampedText {
 
 // Collect requests from the live marks, joining adjacent runs of one mark across
 // formatting boundaries but starting a new segment at a hard break or textblock.
-func renderStampFixture(t *testing.T, live *Node, records map[string]Attrs) (string, []BlockOffset, []AnchorMarkSegment) {
+func renderStampFixture(t *testing.T, live *Node, records map[string]map[string]any) (string, []BlockOffset, []AnchorMarkSegment) {
 	t.Helper()
 	var wants []RenderSourceSegment
 	var marks []Mark
@@ -113,9 +113,8 @@ func renderStampFixture(t *testing.T, live *Node, records map[string]Attrs) (str
 				if !anchorMarkTypes[mark.Type] {
 					continue
 				}
-				id, _ := mark.Attrs["id"].(string)
-				for attr, value := range records[id] {
-					mark.Attrs = withAttr(mark.Attrs, attr, value)
+				for attr, value := range records[mark.Attrs.ID().Value()] {
+					mark = mark.WithAttr(attr, value)
 				}
 				joined := false
 				for i := starts; i < len(wants); i++ {
@@ -173,15 +172,18 @@ func TestStampAnchorMarks(t *testing.T) {
 	}
 	single := func(block, offset int, text string) []stampedText { return []stampedText{at(block, offset, text)} }
 	strong, emphasis := Mark{Type: "strong"}, Mark{Type: "emphasis"}
-	link := func(url string) Mark { return Mark{Type: "link", Attrs: Attrs{"href": url, "title": nil}} }
+	link := func(url string) Mark {
+		return Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url), Title: Null[string]()}}}
+	}
 	const bare, angle = "https://example.com/docs", "https://x.com/a`b"
 	const replaced = "2026-01-02T03:04:05Z"
-	suggestion := Mark{Type: "proofSuggestion", Attrs: Attrs{"id": "s1", "by": "user:bob", "kind": "replace"}}
-	records := map[string]Attrs{"c1": {"resolved": true}, "s1": {"status": "pending", "content": "new", "createdAt": replaced}}
+	suggestion := Mark{Type: "proofSuggestion", Attrs: MarkAttrs{Core: SuggestionMarkAttrs{ID: Some("s1"), By: Some("user:bob"), Kind: Some("replace")}}}
+	records := map[string]map[string]any{"c1": {"resolved": true}, "s1": {"status": "pending", "content": "new", "createdAt": replaced}}
 	otherComment := writtenCommentMark("a1")
-	enrichedComment := writtenCommentMark("c1")
-	enrichedComment.Attrs["resolved"] = true
-	enrichedSuggestion := Mark{Type: suggestion.Type, Attrs: Attrs{"id": "s1", "by": "user:bob", "kind": "replace", "status": "pending", "content": "new", "createdAt": replaced}}
+	enrichedComment := writtenCommentMark("c1").WithAttr("resolved", true)
+	enrichedSuggestion := Mark{Type: suggestion.Type, Attrs: MarkAttrs{Core: SuggestionMarkAttrs{
+		ID: Some("s1"), By: Some("user:bob"), Kind: Some("replace"), Status: Some("pending"), Content: Some("new"), CreatedAt: Some(replaced),
+	}}}
 
 	unreadable, err := Parse(unreadableRun + "lorem ipsum\n")
 	if err != nil {
@@ -214,7 +216,7 @@ func TestStampAnchorMarks(t *testing.T) {
 		noSources bool
 		breaks    int
 		ids       []string
-		records   map[string]Attrs
+		records   map[string]map[string]any
 	}{
 		{name: "middle code space", live: code(synthText("a "), marked(" "), synthText(" b")), want: single(0, 2, " "), spelled: "```\na   b\n```\n"},
 		{name: "after code CRLF", live: code(synthText("a\r\n"), marked("b"), synthText("c")), want: single(0, 2, "b"), spelled: "```\na\r\nbc\n```\n"},
@@ -231,7 +233,7 @@ func TestStampAnchorMarks(t *testing.T) {
 		{name: "after NUL", live: prose(synthText("a\x00"), marked("b")), want: single(0, 2, "b"), spelled: "a�b\n"},
 		{name: "mark spans written hard break", live: prose(marked("a\nb")), want: []stampedText{at(0, 0, "a"), at(0, 2, "b")}, breaks: 1},
 		{name: "mark on written hard break alone", live: prose(synthText("a"), marked("\n"), synthText("b")), warn: true, breaks: 1},
-		{name: "live hard break between marked words", live: prose(marked("one"), &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}, marked("two")), want: []stampedText{at(0, 0, "one"), at(0, 4, "two")}, breaks: 1},
+		{name: "live hard break between marked words", live: prose(marked("one"), &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, marked("two")), want: []stampedText{at(0, 0, "one"), at(0, 4, "two")}, breaks: 1},
 		{name: "astral character", live: prose(synthText("a"), marked("😀"), synthText("b")), want: single(0, 1, "😀")},
 		{name: "bare autolink", live: prose(synthText("https://example.com/", link(bare)), synthText("docs", link(bare), comment)), want: single(0, 20, "docs"), spelled: bare + "\n"},
 		{name: "angle autolink", live: prose(synthText("https://x.com/", link(angle)), synthText("a", link(angle), comment), synthText("`b", link(angle))), want: single(0, 14, "a"), spelled: "<" + angle + ">\n"},
@@ -320,9 +322,9 @@ func TestEveryAnchorMarkTypeReachesTheServedTree(t *testing.T) {
 	t.Parallel()
 	for _, kind := range contracts.AnchorMarkTypes {
 		t.Run(kind, func(t *testing.T) {
-			mark := Mark{Type: kind, Attrs: Attrs{"id": "inventory-" + kind, "by": "user:alice"}}
+			mark := Mark{Type: kind, Attrs: decodeMarkAttrs(kind, map[string]any{"id": "inventory-" + kind, "by": "user:alice"}, false)}
 			if kind == "proofSuggestion" {
-				mark.Attrs["kind"] = "replace"
+				mark = mark.WithAttr("kind", "replace")
 			}
 			live := synthDoc(synthParagraph(synthText("x "), synthText("marked", mark), synthText(" y")))
 			markdown, blocks, segments := renderStampFixture(t, live, nil)

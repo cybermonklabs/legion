@@ -61,7 +61,7 @@ func TestADocumentReadWeighsAboutTheHeapItHolds(t *testing.T) {
 		}
 		for _, anchor := range read.sources.Anchors {
 			if anchor.CreatedAt == nil {
-				t.Fatalf("measured read holds no creation time for anchor %q", anchor.Mark.Attrs["id"])
+				t.Fatalf("measured read holds no creation time for anchor %q", anchor.Mark.Attrs.ID().Value())
 			}
 		}
 		withoutAnchors := *read

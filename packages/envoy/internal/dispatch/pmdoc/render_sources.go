@@ -165,7 +165,7 @@ func (s *renderSources) keepTopLevel(i, from, to int) {
 		return
 	}
 	live := s.liveTop[i]
-	id, _ := live.Attrs[BlockIDAttr].(string)
+	id, _ := live.Attrs.BlockID.Get()
 	s.topLevel = append(s.topLevel, BlockOffset{ID: id, Type: live.Type, From: from, To: to})
 }
 

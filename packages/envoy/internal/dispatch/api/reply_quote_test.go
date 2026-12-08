@@ -571,6 +571,12 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 	}
 	for routeIndex, route := range routes {
 		t.Run(route.route, func(t *testing.T) {
+			// declared holds the /api/v2 rows by their mounted name, the /api/v2 prefix included.
+			rowRefusals, mounted := declared[route.route]
+			v2 := strings.Contains(route.route, " /api/v2/")
+			if v2 && !mounted {
+				t.Fatalf("%s is no route /api/v2 mounts", route.route)
+			}
 			for refusalIndex, refusal := range refusals {
 				body := fmt.Sprintf("zarquonrefused%d%d answers it.", routeIndex, refusalIndex)
 				input := refusal.fields(route.field)
@@ -588,7 +594,7 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != refusal.status || answer.Code != code {
 					t.Fatalf("%s: status=%d body=%s, want %d %s", refusal.name, response.Code, response.Body.String(), refusal.status, code)
 				}
-				if refusals, v2 := declared[strings.Replace(route.route, "/api/v2", "", 1)]; v2 && !slices.ContainsFunc(refusals, func(declared apicode.Refusal) bool {
+				if v2 && !slices.ContainsFunc(rowRefusals, func(declared apicode.Refusal) bool {
 					return declared.Code.Name() == code && declared.Code.Status() == refusal.status
 				}) {
 					t.Fatalf("%s: answered %d %s, which the row of %s does not declare", refusal.name, refusal.status, code, route.route)

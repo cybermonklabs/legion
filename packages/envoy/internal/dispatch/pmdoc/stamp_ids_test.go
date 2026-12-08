@@ -8,7 +8,7 @@ import (
 func servedStampIDs(doc *Node) []string {
 	ids := make([]string, len(doc.Children))
 	for i, block := range doc.Children {
-		ids[i], _ = block.Attrs[BlockIDAttr].(string)
+		ids[i] = block.Attrs.BlockID.Value()
 	}
 	return ids
 }
@@ -17,14 +17,14 @@ func TestStampTopLevelBlockIDs(t *testing.T) {
 	t.Parallel()
 	para := func(id, text string) *Node { return stampIdentified(id, synthParagraph(synthText(text))) }
 	heading := func(id string) *Node {
-		return stampIdentified(id, &Node{Type: "heading", Attrs: Attrs{"level": 2}, Children: []*Node{synthText("Heading")}})
+		return stampIdentified(id, &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{synthText("Heading")}})
 	}
 	callout := func(id string, children ...*Node) *Node {
 		return stampIdentified(id, &Node{Type: "callout", Children: children})
 	}
 	comment := writtenCommentMark("ids-comment")
 	marked := func(id, text string) *Node { return stampIdentified(id, synthParagraph(synthText(text, comment))) }
-	refused := &Node{Type: "code_block", Attrs: Attrs{"language": "go&amp;x"}, Children: []*Node{synthText("x := 1")}}
+	refused := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("go&amp;x")}}, Children: []*Node{synthText("x := 1")}}
 	for _, row := range []struct {
 		name    string
 		live    *Node

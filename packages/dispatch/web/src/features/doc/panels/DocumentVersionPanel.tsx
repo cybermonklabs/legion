@@ -5,6 +5,7 @@ import type { Artifact, Version } from "../../../api/types";
 import type { MarginOwner } from "../../margin/useMarginItems";
 import { buildIssuePath, buildProjectPath } from "../../refs/page-routes";
 import { ChangeView } from "../ChangeView";
+import { documentPlace } from "../document-define";
 import { VersionView, type VersionViewProps } from "../VersionView";
 
 export function DocumentVersionPanel({
@@ -12,6 +13,7 @@ export function DocumentVersionPanel({
   asks,
   highlight,
   isError = false,
+  isPending,
   liveMarkdown,
   owner,
   servedAsk,
@@ -20,8 +22,12 @@ export function DocumentVersionPanel({
   versionMarkdown,
   versions,
 }: Pick<VersionViewProps, "asks" | "highlight" | "servedAsk" | "version"> & {
-  artifact: Pick<Artifact, "id" | "issue_key" | "name" | "primary" | "slug">;
+  artifact: Pick<
+    Artifact,
+    "id" | "issue_key" | "kind" | "name" | "primary" | "session_id" | "slug"
+  >;
   isError?: boolean;
+  isPending: boolean;
   liveMarkdown: string;
   owner: MarginOwner;
   showDiff: boolean;
@@ -44,8 +50,8 @@ export function DocumentVersionPanel({
       </section>
     );
   }
-  if (versionMarkdown === undefined) return <p>Loading version…</p>;
-  if (showDiff) {
+  if (isPending) return <p>Loading version…</p>;
+  if (showDiff && versionMarkdown !== undefined) {
     // The exact characters a change swaps: the reading list's `change-view-diff`.
     return <ChangeView after={liveMarkdown} before={versionMarkdown} />;
   }
@@ -55,8 +61,10 @@ export function DocumentVersionPanel({
         artifactId={artifact.id}
         asks={asks}
         createdAt={versions.find((item) => item.number === version)?.created_at}
+        definePlace={documentPlace(artifact)}
         highlight={highlight}
         issueKey={artifact.issue_key}
+        keyScope="document"
         owner={owner.kind === "document" ? owner : undefined}
         servedAsk={servedAsk}
         version={version}

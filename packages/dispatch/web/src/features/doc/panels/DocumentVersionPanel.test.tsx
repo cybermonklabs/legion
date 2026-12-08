@@ -18,6 +18,7 @@ const props = {
   artifact,
   asks: [],
   highlight: undefined,
+  isPending: true,
   liveMarkdown: "Current words",
   owner: issue,
   showDiff: false,
@@ -55,7 +56,12 @@ test("N14: the version loads, shows the diff, or renders the saved text", async 
   const view = (versionMarkdown: string | undefined, showDiff: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <DocumentVersionPanel {...props} showDiff={showDiff} versionMarkdown={versionMarkdown} />
+        <DocumentVersionPanel
+          {...props}
+          isPending={versionMarkdown === undefined}
+          showDiff={showDiff}
+          versionMarkdown={versionMarkdown}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -71,4 +77,22 @@ test("N14: the version loads, shows the diff, or renders the saved text", async 
   rerender(view(saved, false));
   expect(await within(screen.getByTestId("version-view")).findByText(saved)).toBeVisible();
   expect(screen.queryByTestId("change-view")).not.toBeInTheDocument();
+});
+
+test("a loaded file version reports no document instead of loading forever", () => {
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["artifact", artifact.id, "version", props.version, "marks"], {
+    blob: new Blob(["stored file"]),
+    mime: "application/octet-stream",
+    version: props.version,
+  });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <DocumentVersionPanel {...props} isPending={false} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  expect(screen.getByText("Could not load this document version.")).toBeVisible();
+  expect(screen.queryByText("Loading version…")).toBeNull();
 });

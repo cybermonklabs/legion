@@ -9,8 +9,10 @@ import { drawnDocument } from "../../__tests__/drawn-document";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
-import type { ArtifactVersionText, DisplayTree } from "../../api/types";
+import type { ArtifactVersionText, Definition, DisplayTree } from "../../api/types";
+import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { appKeymap } from "../shell/keymap";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, REMOVED_BLOCK_CLASS } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
@@ -26,6 +28,7 @@ beforeAll(async () => {
 
 function renderVersionView({
   changeBaseline,
+  definePlace,
   highlight,
   markdown,
   markdownTree,
@@ -33,6 +36,7 @@ function renderVersionView({
 }: {
   changeBaseline?: ChangeBaseline;
   highlight?: Highlight;
+  definePlace?: DefinitionPlace;
   markdown: string;
   /** `null` represents a server that serves only the version's Markdown. */
   markdownTree?: DisplayTree | null;
@@ -61,8 +65,10 @@ function renderVersionView({
           asks={[]}
           changeBaseline={changeBaseline}
           createdAt={version.created_at}
+          definePlace={definePlace}
           highlight={shown}
           issueKey="CORE-1"
+          keyScope="document"
           owner={undefined}
           version={1}
         />
@@ -76,6 +82,58 @@ function renderVersionView({
     rerender: (shown: Highlight) => view.rerender(tree(shown)),
   };
 }
+
+test("VersionView's Define names the version it draws without opening an editor", async () => {
+  const definition: Definition = {
+    agent: { state: "none" },
+    artifact_id: "artifact-1",
+    ask_id: null,
+    calls: null,
+    created_at: "2026-10-08T00:00:00Z",
+    definitions: [{ links: null, meaning: "What the document says now.", words: "current" }],
+    id: "def-1",
+    inputs: null,
+    person: "alice",
+    version: 1,
+    words: ["current"],
+  };
+  const defineWords = spyOn(api, "defineWords").mockResolvedValue(definition);
+  const leaveScope = appKeymap.pushScope("document");
+  const view = renderVersionView({
+    definePlace: { document: "artifact-1" },
+    markdown: "Read the current specification",
+  });
+  try {
+    const body = await drawnDocument();
+    const text = body.querySelector("p")?.firstChild;
+    if (!(text instanceof Text)) throw new Error("the version drew no text");
+    const range = document.createRange();
+    range.setStart(text, "Read the ".length);
+    range.setEnd(text, "Read the current".length);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    await act(async () => {
+      const event = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        code: "KeyD",
+        key: "d",
+      });
+      document.body.dispatchEvent(event);
+      appKeymap.handleKeyDown(event);
+    });
+    expect(await screen.findByText("What the document says now.")).toBeTruthy();
+    expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
+      { document: "artifact-1", version: 1, words: ["current"] },
+    ]);
+    expect(readDocumentCounts()).toEqual({ sockets: 0, ydocs: 0, editors: 0 });
+  } finally {
+    view.unmount();
+    leaveScope();
+    window.getSelection()?.removeAllRanges();
+    defineWords.mockRestore();
+  }
+});
 
 test("equal highlights do not repaint the version, but a different quote does", async () => {
   const highlight = { by: "user:alice", id: "comment-1", quote: "current" };
@@ -295,8 +353,10 @@ test.each([
             artifactId="artifact-1"
             asks={[]}
             createdAt="2026-09-09T00:00:00Z"
+            definePlace={undefined}
             highlight={undefined}
             issueKey="CORE-1"
+            keyScope="document"
             owner={undefined}
             version={1}
           />
