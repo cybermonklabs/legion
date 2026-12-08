@@ -817,6 +817,7 @@ func main() {
 	// its AirlockConnection and AirlockValues - and the authority built at the top of main.
 	var proxyServer *proxy.Server
 	if started.AirlockListener != nil {
+		reqMachine.Incarnation = uuid.NewString()
 		// The pod's own DPoP key: made here, held in this process alone, and the key every token
 		// this pod mints for a minted capability's grant is bound to, so such a token is of no use
 		// without this pod. Its thumbprint is logged once, never the key, so every minted token's
@@ -835,12 +836,13 @@ func main() {
 			Grants: oauthStore.ResultGrants(), EntryDigest: entryDigest,
 		})
 		proxyServer = proxy.New(proxy.Options{
-			Grants:  reqMachine,
-			Hold:    holdGate,
-			DPoPKey: podKey,
-			CA:      airlockCA,
-			Idle:    time.Duration(cfg.AirlockIdleSeconds) * time.Second,
-			Log:     slog.Default(),
+			Incarnation: reqMachine.Incarnation,
+			Grants:      reqMachine,
+			Hold:        holdGate,
+			DPoPKey:     podKey,
+			CA:          airlockCA,
+			Idle:        time.Duration(cfg.AirlockIdleSeconds) * time.Second,
+			Log:         slog.Default(),
 			// broker_answers_total, which counts the proxy's answers under caller class
 			// airlock beside the API port's.
 			Answers: answers,

@@ -66,10 +66,10 @@ func TestTheCLIsWordsChangeNoAnswerOfRead(t *testing.T) {
 	client := gcptest.Start(t, fake)
 	broker := gcp.New(client, fakeKey)
 	worded := cliStore(gcp.New(client, fakeKey))
-	answer := func(value string, err error) string {
+	answer := func(value secretstore.Value, err error) string {
 		switch {
 		case err == nil:
-			return "value " + value
+			return "value " + value.Text
 		case errors.Is(err, secretstore.ErrNotFound):
 			return "not found"
 		case errors.Is(err, secretstore.ErrValueNotText):

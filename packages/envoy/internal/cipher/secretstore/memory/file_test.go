@@ -61,8 +61,8 @@ func TestOpenFollowsTheFile(t *testing.T) {
 	if len(changed) != 1 || changed[deel] == before[deel] || changed[deel] == "" {
 		t.Fatalf("after a rewrite that changes its value, List = %v; want deel-api-key alone at a new version than %s", changed, before[deel])
 	}
-	if value, err := store.Read(context.Background(), memory.Source(deel), secretstore.ReadOptions{}); err != nil || value != "second" {
-		t.Fatalf("Read after the rewrite = %d bytes, %v; want the new value", len(value), err)
+	if value, err := store.Read(context.Background(), memory.Source(deel), secretstore.ReadOptions{}); err != nil || value.Text != "second" {
+		t.Fatalf("Read after the rewrite = %d bytes, %v; want the new value", len(value.Text), err)
 	}
 }
 

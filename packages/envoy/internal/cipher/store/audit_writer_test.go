@@ -115,11 +115,12 @@ var everyAuditRow = []auditRow{
 	{"request.judged", "requests.Machine.applyDecisionAttempt", "applied false, verdict refused"},
 	{"request.judged", "requests.Machine.applyDecisionAttempt", "a posted verdict's, with policy_revision/prompt_digest/scope_digest"},
 	{"grant.revoked", "requests.Machine.RevokeGrant", "{}"},
-	// No session release of {names, reason, command} alone: every release names its policy_revision.
+	// A release of stored values names their versions; a placeholder-only release has no values.
 	{"grant.used", "requests.Machine.auditGrantUsed", "session {names, reason, command, policy_revision}"},
+	{"grant.used", "requests.Machine.auditGrantUsed", "session {names, reason, command, policy_revision, values}"},
 	{"grant.used", "requests.Machine.auditGrantUsed", "session with call_reason"},
-	// No airlock release of {names, reason, airlock:true} alone: every release names its policy_revision.
-	{"grant.used", "requests.Machine.auditGrantUsed", "airlock {names, reason, airlock:true, policy_revision}"},
+	// Every serving airlock process names its incarnation as well as its policy revision.
+	{"grant.used", "requests.Machine.auditGrantUsed", "airlock {names, reason, airlock:true, policy_revision, incarnation}"},
 	{"grant.used", "requests.Machine.auditGrantUsed", "with policy_revision"},
 	// No release without policy_revision: every broker commits one at boot (cmd/cipherd/main.go, loader.Revisions = st), and the fence refuses revision 0 (requests/policy_fence.go).
 	{"grant.revoked", "requests.Machine.revokeJudged", "{}"},

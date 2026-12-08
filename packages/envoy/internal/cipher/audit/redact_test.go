@@ -118,7 +118,9 @@ var everyEvent = []audit.Event{
 	audit.TokenLogin{}, audit.CredentialRetired{}, audit.CredentialRevoked{},
 	audit.EnrollmentCreated{}, audit.EnrollmentAdopted{Rule: audit.RuleSession},
 	audit.EnrollmentEnded{Kind: audit.KindEnrollmentRevoked}, audit.GrantMoved{},
-	audit.GrantEnded{Kind: audit.KindGrantRevoked}, audit.GrantUsed{},
+	audit.GrantEnded{Kind: audit.KindGrantRevoked},
+	audit.GrantUsed{Incarnation: "12345678-1234-4234-8234-123456789abc",
+		Values: []audit.ReleasedValue{{Name: "EXAMPLE_TOKEN", ValueVersion: "memory-1"}}},
 	audit.RequestCreated{}, audit.RequestEnded{Kind: audit.KindRequestCancelled},
 	audit.RequestDecided{Kind: audit.KindRequestGranted}, audit.RequestJudged{}, audit.PolicyChanged{},
 }

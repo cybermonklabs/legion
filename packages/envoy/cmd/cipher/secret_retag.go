@@ -376,7 +376,7 @@ func checkRetagValue(s *secretSession, name string, held secretstore.HeldTags, a
 	value, err := s.backend.Read(s.ctx, held.Source, secretstore.ReadOptions{IncludeDeleted: true})
 	switch {
 	case err == nil:
-		return "", checkValueFor(secretType, value)
+		return "", checkValueFor(secretType, value.Text)
 	case s.backend.AccessDenied(err):
 		return fmt.Sprintf("the tags are written, but %s's value was not checked as %s secret's: the store refused this sign-in the read, which needs %s. The broker refuses a value its decoder refuses, and reports %s unservable with the decoder's reason", name, withArticle(secretType), s.backend.ValueReadPermission(), name), nil
 	default:

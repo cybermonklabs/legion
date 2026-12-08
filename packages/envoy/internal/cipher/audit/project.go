@@ -47,6 +47,7 @@ var (
 	}
 	grantUsedShape = map[string]fieldRule{
 		"airlock": ruleKeep, "names": ruleKeep, "policy_revision": ruleKeep,
+		"incarnation": ruleKeep, "values": ruleKeep,
 		"reason": ruleText, "call_reason": ruleText, "command": ruleCommand,
 	}
 	requestCreatedShape = map[string]fieldRule{

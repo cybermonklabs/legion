@@ -24,10 +24,10 @@ type abandoningCall struct {
 	cancel context.CancelFunc
 }
 
-func (s *abandoningCall) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (s *abandoningCall) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	if s.cut == "Read" {
 		s.cancel()
-		return "", fmt.Errorf("operation error Secrets Manager: GetSecretValue, %w", ctx.Err())
+		return secretstore.Value{}, fmt.Errorf("operation error Secrets Manager: GetSecretValue, %w", ctx.Err())
 	}
 	return s.Store.Read(ctx, source, secretstore.ReadOptions{})
 }

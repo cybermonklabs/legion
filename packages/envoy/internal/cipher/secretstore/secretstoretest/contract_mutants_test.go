@@ -29,10 +29,11 @@ type refStore struct {
 	held    map[string]secretstoretest.Fixture
 	serial  int
 	version map[string]int
+	listed  map[string]string
 }
 
 func newRefStore(mutant string) *refStore {
-	return &refStore{mutant: mutant, held: map[string]secretstoretest.Fixture{}, version: map[string]int{}}
+	return &refStore{mutant: mutant, held: map[string]secretstoretest.Fixture{}, version: map[string]int{}, listed: map[string]string{}}
 }
 
 func (s *refStore) put(f secretstoretest.Fixture) {
@@ -76,6 +77,7 @@ func (s *refStore) listing(id string, opts secretstore.ReadOptions) secretstore.
 	if ls.HasCurrentValue {
 		ls.Version = fmt.Sprintf("v%d", s.version[id])
 	}
+	s.listed[id] = ls.Version
 	if f.Deleted {
 		ls.Deleted = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	}
@@ -115,15 +117,19 @@ func (s *refStore) Describe(_ context.Context, id string, opts secretstore.ReadO
 	return ls, nil
 }
 
-func (s *refStore) Read(_ context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+func (s *refStore) Read(_ context.Context, source string, opts secretstore.ReadOptions) (secretstore.Value, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, id, _ := strings.Cut(source, ":")
 	held, ok := s.held[id]
 	if !ok || held.Value == "" || held.Deleted && !opts.IncludeDeleted && s.mutant != "reads-deleted" {
-		return "", secretstore.ErrNotFound
+		return secretstore.Value{}, secretstore.ErrNotFound
 	}
-	return held.Value, nil
+	version := fmt.Sprintf("v%d", s.version[id])
+	if s.mutant == "read-listing-version" {
+		version = s.listed[id]
+	}
+	return secretstore.Value{Text: held.Value, Version: version}, nil
 }
 
 func (s *refStore) ValidName(id string) error {
@@ -163,6 +169,7 @@ func TestStoreContractOnMutants(t *testing.T) {
 		"describes-deleted":     "a secret scheduled for deletion is absent unless the read asks for it",
 		"reads-deleted":         "a secret scheduled for deletion is absent unless the read asks for it",
 		"version-stays":         "a new value moves Version",
+		"read-listing-version":  "Read answers the value and version together after a rotation",
 		"mint-source":           "no source starts with mint:",
 		"off-key-on":            "OnKey answers the agent-secrets key",
 		"missing-key-reference": "OnKey answers the agent-secrets key",

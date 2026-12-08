@@ -632,7 +632,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	// The release's redactor reads every value the release handed out, so its row and its line
 	// hold none of them in the reason of the grant's request, the call's reason or the command.
 	use := grantUse{
-		names: releasedNames(read), redact: audit.NewRedactor(handedOut(read, release.Airlock)),
+		names: releasedNames(read), values: releasedVersions(read), redact: audit.NewRedactor(handedOut(read, release.Airlock)),
 		command: call.Command, callReason: callReasonOf(call.Reason, checked.reason),
 	}
 	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
@@ -664,18 +664,18 @@ func grantLocations(granted []requestedSecret) []string {
 // what it was minted from (mintedFrom), with the refusals every release answers: a name the store
 // no longer holds (ErrSecretNotInStore), a profile's scope the minter refused, which is logged as
 // a refused scope and handed back as it is, and any other failure named with the secret.
-func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret) (secrets.Minted, mintedFrom, error) {
-	minted, from, err := m.release(ctx, g, served)
+func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret) (secrets.Minted, mintedFrom, string, error) {
+	minted, from, version, err := m.release(ctx, g, served)
 	if errors.Is(err, secretstore.ErrNotFound) {
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %s", ErrSecretNotInStore, g.name)
+		return secrets.Minted{}, mintedFrom{}, "", fmt.Errorf("%w: %s", ErrSecretNotInStore, g.name)
 	}
 	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
 		m.logger().Warn(NarrowingRefusedMessage, "grant", grantID, "enrollment", enrollmentID, "name", g.name, "error", err)
 	}
 	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("read %s: %w", g.name, err)
+		return secrets.Minted{}, mintedFrom{}, "", fmt.Errorf("read %s: %w", g.name, err)
 	}
-	return minted, from, nil
+	return minted, from, version, nil
 }
 
 // recheckStoredSources checks every name of grantID that releases its stored value (a source no
@@ -901,24 +901,24 @@ func judgedAdminSecret(name string) error {
 // away meanwhile refuses it all the same, under the release's bound and not its caller's
 // cancellation (withoutCaller). A deleted secret stops releasing once the policy drops it:
 // `agent-secrets secret delete` rereads the name at once.
-func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret) (secrets.Minted, mintedFrom, error) {
+func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret) (secrets.Minted, mintedFrom, string, error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, err
+		return secrets.Minted{}, mintedFrom{}, "", err
 	}
 	if !minted {
 		stored, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
 		if err != nil {
-			return secrets.Minted{}, mintedFrom{}, err
+			return secrets.Minted{}, mintedFrom{}, "", err
 		}
-		return secrets.Minted{Value: m.trimmedValue(stored, g.name)}, mintedFrom{}, nil
+		return secrets.Minted{Value: m.trimmedValue(stored.Text, g.name)}, mintedFrom{}, stored.Version, nil
 	}
 	if secretType == policy.TypeAzureLogin && g.decision != policy.Approval {
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w: Azure login requires a person's approval", ErrMintFailed, secrets.ErrMintRefused)
+		return secrets.Minted{}, mintedFrom{}, "", fmt.Errorf("%w: %w: Azure login requires a person's approval", ErrMintFailed, secrets.ErrMintRefused)
 	}
 	mint := m.Minters[secretType]
 	if mint == nil {
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", g.name, secretType)
+		return secrets.Minted{}, mintedFrom{}, "", fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", g.name, secretType)
 	}
 	// The scope in effect of the GitHub profile the name is served as: its request's target's, or
 	// the profile's own. Create refused a target the profile cannot serve (checkTarget), and an
@@ -926,26 +926,26 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	// reaches; it is answered rather than minted, since a scope it cannot build is never widened.
 	scope, err := gitHubScope(g.name, served, g.target)
 	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, err
+		return secrets.Minted{}, mintedFrom{}, "", err
 	}
 	// The version the policy lists for the value this release reads, which a refusal of that
 	// value below is keyed on: a load that lists a newer one meanwhile decodes that one itself.
 	version := m.Policy.Get().ValueVersion(g.name)
 	value, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
 	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, err
+		return secrets.Minted{}, mintedFrom{}, "", err
 	}
-	spend := m.trimmedValue(value, g.name)
+	spend := m.trimmedValue(value.Text, g.name)
 	token, err := mint(ctx, mintRequest(g.name, secretType, served, spend, scope))
 	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
-		return secrets.Minted{}, mintedFrom{}, err
+		return secrets.Minted{}, mintedFrom{}, "", err
 	}
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, secrets.ErrMintStoredValue) {
 			// The release's caller went away first, so this failure is its leaving, not the
 			// upstream's: it writes no line. A refusal of the stored value is not one: the minter
 			// made it before any call, and the value is as bad whoever waits.
-			return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
+			return secrets.Minted{}, mintedFrom{}, "", fmt.Errorf("%w: %w", ErrMintFailed, err)
 		}
 		// The minter's error names its class and why, never the stored value or a token, so the
 		// line is safe to log; the session sees the same words as MINT_FAILED.
@@ -955,12 +955,12 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 			m.Policy.RefuseValue(refusal, g.name, version, secretType, err)
 			stop()
 		}
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
+		return secrets.Minted{}, mintedFrom{}, "", fmt.Errorf("%w: %w", ErrMintFailed, err)
 	}
 	if scope != nil {
 		m.noteLeftOut(g.name, scope, token)
 	}
-	return token, mintedFromOf(secretType, spend, scope), nil
+	return token, mintedFromOf(secretType, spend, scope), value.Version, nil
 }
 
 // withoutCaller is ctx's values and deadline without the cancellation its caller's leaving

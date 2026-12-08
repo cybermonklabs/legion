@@ -171,6 +171,11 @@ Its three indexes, (`at`, `id`), (`source_generation`, `xact_id`, `id`) and the 
 (`source_generation`, `id`) of rows with no `xact_id`, are concurrent builds that `migrate`
 applies.
 
+Each `grant.used` row records the store version read with each value delivered to the session, as `values` entries with `name` and `value_version`, sorted by name.
+The value and version come from the same store response, never an earlier listing.
+An airlock release records the UUID of the broker process that made it as `incarnation`; a session's own release records no incarnation.
+The release's log line keeps the same fields, and each optional field stays absent on rows that do not set it.
+
 Serving also opens one Store-owned work pool, capped at four connections, alongside its request
 pool and dedicated LISTEN connection.
 Grant-log reads use only the work pool; saturation or connection failure never borrows request

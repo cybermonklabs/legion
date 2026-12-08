@@ -40,9 +40,9 @@ type failingSecretRead struct {
 	err    error
 }
 
-func (f failingSecretRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (f failingSecretRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	if source == f.source {
-		return "", f.err
+		return secretstore.Value{}, f.err
 	}
 	return f.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }

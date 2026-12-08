@@ -73,14 +73,21 @@ const DefaultName = "aws-secrets-manager"
 // internal/cipher/api divides it among the pods (RereadOverallFor), and says why it is this rate.
 var DefaultRereadBudget = ratelimit.Limit{Every: 250 * time.Millisecond, Burst: 10}
 
+// Value is the text and the store's version id returned by the same value read.
+// Version is never metadata read before or after that value.
+type Value struct {
+	Text    string
+	Version string
+}
+
 // Reader answers a granted secret's value: what releasing a grant needs, and nothing more.
 type Reader interface {
-	// Read answers the current value of the secret source names (Listing.Source): ErrNotFound
+	// Read answers the current value and its version from the same store response: ErrNotFound
 	// for one the store no longer holds, one with no current value and, unless opts.IncludeDeleted
 	// asks for it where the store's service still serves one, one scheduled for deletion; and an
 	// error wrapping ErrValueNotText for a current value that is not text. The broker sets no
 	// option; the agent-secrets CLI's retag reads with IncludeDeleted, as main's did.
-	Read(ctx context.Context, source string, opts ReadOptions) (string, error)
+	Read(ctx context.Context, source string, opts ReadOptions) (Value, error)
 }
 
 // ReadOptions asks List, Describe and Read for more than the policy reads. The broker sets

@@ -104,14 +104,14 @@ func (w *refWriter) Describe(_ context.Context, id string, opts secretstore.Read
 	return w.listing(e, opts), nil
 }
 
-func (w *refWriter) Read(_ context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (w *refWriter) Read(_ context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	e := w.entry(strings.TrimPrefix(source, "ref:"), false)
 	if e == nil || e.value == "" {
-		return "", secretstore.ErrNotFound
+		return secretstore.Value{}, secretstore.ErrNotFound
 	}
-	return e.value, nil
+	return secretstore.Value{Text: e.value, Version: fmt.Sprintf("v%d", e.version)}, nil
 }
 
 func (w *refWriter) ValidName(string) error         { return nil }

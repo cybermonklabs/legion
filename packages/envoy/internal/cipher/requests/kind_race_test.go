@@ -23,7 +23,7 @@ type retagDuringRead struct {
 	err    *error
 }
 
-func (r retagDuringRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (r retagDuringRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	r.once.Do(func() { *r.err = r.during(ctx) })
 	return r.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }

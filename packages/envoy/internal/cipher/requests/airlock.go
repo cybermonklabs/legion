@@ -1043,7 +1043,7 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 	// The same grant.used row and line a session's own release writes, marked as the proxy's: the
 	// values did leave the broker, and an operator reading the trail must see that they did. The
 	// reason it records is redacted of each value this release read for the proxy.
-	use := grantUse{names: releasedNames(read), airlock: true, redact: audit.NewRedactor(handedOut(read, nil))}
+	use := grantUse{names: releasedNames(read), airlock: true, incarnation: m.Incarnation, redact: audit.NewRedactor(handedOut(read, nil))}
 	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err

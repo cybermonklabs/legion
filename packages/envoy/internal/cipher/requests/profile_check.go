@@ -207,7 +207,7 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 	// The line-ending rule is spent here as the release spends it (Machine.release), and writes no
 	// line: the release logs TrailingLineEndingRemovedMessage once for each value the rule
 	// changed, and a check that logged it too would write that line twice for one release.
-	value, _ := policy.TrimLineEnding(stored)
+	value, _ := policy.TrimLineEnding(stored.Text)
 	switch err := m.checkMint(ctx, mint, name, served, value, scope); {
 	case err == nil:
 		return true, nil

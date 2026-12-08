@@ -227,21 +227,21 @@ func (s *Store) Describe(_ context.Context, id string, opts secretstore.ReadOpti
 
 // Read answers the value of the secret source names: ErrNotFound for a source no memory secret has,
 // one with no value and, unless opts.IncludeDeleted asks for it, one scheduled for deletion.
-func (s *Store) Read(_ context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+func (s *Store) Read(_ context.Context, source string, opts secretstore.ReadOptions) (secretstore.Value, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.begin("read"); err != nil {
-		return "", err
+		return secretstore.Value{}, err
 	}
 	id, ok := strings.CutPrefix(source, sourcePrefix)
 	if !ok {
-		return "", secretstore.ErrNotFound
+		return secretstore.Value{}, secretstore.ErrNotFound
 	}
 	secret, held := s.secrets[id]
 	if !held || secret.DeletedAt != nil && !opts.IncludeDeleted || secret.Value == "" {
-		return "", secretstore.ErrNotFound
+		return secretstore.Value{}, secretstore.ErrNotFound
 	}
-	return secret.Value, nil
+	return secretstore.Value{Text: secret.Value, Version: "memory-" + strconv.FormatUint(s.version[id], 10)}, nil
 }
 
 // errNameRule is ValidName's refusal.

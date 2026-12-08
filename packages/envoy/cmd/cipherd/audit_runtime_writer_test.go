@@ -688,11 +688,11 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 		return d["applied"] == true && d["verdict"] == "granted"
 	case "applied false, verdict refused":
 		return d["applied"] == false && d["verdict"] == "refused"
-	case "session {names, reason, command}", "session {names, reason, command, policy_revision}":
+	case "session {names, reason, command}", "session {names, reason, command, policy_revision}", "session {names, reason, command, policy_revision, values}":
 		return writerKeysExactly(d, v)
 	case "session with call_reason":
 		return has("names") && has("reason") && has("command") && has("call_reason")
-	case "airlock {names, reason, airlock:true}", "airlock {names, reason, airlock:true, policy_revision}":
+	case "airlock {names, reason, airlock:true}", "airlock {names, reason, airlock:true, policy_revision}", "airlock {names, reason, airlock:true, policy_revision, incarnation}":
 		return writerKeysExactly(d, v) && d["airlock"] == true
 	case "a name served in both revisions, the fields that changed", "a name added: every field, old null", "a name removed: every field, new null":
 		return writerPolicyChange(v, d)

@@ -31,7 +31,7 @@ type countedReads struct {
 	reads  *atomic.Int64
 }
 
-func (c countedReads) Read(ctx context.Context, source string, options secretstore.ReadOptions) (string, error) {
+func (c countedReads) Read(ctx context.Context, source string, options secretstore.ReadOptions) (secretstore.Value, error) {
 	if source == c.source {
 		c.reads.Add(1)
 	}

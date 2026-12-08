@@ -172,10 +172,12 @@ type ReleaseCall struct {
 // the reason of the grant's request, which checkRelease read: the names it released and what its
 // caller adds.
 type grantUse struct {
-	names []string
+	names  []string
+	values []audit.ReleasedValue
 	// airlock marks the proxy's release (AirlockValues), which starts no command; command and
 	// callReason are the session's release's (Values) alone.
-	airlock bool
+	airlock     bool
+	incarnation string
 	// redact is the release's redactor (audit.NewRedactor of the values it handed out, handedOut),
 	// which every text of the row and the line passes through.
 	redact audit.Redactor
@@ -200,8 +202,11 @@ func (u grantUse) event(grantID string, checked grantRelease) audit.GrantUsed {
 		EnrollmentID: checked.enrollmentID, RequestID: checked.requestID, GrantID: grantID,
 		Actor: "session:" + checked.enrollmentID, Names: u.names, Reason: u.redact.Text(checked.reason),
 		Redactor: u.redact,
+		Values:   u.values,
 	}
-	if !u.airlock {
+	if u.airlock {
+		used.Incarnation = u.incarnation
+	} else {
 		redactCall := u.redact.Text
 		if utf8.RuneCountInString(u.callReason) == record.MaxReasonRunes {
 			redactCall = u.redact.CutText
@@ -245,6 +250,8 @@ type releasedName struct {
 	// name the airlock does not hold back, and goes no further than the loop for one it does,
 	// which the session holds placeholders for instead.
 	value string
+	// valueVersion is the version returned with the stored value read for this name.
+	valueVersion string
 	// split is how that value takes apart into slots, for a name the airlock holds back: the
 	// real value behind each slot, which the proxy swaps into a request, and how the shape the
 	// session holds is filled with those slots' placeholders. airlockSplitOf always answers a
@@ -317,13 +324,13 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served)
+		minted, from, version, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served)
 		if err != nil {
 			return nil, err
 		}
 		// Held for the give-back as soon as it is read, so a split that refuses this value gives
 		// it back as well as every value before it.
-		read = append(read, releasedName{name: g.name, value: minted.Value, expires: minted.Expires, secretType: served.Type(),
+		read = append(read, releasedName{name: g.name, value: minted.Value, valueVersion: version, expires: minted.Expires, secretType: served.Type(),
 			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, from: from})
 		released := &read[len(read)-1]
 		way := ""
@@ -433,6 +440,28 @@ func releasedNames(read []releasedName) []string {
 		names[i] = released.name
 	}
 	return names
+}
+
+// releasedVersions names the store version read for each name the session received, never a
+// placeholder. The store supplied each version in the same call as its value.
+func releasedVersions(read []releasedName) []audit.ReleasedValue {
+	count := 0
+	for _, released := range read {
+		if !released.behindAirlock() {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	values := make([]audit.ReleasedValue, 0, count)
+	for _, released := range read {
+		if !released.behindAirlock() {
+			values = append(values, audit.ReleasedValue{Name: released.name, ValueVersion: released.valueVersion})
+		}
+	}
+	slices.SortFunc(values, func(a, b audit.ReleasedValue) int { return strings.Compare(a.Name, b.Name) })
+	return values
 }
 
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage

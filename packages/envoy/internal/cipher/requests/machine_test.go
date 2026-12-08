@@ -1008,7 +1008,7 @@ type gatedReader struct {
 	gate    chan struct{}
 }
 
-func (g gatedReader) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+func (g gatedReader) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	g.entered <- struct{}{}
 	<-g.gate
 	return g.Reader.Read(ctx, source, secretstore.ReadOptions{})

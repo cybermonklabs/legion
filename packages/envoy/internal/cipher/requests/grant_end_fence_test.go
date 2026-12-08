@@ -387,7 +387,7 @@ type readHook struct {
 	during func(ctx context.Context)
 }
 
-func (h readHook) Read(ctx context.Context, source string, options secretstore.ReadOptions) (string, error) {
+func (h readHook) Read(ctx context.Context, source string, options secretstore.ReadOptions) (secretstore.Value, error) {
 	if source == h.source {
 		h.during(ctx)
 	}

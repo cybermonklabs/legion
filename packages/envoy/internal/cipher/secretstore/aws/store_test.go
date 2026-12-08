@@ -133,7 +133,7 @@ func TestAWSReadReturnsErrNotFoundForASecretScheduledForDeletion(t *testing.T) {
 		t.Fatalf("Read(InvalidRequestException) = %v, want ErrNotFound", err)
 	}
 	deleting := awstest.LocalSecret{Name: "dev/agent-secrets/deleting", Value: "v", DeletedAt: new(time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC))}
-	if v, err := (awsstore.Store{Client: awstest.NewLocal(deleting)}).Read(context.Background(), deleting.Name, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) || v != "" {
+	if v, err := (awsstore.Store{Client: awstest.NewLocal(deleting)}).Read(context.Background(), deleting.Name, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) || v != (secretstore.Value{}) {
 		t.Fatalf("Read(a Local secret scheduled for deletion) = %q, %v; want ErrNotFound and no value", v, err)
 	}
 }

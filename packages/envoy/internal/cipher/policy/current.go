@@ -931,7 +931,7 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		case err != nil:
 			outcome.err = err
 		default:
-			if err := DecodeValue(read.key.secretType, value); err != nil {
+			if err := DecodeValue(read.key.secretType, value.Text); err != nil {
 				outcome.refused, outcome.why = true, err.Error()
 			}
 		}

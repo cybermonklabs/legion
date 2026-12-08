@@ -228,6 +228,10 @@ type GrantUsed struct {
 	// PolicyRevision is the committed policy revision the release ran under, an exact decimal
 	// string, left out of the detail and the line when empty: a release under no revision.
 	PolicyRevision string `source:"broker"`
+	// Incarnation names the airlock process that made the release, absent for a session release.
+	Incarnation string `source:"broker"`
+	// Values records the store's version of each released stored value, sorted by name.
+	Values []ReleasedValue `source:"broker"`
 	// Redactor is that release's own, which made Reason and Session's text. It is a redaction
 	// input alone: no row, line or facts object holds it, and FreezeFacts redacts the row's frozen
 	// reason and detail with it. The zero Redactor redacts the credentials of a known shape alone.
@@ -245,19 +249,23 @@ func (e GrantUsed) Row() (Row, error) {
 	var detail any
 	if e.Session == nil {
 		detail = struct {
-			Airlock        bool     `json:"airlock"`
-			Names          []string `json:"names"`
-			PolicyRevision string   `json:"policy_revision,omitempty"`
-			Reason         string   `json:"reason"`
-		}{true, e.Names, e.PolicyRevision, e.Reason.String()}
+			Airlock        bool            `json:"airlock"`
+			Incarnation    string          `json:"incarnation,omitempty"`
+			Names          []string        `json:"names"`
+			PolicyRevision string          `json:"policy_revision,omitempty"`
+			Reason         string          `json:"reason"`
+			Values         []ReleasedValue `json:"values,omitempty"`
+		}{true, e.Incarnation, e.Names, e.PolicyRevision, e.Reason.String(), e.Values}
 	} else {
 		detail = struct {
-			CallReason     string   `json:"call_reason,omitempty"`
-			Command        []string `json:"command"`
-			Names          []string `json:"names"`
-			PolicyRevision string   `json:"policy_revision,omitempty"`
-			Reason         string   `json:"reason"`
-		}{e.Session.CallReason.String(), e.Session.Command.Args(), e.Names, e.PolicyRevision, e.Reason.String()}
+			CallReason     string          `json:"call_reason,omitempty"`
+			Command        []string        `json:"command"`
+			Incarnation    string          `json:"incarnation,omitempty"`
+			Names          []string        `json:"names"`
+			PolicyRevision string          `json:"policy_revision,omitempty"`
+			Reason         string          `json:"reason"`
+			Values         []ReleasedValue `json:"values,omitempty"`
+		}{e.Session.CallReason.String(), e.Session.Command.Args(), e.Incarnation, e.Names, e.PolicyRevision, e.Reason.String(), e.Values}
 	}
 	return row(keys{kind: KindGrantUsed, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
 		[]Kind{KindGrantUsed}, detail)
@@ -280,6 +288,12 @@ func (e GrantUsed) Attrs() []any {
 	}
 	if e.PolicyRevision != "" {
 		attrs = append(attrs, "policy_revision", e.PolicyRevision)
+	}
+	if e.Incarnation != "" {
+		attrs = append(attrs, "incarnation", e.Incarnation)
+	}
+	if len(e.Values) > 0 {
+		attrs = append(attrs, "values", e.Values)
 	}
 	return attrs
 }

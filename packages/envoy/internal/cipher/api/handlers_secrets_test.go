@@ -481,9 +481,9 @@ type abandoningReader struct {
 	cancel context.CancelFunc
 }
 
-func (r abandoningReader) Read(ctx context.Context, _ string, _ secretstore.ReadOptions) (string, error) {
+func (r abandoningReader) Read(ctx context.Context, _ string, _ secretstore.ReadOptions) (secretstore.Value, error) {
 	r.cancel()
-	return "", fmt.Errorf("operation error Secrets Manager: GetSecretValue, %w", ctx.Err())
+	return secretstore.Value{}, fmt.Errorf("operation error Secrets Manager: GetSecretValue, %w", ctx.Err())
 }
 
 // postReread sends one reread of name with headers, answering the status, headers and body: the

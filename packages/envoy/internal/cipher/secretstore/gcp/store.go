@@ -364,7 +364,7 @@ func (g Store) onKey(keyVersion string) bool {
 // scheduled for deletion, so the read is AccessSecretVersion's alone, as main's CLI made it: Secret
 // Manager serves such a secret's value until its expire_time. No verdict of that read is held, so
 // the broker's held verdicts stay its own.
-func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (secretstore.Value, error) {
 	words := g.words()
 	if !opts.IncludeDeleted {
 		if err := g.held.verdict(source, func() error {
@@ -381,7 +381,7 @@ func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOpt
 				return words.Failed("secret manager "+source, err)
 			}
 		}); err != nil {
-			return "", err
+			return secretstore.Value{}, err
 		}
 	}
 	latest := source + "/versions/" + gcpLatest
@@ -389,7 +389,7 @@ func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOpt
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.NotFound:
-		return "", words.Missing(err)
+		return secretstore.Value{}, words.Missing(err)
 	case codes.FailedPrecondition:
 		// A disabled or destroyed latest version answers FAILED_PRECONDITION, and that is the
 		// secret having no value. Google does not document it as the code's only meaning (an
@@ -406,17 +406,17 @@ func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOpt
 			}
 			return words.Failed("secret manager "+latest, accessErr)
 		}); err != nil {
-			return "", err
+			return secretstore.Value{}, err
 		}
-		return "", words.Failed("secret manager "+latest, accessErr)
+		return secretstore.Value{}, words.Failed("secret manager "+latest, accessErr)
 	default:
-		return "", words.Failed("secret manager "+latest, err)
+		return secretstore.Value{}, words.Failed("secret manager "+latest, err)
 	}
 	data := out.GetPayload().GetData()
 	if len(data) == 0 || !utf8.Valid(data) {
-		return "", words.NotText("secret manager "+latest, "a non-empty UTF-8 string")
+		return secretstore.Value{}, words.NotText("secret manager "+latest, "a non-empty UTF-8 string")
 	}
-	return string(data), nil
+	return secretstore.Value{Text: string(data), Version: out.GetName()[strings.LastIndex(out.GetName(), "/")+1:]}, nil
 }
 
 // gcpErr is a Secret Manager error as the broker logs it: the call's gRPC status code alone, never
