@@ -325,6 +325,111 @@ func TestExclusiveLeavesThePeriodUnservedWhenShutdownCutsThePassShort(t *testing
 	}
 }
 
+// A pass that reports it did not complete is a part of a pass, as one shutdown cut short is: it
+// serves no period, so a tick later inside the same period runs the pass again, and the tick
+// after the pass completed finds the period served. The outcome tells the three attempts apart,
+// and the incomplete one writes the line a person reads the repeated attempts by.
+func TestExclusiveAttemptLeavesThePeriodUnservedWhenThePassIsIncomplete(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := context.Background()
+	const name, period = "incomplete-pass", time.Hour
+	due := time.Date(2026, 11, 7, 12, 37, 19, 0, time.UTC)
+
+	passes := 0
+	attempt := func(due time.Time, completes bool) duty.Outcome {
+		return duty.ExclusiveAttempt(ctx, logger, leases, name, due, period, func(context.Context) bool {
+			passes++
+			return completes
+		})
+	}
+	requireServed := func(want bool, when string) {
+		t.Helper()
+		if served, err := duty.PeriodServed(ctx, database.Pool, name, due, period); err != nil || served != want {
+			t.Fatalf("%s the period reads served = %t, %v; want %t", when, served, err, want)
+		}
+	}
+
+	if got := attempt(due, false); got != duty.Incomplete || passes != 1 {
+		t.Fatalf("the attempt whose pass reported it incomplete came to %v after %d passes, want Incomplete after 1:\n%s", got, passes, logs.String())
+	}
+	incomplete := `msg="dispatch duty: leased pass incomplete; its period is left unserved" lease=` + name +
+		` due=2026-11-07T12:37:19Z period=2026-11-07T12:00:00Z`
+	if !strings.Contains(logs.String(), incomplete) {
+		t.Errorf("the line an incomplete attempt wrote does not read %q:\n%s", incomplete, logs.String())
+	}
+	if strings.Contains(logs.String(), "leased pass ran") {
+		t.Errorf("the incomplete attempt wrote the line of a pass that ran:\n%s", logs.String())
+	}
+	requireServed(false, "after the incomplete pass,")
+
+	if got := attempt(due.Add(10*time.Minute), true); got != duty.Ran || passes != 2 {
+		t.Fatalf("the next attempt in the same period came to %v after %d passes, want Ran after 2:\n%s", got, passes, logs.String())
+	}
+	requireServed(true, "after the pass that completed,")
+
+	if got := attempt(due.Add(20*time.Minute), true); got != duty.AlreadyServed || passes != 2 {
+		t.Errorf("the attempt after the period was served came to %v after %d passes, want AlreadyServed after 2", got, passes)
+	}
+}
+
+// An attempt that finds another session inside its pass has served nothing and learned nothing of
+// the period, so it reports NotRun, which a loop that must see its period served repeats, and not
+// AlreadyServed, which it waits out.
+func TestExclusiveAttemptReportsALeaseAnotherCallerHoldsAsNotRun(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	ctx := context.Background()
+
+	inside, finish := make(chan struct{}), make(chan struct{})
+	first := make(chan bool, 1)
+	go func() {
+		first <- duty.Exclusive(ctx, nil, leases, "compaction", time.Time{}, 0, func(context.Context) {
+			close(inside)
+			<-finish
+		})
+	}()
+	defer func() {
+		close(finish)
+		if !testwait.Receive(t, "the first caller to report whether it ran its pass", first) {
+			t.Error("the first caller did not take the lease")
+		}
+	}()
+	testwait.Receive(t, "the first caller to enter its pass", inside)
+
+	secondRan := false
+	if got := duty.ExclusiveAttempt(ctx, nil, leases, "compaction", time.Time{}, 0, func(context.Context) bool {
+		secondRan = true
+		return true
+	}); got != duty.NotRun || secondRan {
+		t.Errorf("the attempt at a lease the first caller holds came to %v (pass ran: %t), want NotRun with no pass", got, secondRan)
+	}
+}
+
+// PeriodEnd is where the period a due falls in stops: the start of the next one, so a due at a
+// boundary has a whole period before its end.
+func TestPeriodEndIsTheStartOfTheNextPeriod(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		due    time.Time
+		period time.Duration
+		want   time.Time
+	}{
+		{"inside an hour", time.Date(2026, 11, 7, 12, 37, 19, 0, time.UTC), time.Hour, time.Date(2026, 11, 7, 13, 0, 0, 0, time.UTC)},
+		{"at a boundary", time.Date(2026, 11, 7, 13, 0, 0, 0, time.UTC), time.Hour, time.Date(2026, 11, 7, 14, 0, 0, 0, time.UTC)},
+		{"a day ends at UTC midnight", time.Date(2026, 11, 7, 23, 59, 59, 0, time.UTC), 24 * time.Hour, time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)},
+	} {
+		if got := duty.PeriodEnd(row.due, row.period); !got.Equal(row.want) {
+			t.Errorf("%s: the period of %s ends at %s, want %s", row.name, row.due, got, row.want)
+		}
+	}
+}
+
 // A shutdown can arrive while the gate reads the loop's last pass on the lease's own connection.
 // That read must not end the connection, or the unlock after it runs on a closed connection. The
 // read keeps waiting after the cancel, and once it answers the stopped gate starts no pass, gives

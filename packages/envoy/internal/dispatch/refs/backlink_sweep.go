@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,9 +45,16 @@ import (
 // first sweep that ended, the start moved by each sweep that starts before any has ended, so the
 // first pair is one sweep's. It logs `dispatch: backlink count sweep started` and `dispatch:
 // backlink count sweep ended`, the second with the sweep's length.
+//
+// A sweep that stops - at an issue it fails to compare, at a catalog that moved, or in a process
+// that holds no definition yet - does not serve the day: the lease's record of the day in
+// duty_passes is written only for a sweep that ended, and RunBacklinkSweep tries again each
+// backlinkSweepRetry until one does, so a lost mark waits for the next try of the same day and not
+// for the next day. Each try compares every issue from the start, and a sweep that stopped records
+// no end.
 
-// BacklinkSweepLease is the lease the sweep runs under (duty.Exclusive), whatever the definition:
-// one sweep at a time across the processes, and one in each BacklinkSweepPeriod.
+// BacklinkSweepLease is the lease the sweep runs under (duty.ExclusiveAttempt), whatever the
+// definition: one sweep at a time across the processes, and one in each BacklinkSweepPeriod.
 const BacklinkSweepLease = "backlink-count-sweep"
 
 // BacklinkSweepPeriod is how often the sweep runs: once a day.
@@ -68,25 +76,95 @@ const backlinkSweepRankSQL = backlinkIssueLinksSQL + `
 	) k
 	order by k.gone, k.n desc, k.key collate "C"`
 
+// backlinkSweepRetry is how long RunBacklinkSweep waits before it tries again inside a period it
+// has not served: after a sweep that stopped or a process that held no definition, and after an
+// attempt another process's lease or an unreadable lease or record refused. Each further attempt
+// in a row waits twice as long as the one before, up to backlinkSweepRetryMax, so a fault that
+// does not clear is not a full comparison of every issue each minute of the day.
+const (
+	backlinkSweepRetry    = time.Minute
+	backlinkSweepRetryMax = time.Hour
+)
+
 // RunBacklinkSweep runs the sweep of the definition identity holds until ctx ends, under leases'
-// lease BacklinkSweepLease once in each BacklinkSweepPeriod across the processes (duty.RunLeased),
-// the first tick at its start: a process whose tick finds the period swept already, by itself or
-// by another process, skips it. A tick while the process holds no definition sweeps nothing.
+// lease BacklinkSweepLease once in each BacklinkSweepPeriod across the processes
+// (duty.ExclusiveAttempt), the first attempt at its start: an attempt that finds the period swept
+// already, by itself or by another process, waits for the next period. A period is served only by
+// a sweep that ended (BacklinkIdentity.sweep). After a sweep that stopped, a process that holds no
+// definition, a lease another process holds, or a lease or record it could not read, it tries
+// again after backlinkSweepRetry, in the same period, until one attempt serves it.
 func RunBacklinkSweep(ctx context.Context, identity *BacklinkIdentity, leases duty.Leases) {
-	ctx = store.WithTransactionTracking(ctx)
-	duty.RunLeasedTo(ctx, identity.log, leases, BacklinkSweepLease, BacklinkSweepPeriod, duty.TickAtStart, identity.sweep)
+	runBacklinkSweepOn(ctx, clock.Real(), identity, leases, BacklinkSweepPeriod, backlinkSweepRetry)
 }
 
-// sweep is one sweep of the definition the process holds, its failure logged.
-func (i *BacklinkIdentity) sweep(ctx context.Context) {
+// runBacklinkSweepOn is RunBacklinkSweep with its waits on c and its period and retry given, so a
+// check drives the loop on a fake clock. The lease's own statements keep their bound on the wall
+// clock (duty.ExclusiveAttempt).
+//
+// A period served, by this attempt or another process's, is waited out from the moment the attempt
+// began: the next attempt is one period later, so it falls in the next period, as a ticker of that
+// period would deliver it. Any other attempt is repeated after the wait of its place in a row of
+// them (retry, then twice as long each time, up to backlinkSweepRetryMax), or at the end of the
+// period the attempt fell in when that is sooner, so the first attempt of the next period is not
+// late.
+func runBacklinkSweepOn(ctx context.Context, c clock.Clock, identity *BacklinkIdentity, leases duty.Leases, period, retry time.Duration) {
+	ctx = store.WithTransactionTracking(ctx)
+	backoff := retry
+	for ctx.Err() == nil {
+		due := c.Now()
+		var wait time.Duration
+		switch duty.ExclusiveAttempt(ctx, identity.log, leases, BacklinkSweepLease, due, period, identity.sweep) {
+		case duty.Ran, duty.AlreadyServed:
+			backoff = retry
+			wait = due.Add(period).Sub(c.Now())
+		default:
+			wait = min(backoff, duty.PeriodEnd(due, period).Sub(c.Now()))
+			backoff = min(2*backoff, max(backlinkSweepRetryMax, retry))
+		}
+		if c.Sleep(ctx, wait) != nil {
+			return
+		}
+	}
+}
+
+// sweep is one attempt at the sweep of the definition the process holds, and whether the sweep
+// ended, which is what serves the period (duty.ExclusiveAttempt). A sweep that stopped is logged
+// and answers false, so the period stays unserved and the next attempt sweeps again from the
+// first issue, the ones before the failure and the ones after it.
+//
+// A process that holds no definition registers one first (Refresh), as its identity's timer
+// would, so a process that boots before that timer's first tick, or while the catalog could not
+// be verified, answers false rather than serving the period with no sweep. A sweep that stopped
+// at a catalog that moved (ErrBacklinkCatalogMoved) registers the definition over the new catalog
+// before it answers, so the next attempt sweeps that one.
+func (i *BacklinkIdentity) sweep(ctx context.Context) bool {
 	definition, ok := i.Current()
 	if !ok {
-		i.logger().Info("dispatch: backlink count sweep skipped: the process holds no definition", "process", i.process)
-		return
+		i.refreshForSweep(ctx)
+		if definition, ok = i.Current(); !ok {
+			i.logger().Info("dispatch: backlink count sweep skipped: the process holds no definition", "process", i.process)
+			return false
+		}
 	}
 	worker := i.worker(definition)
-	if _, err := worker.sweep(ctx); err != nil && ctx.Err() == nil {
+	_, err := worker.sweep(ctx)
+	if err == nil {
+		return true
+	}
+	if ctx.Err() == nil {
 		worker.logger().Error("dispatch: backlink count sweep", "process", worker.Process, "definition", worker.Definition, "error", err)
+		if errors.Is(err, ErrBacklinkCatalogMoved) {
+			i.refreshForSweep(ctx)
+		}
+	}
+	return false
+}
+
+// refreshForSweep is Refresh with its failure logged, for a sweep that needs the definition the
+// catalog now calls for.
+func (i *BacklinkIdentity) refreshForSweep(ctx context.Context) {
+	if err := i.Refresh(ctx); err != nil && ctx.Err() == nil {
+		i.logger().Error("dispatch: backlink count sweep: refresh the process's definition", "process", i.process, "error", err)
 	}
 }
 
@@ -106,7 +184,8 @@ type backlinkPartDifference struct {
 
 // sweep is one sweep of the worker's definition, from the record of its start to the record of its
 // end. It stops, recording no end, at the first issue it fails to compare, at a catalog the
-// definition no longer reads as registered over (ErrBacklinkCatalogMoved), and when ctx ends.
+// definition no longer reads as registered over (ErrBacklinkCatalogMoved), and when ctx ends; the
+// issues after the one it stopped at are not compared, and the next sweep compares them all.
 func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 	var swept backlinkSwept
 	switch err := w.Pool.QueryRow(ctx, `
