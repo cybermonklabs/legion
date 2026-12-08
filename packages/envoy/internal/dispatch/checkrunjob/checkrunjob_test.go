@@ -828,11 +828,12 @@ func TestCheckrunjobReachesNoStore(t *testing.T) {
 }
 
 // TestJobOfRefusesANameOneJobMakesTwoWaysAsThatJobsOwn holds that a name only one job of the
-// file can make, though under two of its candidates, gets that job's own refusal and never the
-// refusal of two jobs (409 CHECK_RUN_TWO_JOBS at the route), which says two jobs can make it. The
-// job here has no matrix and a name that starts with an expression, so it has no job name (R5), as
-// a called workflow's job named ${{ inputs.os }} build has; the expression can read the calling
-// job's name and its " / " too.
+// file can make, though under two of its candidates, gets that job's own refusal: its candidates
+// are refused by the same one job, so they give one outcome, and the name is not refused as 409
+// CHECK_RUN_TWO_JOBS, which JobOf gives where two candidates give two outcomes. The job here has
+// no matrix and a name that starts with an expression, so it has no job name (R5), as a called
+// workflow's job named ${{ inputs.os }} build has; the expression can read the calling job's name
+// and its " / " too.
 func TestJobOfRefusesANameOneJobMakesTwoWaysAsThatJobsOwn(t *testing.T) {
 	t.Parallel()
 	jobs := ReadJobs([]byte("jobs:\n  b:\n    name: ${{ inputs.os }} build\n    runs-on: x\n    steps: []\n"))
@@ -844,7 +845,7 @@ func TestJobOfRefusesANameOneJobMakesTwoWaysAsThatJobsOwn(t *testing.T) {
 		case err == nil:
 			t.Errorf("JobOf(%q) maps to %q; want no job, as its one job has no job name", checkRun, job)
 		case errors.As(err, &two):
-			t.Errorf("JobOf(%q) refuses as two jobs can make it, naming %q; want the refusal of the one job, whose name holds an expression", checkRun, two.Jobs)
+			t.Errorf("JobOf(%q) refuses as reading two ways, with the readings %q; want the one job's own refusal, as its candidates are refused by that one job and so give one outcome", checkRun, two.Readings)
 		case errors.As(err, &shared):
 			t.Errorf("JobOf(%q) refuses as a shared job name (%v); want the refusal of the one job, whose name holds an expression", checkRun, err)
 		}
