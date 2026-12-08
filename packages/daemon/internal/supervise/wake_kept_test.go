@@ -124,6 +124,72 @@ func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T)
 	}
 }
 
+// A launch kept in the second queue gains the merger's sign-off mark while stopped. Its next
+// launch returns in the first queue, ahead of a first-queue wake that joined while it was away,
+// with the original join time and turn count in its line beside the sign-off reason.
+//
+// Leaving the kept place in the second queue lets the younger first-queue wake run first; joining
+// afresh in the first queue does too. Resetting the join loses the old time or the turn while stopped.
+func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) {
+	h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
+	pacer := h.deps.WakePace.Pacer
+	pacer.Join(wakepace.Second) // Spend the burst.
+	h.startedBy(h.m, 40)
+	h.must(RequestSpawn{Claim: h.token})
+	original := waitingPlace(t, h.m)
+	if original.Queue() != wakepace.Second {
+		t.Fatalf("the unsigned launch waits in %s, want the second queue", original.Queue())
+	}
+	joined := original.JoinedAt()
+	h.must(RequestStop{Claim: h.token, By: SuspendedByController})
+	h.wantState(StateRetired)
+	if !original.Estimate().IsZero() {
+		t.Fatal("the stopped launch still occupies the pacing queue")
+	}
+	h.clock.Advance(2 * (wakeInterval + wakePart))
+	pacer.Join(wakepace.Second) // Spend the refilled burst after the old turn.
+	younger := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	h.mustPostTo(younger, MessageMarked{Claim: secondToken, At: h.clock.Now()})
+	h.mustPostTo(younger, RequestRuleResume{Claim: secondToken, Reason: "a waiting message"})
+	other := h.machineFor(wakeClaim(thirdToken, StateQueued))
+	h.mustPostTo(other, RequestSpawn{Claim: thirdToken})
+
+	h.signOffStart(h.m, 41)
+	if c := h.claim(); !c.SignOffMarked() {
+		t.Fatal("the stopped merger has no standing sign-off mark")
+	}
+	h.must(RequestRetry{Claim: h.token})
+	returned := waitingPlace(t, h.m)
+	if returned.Queue() != wakepace.First || !returned.Before(waitingPlace(t, younger)) || !returned.JoinedAt().Equal(joined) {
+		t.Fatalf("the returned place waits in %s, joined %s, until %s; want the old join %s in the first queue before the younger wake",
+			returned.Queue(), returned.JoinedAt(), returned.Estimate(), joined)
+	}
+	h.wantStarts(h.token, 0)
+	h.wantStarts(secondToken, 0)
+	h.wantStarts(thirdToken, 0)
+
+	h.advanceToTurn(h.m)
+
+	h.wantStarts(h.token, 1)
+	h.wantStarts(secondToken, 0)
+	h.wantStarts(thirdToken, 0)
+	let, out := returned.Let()
+	if !out || !let.KeptPlace || !let.JoinedAt.Equal(joined) || let.Turns != 2 {
+		t.Fatalf("the returned launch's let-out = %+v, out %t; want the kept join %s and two turns", let, out, joined)
+	}
+	h.wantWakeLine(h.token, "paced=true", "keptPlace=true", "queue=message", "reason=sign-off", "turnsWaited=2",
+		"waitedFor="+let.At.Sub(joined).String(),
+		"joinedAt="+joined.Truncate(time.Millisecond).Format("2006-01-02T15:04:05.000Z07:00"),
+		"letOutAt="+let.At.Truncate(time.Millisecond).Format("2006-01-02T15:04:05.000Z07:00"))
+	h.advanceToTurn(younger)
+	h.wantStarts(secondToken, 1)
+	h.wantStarts(thirdToken, 0)
+	h.wantWakeLine(secondToken, "queue=message", "reason=message")
+	h.advanceToTurn(other)
+	h.wantStarts(thirdToken, 1)
+	wantNoReason(t, h.wantWakeLine(thirdToken, "queue=other"))
+}
+
 // The operator's retry of a launch the operator stopped while it waited runs at once, as the
 // operator's retry always does, spending no turn of the pacing, and its line names the position
 // the stop kept.
