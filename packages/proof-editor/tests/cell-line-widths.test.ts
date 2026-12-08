@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
+import { drawCellLineWidths } from "../src/cell-line-widths";
 import { cellLineWidthsPlugin } from "../src/cell-line-widths-plugin";
+import { withDomWindow } from "./dom-window";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./table-actions";
 
@@ -12,7 +15,8 @@ import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./tab
  * transaction's steps reached, so a box such a step should have added or dropped and did not
  * would leave its column with no narrowest width, or with two, and nothing on the page would say
  * so. Each row runs one kind of edit on the whole editor stack and reads the plugin's own state
- * and the boxes drawn in each cell.
+ * and the boxes drawn in each cell. The last row reads which tables a body's watch
+ * (`src/cell-line-widths.ts`) keeps observed as tables leave its root.
  */
 
 /** The class of a cell's box (`src/cell-line-widths.ts`). */
@@ -114,5 +118,88 @@ test("each cell has one box after the whole document is replaced", async () => {
     expect(view.state.doc.child(0).textContent).toBe("Intro");
     expect(cellEnds(view.state.doc)).toHaveLength(9);
     expectOneBoxPerCell(view, "replacing the whole document");
+  });
+});
+
+/** Runs `run` with each of `values` as a global, then puts back exactly what was there: a name
+ *  Bun never defined is deleted, as `withDomWindow` deletes one. */
+async function withGlobals(
+  values: Readonly<Record<string, unknown>>,
+  run: () => Promise<void>
+): Promise<void> {
+  const previous = Object.keys(values).map(
+    (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  Object.assign(globalThis, values);
+  try {
+    await run();
+  } finally {
+    for (const [name, descriptor] of previous) {
+      if (descriptor === undefined) Reflect.deleteProperty(globalThis, name);
+      else Object.defineProperty(globalThis, name, descriptor);
+    }
+  }
+}
+
+// A table a body's watch observes for its size, taken out of the body while it has no size, as
+// in a document kept drawn while hidden, gets no notice of its size: the watch must see it go by
+// the change of the body itself, and keep a table that only moved inside the body.
+test("a body's watch lets go of a table taken out while it has no size, and keeps one moved", async () => {
+  await withDomWindow(async (window) => {
+    const observed = new Set<unknown>();
+    const unobserved: unknown[] = [];
+    /** A size observer that never reports a size, as for a table drawn with none. */
+    class SizelessObserver {
+      observe(target: unknown): void {
+        observed.add(target);
+      }
+      unobserve(target: unknown): void {
+        observed.delete(target);
+        unobserved.push(target);
+      }
+      disconnect(): void {
+        observed.clear();
+      }
+    }
+    let frames = 0;
+    const globals = {
+      Element: window.Element,
+      HTMLElement: window.HTMLElement,
+      HTMLTableElement: window.HTMLTableElement,
+      MutationObserver: window.MutationObserver,
+      ResizeObserver: SizelessObserver,
+      cancelAnimationFrame: () => {},
+      // The read the watch asks a frame for is not this row's: no frame runs.
+      requestAnimationFrame: () => ++frames,
+    };
+    await withGlobals(globals, async () => {
+      const root = window.document.createElement("div");
+      window.document.body.appendChild(root);
+      root.innerHTML =
+        "<table><tr><td><p>Taken out</p></td></tr></table><p>Between</p><table><tr><td><p>Moved</p></td></tr></table>";
+      const [removed, moved] = Array.from(root.querySelectorAll("table"));
+      if (removed === undefined || moved === undefined) throw new Error("expected two tables");
+      const stop = drawCellLineWidths(root as unknown as HTMLElement);
+      try {
+        expect(observed.has(removed), "the first table is observed").toBe(true);
+        expect(observed.has(moved), "the second table is observed").toBe(true);
+        // Made after the watch's own, so it is told of a change after the watch is (DOM's
+        // "notify mutation observers" goes through them in the order they were made).
+        let delivered = false;
+        const delivery = new window.MutationObserver(() => {
+          delivered = true;
+        });
+        delivery.observe(root, { childList: true, subtree: true });
+        root.append(moved);
+        removed.remove();
+        await until("the body's change reached its observers", () => delivered);
+        delivery.disconnect();
+        expect(unobserved, "the tables no longer observed").toHaveLength(1);
+        expect(unobserved[0], "the table taken out is no longer observed").toBe(removed);
+        expect(observed.has(moved), "the table moved inside the body is still observed").toBe(true);
+      } finally {
+        stop();
+      }
+    });
   });
 });

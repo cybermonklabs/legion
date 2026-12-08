@@ -154,7 +154,7 @@ function inBox(node: Node): boolean {
 }
 
 /** Puts in the next read each cell whose drawing `records` changed, and each table that came
- *  or changed its rows. */
+ *  or changed its rows, and stops reading each table they took out of the root. */
 function changed(lines: CellLines, records: readonly MutationRecord[]): void {
   if (!lines.live) return;
   for (const record of records) {
@@ -178,8 +178,26 @@ function changed(lines: CellLines, records: readonly MutationRecord[]): void {
       if (node instanceof HTMLTableElement) waitForTable(lines, node);
       for (const table of node.querySelectorAll("table")) waitForTable(lines, table);
     }
+    for (const node of record.removedNodes) {
+      if (node instanceof Element && !made.has(node)) forgetRemoved(lines, node);
+    }
   }
   schedule();
+}
+
+/** Stops reading each table of `lines` that `removed` is or holds and that has left the root; a
+ *  table that only moved inside the root is read on. A table taken out while it has no size, as
+ *  in a document kept drawn while hidden, gets no notice of its size, so `resized` never sees it
+ *  go. */
+function forgetRemoved(lines: CellLines, removed: Element): void {
+  for (const table of [...lines.tables]) {
+    if (!removed.contains(table) || lines.root.contains(table)) continue;
+    wholes.delete(table);
+    for (const cell of waiting.keys()) {
+      if (table.contains(cell)) waiting.delete(cell);
+    }
+    forget(lines, table);
+  }
 }
 
 /** A table that changed size is read again where it held a cell with no box, or where its font

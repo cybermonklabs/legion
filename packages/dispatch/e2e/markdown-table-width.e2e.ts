@@ -24,6 +24,7 @@ import {
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { conversationTurn, expandedComment, referenceSession } from "./reference-surfaces";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
@@ -196,13 +197,20 @@ const PROBE_SHEET = "markdown-table-width-probe";
 const PROBE_ATTRIBUTE = "data-markdown-table-width-probe";
 
 /**
- * Reads `table`: the frame, the scroll box, the first row, each column's content width and each
- * cell's lines. Each cell's one-line width is the probe's own: for one layout, a sheet draws every
- * cell's paragraph at `width: max-content`, with no minimum or maximum, so it reads the words as
- * drawn - their weight, a code span's face, a reference's title - whatever rule the page sets on
- * the paragraph, and the sheet is off again before anything draws.
+ * Reads `table` once two reads a poll apart agree, since a cell's width is written in the frame
+ * after what the cell draws changes, a reference's title landing among them: the frame, the
+ * scroll box, the first row, each column's content width and each cell's lines. Each cell's
+ * one-line width is the probe's own: for one layout, a sheet draws every cell's paragraph at
+ * `width: max-content`, with no minimum or maximum, so it reads the words as drawn - their
+ * weight, a code span's face, a reference's title - whatever rule the page sets on the
+ * paragraph, and the sheet is off again before anything draws.
  */
-async function readTable(table: Locator): Promise<TableReading> {
+function readTable(where: string, table: Locator): Promise<TableReading> {
+  return settledValue(`${where}: the table's widths`, () => readTableOnce(table));
+}
+
+/** One read of `table` (`readTable`), once its fonts have loaded and two frames have run. */
+async function readTableOnce(table: Locator): Promise<TableReading> {
   await table.evaluate(() => document.fonts.ready.then(() => undefined));
   // A face lands in the frame after it loads, and the page may answer it in the frame after.
   await nextFrames(table.page());
@@ -349,15 +357,15 @@ async function keepReading(
   }
 }
 
-/** Which of R1's three layouts the frame and the probe's widths call for. */
+/** Which of a table's three layouts the frame and the probe's widths call for. */
 type TableLayout = "one line" | "frame" | "scroll";
 
 /**
- * R1 for one table: where its columns' one-line widths fit in the frame, the table is as wide as
- * its text; where only their narrowest widths fit, its first row is as wide as the frame, each
- * column is at least its narrowest width and only a column whose words wrap is wider than that;
- * otherwise it scrolls in its own box, each column at its narrowest width. Answers the layout it
- * read.
+ * A table's layout, read against the probe's widths: where its columns' one-line widths fit in
+ * the frame, the table is as wide as its text; where only their narrowest widths fit, its first
+ * row is as wide as the frame, each column is at least its narrowest width and only a column
+ * whose words wrap is wider than that; otherwise it scrolls in its own box, each column at its
+ * narrowest width. Answers the layout it read.
  */
 function expectLayout(where: string, reading: TableReading): TableLayout {
   const { client, columns, frame, scroll } = reading;
@@ -416,7 +424,7 @@ function expectLayout(where: string, reading: TableReading): TableLayout {
 }
 
 /** A table the three wide places draw, the layout its widths call for there, and any read its
- *  own shape adds to R1's. */
+ *  own shape adds to the layout's. */
 interface WideTable {
   readonly name: string;
   readonly headings: readonly string[];
@@ -520,7 +528,7 @@ async function seedWidePlaces() {
   return { issue, posts, reference };
 }
 
-/** Reads one of the wide tables at `where`: R1's reads, then its own shape's. */
+/** Reads one of the wide tables at `where`: its layout's reads, then its own shape's. */
 async function readWideTable(
   where: string,
   table: Locator,
@@ -529,7 +537,7 @@ async function readWideTable(
 ): Promise<void> {
   await expect(table, `${where}: one table`).toHaveCount(1);
   await expect(table.locator("th"), `${where}: the table's headings`).toHaveText(wide.headings);
-  const reading = await readTable(table);
+  const reading = await readTable(where, table);
   await keepReading(where, table, reading, testInfo, true);
   expect(expectLayout(where, reading), `${where}: the table's layout`).toBe(wide.layout);
   wide.expectShape?.(where, reading);
@@ -559,7 +567,7 @@ test("a Markdown table with long text takes the width of the spec page, the Conv
     cited.locator(`a.dispatch-reference[data-dispatch-href="${reference}"]`),
     "spec (e): the cited document is drawn by its name"
   ).toContainText(LONG_NAME.slice(0, 40));
-  const cites = await readTable(cited);
+  const cites = await readTable("spec (e)", cited);
   await keepReading("spec (e)", cited, cites, testInfo, true);
   expect(expectLayout("spec (e)", cites), "spec (e): the table's layout").toBe("frame");
   const note = cites.columns[1];
@@ -592,73 +600,90 @@ test("a Markdown table with long text takes the width of the spec page, the Conv
   }
 });
 
-async function tableLook(table: Locator) {
+/**
+ * A table's look: a header's and a body cell's borders and padding, the header's shade and
+ * weight, and where the words of a centered and a right-aligned cell sit. It is read once no body
+ * on the page still owes its formatting and two reads a poll apart agree, each read once the
+ * fonts have loaded and two frames have run, as `readTable` reads: a cell's width is written in a
+ * frame after its words are drawn, so a table can show every heading before its columns take
+ * their widths.
+ */
+async function tableLook(where: string, table: Locator) {
   await expect(table).toBeVisible();
   await expect(table.locator("th")).toHaveCount(12);
-  return table.evaluate((element) => {
-    const cell = (selector: string) => {
-      const node = element.querySelector(selector);
-      if (node === null) throw new Error(`table has no ${selector}`);
-      return node;
-    };
-    const skin = (node: Element) => {
-      const style = getComputedStyle(node);
-      return {
-        borderColors: [
-          style.borderTopColor,
-          style.borderRightColor,
-          style.borderBottomColor,
-          style.borderLeftColor,
-        ],
-        borderWidths: [
-          style.borderTopWidth,
-          style.borderRightWidth,
-          style.borderBottomWidth,
-          style.borderLeftWidth,
-        ],
-        padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft],
+  await expect(
+    table.page().locator("[data-markdown-pending]"),
+    `${where}: no body on the page still owes its formatting`
+  ).toHaveCount(0);
+  return settledValue(`${where}: the table's look`, async () => {
+    await table.evaluate(() => document.fonts.ready.then(() => undefined));
+    // A face lands in the frame after it loads, and the page may answer it in the frame after.
+    await nextFrames(table.page());
+    return table.evaluate((element) => {
+      const cell = (selector: string) => {
+        const node = element.querySelector(selector);
+        if (node === null) throw new Error(`table has no ${selector}`);
+        return node;
       };
-    };
-    const alignment = (node: Element) => {
-      const paragraph = node.querySelector(":scope > p");
-      if (paragraph === null) throw new Error("cell has no paragraph");
-      const range = document.createRange();
-      range.selectNodeContents(paragraph);
-      const text = range.getBoundingClientRect();
-      const bounds = node.getBoundingClientRect();
-      const style = getComputedStyle(node);
-      const leftGap = text.left - bounds.left - Number.parseFloat(style.paddingLeft);
-      const rightGap = bounds.right - text.right - Number.parseFloat(style.paddingRight);
-      return { align: style.textAlign, leftGap, rightGap };
-    };
-    const header = cell("th");
-    const style = getComputedStyle(header);
-    return {
-      body: skin(cell("td")),
-      center: alignment(cell("td:nth-child(11)")),
-      header: skin(header),
-      right: alignment(cell("td:nth-child(12)")),
-      shade: style.backgroundColor,
-      weight: Number.parseFloat(style.fontWeight),
-    };
+      const skin = (node: Element) => {
+        const style = getComputedStyle(node);
+        return {
+          borderColors: [
+            style.borderTopColor,
+            style.borderRightColor,
+            style.borderBottomColor,
+            style.borderLeftColor,
+          ],
+          borderWidths: [
+            style.borderTopWidth,
+            style.borderRightWidth,
+            style.borderBottomWidth,
+            style.borderLeftWidth,
+          ],
+          padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft],
+        };
+      };
+      const alignment = (node: Element) => {
+        const paragraph = node.querySelector(":scope > p");
+        if (paragraph === null) throw new Error("cell has no paragraph");
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        const text = range.getBoundingClientRect();
+        const bounds = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        const leftGap = text.left - bounds.left - Number.parseFloat(style.paddingLeft);
+        const rightGap = bounds.right - text.right - Number.parseFloat(style.paddingRight);
+        return { align: style.textAlign, leftGap, rightGap };
+      };
+      const header = cell("th");
+      const style = getComputedStyle(header);
+      return {
+        body: skin(cell("td")),
+        center: alignment(cell("td:nth-child(11)")),
+        header: skin(header),
+        right: alignment(cell("td:nth-child(12)")),
+        shade: style.backgroundColor,
+        weight: Number.parseFloat(style.fontWeight),
+      };
+    });
   });
 }
 
 // SLOW(>=2s): loads a spec and a comment and measures both in light and dark.
-// @webkit @firefox: collapsed borders and auto margins in table cells must match in each engine.
+// @webkit @firefox: collapsed borders and cell alignment must match in each engine.
 test("a Markdown table in a comment looks like the table in a document @webkit @firefox", async ({
   page,
 }) => {
   await page.setViewportSize(DESKTOP);
   const { comment, issue } = await seedSpecAndComment();
-  const looks = async (table: Locator) => {
+  const looks = async (place: string, table: Locator) => {
     await page.emulateMedia({ colorScheme: "light" });
-    const light = await tableLook(table);
+    const light = await tableLook(`light ${place}`, table);
     await page.emulateMedia({ colorScheme: "dark" });
-    return { dark: await tableLook(table), light };
+    return { dark: await tableLook(`dark ${place}`, table), light };
   };
-  const spec = await looks((await openSpecTables(page, issue.key)).first());
-  const post = await looks(await openCommentTable(page, issue.key, comment.id));
+  const spec = await looks("spec", (await openSpecTables(page, issue.key)).first());
+  const post = await looks("comment", await openCommentTable(page, issue.key, comment.id));
   for (const theme of ["light", "dark"] as const) {
     const { center, right, ...skin } = spec[theme];
     expect(post[theme], `${theme}: comment matches the document`).toMatchObject({
@@ -902,9 +927,9 @@ async function readPlaceTable(
   const { alignment, columns, look, words } = measured;
   expect(columns, `${place}: four columns in every row`).toEqual([4, 4, 4, 4, 4, 4]);
   expect(words, `${place}: a 60-word cell`).toBe(60);
-  const reading = await readTable(table);
+  const reading = await readTable(place, table);
   await keepReading(place, table, reading, testInfo, false);
-  expectLayout(place, reading);
+  expect(expectLayout(place, reading), `${place}: the table's layout`).toBe("scroll");
   await test.step(`${place}: page does not scroll sideways`, () => assertPageFits(table.page()));
   expect(look["right-aligned cell text-align"], `${place}: right-aligned cell text-align`).toBe(
     "right"
