@@ -304,8 +304,10 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// The ways back run in the order the rollback page gives
 	// (docs/rollbacks/20261117000528_outbox_kinds_with_the_step_record.md, "Rolling back the
 	// release that records each step"), newest release to reach main first, whatever their stamps, so
-	// merge-forward own's and plan roles' run first. Plan roles' drops plan_roles, whose foreign key
-	// references issue_plans, before rollBackOwnersPlans drops that table below. The sign-off
+	// merge-forward own's runs first. Plan roles' comes next on the page; it drops plan_roles and
+	// phases.reviewed_heads, which this release's read of a phases row names, so it runs below, once
+	// the reads of the earlier release's moves are done. No way back between them names plan_roles
+	// or that column, so the store is the same as had it run here. The sign-off
 	// wake's runs next, then the status write identities' with the run's project for <PROJECT>:
 	// it gives that project's queued next-change-todo status rows the kind ordinary, which the
 	// release before queues for the same write, and keeps status_write_ids, its identities and its
@@ -322,7 +324,6 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but other issues can hold a role at two steps.
 	r.exec(r.wayBackEnding("_merge_forward_own.up.sql"))
-	r.rollBackPlanRoles()
 	r.exec(r.wayBackEnding("_sign_off_wake.up.sql"))
 	r.exec(strings.ReplaceAll(r.wayBackEnding("_status_write_ids.up.sql"), "<PROJECT>", r.cfg.Project))
 	r.rollBackClaimTokens()
@@ -374,9 +375,12 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)
 	}
-	// The way back of the plan's migration drops the columns this release's read of a phases row
-	// names, so it runs once the reads above are done; the earlier release's writes name neither
-	// those columns nor the plan's tables, so the store is the same as had it run first.
+	// The ways back of the plan roles' and the plan's migrations drop columns this release's read of
+	// a phases row names, so they run once the reads above are done; the earlier release's writes
+	// name neither those columns nor the plan's tables, so the store is the same as had they run
+	// first. Plan roles' runs first: plan_roles has a foreign key to issue_plans, which
+	// rollBackOwnersPlans drops.
+	r.rollBackPlanRoles()
 	r.rollBackOwnersPlans()
 	var left *string
 	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('plan_tasks')::text`).Scan(&left); err != nil || left != nil {
@@ -532,8 +536,9 @@ func (r *stepRecordsRig) rollBackReleaseCyberPolicyHolds() {
 	r.exec(r.wayBackEnding("_release_cyber_policy_holds.up.sql"))
 }
 
-// rollBackPlanRoles removes plan_roles before a later way back drops issue_plans, which its
-// foreign key references. Deleting its migration row makes the roll forward recreate it.
+// rollBackPlanRoles removes plan_roles and phases.reviewed_heads before rollBackOwnersPlans drops
+// issue_plans, which plan_roles' foreign key references. Deleting its migration row makes the roll
+// forward recreate both.
 func (r *stepRecordsRig) rollBackPlanRoles() {
 	r.t.Helper()
 	r.exec(r.wayBackEnding(planRolesMigration))

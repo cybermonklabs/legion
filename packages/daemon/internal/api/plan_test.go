@@ -1046,14 +1046,18 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 
 // A refusal prints configured model entries to an API caller. A token-shaped configured value
 // is named by its entry number, never echoed; the same raw value remains valid model membership.
+// The deployment gives no roles, so the server defaults them to Legion's own, and that default
+// must keep the deployment's models and their shown list.
 func TestRegisterPlanWithholdsTokenShapedConfiguredModels(t *testing.T) {
 	pasted := "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"
+	deployment := (config.Config{Models: []string{"m-one", pasted, "provider/gpt-4o"}}).Deployment()
+	deployment.Roles = nil
 	h, facts, statuses := planHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{facts}, Dispatch: statuses,
-		Deployment: (config.Config{Models: []string{"m-one", pasted, "provider/gpt-4o"}}).Deployment(),
+		Deployment: deployment,
 	}).Handler
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	role := dispatch.DocumentBlock{ID: "prober", Type: plan.RoleBlockType,
