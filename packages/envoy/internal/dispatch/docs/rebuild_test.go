@@ -26,53 +26,55 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rebuildUpdateItems is the number of paragraphs each update of oversizedHistory adds; eleven of
-// them exceed ygo's cap of 1<<20 items in one update.
+// rebuildUpdateItems is the number of items each update of oversizedHistory prepends to its
+// array; eleven updates of them exceed ygo's cap of 1<<20 items in one update.
 const rebuildUpdateItems = 100_000
 
 // rebuildHistoryClient is the client oversizedHistory's updates are written as. ygo's crdt.New
 // draws a 32-bit client at random (crdt.NewClientID); any one of them makes the same history.
 const rebuildHistoryClient = 3_141_592_653
 
+// oversizedArray is the name of the root array oversizedHistory's items are prepended to.
+const oversizedArray = "oversized"
+
 // oversizedHistory is eleven updates one client made in turn, each prepending rebuildUpdateItems
-// empty paragraphs. Each is accepted on its own: AppendUpdate applies it to an empty document,
-// where the first integrates and each later one parks whole behind the clock gap the earlier ones
-// leave, within ygo's pending cap of 100,000 items. Merged, they are one client's 1.1 million
-// items, which ygo refuses from that client's header before it integrates any (sjawhar/ygo
-// v1.55.1-sami.2, crdt/update.go:831-842 decodeStructs), so the history cannot load and no load
-// of it walks a million items first.
+// items of one integer each to the array oversizedArray. Each update is accepted on its own:
+// AppendUpdate decodes it into an empty document (validateUpdate), where the first integrates and
+// each later one parks whole behind the clock gap the earlier ones leave, within the pending cap
+// that decode runs under (PgVersioned.maxPendingItems, maxUpdateItems). Merged, they are one
+// client's 1.1 million items, which ygo refuses from that client's header before it integrates
+// any (ygo's crdt/update.go decodeStructs, against maxV2Items), so the history cannot load and no
+// load of it walks a million items first.
 //
-// The updates are written in ygo's V1 encoding directly (prependedParagraphs), not made through a
+// That cap counts structs of any kind, so each item is a struct of its own that holds one
+// integer: the lightest struct a client writes, where a paragraph is a whole shared type.
+//
+// The updates are written in ygo's V1 encoding directly (prependedIntegers), not made through a
 // document: a document integrates every one of the 1.1 million items before it can encode them,
-// which took seconds of each caller's time under the race detector, and the bytes are the same.
-// Each call first holds that encoding to the one a document makes of three updates of three
-// prepended paragraphs (paragraphsPrependedThroughADocument), so a ygo whose encoding of them
-// moves fails the caller here rather than handing it a history of another shape.
+// and the bytes are the same. Each call first holds that encoding to the one a document makes of
+// three updates of three prepended integers (integersPrependedThroughADocument), so a ygo whose
+// encoding of them moves fails the caller here rather than handing it a history of another shape.
 func oversizedHistory(t *testing.T) [][]byte {
 	t.Helper()
-	written := prependedParagraphs(rebuildHistoryClient, 3, 3)
-	if made := paragraphsPrependedThroughADocument(rebuildHistoryClient, 3, 3); !slices.EqualFunc(written, made, bytes.Equal) {
-		t.Fatalf("three updates of three prepended paragraphs: prependedParagraphs writes %x, a ygo document encodes %x", written, made)
+	written := prependedIntegers(rebuildHistoryClient, 3, 3)
+	if made := integersPrependedThroughADocument(rebuildHistoryClient, 3, 3); !slices.EqualFunc(written, made, bytes.Equal) {
+		t.Fatalf("three updates of three prepended integers: prependedIntegers writes %x, a ygo document encodes %x", written, made)
 	}
-	return prependedParagraphs(rebuildHistoryClient, 11, rebuildUpdateItems)
+	return prependedIntegers(rebuildHistoryClient, 11, rebuildUpdateItems)
 }
 
-// prependedParagraphs is the V1 updates a document of client makes when it prepends items empty
-// paragraphs to its fragment in each of updates transactions, as ygo encodes them
-// (crdt/update.go encodeItem): each update is one struct group of the client's next items clocks
-// and no deletions; each paragraph is a type item (wire tag 7) of an XML element named
-// "paragraph" (type class 3). A prepended paragraph's right origin is the paragraph inserted just
-// before it, at its clock less one; the document's very first paragraph has no origin, so it names
-// its parent, the root fragment, instead. Each paragraph is prepended because a document finds an
-// insert position by walking the fragment's children from its start (crdt/yxml.go leftChildAt),
-// so making a history that appends takes quadratic time, about 30 s for 100,000.
-func prependedParagraphs(client uint64, updates, items int) [][]byte {
+// prependedIntegers is the V1 updates a document of client makes when it inserts the integer 1 at
+// index 0 of its array oversizedArray items times in each of updates transactions, as ygo encodes
+// them (crdt/update.go encodeV1Locked, encodeItem, encodeContent). Each update is one struct group
+// of the client's next items clocks and no deletions. Each item is a separate Any content struct
+// (wire tag 8) of one value, which lib0's Any writes as an integer (encoding.Encoder's WriteAny).
+// A prepended item's right origin is the item inserted just before it, at its clock less one.
+// The array's very first item has no origin, so it names its parent, the root array, instead.
+func prependedIntegers(client uint64, updates, items int) [][]byte {
 	const (
-		typeItem          = 7    // wire tag of ContentType
-		hasRightOrigin    = 0x40 // info flag: the right origin's ID follows
-		namedRootParent   = 1    // parent info: a root type, by name
-		xmlElementClass   = 3    // type class of YXmlElement, followed by its node name
-		paragraphNodeName = "paragraph"
+		anyItem         = 8    // wire tag of ContentAny
+		hasRightOrigin  = 0x40 // info flag: the right origin's ID follows
+		namedRootParent = 1    // parent info: a root type, by name
 	)
 	encoded := make([][]byte, updates)
 	for index := range encoded {
@@ -84,16 +86,16 @@ func prependedParagraphs(client uint64, updates, items int) [][]byte {
 			enc.WriteVarUint(start)
 			for clock := start; clock < start+uint64(items); clock++ {
 				if clock == 0 {
-					enc.WriteUint8(typeItem)
+					enc.WriteUint8(anyItem)
 					enc.WriteUint8(namedRootParent)
-					enc.WriteVarString(fragmentName)
+					enc.WriteVarString(oversizedArray)
 				} else {
-					enc.WriteUint8(typeItem | hasRightOrigin)
+					enc.WriteUint8(anyItem | hasRightOrigin)
 					enc.WriteVarUint(client)
 					enc.WriteVarUint(clock - 1)
 				}
-				enc.WriteUint8(xmlElementClass)
-				enc.WriteVarString(paragraphNodeName)
+				enc.WriteVarUint(1) // the content's one value
+				enc.WriteAny(1)
 			}
 			enc.WriteVarUint(0) // no client's deletions
 		})
@@ -101,18 +103,18 @@ func prependedParagraphs(client uint64, updates, items int) [][]byte {
 	return encoded
 }
 
-// paragraphsPrependedThroughADocument is what prependedParagraphs writes, made the way a person's
-// document makes it: a ygo document of client prepends items empty paragraphs to its fragment in
-// each of updates transactions, and each update is what the transaction added.
-func paragraphsPrependedThroughADocument(client uint64, updates, items int) [][]byte {
+// integersPrependedThroughADocument is what prependedIntegers writes, made the way a ygo document
+// makes it: a document of client inserts the integer 1 at index 0 of its array oversizedArray
+// items times in each of updates transactions, and each update is what the transaction added.
+func integersPrependedThroughADocument(client uint64, updates, items int) [][]byte {
 	doc := crdt.New(crdt.WithClientID(crdt.ClientID(client)))
-	fragment := doc.GetXmlFragment(fragmentName)
+	array := doc.GetArray(oversizedArray)
 	encoded := make([][]byte, updates)
 	for index := range encoded {
 		before := doc.StateVector()
 		doc.Transact(func(transaction *crdt.Transaction) {
 			for range items {
-				fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("paragraph"))
+				array.Insert(transaction, 0, []any{1})
 			}
 		})
 		encoded[index] = crdt.EncodeStateAsUpdateV1(doc, before)
@@ -152,10 +154,11 @@ func rebuildDocumentWithin(t *testing.T, ctx context.Context, service *Service, 
 // Until the rebuild's transaction ends its room refuses loads and a second rebuild, which would
 // read the old history the transaction has not yet replaced; once it commits, the room opens.
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
-	// Not parallel: under the race detector this test grows the binary by about 1.3 GB
-	// (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone), and beside
-	// the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB. Its cold
-	// read's fold is bounded on a clock nothing moves, so it runs to its end (coldFoldService).
+	// Not parallel: its history and cold read are those of
+	// TestAnUndecodableHistoryLoadsAsDocumentUnloadable, whose decodes of the full-size history
+	// hold memory that would overlap the other tests' allocations, with the race detector's
+	// overhead on top, taking the binary toward the step's RACE_MEM_LIMIT_KB. Its cold read's fold
+	// is bounded on a clock nothing moves, so it runs to its end (coldFoldService).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	persistence := NewPgVersioned(database)

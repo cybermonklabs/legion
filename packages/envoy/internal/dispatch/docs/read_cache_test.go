@@ -279,10 +279,10 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 // one state a rebuild repairs (ErrDocumentUnloadable), and so does a read of it, not wrapped in
 // the unavailable service any failed room or store answers.
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
-	// Not parallel: under the race detector this test grows the binary by about 4.4 GB
-	// (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone), and beside
-	// the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB. Its cold
-	// read's fold is bounded on a clock nothing moves, so it runs to its end (coldFoldService).
+	// Not parallel: decodes of the full-size history hold memory that would overlap the other
+	// tests' allocations, with the race detector's overhead on top, taking the binary toward
+	// the step's RACE_MEM_LIMIT_KB. Its cold read's fold is bounded on a clock nothing moves,
+	// so it runs to its end (coldFoldService).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	versioned := NewPgVersioned(database)
@@ -302,13 +302,11 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 // end rather than to coldReadTimeout's minute. That bound runs on the service's clock, and a held
 // clock fires no timer until the test moves it, which these tests never do. The fold of
 // oversizedHistory replays eleven rows of 100,000 items each and merges them before ygo's item cap
-// refuses the result (documentThrough, mergedThrough): CPU work that took 20 s under the race
-// detector alone and more than the minute on a runner whose cores other work was taking
-// (envoy-go-race-docs at 12 busy loops), where the read then answered a timeout instead of the
-// refusal it is asked for. A test that reads such a history waits on that fold's end, which is its
-// subject, and not on how fast the machine is. The service's settlement timers run on the same
-// clock and never fire either; its Shutdown settles what a room owes itself, with its drain
-// ending at the test's give-up on the wall clock.
+// refuses the result (documentThrough, mergedThrough): CPU work whose length depends on the
+// machine. A test that reads such a history waits on that fold's end, which is its subject, and
+// not on how fast the machine is. The service's settlement timers run on the same clock and never
+// fire either; its Shutdown settles what a room owes itself, with its drain ending at the test's
+// give-up on the wall clock.
 func coldFoldService(t *testing.T, database *store.Store) *Service {
 	t.Helper()
 	return New(Deps{
