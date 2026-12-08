@@ -30,8 +30,10 @@
 #                                                  <commit> of this checkout's repository under
 #                                                  <work>/label-trees/<name>/tree, each line of the
 #                                                  manifest applied (cmd_label_tree)
-#   rig.sh unpatch-holds <name> <patch>            the label tree <name> differs from its commit in
-#                                                  the patch's lines alone (unpatch_holds)
+#   rig.sh unpatch-holds <name> [<base>] <patch>   the label tree <name> differs from its commit,
+#                                                  or label tree <base> when given, in the
+#                                                  patch's lines alone, reversed
+#                                                  (cmd_unpatch_holds)
 #   rig.sh plans-capture <checkout> <out dir>      the recorded answer of a real plans read at the
 #                                                  checkout, and its source (cmd_plans_capture)
 #   rig.sh batch-scored <scenario> <count> <label>...
@@ -3380,22 +3382,36 @@ label_tree_text() {
   ' "$1" "$2" "$3"
 }
 
-# cmd_unpatch_holds NAME PATCH succeeds when the label tree NAME differs from its commit in the
-# lines PATCH adds alone (a manifest of one `unpatch` line, as form D's): its diff.numstat is the
-# patch's own numstat reversed, and PATCH, put back on the tree's index in a scratch index, gives
-# the commit's tree exactly. It compares trees, not the lines of two diffs: a diff of the commit to
-# the tree runs the other way from the patch, and git can lay out the same change differently in
-# each direction. A difference fails, naming what differs.
+# cmd_unpatch_holds NAME [BASE] PATCH succeeds when the label tree NAME differs from its commit,
+# or from the label tree BASE when given, in the lines of PATCH alone, reversed. Form D compares
+# against form A's tree, since both take the plan reference's plans-read lines out; separate-pod's
+# control compares against its commit. The numstat is PATCH's own reversed, and PATCH, put back
+# on the tree's index in a scratch index, gives the compared tree exactly. It compares trees, not
+# the lines of two diffs: a diff runs the other way from the patch, and git can lay out the same
+# change differently in each direction. A difference fails, naming what differs.
 cmd_unpatch_holds() {
-  [ $# = 2 ] || fail "usage: rig.sh unpatch-holds <name> <patch>"
-  local dir=$work/label-trees/$1 patch want got commit staged index why differ
-  patch=$(realpath -e -- "$2") || fail "the patch $2 does not exist"
+  [ $# = 2 ] || [ $# = 3 ] || fail "usage: rig.sh unpatch-holds <name> [<base>] <patch>"
+  local dir=$work/label-trees/$1 base patch from want got staged index why differ against
+  patch=$(realpath -e -- "${!#}") || fail "the patch ${!#} does not exist"
   [ -f "$dir/label-tree" ] || fail "no label tree $1 under $work/label-trees"
+  if [ $# = 3 ]; then
+    base=$work/label-trees/$2
+    [ -f "$base/label-tree" ] || fail "no label tree $2 under $work/label-trees"
+    # BASE's staged tree is in the object store both worktrees share.
+    from=$(git -C "$base/tree" write-tree)
+    against="the label tree $2"
+  else
+    from=$(sed -n 's/^commit //p' "$dir/label-tree")
+    against="its commit $from"
+  fi
   want=$(git -C "$dir/tree" apply --numstat "$patch" | awk -F'\t' '{ print $2 "\t" $1 "\t" $3 }')
-  got=$(<"$dir/diff.numstat")
-  [ "$got" = "$want" ] ||
+  got=$(git -C "$dir/tree" diff --cached --numstat "$from")
+  if [ "$got" != "$want" ]; then
+    if [ $# = 3 ]; then
+      fail "the label tree $1 differs from the label tree $2 in more than the lines of $patch: its numstat against $2 reads '${got//$'\t'/ }', and the patch's own, reversed, reads '${want//$'\t'/ }'"
+    fi
     fail "the label tree $1 differs from its commit in more than the lines of $patch: its numstat reads '${got//$'\t'/ }', and the patch's own, reversed, reads '${want//$'\t'/ }'"
-  commit=$(sed -n 's/^commit //p' "$dir/label-tree")
+  fi
   staged=$(git -C "$dir/tree" write-tree) || fail "the index of the label tree $1 writes no tree"
   index=$(mktemp "$dir/unpatch-holds.XXXXXX") || fail "cannot make a scratch index under $dir"
   why=$(GIT_INDEX_FILE=$index git -C "$dir/tree" read-tree "$staged" 2>&1 &&
@@ -3403,14 +3419,18 @@ cmd_unpatch_holds() {
     rm -f "$index"
     fail "cannot put $patch back on the label tree $1: ${why//$'\n'/ }"
   }
-  differ=$(GIT_INDEX_FILE=$index git -C "$dir/tree" diff --cached --name-only "$commit") || {
+  differ=$(GIT_INDEX_FILE=$index git -C "$dir/tree" diff --cached --name-only "$from") || {
     rm -f "$index"
-    fail "git diff of the label tree $1, with $patch put back, against its commit $commit failed"
+    fail "git diff of the label tree $1, with $patch put back, against $against failed"
   }
   rm -f "$index"
   [ -z "$differ" ] ||
-    fail "the label tree $1 with $patch put back is not its commit $commit: they differ in ${differ//$'\n'/, }"
-  printf 'the label tree %s differs from its commit in the lines of %s alone: %s\n' "$1" "${patch##*/}" "${got//$'\t'/ }"
+    fail "the label tree $1 with $patch put back is not $against: they differ in ${differ//$'\n'/, }"
+  if [ $# = 3 ]; then
+    printf 'the label tree %s differs from the label tree %s in the lines of %s alone: %s\n' "$1" "$2" "${patch##*/}" "${got//$'\t'/ }"
+  else
+    printf 'the label tree %s differs from its commit in the lines of %s alone: %s\n' "$1" "${patch##*/}" "${got//$'\t'/ }"
+  fi
 }
 
 # plans_source ANSWER COMMIT prints the source of the recorded plans answer ANSWER

@@ -577,6 +577,8 @@ go_test(
         "plan_any_order_test.go",
         "plan_experiment_live_test.go",
         "plan_experiment_test.go",
+        "plan_guidance_live_test.go",
+        "plan_guidance_test.go",
         "plan_in_flight_test.go",
         "plan_one_plan_test.go",
         "plan_production_check_test.go",

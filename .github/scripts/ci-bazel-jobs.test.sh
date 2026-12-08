@@ -951,6 +951,24 @@ STEP_TRANSITIVE_READS = [
         "buildAgentSecretsWithTestTimeUnit (outage_test.go) builds cmd/cipher with -tags cipher_test_time_unit, which takes this file, and the go_srcs of cmd/cipher leave it out (cmd/cipher's go_files hold it)",
     ),
     (
+        "//packages/pi-legion:bun_test",
+        "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go",
+        "daemon-pane.ts's goInDaemonModule compiles it with go run -overlay and go test -c -overlay; "
+        "_PACKAGE holds it, and //packages/daemon:daemon_pane_go_srcs holds its daemon imports",
+    ),
+    (
+        "//packages/pi-legion:bun_test",
+        "packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go",
+        "daemon-pane.test.ts runs daemon-pane.ts's goInDaemonModule with go test -c -overlay beside "
+        "go run -overlay; _PACKAGE holds it, and //packages/daemon:daemon_pane_go_srcs holds its daemon imports",
+    ),
+    (
+        "//packages/pi-legion:bun_test",
+        "packages/daemon/internal/config/files.go",
+        "daemon-pane.ts's goInDaemonModule runs go run -overlay and go test -c -overlay, which compile "
+        "config through //packages/daemon:daemon_pane_go_srcs",
+    ),
+    (
         "//.github/ci/jobs:dispatch-two-builds-same_steps",
         "bun.lock",
         "build-dispatch-build.sh runs `bun install --frozen-lockfile` in the archive of HEAD",

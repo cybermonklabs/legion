@@ -535,8 +535,9 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go imports, which
-# daemon-pane.ts runs with `go run -overlay` inside this module (bazel/go:srcs.bzl): their
+# The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go and
+# daemon-pane_test.go import, which daemon-pane.ts's goInDaemonModule compiles with
+# `go run -overlay` and `go test -c -overlay` inside this module (bazel/go:srcs.bzl): their
 # targets are visible inside this module alone, so the go_srcs lives here.
 # keep
 go_srcs(
