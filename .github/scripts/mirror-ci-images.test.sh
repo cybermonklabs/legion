@@ -109,7 +109,7 @@ SH
 chmod +x "$work/bin/crane"
 
 # The stand-in for check-ci-images.sh's package reads: 200 for a digest the stand-in package
-# holds, 404 for one it does not, and after a 200 the legion.browser-image.source-sha256 label
+# holds, 404 for one it does not, and after a 200 the built row's recipe label that
 # `labels` pairs with that digest. The label is not decoration: the gate's rule 10 reads it
 # back out of a `built` row's image, and refuses a built row this stand-in answered a status
 # alone for, since a status alone answers for the manifest and not for the label.

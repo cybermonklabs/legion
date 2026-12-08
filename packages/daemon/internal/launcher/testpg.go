@@ -25,7 +25,8 @@ import (
 // needs and still cannot run programs as the server's process. The database the DSN names is that
 // login's own, which `legion-testpg ensure` creates with the login as its owner, so a test may
 // create a schema or a trusted extension in it; an untrusted one still needs the superuser, which
-// is why `ensure` puts `vector` in template1, where every database made from it carries it.
+// is why `ensure` puts `vector` and `pg_textsearch` in template1, where every database made from
+// it carries both.
 // TestPGDirName is the directory the server's data and admin socket live in, under the roles
 // directory, which every role's namespace covers (role-init), so no role can edit the cluster's
 // configuration and have the launcher load it at the next start. The server's log is the one file

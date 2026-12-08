@@ -114,7 +114,7 @@ func TestOnlyAChildsOwnP0StartsItUnderARootOfEachPriority(t *testing.T) {
 	p0Holder(t, pool, "LEGION-2", "B", record.P3)
 	var want []string
 	for r, rootPriority := range p0Priorities {
-		root := "LEGION-" + string(rune('A'+r))
+		root := "LEGION-48" + string(rune('0'+r))
 		p0Tree(t, pool, root, "C"+string(rune('a'+r)), rootPriority, true)
 		for c, childPriority := range p0Priorities {
 			child := root + string(rune('0'+c))

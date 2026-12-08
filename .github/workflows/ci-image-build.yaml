@@ -5,6 +5,9 @@ name: Build CI Image
 # job that builds one calls this file with its Dockerfile, its context and its own job id, so
 # every image shares one reusable workflow under check-workflow-files.sh's call limit.
 # .github/scripts/ci_images.py's BUILT_IMAGES lists the registered Dockerfiles and platforms.
+# ci.yaml's job calls this file on every run whose changes job sets the job's output: where
+# bazel/bazel-select.sh lists the job's unit (prepare's BAZEL_UNIT and BAZEL_UNIT_2), and on a run
+# of every job. The unit's targets, the image target among them, run whatever the run publishes.
 # A push that changes a recipe builds and pushes its image, and a later push writes the digest
 # this run prints into the row. A published digest is reused only when its label matches this
 # tree's recipe.
@@ -64,9 +67,17 @@ permissions:
 jobs:
   prepare:
     runs-on: ubuntu-24.04
-    # Run 46662415000: 24 s (job 142699517807), 26 s (job 142699517769); checkout took up to 20 s.
-    # 26 s x 1.15 rounds to 30 s, so use the 2-minute floor.
-    timeout-minutes: 2
+    # Without the image target: run 46662415000 took 24 s (job 142699517807) and 26 s (job
+    # 142699517769) whole, its checkout up to 20 s, and run 47722815013's checkout took up to
+    # 22 s, so 28 s at the maxima. A call that lists its job's unit also sets up the builder (8 s
+    # at most in run 47722815013's build legs) and Bazel (2 s), and builds its image target, cold,
+    # with no Bazel cache. The browser image's target took 54 s; the amd64 "Build and push" of run
+    # 47722815013, the same build with a push, took 77 s for the browser image (job 146317361317)
+    # and 45 s for pgvector-textsearch (job 146317366907), whose target counts at that figure
+    # until a run measures the target itself. A call builds one target, so the job's maximum is
+    # 28 + 8 + 2 + 77 = 115 s, and 115 s x 1.15 = 133 s -> 3 min. The buildx step and the Bazel
+    # steps carry no budget of their own and count at those maxima.
+    timeout-minutes: 3
     permissions:
       contents: read
       actions: read
@@ -80,6 +91,18 @@ jobs:
     # github.sha.
     env:
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # The units of the two ci.yaml jobs that call this file, browser-image and
+      # pgvector-textsearch-image: bazel/bazel-select.sh admits both here because both jobs run
+      # this file, and a call runs the Bazel step of its own job's unit alone (the steps below).
+      # A caller that passes no ci-ok-changes lists no unit.
+      BAZEL_UNIT: browser-image/browser-image
+      BAZEL_TARGETS: >-
+        //:browser_image
+        //.github/ci/jobs:browser-image_steps
+      BAZEL_UNIT_2: pgvector-textsearch-image/pgvector-textsearch-image
+      BAZEL_TARGETS_2: >-
+        //:pgvector_textsearch_image
+        //.github/ci/jobs:pgvector-textsearch-image_steps
     outputs:
       publish: ${{ steps.decide.outputs.publish }}
       registry: ${{ steps.row.outputs.registry }}
@@ -129,6 +152,46 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "publish=$publish: $why"
 
+      # The image target: the build of the build job's amd64 leg (the context, the Dockerfile,
+      # the platform) with no output, whose data are the context. These steps run wherever
+      # ci.yaml's call lists its job's unit, whatever the decision above says: a target the tool
+      # reached runs, so no stored label skips a test. bazel-test runs the unit's reached targets
+      # alone, except that //.github/ci/jobs:<job>_steps is the job's own steps target, so a
+      # change reaching it runs the unit whole, the image target included. The target builds on
+      # the builder setup-buildx-action leaves under the runner's HOME (--test_env=HOME), set up
+      # as the build job's is. Each bazel-test step names its job and its unit as literals, which
+      # bazel/bazel-select.sh holds to this job's BAZEL_UNIT and BAZEL_UNIT_2, and runs where the
+      # call is that job's. Neither hands the action a `changes`, so the artifact alone decides:
+      # .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel says why.
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job][inputs.job] != null
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+          cleanup: false
+          # Disable staging GitHub's event payload in the BuildKit provenance predicate.
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Set up Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job][inputs.job] != null
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+      - name: Build the browser image target with Bazel
+        if: inputs.job == 'browser-image' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: browser-image
+          unit: browser-image
+          flags: --test_env=HOME
+      - name: Build the pgvector-textsearch image target with Bazel
+        if: inputs.job == 'pgvector-textsearch-image' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['pgvector-textsearch-image']['pgvector-textsearch-image'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: pgvector-textsearch-image
+          unit: pgvector-textsearch-image
+          flags: --test_env=HOME
+
       # Each of prepare, build and publish ends with its own ci-ok report, so its result reaches
       # ci-ok at once on a merge group. .github/scripts/runner-shutdown.sh reads a runner shutdown
       # from the killed job's own check run.
@@ -177,6 +240,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BUILT_SHA }}
+          sparse-checkout: ${{ inputs.context }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -217,7 +281,6 @@ jobs:
 
       # A matrix job output would keep only one leg's digest. Keep one artifact per leg.
       - name: Save the platform digest
-        id: save-digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           PLATFORM: ${{ matrix.platform }}

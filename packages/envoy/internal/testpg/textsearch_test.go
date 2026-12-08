@@ -24,7 +24,7 @@ func TestTheTestPostgresLoadsPgTextsearch(t *testing.T) {
 		// The command from .github/scripts/postgres-service-settings.sh --command must
 		// leave the image's own preload in effect.
 		checkTextsearch(t, false, "postgres", "-c", "fsync=off", "-c", "full_page_writes=off",
-			"-c", "synchronous_commit=off", "-c", "max_connections=1000", "-c", "max_prepared_transactions=10")
+			"-c", "synchronous_commit=off", "-c", "max_connections=1015", "-c", "max_prepared_transactions=10")
 	})
 	t.Run("explicit preload", func(t *testing.T) {
 		// The priorities tests' CI server and dev-postgres.sh replace the image's list.
