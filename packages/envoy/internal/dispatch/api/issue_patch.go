@@ -499,6 +499,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
+	// PLANTED FAULT R11: the issue is read before its owner lock is taken, so a write that queued behind another's lock decides on what it read before that write committed.
+	before, err := s.loadIssue(ctx, tx, key)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if s.afterIssueLoad != nil {
+		s.afterIssueLoad(ctx, key)
+	}
 	lock := lockPatchOwners
 	if input.Status != nil || parentProvided {
 		lock = lockPatchOwnersAndParent
@@ -510,13 +518,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err := step.fence.refuseForeignEvents(ctx, tx, step.named); err != nil {
 			return issueWriteResult{}, err
 		}
-	}
-	before, err := s.loadIssue(ctx, tx, key)
-	if err != nil {
-		return issueWriteResult{}, err
-	}
-	if s.afterIssueLoad != nil {
-		s.afterIssueLoad(ctx, key)
 	}
 	// Check explicit P0 first against the issue's own priority, then moves and clears
 	// against the effective priority held still by the dependency lock. These are the

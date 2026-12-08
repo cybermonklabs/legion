@@ -206,8 +206,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	// The document's node, stated gone before its row goes; its state tuple waits for the event.
 	var goneNode graphstore.Uncaused
-	// PLANTED FAULT R9: a node the store already holds is left as it is, so this build's removal of a document whose node is live states no gone.
-	if fits && !held {
+	if fits {
 		if !held {
 			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
 			if err := graphstore.Write(r.Context(), tx, []graphstore.Node{made}, nil); err != nil {
