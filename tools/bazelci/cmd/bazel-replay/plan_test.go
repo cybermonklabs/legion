@@ -20,7 +20,7 @@ func TestShardPlanReadsEntriesGroupsAndRelativeLabels(t *testing.T) {
 		TwoBuildsPrevious: &planPrevious{Named: "previous", Commit: "commit", SHA256: "digest"},
 		DispatchAdmission: json.RawMessage(`{"schema_version":1,"inputs":["source.go"],"configurations":[{"configuration":"pair","architecture":"x86-64","startup_flags":[],"flags":["--config=twobuild"],"labels":["//:pass_test"]}]}`),
 		Shard: []planEntry{
-			{"x86-64-1", "x86-64", "ubuntu-24.04", []string{"go-notices"}, []planGroup{g("x86-test", "test", "labels/test.txt", 2), g("x86-build", "build", "labels/build.txt", 1)}},
+			{"x86-64-1", "x86-64", "ubuntu-24.04", []string{"airlock-fuzz"}, []planGroup{g("x86-test", "test", "labels/test.txt", 2), g("x86-build", "build", "labels/build.txt", 1)}},
 			{"arm64-1", "arm64", "ubuntu-24.04-arm", nil, []planGroup{g("arm-test", "test", "labels/arm.txt", 1)}},
 		},
 		Browser: []planEntry{{"alone", "x86-64", "ubuntu-24.04", nil, []planGroup{g("browser-alone", "test", "labels/browser.txt", 1)}}},
