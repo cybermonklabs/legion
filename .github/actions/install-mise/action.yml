@@ -10,9 +10,13 @@ description: >-
   no tool. Needs the repository checked out, and an x86_64 or an aarch64 runner.
 
   `tools` says what is installed beside mise: `none` (the default) installs mise alone; `rows`
-  adds the six row-backed tools (golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv).
+  adds the six row-backed tools (golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv);
+  a whitespace-separated list of their names (golangci-lint, shellcheck, actionlint, conftest,
+  oras and jv) adds the tools it names alone, each once, in that order whatever the list's.
   Each uses a release tarball held to mise.lock's checksum and needs no Go.
-  `locked` installs those six and then the whole lock, including any pin without a row.
+  No other tool is installed, a pin of mise.toml that the list leaves out among them.
+  The first step refuses an empty or blank list, a word that is no tool's bare name (a version or
+  a flag among them) and a list that holds `none` or `rows`, before anything installs.
 
   The version and the digest are read from the row, so this action writes no version, digest or
   URL of its own: .github/scripts/check-ci-tools.sh holds the `mise` row to the worker image's
@@ -35,7 +39,7 @@ description: >-
   The shared helper supplies the source and digest rules without another downloader.
   The tool step unpacks each verified archive using its actual layout.
   It registers fallback installs with `MISE_LOCKED=1 mise link`, without updating the lock.
-  For `locked`, a final `mise install --locked` finds those installs and prepares any remaining pin.
+  It installs no tool but the rows the first step chose, and runs no install of the whole lock.
   The fallback also writes $GITHUB_PATH because the
   action adds mise's directory only where it installed mise itself.
 
@@ -45,8 +49,9 @@ description: >-
 inputs:
   tools:
     description: >-
-      What is installed beside mise: `none` (the default), `rows` or `locked`. Any other value is
-      refused before anything installs.
+      What is installed beside mise: `none` (the default), `rows` for all six row-backed tools, or
+      a whitespace-separated list of the names of those it installs (golangci-lint, shellcheck,
+      actionlint, conftest, oras and jv). Any other value is refused before anything installs.
     default: none
 
 runs:
@@ -59,15 +64,45 @@ runs:
         TOOLS: ${{ inputs.tools }}
       run: |
         set -euo pipefail
+        # The tools beside mise, in the order they install, each named as its x86_64 row is.
+        # `rows` takes every one, and a list of their names takes those it names, each once, in
+        # this order whatever the list's.
+        table="golangci-lint shellcheck actionlint conftest oras jv"
+        takes="none, rows, or a whitespace-separated list of the tools $table"
         case "$TOOLS" in
-          none | rows | locked) ;;
+          none) wanted=" " ;;
+          rows) wanted=" $table " ;;
           *)
-            echo "::error::install-mise: tools is '$TOOLS', and this action takes none, rows or locked" >&2
-            exit 1
+            # The list's words, split on blanks alone: `set -f` keeps a word from expanding as a
+            # glob, and each word is held whole to the table, so a version, a flag or any other
+            # word is refused here and never reaches mise.
+            set -f
+            # shellcheck disable=SC2206 # the input is a whitespace-separated list, split on purpose
+            names=($TOOLS)
+            set +f
+            if [ "${#names[@]}" -eq 0 ]; then
+              echo "::error::install-mise: tools is empty or blank, and this action takes $takes" >&2
+              exit 1
+            fi
+            wanted=" "
+            for name in "${names[@]}"; do
+              case "$name" in
+                none | rows)
+                  echo "::error::install-mise: tools holds the word $name in a value that is not $name alone, and $name is a value of its own; this action takes $takes" >&2
+                  exit 1
+                  ;;
+              esac
+              case " $table " in
+                *" $name "*) wanted+="$name " ;;
+                *)
+                  echo "::error::install-mise: tools names '$name', which is no tool of this action, whose list takes each tool's bare name with no version or flag; this action takes $takes" >&2
+                  exit 1
+                  ;;
+              esac
+            done
             ;;
         esac
         machine=$(uname -m)
-        # The tool rows beside mise, in the order `tools: rows` installs them on this machine.
         case "$machine" in
           x86_64) suffix="" ;;
           aarch64 | arm64) suffix=-aarch64 ;;
@@ -77,9 +112,12 @@ runs:
             ;;
         esac
         row=mise$suffix
+        # This machine's rows of the tools asked for, in the table's order.
         tool_rows=""
-        for tool in golangci-lint shellcheck actionlint conftest oras jv; do
-          tool_rows+="${tool_rows:+ }$tool$suffix"
+        for tool in $table; do
+          case "$wanted" in
+            *" $tool "*) tool_rows+="${tool_rows:+ }$tool$suffix" ;;
+          esac
         done
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
@@ -190,7 +228,6 @@ runs:
       if: inputs.tools != 'none'
       shell: bash
       env:
-        TOOLS: ${{ inputs.tools }}
         TOOL_ROWS: ${{ steps.row.outputs.tool_rows }}
         MISE_URL_REPLACEMENTS: ${{ steps.row.outputs.url_replacements }}
       run: |
@@ -318,9 +355,3 @@ runs:
           MISE_LOCKED=1 mise link --force "$spec" "$install_dir"
           echo "install-mise: $row: $spec is now the verified tarball unpacked at $install_dir"
         done
-        # The whole of mise.lock, for `locked`. Every tool the lock holds is one of the rows above,
-        # so this finds each in place, a linked copy among them, and fetches nothing; it would
-        # install a pin of the lock that no row backs. No tool of the lock is built with Go.
-        if [ "$TOOLS" = locked ]; then
-          mise install --locked
-        fi

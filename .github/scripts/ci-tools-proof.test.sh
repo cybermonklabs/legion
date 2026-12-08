@@ -7,6 +7,10 @@
 # The install-mise boundary cases require real mise on PATH and run its aqua backend against
 # loopback origins, with fresh data/cache/config directories. They execute the action's tool
 # step, not a copy of its classification. CI's existing tool preparation supplies mise.
+# The selected-preparation cases run the action's row step on a real `tools` value, the lint
+# workflow's own `tools:` expression among them, evaluated by .github/scripts/ci_router_outputs.py,
+# hand that step's outputs to the tool step, and start a real `mise run` of a lint task in this
+# checkout on the state they prepared.
 # CI_TOOLS_TEST_EVIDENCE_DIR retains commands, raw output, request classes and lock/install
 # observations, including failures, with fixture credentials redacted. The action must refuse
 # local faults even with a colour-enabled parent. The permission fixture denies file creation
@@ -958,15 +962,15 @@ def interrupted(signum, _):
 signal.signal(signal.SIGTERM, interrupted)
 signal.signal(signal.SIGINT, interrupted)
 
-def run_command(case, label, command, env, timeout, pass_fds=(), separate_stderr=False):
+def run_command(case, label, command, env, timeout, pass_fds=(), separate_stderr=False, cwd=None):
     """Keep output and status even when the whole native process group exceeds its bound."""
-    record = dict(command=command, timeout_seconds=timeout)
+    record = dict(command=command, cwd=str(cwd or case), timeout_seconds=timeout)
     record_path = case / f"{label}.command.json"
     record_path.write_text(json.dumps(record, indent=2) + "\n")
     log = case / f"{label}.log"
     stderr_log = case / f"{label}.stderr.log"
     with log.open("wb") as output, stderr_log.open("wb") as errors:
-        process = subprocess.Popen(command, cwd=case, env=env, stdout=output,
+        process = subprocess.Popen(command, cwd=cwd or case, env=env, stdout=output,
                                    stderr=errors if separate_stderr else subprocess.STDOUT,
                                    pass_fds=pass_fds,
                                    start_new_session=True)
@@ -1229,7 +1233,7 @@ for name in cases:
     env = dict(PATH=f'{bin_dir}:{os.environ["PATH"]}', HOME=str(case / "home"), CI="true",
                TMPDIR=str(case / "runner"), RUNNER_TEMP=str(case / "runner"),
                GITHUB_ACTION_PATH=str(root / ".github/actions/install-mise"),
-               TOOLS="rows", TOOL_ROWS=row_name, CI_TOOLS_MANIFEST=str(manifest),
+               TOOL_ROWS=row_name, CI_TOOLS_MANIFEST=str(manifest),
                CI_TOOLS_GITHUB_BASE=base + "/github", CI_TOOLS_GHCR_BASE=base + "/ghcr",
                MISE_DATA_DIR=str(case / "data"), MISE_CACHE_DIR=str(case / "cache"),
                MISE_CONFIG_DIR=str(case / "config"), MISE_STATE_DIR=str(case / "state"),
@@ -1497,6 +1501,424 @@ for name in cases:
                     if path.is_file():
                         (target / path.name).write_bytes(redact_fixture(path.read_bytes(), credentials))
 
+# ---------------------------------------------------------------- selected tool preparation
+#
+# The action's own row step reads the `tools` value and chooses this machine's rows. The tool step
+# above is then handed what that step wrote to GITHUB_OUTPUT, `tool_rows` and `url_replacements`,
+# as the composite action hands them, and runs only where its `if:`, read as GitHub reads it,
+# holds. Each case owns fresh mise data, cache, config and state directories and a loopback origin
+# with a fixture tarball for each of the six rows, in its release's own layout, whose executable
+# prints its row's version and records each call. The lint cases evaluate ci-job-lint.yaml's own
+# `tools:` value for both outcomes of its Go-filtered condition, and then start a real
+# `mise run check:tool-pins` in this checkout with the lint step's own settings.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(root / ".github/scripts"))
+from ci_router_outputs import Evaluator, interpolate, runs, text_of  # noqa: E402
+
+row_step = next(step for step in action["runs"]["steps"] if step.get("id") == "row")
+tool_step = next(step for step in action["runs"]["steps"]
+                 if step.get("name") == "Install the tools beside mise")
+row_script = fixtures / "row.sh"
+row_script.write_text(row_step["run"])
+selected_rows = {item["name"]: item for item in
+                 yaml.safe_load((root / ".github/ci-tools.yaml").read_text())["tools"]}
+selected_suffix = "-aarch64" if arm else ""
+# Where each release tarball keeps its executable: golangci-lint and ShellCheck in a directory of
+# their own, the other four at the archive root.
+members = {
+    "golangci/golangci-lint": lambda archive, version: archive.split(".tar.", 1)[0] + "/golangci-lint",
+    "koalaman/shellcheck": lambda archive, version: f"shellcheck-v{version}/shellcheck",
+    "rhysd/actionlint": lambda archive, version: "actionlint",
+    "open-policy-agent/conftest": lambda archive, version: "conftest",
+    "oras-project/oras": lambda archive, version: "oras",
+    "santhosh-tekuri/jsonschema": lambda archive, version: "jv",
+}
+selected = {}
+for tool in ("golangci-lint", "shellcheck", "actionlint", "conftest", "oras", "jv"):
+    item = selected_rows[tool + selected_suffix]
+    address = item["primary"].split("https://github.com/", 1)[1]
+    repo = address.split("/releases/", 1)[0]
+    archive_name = address.rsplit("/", 1)[1]
+    member = members[repo](archive_name, item["version"])
+    binary = member.rsplit("/", 1)[-1]
+    body = ("#!/bin/sh\nprintf '%s %s\\n' " + shlex.quote(binary) +
+            ' "$*" >> "${CI_TOOLS_TEST_CALLS:-/dev/null}"\n'
+            "printf '%s\\n' " + shlex.quote(item["version"]) + "\n").encode()
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:xz" if archive_name.endswith(".tar.xz") else "w:gz") as archive:
+        info = tarfile.TarInfo(member)
+        info.size, info.mode = len(body), 0o755
+        archive.addfile(info, io.BytesIO(body))
+    payload = packed.getvalue()
+    selected[tool] = dict(row=item["name"], repo=repo, version=item["version"], binary=binary,
+                          spec=f'aqua:{repo}@{item["version"]}', path="/github/" + address,
+                          payload=payload, digest=hashlib.sha256(payload).hexdigest())
+selected_manifest = yaml.safe_dump(dict(registry="ghcr.io/example/fixture/ci", tools=[
+    selected_rows["mise" + selected_suffix],
+    *(dict(selected_rows[fixture["row"]], digest=fixture["digest"], max_time=2)
+      for fixture in selected.values())]))
+# The six pins the root mise.toml holds, ORAS's among them, locked to the fixtures' checksums.
+selected_toml = ("[tools]\n" + "".join(f'"aqua:{fixture["repo"]}" = "{fixture["version"]}"\n'
+                                       for fixture in selected.values()) +
+                 "[settings]\nregistry_floating = false\n"
+                 "[settings.aqua]\nbaked_registry = true\nregistries = []\n")
+selected_lock = "".join(
+    f'[[tools."aqua:{fixture["repo"]}"]]\nversion = "{fixture["version"]}"\n'
+    f'backend = "aqua:{fixture["repo"]}"\n'
+    f'[tools."aqua:{fixture["repo"]}"."platforms.{platform}"]\n'
+    f'checksum = "sha256:{fixture["digest"]}"\nurl = "{selected_rows[fixture["row"]]["primary"]}"\n'
+    for fixture in selected.values())
+
+def selected_origin(case, fault, state, requests, credentials):
+    served = {fixture["path"]: fixture for fixture in selected.values()}
+    copies = {f"/ghcr/v2/example/fixture/ci/blobs/sha256:{fixture['digest']}": fixture
+              for fixture in selected.values()}
+
+    class Origin(http.server.BaseHTTPRequestHandler):
+        timeout = 10
+
+        def log_message(self, *_):
+            pass
+
+        def answer(self, with_body):
+            path = urllib.parse.urlsplit(self.path).path
+            code, body = 404, b"not served\n"
+            fixture = served.get(path)
+            if fixture and fault.get(fixture["row"]) != "outage":
+                code, body = 200, (b"not the locked bytes\n" if fault.get(fixture["row"]) == "checksum"
+                                   else fixture["payload"])
+            elif path == "/ghcr/token":
+                code, body = 200, b'{"token":"fixture-anonymous-pull"}'
+                credentials.add(json.loads(body)["token"])
+            elif path in copies:
+                code, body = 200, copies[path]["payload"]
+            agent = self.headers.get("User-Agent", "")
+            requests.append(dict(phase=state["phase"], method=self.command, path=path, status=code,
+                                 request_client="native-mise" if agent.startswith("mise/") else
+                                 "helper-curl" if agent.startswith("curl/") else "other",
+                                 authorization_present=bool(self.headers.get("Authorization"))))
+            (case / "requests.json").write_text(json.dumps(requests, indent=2) + "\n")
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if with_body:
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        def do_GET(self):
+            self.answer(True)
+
+        def do_HEAD(self):
+            self.answer(False)
+
+        do_CONNECT = do_GET
+
+    return Origin
+
+def selected_case(label, tools_value, fault=(), then=None):
+    """The row step with this `tools` value, the tool step on its outputs where its `if:` holds,
+    then `mise where` of each of the six specs and a run of each installed one through mise."""
+    global credentials
+    credentials = set()
+    case = fixtures / ("selected-" + label)
+    case.mkdir()
+    for directory in ("runner", "home"):
+        (case / directory).mkdir()
+    (case / "ci-tools.yaml").write_text(selected_manifest)
+    (case / "mise.toml").write_text(selected_toml)
+    (case / "mise.lock").write_text(selected_lock)
+    state, requests, fault = dict(phase="row"), [], dict(fault)
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), selected_origin(case, fault, state, requests, credentials))
+    server.daemon_threads = False
+    thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=0.01), daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    env = dict(PATH=f'{bin_dir}:{os.environ["PATH"]}', HOME=str(case / "home"), CI="true",
+               TMPDIR=str(case / "runner"), RUNNER_TEMP=str(case / "runner"),
+               GITHUB_ACTION_PATH=str(root / ".github/actions/install-mise"),
+               CI_TOOLS_MANIFEST=str(case / "ci-tools.yaml"),
+               CI_TOOLS_GITHUB_BASE=base + "/github", CI_TOOLS_GHCR_BASE=base + "/ghcr",
+               CI_TOOLS_TEST_CALLS=str(case / "calls.log"),
+               MISE_DATA_DIR=str(case / "data"), MISE_CACHE_DIR=str(case / "cache"),
+               MISE_CONFIG_DIR=str(case / "config"), MISE_STATE_DIR=str(case / "state"),
+               MISE_TRUSTED_CONFIG_PATHS=f"{case}:{root}", MISE_YES="1",
+               http_proxy="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9",
+               HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
+               no_proxy="127.0.0.1", NO_PROXY="127.0.0.1")
+    observed = dict(tools=tools_value, fault=fault)
+    try:
+        output = case / "github-output"
+        output.write_text("")
+        row = run_command(case, "row", ["bash", str(row_script)],
+                          dict(env, TOOLS=tools_value, GITHUB_OUTPUT=str(output)), 15)
+        outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        tool_if = runs(tool_step, Evaluator({"inputs": {"tools": tools_value}}), "the tool step")
+        observed.update(row_exit=row.returncode, row_timed_out=row.timed_out, row_log=row.stdout,
+                        outputs=outputs, tool_step_runs=row.returncode == 0 and tool_if)
+        if observed["tool_step_runs"]:
+            state["phase"] = "tools"
+            tool_env = dict(env, TOOL_ROWS=outputs["tool_rows"],
+                            MISE_URL_REPLACEMENTS=outputs["url_replacements"])
+            with (case / "trace.log").open("w") as trace:
+                tool_env["BASH_XTRACEFD"] = str(trace.fileno())
+                tools = run_command(case, "tools", ["bash", "-x", str(script)], tool_env, 60,
+                                    (trace.fileno(),))
+            observed.update(tools_exit=tools.returncode, tools_timed_out=tools.timed_out,
+                            tools_log=tools.stdout)
+        state["phase"] = "observe"
+        offline = dict(env, MISE_OFFLINE="1", MISE_EXEC_AUTO_INSTALL="false")
+        observed["installed"], observed["usable"] = {}, {}
+        # Where the tool step did not run, the installs directory read below shows that nothing
+        # was installed, and mise is asked nothing.
+        for tool, fixture in selected.items() if observed["tool_step_runs"] else ():
+            where = run_command(case, "where-" + tool, [mise, "where", fixture["spec"]], offline, 10,
+                                separate_stderr=True)
+            observed["installed"][tool] = where.returncode == 0
+            if where.returncode == 0:
+                used = run_command(case, "use-" + tool, [mise, "exec", fixture["spec"], "--",
+                                   fixture["binary"], "--version"], offline, 10, separate_stderr=True)
+                observed["usable"][tool] = used.returncode == 0 and used.stdout.splitlines() == [fixture["version"]]
+        observed["installs"] = sorted(path.name for path in (case / "data/installs").iterdir()
+                                      if path.is_dir()) if (case / "data/installs").is_dir() else []
+        if then:
+            then(case, env, base, state, observed)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        observed["requests"] = requests
+        (case / "observed.json").write_text(json.dumps(observed, indent=2) + "\n")
+        if evidence:
+            target = Path(evidence) / "mise-action-selected" / label
+            target.mkdir(parents=True)
+            for path in case.iterdir():
+                if path.is_file():
+                    (target / path.name).write_bytes(redact_fixture(path.read_bytes(), credentials))
+    return observed
+
+def rows_of(tools):
+    return " ".join(fixture["row"] for tool, fixture in selected.items() if tool in tools)
+
+def named(requests, fixture):
+    return [r for r in requests if fixture["repo"] in r["path"] or fixture["digest"] in r["path"]]
+
+def prepared_exactly(observed, expected):
+    """The row step chose these tools' rows, in the table's order, the tool step installed each
+    from its primary alone, and no other tool was installed or asked of the origin."""
+    assert observed["row_exit"] == 0 and not observed["row_timed_out"], observed["row_log"]
+    assert observed["outputs"]["tool_rows"] == rows_of(expected), observed["outputs"]
+    assert observed.get("tools_exit") == 0 and not observed["tools_timed_out"], observed.get("tools_log")
+    assert observed["installed"] == {tool: tool in expected for tool in selected}, observed["installed"]
+    assert observed["usable"] == {tool: True for tool in expected}, observed["usable"]
+    prepared = [r for r in observed["requests"] if r["phase"] == "tools"]
+    for tool, fixture in selected.items():
+        asked = named(prepared, fixture)
+        if tool in expected:
+            assert asked and all((r["path"], r["status"], r["request_client"]) ==
+                                 (fixture["path"], 200, "native-mise") for r in asked), asked
+            assert sum(r["method"] == "GET" for r in asked) == 1, asked
+        else:
+            assert not asked, f"{tool} was asked of the origin: {asked}"
+    assert not [r for r in prepared if r["path"].startswith("/ghcr/")], prepared
+    assert not [r for r in observed["requests"] if r["phase"] in ("row", "observe")], observed["requests"]
+
+lint_steps = yaml.safe_load((root / ".github/workflows/ci-job-lint.yaml").read_text())["jobs"]["lint"]["steps"]
+lint_tools = next(step for step in lint_steps if step.get("uses") == "./.github/actions/install-mise")["with"]["tools"]
+# The lint step's own settings, those its file writes as literal text.
+lint_env = {str(key): str(value) for key, value in
+            next(step for step in lint_steps if step.get("name") == "Run the lint tasks")["env"].items()
+            if "${{" not in str(value)}
+# What ci:lint's tasks run, and what ci:lint-go's adds, under the Go-filtered condition.
+lint_runs = {"shellcheck", "actionlint", "conftest", "jv"}
+expected_lint = {True: lint_runs | {"golangci-lint"}, False: lint_runs}
+
+def lint_startup(control):
+    """`mise run check:tool-pins` in this checkout, on the mise state the case prepared, with the
+    lint step's settings, every https request of mise sent to the case's origin, and a recording
+    `oras` first on PATH; with `control`, the same run under mise's default auto-install too, and
+    an `oras` run in that environment, which the recording one answers."""
+    def then(case, env, base, state, observed):
+        sentinel = case / "path-sentinel"
+        sentinel.mkdir()
+        (sentinel / "oras").write_text("#!/bin/sh\nprintf 'oras-on-path %s\\n' \"$*\" >> \"$CI_TOOLS_TEST_CALLS\"\n")
+        (sentinel / "oras").chmod(0o755)
+        startup_env = {key: value for key, value in env.items() if key.lower() not in ("http_proxy", "https_proxy")}
+        startup_env.update(lint_env, PATH=f"{sentinel}:{env['PATH']}",
+                           MISE_URL_REPLACEMENTS=json.dumps({r"regex:^https://": base + "/"}),
+                           HTTP_PROXY=base, HTTPS_PROXY=base, ALL_PROXY=base,
+                           http_proxy=base, https_proxy=base, all_proxy=base)
+        checkout = {name: (root / name).read_bytes() for name in ("mise.toml", "mise.lock")}
+        calls = case / "calls.log"
+        unprepared = [fixture for tool, fixture in selected.items() if not observed["installed"][tool]]
+
+        def started(label, command, run_env):
+            state["phase"] = label
+            before = calls.read_text() if calls.exists() else ""
+            ran = run_command(case, label, command, run_env, 60, separate_stderr=True, cwd=root)
+            after = calls.read_text() if calls.exists() else ""
+            where = run_command(case, label + "-where-oras", [mise, "where", selected["oras"]["spec"]],
+                                dict(env, MISE_OFFLINE="1"), 10, separate_stderr=True)
+            return dict(exit=ran.returncode, timed_out=ran.timed_out, stdout=ran.stdout, stderr=ran.stderr,
+                        calls=after[len(before):].splitlines(), oras_where_exit=where.returncode,
+                        words_on_unprepared=[line for line in (ran.stdout + ran.stderr).splitlines()
+                                             if any(fixture["repo"] in line for fixture in unprepared)])
+
+        observed["startup"] = started("startup", [mise, "run", "check:tool-pins"], startup_env)
+        if control:
+            auto = {key: value for key, value in startup_env.items() if key != "MISE_TASK_RUN_AUTO_INSTALL"}
+            observed["control_auto_install"] = started("control-auto-install",
+                                                       [mise, "run", "check:tool-pins"], auto)
+            observed["control_execute"] = started("control-execute", [mise, "exec", "--", "oras", "version"],
+                                                  dict(startup_env, MISE_EXEC_AUTO_INSTALL="false"))
+        observed["checkout_unchanged"] = all((root / name).read_bytes() == data for name, data in checkout.items())
+        observed["installs_after"] = sorted(path.name for path in (case / "data/installs").iterdir()
+                                            if path.is_dir())
+    return then
+
+def selected_result(label, check):
+    try:
+        print(f"  PASS: selected {label}: {check()}", flush=True)
+    except Exception as error:
+        failures.append(f"selected {label}: {error}")
+        print(f"  FAIL: selected {label}: {error}", flush=True)
+
+print("case: install-mise's row step chooses the tools of a `tools` list, and lint prepares only its own", flush=True)
+lint_values = {}
+
+def lint_expression():
+    for changes_result in ("success", "failure"):
+        for go_notices in ("true", "false"):
+            inputs = {"changes-result": changes_result, "go_notices": go_notices}
+            value = text_of(interpolate(lint_tools, Evaluator({"inputs": inputs})))
+            lint_values.setdefault(changes_result != "success" or go_notices == "true", set()).add(value)
+    # Each outcome of the condition gives one value, whatever input gave it, and the two differ.
+    assert sorted(lint_values) == [False, True] and all(len(v) == 1 for v in lint_values.values()), lint_values
+    assert lint_values[True] != lint_values[False], f"the lint job's tools value ignores its condition: {lint_values}"
+    return "; ".join(f"Go-filtered condition {outcome}: tools={next(iter(lint_values[outcome]))!r}"
+                     for outcome in (True, False))
+
+selected_result("lint tools expression", lint_expression)
+
+def lint_case(go_filtered):
+    def check():
+        value = next(iter(lint_values[go_filtered]))
+        observed = selected_case("lint-go" if go_filtered else "lint", value,
+                                 then=lint_startup(control=not go_filtered))
+        prepared_exactly(observed, expected_lint[go_filtered])
+        oras = selected["oras"]
+        startup = observed["startup"]
+        assert not startup["timed_out"] and startup["exit"] == 0, (
+            "`mise run check:tool-pins` did not exit 0 on the prepared state: " + startup["stdout"] + startup["stderr"])
+        assert not [r for r in observed["requests"] if r["phase"] == "startup"], observed["requests"]
+        assert startup["calls"] and all(line.startswith("conftest ") for line in startup["calls"]), startup["calls"]
+        assert startup["oras_where_exit"] != 0 and "aqua-" + oras["repo"].replace("/", "-") not in observed["installs_after"], observed
+        assert observed["checkout_unchanged"], "the lint startup changed the checkout's mise.toml or mise.lock"
+        controls = ""
+        if not go_filtered:
+            auto = observed["control_auto_install"]
+            asked = named([r for r in observed["requests"] if r["phase"] == "control-auto-install"], oras)
+            assert asked and auto["exit"] != 0 and auto["oras_where_exit"] != 0, (asked, auto)
+            executed = observed["control_execute"]
+            assert "oras-on-path version" in executed["calls"], executed
+            controls = (f"; controls: default auto-install asked the origin for {asked[0]['path']} and exited "
+                        f"{auto['exit']}, and an `oras` run in that environment reached the recording one, "
+                        f"mise saying: {executed['words_on_unprepared'] or 'nothing'}")
+        return (f"rows={observed['outputs']['tool_rows']!r}, each installed from its primary and run at its pin, "
+                f"ORAS neither asked of the origin nor installed; `mise run check:tool-pins` exited 0 with no "
+                f"request, ran the prepared conftest {len(startup['calls'])} times and no oras, and mise's words "
+                f"on the unprepared pins: {startup['words_on_unprepared'] or 'none'}" + controls)
+    return check
+
+selected_result("lint, Go-filtered condition true", lint_case(True))
+selected_result("lint, Go-filtered condition false", lint_case(False))
+
+def rows_case():
+    observed = selected_case("rows", "rows")
+    prepared_exactly(observed, set(selected))
+    return f"rows={observed['outputs']['tool_rows']!r}: all six installed, ORAS asked of the origin"
+
+selected_result("rows, the control that sees ORAS", rows_case)
+
+def repeated_case():
+    observed = selected_case("repeated", "jv shellcheck\tjv\n  jv ")
+    prepared_exactly(observed, {"shellcheck", "jv"})
+    return f"rows={observed['outputs']['tool_rows']!r}: each named tool once, in the table's order"
+
+selected_result("repeated names", repeated_case)
+
+def none_case():
+    observed = selected_case("none", "none")
+    assert observed["row_exit"] == 0 and observed["outputs"]["tool_rows"] == "", observed
+    assert not observed["tool_step_runs"], observed
+    assert not observed["requests"] and not observed["installs"], observed
+    return "no tool row, the tool step's if: false, nothing installed or asked"
+
+selected_result("none", none_case)
+
+# Each refusal is a named diagnostic of the action, and a refused word is named in it; the
+# diagnostic's wording is the action's own. The empty and blank values name no word.
+for label, value, token in (
+        ("unknown", "jv helm", "helm"),
+        ("locked", "locked", "locked"),
+        ("empty", "", None),
+        ("blank", " \t\n ", None),
+        ("rows-and-name", "rows jv", "rows"),
+        ("name-and-none", "jv none", "none"),
+        ("version", "jv@6", "jv@6"),
+        ("flag", "--force", "--force"),
+        ("assignment", "shellcheck=0.10", "shellcheck=0.10")):
+    def refused(label=label, value=value, token=token):
+        observed = selected_case("refused-" + label, value)
+        assert observed["row_exit"] == 1 and not observed["row_timed_out"], observed
+        diagnostics = [line[len("::error::install-mise:"):] for line in observed["row_log"].splitlines()
+                       if line.startswith("::error::install-mise:")]
+        assert diagnostics and all(text.strip() for text in diagnostics), observed["row_log"]
+        if token is not None:
+            # A word of a diagnostic, its quotes and punctuation aside.
+            named_words = {word for text in diagnostics
+                           for word in text.translate(str.maketrans("'\",;:()", "       ")).split()}
+            assert token in named_words, diagnostics
+        assert observed["outputs"] == {} and not observed["tool_step_runs"] and "tools_exit" not in observed, observed
+        assert not observed["requests"] and not observed["installs"], observed
+        return f"tools={value!r}: the row step refused before any output, install or request"
+    selected_result("refusal " + label, refused)
+
+def outage_case():
+    value = next(iter(lint_values[False]))
+    jv = selected["jv"]
+    observed = selected_case("outage", value, fault={jv["row"]: "outage"})
+    assert observed.get("tools_exit") == 0, observed.get("tools_log")
+    assert observed["installed"] == {tool: tool in lint_runs for tool in selected}, observed["installed"]
+    assert observed["usable"] == {tool: True for tool in lint_runs}, observed["usable"]
+    asked = named(observed["requests"], jv)
+    assert any(r["path"] == jv["path"] and r["status"] == 404 and r["request_client"] == "native-mise" for r in asked), asked
+    assert any(r["path"].endswith(jv["digest"]) and r["status"] == 200 and r["request_client"] == "helper-curl"
+               for r in asked), asked
+    assert not named(observed["requests"], selected["oras"]), observed["requests"]
+    trace = (fixtures / "selected-outage/trace.log").read_text().splitlines()
+    assert any(line.lstrip("+ ").startswith("ci_tools_fetch " + jv["row"]) for line in trace), "no ci_tools_fetch of jv"
+    return f"{jv['row']}'s primary refused, ci_tools_fetch read its copy, and mise runs it at its pin"
+
+selected_result("fallback through the origin's fault", outage_case)
+
+def checksum_case():
+    value = next(iter(lint_values[False]))
+    conftest = selected["conftest"]
+    observed = selected_case("checksum", value, fault={conftest["row"]: "checksum"})
+    assert observed.get("tools_exit") == 1, observed.get("tools_log")
+    assert f"install-mise: {conftest['row']}: mise refused the bytes" in observed["tools_log"], observed["tools_log"]
+    assert not [r for r in observed["requests"] if r["path"].startswith("/ghcr/")], observed["requests"]
+    # The loop stops at the refused row: jv comes after Conftest and is never asked for.
+    assert observed["installed"] == {tool: tool in ("shellcheck", "actionlint") for tool in selected}, observed["installed"]
+    assert not named(observed["requests"], selected["jv"]), observed["requests"]
+    assert not named(observed["requests"], selected["oras"]), observed["requests"]
+    return f"{conftest['row']}'s bytes refused, no copy read, and the loop stopped there"
+
+selected_result("checksum refusal", checksum_case)
+
 # Model footprint fixtures exercise the actual readback/record boundary, not release installs.
 # Successful record must validate Conftest before append; all other modes keep direct readback.
 case = fixtures / "model-prerequisite-readback"
@@ -1711,6 +2133,6 @@ finally:
 if failures:
     raise SystemExit("FAIL: native mise action cases:\n" + "\n".join(failures))
 PY
-check "the native aqua action refusal and fallback cases pass" "$(is "$status" 0)"
+check "the native aqua action refusal, fallback and selected-preparation cases pass" "$(is "$status" 0)"
 
-summary "ci-tools-proof.sh installation reports, native mise action boundaries, seed-mise-jj, registry refusals and roundtrip arguments $registry_summary"
+summary "ci-tools-proof.sh installation reports, native mise action boundaries, install-mise's selected preparation, seed-mise-jj, registry refusals and roundtrip arguments $registry_summary"

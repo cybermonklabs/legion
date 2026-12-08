@@ -27,7 +27,9 @@ In particular, actionlint, Conftest, ORAS and jv have top-level executables, and
 After verifying a fallback archive, the action registers it with `MISE_LOCKED=1 mise link` without resolving releases or rewriting the lock.
 
 Preparation stays outside the check graph.
-In CI, `install-mise` with `tools: locked` prepares tools before the lint job's two pooled mise commands.
+The action's `tools` input takes `none`, `rows` for all six row-backed tools, or a whitespace-separated list of their names, and refuses any other value before anything installs.
+In CI, `install-mise` prepares only the tools the lint job's two pooled mise commands run: `shellcheck actionlint conftest jv` on every lint run, with `golangci-lint` added under the condition of the `ci:lint-go` command.
+ORAS stays pinned in `mise.toml` and `mise.lock`, and the pin checks still read its entries, but lint neither installs nor runs it.
 `mise run --continue-on-error ci:lint` runs the eight check tasks that load no Go package, `check:ci-tools` among them, on every lint run.
 `mise run --continue-on-error ci:lint-go` runs `check:golangci-boundaries` alone, only when the `go_notices` filter, which holds every input of that task, matches or `changes` did not succeed.
 A checkout follows `README.md`'s Development preparation, then runs all nine check tasks with `mise run check:fast`.

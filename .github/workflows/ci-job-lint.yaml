@@ -330,15 +330,20 @@ jobs:
           token: ''
           cache: false
 
-      # Right after setup-go and before the go-notices restore: the action installs every tool of
-      # mise.lock, each a release tarball through mise's aqua: backend held to the lock's checksum,
-      # golangci-lint and actionlint among them. It builds nothing with Go and writes none of the
-      # paths the restore extracts (~/go/pkg/mod, ~/.cache/go-build and ~/.cache/legion), so the
-      # mise command below can start before the restore.
+      # Right after setup-go and before the go-notices restore: the action installs the tools the
+      # lint tasks run, each a release tarball through mise's aqua: backend held to the lock's
+      # checksum. ci:lint's tasks run ShellCheck, actionlint, Conftest and jv on every lint run;
+      # golangci-lint is added under the condition of "Run the Go-filtered lint tasks", the step
+      # whose ci:lint-go runs it. ORAS stays pinned in mise.toml and mise.lock, whose entries
+      # check:tool-pins and check:ci-tools read, but no lint task runs it, so the action leaves it
+      # uninstalled, and both mise commands below run with MISE_TASK_RUN_AUTO_INSTALL off, so they
+      # install no pin the action left out. It builds nothing with Go and writes none of the paths
+      # the restore extracts (~/go/pkg/mod, ~/.cache/go-build and ~/.cache/legion), so the mise
+      # command below can start before the restore.
       - uses: ./.github/actions/install-mise
         if: ${{ !cancelled() }}
         with:
-          tools: locked
+          tools: ${{ (inputs.changes-result != 'success' || inputs.go_notices == 'true') && 'golangci-lint ' || '' }}shellcheck actionlint conftest jv
 
       # ci:lint runs the eight tasks that load no Go package, on every lint run.
       # check:gofmt runs `GOTOOLCHAIN=local go env GOROOT` only to find gofmt.

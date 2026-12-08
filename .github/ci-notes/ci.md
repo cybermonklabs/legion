@@ -1533,9 +1533,10 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * a tool with no arm64 row in .github/ci-tools.yaml: the Pulumi CLI, its docker plugin and
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
-    (ci-images), mise and jj (pi-shared), mise, golangci-lint, ShellCheck, actionlint, Conftest,
-    ORAS and jv (lint, through install-mise and the golangci-lint-aarch64, shellcheck-aarch64,
-    actionlint-aarch64, conftest-aarch64, oras-aarch64 and jv-aarch64 rows) and elan (formal-models) are;
+    (ci-images), mise and jj (pi-shared), mise, golangci-lint, ShellCheck, actionlint, Conftest
+    and jv (lint, through install-mise and the golangci-lint-aarch64, shellcheck-aarch64,
+    actionlint-aarch64, conftest-aarch64 and jv-aarch64 rows), ORAS (test, through install-mise's
+    oras-aarch64 row) and elan (formal-models) are;
   * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
     none, and runs on arm64);
@@ -2925,7 +2926,7 @@ The root mise.toml pins golangci-lint 2.15.0, and mise.lock holds its checksumme
 After setup-go and the `go-notices` restore, the plain step "Prepare the Dispatch boundary check's module dependencies" runs `go -C packages/envoy list -deps` of `./cmd/dispatch-modules` and of the packages that `go run ./cmd/dispatch-modules patterns` prints.
 With GOWORK=off, as the proof's own loads run (`packages/envoy/cmd/dispatch-modules/prove_golangci.go#contextEnv`), it lists `./internal/cipher/oauthwire` and `./internal/explaintest` too, the extra real imports of the proof's planted files.
 So the module cache holds every module the task loads, a module that a change adds among them, before the task starts; .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds says why the step runs `go list -deps` and not `go mod download`.
-The install-mise action installs the tools with `tools: locked` directly after setup-go.
+The install-mise action installs the tools directly after setup-go: ShellCheck, actionlint, Conftest and jv on every lint run, and golangci-lint too under the ci:lint-go step's own condition, which its `tools` list repeats.
 The pooled `mise run --continue-on-error ci:lint-go` starts after the module step.
 The task runs with `GOPROXY=off` and `GOTOOLCHAIN=local`, so a missing dependency or toolchain fails rather than downloading during a check.
 A checkout prepares the modules with `go -C packages/envoy mod download`, as the root README.md's Development part says, and runs the task with `mise run check:golangci-boundaries` or within `mise run check:fast`.

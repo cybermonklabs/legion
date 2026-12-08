@@ -573,8 +573,10 @@ step, unlike the elan steps, takes nothing away before it.
 
 ## Why the faulted mise tool install reads the copies
 
-The head's own .github/actions/install-mise with `tools: rows`, which installs golangci-lint,
-ShellCheck, actionlint, Conftest, ORAS and jv as the lint job does. It finds the mise install-jj put in place from
+The head's own .github/actions/install-mise with `tools: rows` installs all six row-backed tools:
+golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv.
+Lint uses a named selection that leaves ORAS uninstalled.
+The action finds the mise install-jj put in place from
 its copy, so `jdx/mise-action` skips its download (`needsInstall` in its src/index.ts at the
 pin) and no attempt of its meets the fault. The tool step's own `mise install --locked` of each
 tool must then reach the release asset the lock names, which the fault holds, so it fails with

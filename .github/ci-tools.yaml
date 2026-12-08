@@ -62,8 +62,10 @@
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
 # golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv also copy their locked release
-# tarballs. The required lint job installs all six. Both the lock's url and url_api use GitHub,
-# so install-mise excludes the API route and retains a verified copy outside the release host.
+# tarballs. The required lint job installs the five it runs, golangci-lint only where its
+# Go-filtered tasks run; the test job's tool harnesses and the tool-fallback jobs install all
+# six. Both the lock's url and url_api use GitHub, so install-mise excludes the API route and
+# retains a verified copy outside the release host.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
@@ -306,9 +308,9 @@ tools:
     mirror_member: ""
 
   # golangci-lint, which .github/actions/install-mise installs with mise for its `tools: rows`
-  # and `tools: locked`. The version is the one mise.toml and mise.lock hold, and the digest,
-  # `primary` and `mirror_from` are that lock entry's linux-x64 checksum and `url`, which
-  # check:tool-pins holds equal. mise fetches the primary itself and holds it to that
+  # and for a `tools` list that names it. The version is the one mise.toml and mise.lock hold,
+  # and the digest, `primary` and `mirror_from` are that lock entry's linux-x64 checksum and
+  # `url`, which check:tool-pins holds equal. mise fetches the primary itself and holds it to that
   # checksum; install-mise reads `primary` through ci_tools_fetch only where mise's own install
   # of the tool failed and its words named no checksum mismatch, no archive it could not extract
   # and no local filesystem fault, so a primary that serves the pinned bytes there is what

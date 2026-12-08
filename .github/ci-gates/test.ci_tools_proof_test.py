@@ -2,7 +2,15 @@
 GATE = harness("ci_tools_proof_test", "Test the tool fallback rig", f"{SCRIPTS}/ci-tools-proof.test.sh", [
     (f"{SCRIPTS}/ci-tools-proof.sh", "the script under test"),
     (f"{SCRIPTS}/ci-tools.sh", "the rig and the extracted install-mise tool step source the fetch helper"),
-    (".github/actions/install-mise/**", f"the native mise cases execute its tool step, and {at('test', TEST_TOOLS_INSTALL_STEP)} prepares the real mise they run"),
+    (".github/actions/install-mise/**", f"the native mise cases execute its tool step, the selected-preparation cases its row step too, and {at('test', TEST_TOOLS_INSTALL_STEP)} prepares the real mise they run"),
+    (f"{SCRIPTS}/ci_router_outputs.py", "`.github/scripts/ci-tools-proof.test.sh#from ci_router_outputs import Evaluator` "
+                                        "evaluates the lint job's install-mise `tools:` value and the action's tool-step `if:` "
+                                        "for the selected-preparation cases"),
+    (f"{SCRIPTS}/ci_ok_classes.py", "`.github/scripts/ci_router_outputs.py#ci_ok_classes`: the module the selected-preparation "
+                                    "cases import imports it at its top level"),
+    (".github/workflows/ci-job-lint.yaml", "`.github/scripts/ci-tools-proof.test.sh#lint_tools` reads the `tools:` value of the "
+                                           "lint job's install-mise step, and `.github/scripts/ci-tools-proof.test.sh#lint_env` "
+                                           "the settings of its lint step, which the lint startup cases run under"),
     (".github/ci-tools.yaml", "the inventory cases read the manifest, disposable_tree copies its rows, and "
                               f"{at('test', TEST_TOOLS_INSTALL_STEP)} reads this machine's mise and tool rows"),
     ("mise.toml", f"{at('test', TEST_TOOLS_INSTALL_STEP)} runs mise inside the checkout, where it reads the root file"),

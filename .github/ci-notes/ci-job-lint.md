@@ -43,13 +43,16 @@ The `check` and `prove` statuses are `go run` statuses, not necessarily the comp
 mise.toml pins six aqua tools: golangci-lint 2.15.0, ShellCheck 0.11.0, actionlint 1.7.12, Conftest 0.71.1, ORAS 1.4.0 and jv 6.0.3.
 mise.lock holds the release tarball of each, with its URL and checksum, for linux-x64, linux-arm64, macos-x64 and macos-arm64, so no tool is built from its Go module and the install needs no Go.
 Go stays pinned by packages/daemon/go.mod, for gofmt and the boundary check's package loads, Bun by .bun-version, and Biome by package.json and bun.lock (.github/ci-notes/ci.md#why-biome-is-pinned).
-The preparation runs each tool's first locked mise install, refuses checksum, extraction and local-write failures, and uses ci_tools_fetch for other failures.
+The preparation is install-mise with a `tools` list of the tools the lint tasks run: shellcheck, actionlint, conftest and jv on every lint run, and golangci-lint too under the condition of the ci:lint-go step, `inputs.changes-result != 'success' || inputs.go_notices == 'true'`, which the list repeats.
+ORAS stays pinned in mise.toml and mise.lock, and check:tool-pins and check:ci-tools read its pin and its entries, but no lint task runs it, so the lint job leaves it uninstalled.
+The action installs no tool the list leaves out and runs no install of the whole lock.
+The preparation runs each listed tool's first locked mise install, refuses checksum, extraction and local-write failures, and uses ci_tools_fetch for other failures.
 Fallback extraction uses each archive's actual layout and MISE_LOCKED=1 mise link, so it needs no release API call or lock rewrite.
-The final locked install finds the prepared pins in place.
 
 No task in the graph of ci:lint, ci:lint-go or check:fast installs or downloads anything, so a failed download is a failure of the preparation and never of a check.
-The lint job prepares mise and all six tools, node_modules, the Go caches and module dependencies for ci:lint-go, the Dispatch module mode, and the comparison base with its .gitattributes blob.
+The lint job prepares mise and the tools its tasks run, node_modules, the Go caches and module dependencies for ci:lint-go, the Dispatch module mode, and the comparison base with its .gitattributes blob.
 Both mise steps set `MISE_TASK_CACHE=off`, so no task cache serves a stored verdict, `MISE_TASK_RUN_AUTO_INSTALL=false`, so `mise run` installs no missing tool, and `GIT_NO_LAZY_FETCH=1`, so Git fetches no missing object.
+So a task starts while a pin the preparation left out, ORAS's, is uninstalled: at mise 2026.12.4, `mise run check:tool-pins` then installs, downloads and runs nothing of ORAS and prints nothing about its pin, and with the setting at its default the same command tries to download ORAS's release tarball, as the selected-preparation cases of .github/scripts/ci-tools-proof.test.sh measure.
 Both also set MISE_AFFECTED_BASE, the base that check:census and check:shellcheck read, and the ci:lint-go step sets DISPATCH_MODULES_MODE, the mode of check:golangci-boundaries.
 Each task whose tool can fetch runs with that fetch off: check:gofmt and check:golangci-boundaries run Go with `GOTOOLCHAIN=local`, check:golangci-boundaries with `GOPROXY=off` too, and check:guide-line-breaks runs `bun --no-install`.
 
@@ -88,6 +91,7 @@ A task in ci:lint-go adds each of its inputs to the reads of `.github/ci-gates/l
 Its graph installs and downloads nothing: what it needs that a checkout lacks comes from a preparation step of that job, before the `mise run` command of its group, and a tool that can fetch runs with its fetch off.
 Its tool is a pin in the tools table of mise.toml with mise.lock's entries for the four platforms, or a tool that the job already prepares.
 A tool asset that a CI job installs is a row of .github/ci-tools.yaml with its second source, and a tool that install-mise installs from such a row is also named in install-mise's row step and in the policy of check:tool-pins, with its tool-fallback cases.
+In the lint job, such a tool's name also joins the install-mise step's `tools` list: unconditionally for a task of ci:lint, and under the ci:lint-go step's condition for a task of ci:lint-go, since both mise commands install no tool the list leaves out.
 A task with `sources` declares `outputs = []` with them.
 .github/scripts/check-bun-version.sh refuses a line of mise.toml that starts with `bun `.
 A second task that runs golangci-lint runs after check:golangci-boundaries, through its `depends`, or passes `--allow-parallel-runners` (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages says why).
