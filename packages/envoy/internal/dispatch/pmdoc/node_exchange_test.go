@@ -1390,16 +1390,9 @@ func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 	}
 }
 
-// Every inline body of an exchange, a heading's included, is written as a paragraph and read back
-// as one (ParseExchange), so inline HTML on the line a hard break of the written tree opens is
-// written as a paragraph's is (htmlOnBreakLines): four columns in where Go's reader would open a
-// block of HTML at the line's start, and each later line of HTML holding a line feed judged after
-// the line above it. The written tree holds a line feed in text as a hard break (asWritten), so HTML
-// after one is written so too. Each tree holds the text `x`, a hard break and `<div>` or a comment,
-// at the top level, in smallExchangeDoc's bullet list item and in a quote; or, at the top level,
-// HTML whose second line, `- y`, opens a list at a line's start; or `<div>` in a heading of level
-// 1; or the text `x` and a line feed, then `<div>`. Each reads back as its written tree, and
-// roundTripExchange holds the exchange of the tree read back to the same bytes.
+// Inline HTML on the line a hard break of the written tree opens, in each inline body, a heading's
+// included, reads back from an exchange as the written tree, and the tree read back writes the same
+// exchange (roundTripExchange).
 func TestExchangeKeepsAHardBreakBeforeInlineHTML(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
@@ -1409,50 +1402,27 @@ func TestExchangeKeepsAHardBreakBeforeInlineHTML(t *testing.T) {
 	onBreak := func(value string) []*Node {
 		return []*Node{text("x"), {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, html(value)}
 	}
-	doc := func(block *Node) *Node { return &Node{Type: "doc", Children: []*Node{block}} }
-	paragraph := func(children []*Node) *Node {
-		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: children}
+	var rows []namedTree
+	for _, container := range hardBreakGridContainers {
+		for _, shape := range []struct {
+			name     string
+			children []*Node
+		}{
+			{"a block-level tag", onBreak("<div>")},
+			{"a comment", onBreak("<!-- c -->")},
+			{"HTML whose second line opens a list", onBreak("<span a=\"\n- y\n\">")},
+			{"a block-level tag after a line feed in text", []*Node{text("x\n"), html("<div>")}},
+		} {
+			rows = append(rows, namedTree{shape.name + " " + container.name, hardBreakRowTree(t, container.before, shape.children...)})
+		}
 	}
-	topLevel := func(children []*Node) *Node { return doc(paragraph(children)) }
-	// smallExchangeDoc's list, whose item's paragraph holds children.
-	inListItem := func(children []*Node) *Node {
-		list := smallExchangeDoc().Children[1]
-		firstNodeOfType(list, "paragraph").Children = children
-		return doc(list)
-	}
-	inQuote := func(children []*Node) *Node {
-		return doc(&Node{Type: "blockquote", Attrs: Attrs{BlockID: Some("q")}, Children: []*Node{paragraph(children)}})
-	}
-	inHeading := func(children []*Node) *Node {
-		return doc(&Node{Type: "heading", Attrs: Attrs{BlockID: Some("h"), Core: HeadingAttrs{ID: Some(""), Level: Some(1.0)}}, Children: children})
-	}
-	// place makes the document holding a row's inline nodes; written, where it is set, is what the
-	// written tree holds in their place, and so what the exchange reads back.
-	for _, row := range []struct {
-		name              string
-		place             func([]*Node) *Node
-		children, written []*Node
-	}{
-		{"a block-level tag at the top level", topLevel, onBreak("<div>"), nil},
-		{"a block-level tag in a bullet list item", inListItem, onBreak("<div>"), nil},
-		{"a block-level tag in a quote", inQuote, onBreak("<div>"), nil},
-		{"a comment at the top level", topLevel, onBreak("<!-- c -->"), nil},
-		{"a comment in a bullet list item", inListItem, onBreak("<!-- c -->"), nil},
-		{"a comment in a quote", inQuote, onBreak("<!-- c -->"), nil},
-		{"HTML whose second line opens a list", topLevel, onBreak("<span a=\"\n- y\n\">"), nil},
-		{"a block-level tag in a heading of level 1", inHeading, onBreak("<div>"), nil},
-		{"a block-level tag after a line feed in text", topLevel, []*Node{text("x\n"), html("<div>")}, onBreak("<div>")},
-	} {
+	rows = append(rows, namedTree{"a block-level tag in a heading of level 1", &Node{Type: "doc", Children: []*Node{
+		{Type: "heading", Attrs: Attrs{BlockID: Some("h"), Core: HeadingAttrs{ID: Some(""), Level: Some(1.0)}}, Children: onBreak("<div>")},
+	}}})
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			written := row.written
-			if written == nil {
-				written = row.children
-			}
-			_, read := roundTripExchange(t, row.name, row.place(row.children))
-			if difference := exchangeDifference(row.place(written), read.Doc); difference != "" {
-				t.Errorf("the exchange reads back otherwise than the written tree: %s", difference)
-			}
+			roundTripExchange(t, row.name, row.tree)
 		})
 	}
 }
