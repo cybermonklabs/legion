@@ -194,7 +194,10 @@ An authorized service reads the broker explicitly in pages of at most 100, keepi
 Zero means 100, and larger positive limits clamp to 100; a negative or nonnumeric limit is `400 PAGE_INVALID`.
 Send each nonempty `next_after` as `after`; an empty string ends the list, even after 100 rows.
 A response without `next_after` is an older broker's complete answer, replacing any prefix already read.
-Without `limit` the broker still returns the complete legacy answer; `after` without `limit`, or a malformed or differently scoped cursor, is `400 PAGE_INVALID`.
+Without `limit`, `GET /v1/pending` returns the complete list only when at most 100 visible requests match, with no `next_after`.
+More than 100 is `409 PENDING_PAGING_REQUIRED`, with no `pending` member; send `limit` and follow `next_after` instead.
+`after` without `limit`, or a malformed or differently scoped cursor, is `400 PAGE_INVALID`.
+While this cap serves, do not roll Dispatch back below the release whose broker client sends `limit` and follows every `next_after`.
 A visibility-read failure fails an explicit page, rather than claiming that unseen records end the list.
 The following example uses only the local stack's authorized caller.
 `curl -H @-` keeps its token off command lines:

@@ -93,6 +93,58 @@ Exit codes: 0 means all required observations passed and causal controls were ca
 `audit-check.test.sh` tests the shared parsers against the original real test2json captures
 without a broker, database or build.
 
+## pending-cap-check.sh
+
+Builds immutable stack and mutant binaries, drives the broker and Dispatch as real processes, and saves redacted paging, statement-plan, reader-identity and production evidence.
+It needs Bash 5.1, jq, Bun, curl, psql and git; `build` also needs Go, tar, patch and sha256sum.
+Run `build`, `capture`, `run` and `controls` outside an issue pod.
+The runtime commands use `dev-stack.sh --binaries`, its disposable databases, its dev issuer and its Dispatch dev sign-in.
+
+```bash
+bash packages/envoy/scripts/pending-cap-check.sh build --source-root "$PWD" --out "$TMPDIR/pending-cap-bin"
+PENDING_CAP_PG_LOG="$POSTGRES_LOG" bash packages/envoy/scripts/pending-cap-check.sh capture \
+  --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-capture"
+PENDING_CAP_PG_LOG="$POSTGRES_LOG" bash packages/envoy/scripts/pending-cap-check.sh run \
+  --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-evidence"
+PENDING_CAP_PG_LOG="$POSTGRES_LOG" bash packages/envoy/scripts/pending-cap-check.sh controls \
+  --binaries "$TMPDIR/pending-cap-bin" --evidence "$TMPDIR/pending-cap-controls"
+bash packages/envoy/scripts/pending-cap-check.sh proof-control --evidence "$TMPDIR/pending-cap-controls"
+```
+
+Set `LEGION_TEST_PG_DSN` or `BROKER_TEST_DATABASE_URL` to a PostgreSQL 18 superuser that may create databases.
+`PENDING_CAP_PG_LOG` is the server's readable stderr or jsonlog file, not a client log; CSV logs are not supported.
+The broker wrapper sets `session_preload_libraries=auto_explain`, duration zero, analyze, buffers and JSON plans on this stack's broker database before the broker opens its connections.
+It turns parameter logging off so plans retain no token or login arguments.
+The wrapper also appends the seed launcher's service login and its worker-pod binding, which `requestseed` needs; `--audience` selects this stack's pod audience without changing the browser suite's default.
+It then execs the unchanged head or mutant broker.
+Evidence hashes that actual binary, not merely the wrapper.
+No server-wide or template-database setting changes.
+
+`run` checks 0, 1, 99, 100, 101 and 251 records, equal-timestamp ties, another approver and mixed pending/expired rows.
+It compares ordered record ids, all v2 pagination metadata, the actual judge helper and both documented procedures, the approval page's 100 forms and exact 151 unshown, and the shared relay predicate.
+Each route-call statement window records the broker's executed list statements and top-node shared hit plus read blocks.
+An unmarked read over 100 must answer `409 PENDING_PAGING_REQUIRED`; a complete-list read or count before that refusal fails the trace assertion.
+`capture` shares this driver and then boots a brokerless Dispatch wrapper, which unsets only the two broker-client settings, to capture v1's `null`.
+Raw tokens, cookies, process logs, query parameters and secret names stay in the run's temporary directory.
+Evidence keeps record ids, counts, SQL plans, binary identities and predicate-redacted request lines as steps finish.
+
+Each patch declares its scenario and causal assertions.
+A mutant is caught only after the stack booted, the corpus seeded and the scenario completed, with every declared failing assertion observed to fail and every declared passing assertion observed to pass.
+Boot or seed failure is UNKNOWN, never a catch.
+The healthy positive controls require a scopeless token's 403 to remain pending and a dismiss POST to be skipped.
+`proof-control` checks the predicate's committed captured cases and replays any control lines saved under its evidence directory.
+
+`readers --inventory-source packages/envoy/internal/textcheck/pending_readers_test.go --evidence DIR` expands the single reader inventory into one evidence row per member.
+`--required-commit SHA` defaults to the source checkout's HEAD.
+`production --merge SHA --infra-merge SHA --evidence DIR` checks serving identities, the pinned broker rollout and the complete post-apply log window.
+Both require the deployment inputs listed by `--help`; no private deployment name is a default.
+`PENDING_APPLY_RECORD_PATH` is the deploy repository's apply-record reader, and `PENDING_INFRA_MERGE` selects an optional apply read for `readers`.
+Registry identity is open when `docker buildx imagetools` is absent; it is never replaced by a guessed label.
+Production additionally requires the Dispatch log namespace and container so the window cannot mix another deployment's traffic.
+`--from-captured DIR` reads `health.json`, `apply-record.txt`, `pin.txt`, optional `image.json` and `image-manifest.json`; production also reads `deployment.json`, `pods.json`, `window.json` (`read_at`, `fleet_observed_at`) and `dispatch-lines.jsonl`.
+`pending-cap-check.test.sh` exercises these parsers and verdict precedence without a stack.
+Exit 0 means pass, 1 a failure, 2 usage and 3 pending or unread; failure takes precedence over pending.
+
 ## Pending-reader developer cases
 
 The judge helper reads every explicit pending page before reporting absence.

@@ -1,0 +1,15 @@
+# check: unmarked-statements
+# binary: broker
+# must fail: unmarked-statements
+# must pass: unmarked-bound
+--- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
++++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
+@@ -80,3 +80,8 @@
+ 	} else {
++		_, err = s.deps.Machine.PendingForApprover(r.Context(), approver, states)
++		if err != nil {
++			writeInternal(w, "list pending requests", err)
++			return
++		}
+ 		rows, beyond, err = s.deps.Machine.PendingPageForApprover(r.Context(), approver, states, requests.MaxPendingPage, "")
+ 	}

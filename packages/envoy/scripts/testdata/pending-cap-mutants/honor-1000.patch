@@ -1,0 +1,19 @@
+# check: explicit-limit
+# binary: broker
+# must fail: explicit-page-bound
+# must pass: stack-boot
+# must pass: corpus-seeded
+--- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
++++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
+@@ -67,3 +67,3 @@
+-		if limit == 0 || limit > requests.MaxPendingPage {
++		if limit == 0 {
+ 			limit = requests.MaxPendingPage
+ 		}
+--- a/packages/envoy/internal/cipher/requests/pending_page.go
++++ b/packages/envoy/internal/cipher/requests/pending_page.go
+@@ -126,3 +126,3 @@
+-	if limit < 1 || limit > MaxPendingPage {
++	if limit < 1 {
+ 		limit = MaxPendingPage
+ 	}

@@ -1,0 +1,20 @@
+# check: unmarked-bound
+# binary: broker
+# must fail: unmarked-bound
+# must pass: stack-boot
+# must pass: corpus-seeded
+--- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
++++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
+@@ -80,3 +80,12 @@
+ 	} else {
+ 		rows, beyond, err = s.deps.Machine.PendingPageForApprover(r.Context(), approver, states, requests.MaxPendingPage, "")
++		if err == nil && beyond != "" {
++			extra, after, readErr := s.deps.Machine.PendingPageForApprover(r.Context(), approver, states, 1, beyond)
++			if readErr != nil {
++				err = readErr
++			} else if after == "" {
++				rows = append(rows, extra...)
++				beyond = ""
++			}
++		}
+ 	}

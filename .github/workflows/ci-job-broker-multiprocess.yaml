@@ -92,6 +92,9 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Test the audit harness parsers
         run: bash packages/envoy/scripts/audit-check.test.sh
+      - uses: ./.github/actions/setup-bun
+      - name: Test the pending cap harness parsers
+        run: bash packages/envoy/scripts/pending-cap-check.test.sh
       - name: Build the audit runtime inputs
         run: |
           set -o pipefail

@@ -177,7 +177,9 @@ The authorized `dispatch` caller can read all pending and expired requests in ex
 Each page has at most 100 rows; keep the approver and states unchanged while sending a nonempty `next_after` back as `after`.
 An empty string ends traversal, including a full final page.
 An older broker sends no `next_after` and answers the complete list, replacing any accumulated prefix.
-Unmarked requests still return the complete list during this expansion.
+Without `limit`, `GET /v1/pending` answers the complete list only at 100 visible matches or fewer.
+More than 100 is `409 PENDING_PAGING_REQUIRED`, with no `pending` member; send `limit` and follow every `next_after`.
+While this cap serves, do not roll Dispatch back below the release whose broker client traverses those explicit pages.
 The approval page independently reads the complete list and prints at most 100 decisions with an exact count of the requests left unshown.
 Run this procedure in Bash with the stack's exports:
 

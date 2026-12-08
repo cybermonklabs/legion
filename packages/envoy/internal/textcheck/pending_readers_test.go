@@ -232,6 +232,15 @@ var pendingReaderContracts = []callerRow{
 		tests: []namedTest{goTest("packages/envoy/cmd/cipher-refgen", "TestThePendingReferenceNamesEveryPageParameter")},
 		why:   "test-only source reader: parses the real pending route for generated query-parameter documentation; the alias/cycle fixture calls no serving broker",
 	},
+	{
+		files: []string{"packages/envoy/scripts/pending-cap-check.sh"},
+		tests: []namedTest{{where: "packages/envoy/scripts/pending-cap-check.test.sh", name: "captured pre-paging Dispatch is incompatible although its health route answered"}},
+		why:   "test-only process driver and deployment reader: traverses the disposable broker and complete Dispatch relays, reads the existing inventory, and judges recorded serving identities rather than supplying a separately deployed list client",
+	},
+	{
+		files: []string{"docs/site/src/content/docs/dispatch/running-dispatch.md"},
+		why:   "operator documentation: applies the shared request-line predicate locally and in production, with no pending-list curl procedure",
+	},
 }
 
 func pendingFiles(prefix, names string) []string {

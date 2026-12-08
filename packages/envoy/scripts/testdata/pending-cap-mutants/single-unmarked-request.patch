@@ -1,0 +1,12 @@
+# check: relays
+# binary: dispatch
+# must fail: relay-predicate
+# must fail: relay-status
+# must pass: explicit-ids
+--- a/packages/envoy/internal/dispatch/cipher/client.go
++++ b/packages/envoy/internal/dispatch/cipher/client.go
+@@ -205,3 +205,3 @@
+-	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}, "limit": {"100"}}
++	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}}
+ 	var entries []json.RawMessage
+ 	var traversal PendingTraversal

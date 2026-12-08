@@ -1,0 +1,15 @@
+# check: approval
+# binary: broker
+# must fail: approval-unshown
+# must pass: approval-bound
+# must pass: approval-status
+--- a/packages/envoy/internal/cipher/requests/machine_read.go
++++ b/packages/envoy/internal/cipher/requests/machine_read.go
+@@ -2218,2 +2218,6 @@
+-	return m.pendingRows(ctx, login, states, query, args, nil)
++	rows, err := m.pendingRows(ctx, login, states, query, args, nil)
++	if len(rows) > 100 {
++		rows = rows[:100]
++	}
++	return rows, err
+ }

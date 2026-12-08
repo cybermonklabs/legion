@@ -335,6 +335,13 @@ const server = Bun.serve({
             b.record_id.localeCompare(a.record_id)
           );
         });
+      if (!explicit && listed.length > 100) {
+        return brokerError(
+          409,
+          "PENDING_PAGING_REQUIRED",
+          "more than 100 requests match; send limit, then send each next_after as after until next_after is empty"
+        );
+      }
       let candidates = listed;
       const after = url.searchParams.get("after");
       if (explicit && after) {

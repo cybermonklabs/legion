@@ -73,6 +73,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	broker := fs.String("broker", "", "the broker's public `<url>`")
 	stateFile := fs.String("state", "", "the `<file>` ask writes and state and withdraw read")
 	issuer := fs.String("issuer", "", "ask: the dev issuer's `<url>`, whose /_dev/mint mints the tokens")
+	audience := fs.String("audience", podAudience, "ask: the broker's pod-token `<audience>`")
 	secret := fs.String("secret", "", "ask: the `<name>` of the secret each pod asks for")
 	count := fs.Int("count", 1, "ask: how many pods ask, `<n>`")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -85,11 +86,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	t := &command{stderr: stderr}
 	switch args[0] {
 	case "ask":
-		if *issuer == "" || *secret == "" || *count < 1 {
-			fmt.Fprintln(stderr, "requestseed ask: want --issuer, --secret and a --count of at least 1")
+		if *issuer == "" || *audience == "" || *secret == "" || *count < 1 {
+			fmt.Fprintln(stderr, "requestseed ask: want --issuer, --audience, --secret and a --count of at least 1")
 			return exitUsageError
 		}
-		pods := podclient.Pods{T: t, Base: *broker, Token: devIssuerTokens(t, *issuer)}
+		pods := podclient.Pods{T: t, Base: *broker, Token: devIssuerTokens(t, *issuer, *audience)}
 		return t.print(stdout, ask(t, pods, *stateFile, *secret, *count))
 	case "state":
 		pods := podclient.Pods{T: t, Base: *broker}
@@ -168,9 +169,9 @@ func withdraw(t *command, pods podclient.Pods, file seeded) {
 
 // devIssuerTokens is a Pods' Token minted by the dev issuer at issuer through its POST /_dev/mint,
 // for a random pod when podUID is empty.
-func devIssuerTokens(t *command, issuer string) func(account, podUID string) string {
+func devIssuerTokens(t *command, issuer, audience string) func(account, podUID string) string {
 	return func(account, podUID string) string {
-		body, err := json.Marshal(map[string]string{"subject": account, "audience": podAudience, "pod_uid": podUID})
+		body, err := json.Marshal(map[string]string{"subject": account, "audience": audience, "pod_uid": podUID})
 		if err != nil {
 			t.Fatalf("encode the mint request: %v", err)
 		}
