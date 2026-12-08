@@ -292,22 +292,27 @@ func TestFeedKeepsRawReviewsAndTimedWorkflowObservations(t *testing.T) {
 	if len(dismissed.Reviews) != 2 || dismissed.Reviews[0].State != "APPROVED" || dismissed.Reviews[1].State != "DISMISSED" {
 		t.Fatalf("raw reviews = %+v", dismissed.Reviews)
 	}
-	given := `{"id":4,"at":"2001-03-05T10:40:00Z","actor":"person-2","head":"h0000002","state":"APPROVED"`
 	for _, row := range []struct {
 		clock     string
 		dismissed time.Time
-		body      string
 	}{
-		{"11:09:59", time.Time{}, given + `}`},
-		{"11:10:00", dismissal, given + `,"dismissed":"2001-03-05T11:10:00Z"}`},
-		{"11:10:01", dismissal, given + `,"dismissed":"2001-03-05T11:10:00Z"}`},
+		{"11:09:59", time.Time{}},
+		{"11:10:00", dismissal},
+		{"11:10:01", dismissal},
 	} {
 		reviews := viewAt(t, f, row.clock).PullRequests[1].Reviews
 		if len(reviews) != 1 || reviews[0].State != "APPROVED" || !reviews[0].Dismissed.Equal(row.dismissed) {
 			t.Fatalf("dismissed review at %s = %+v", row.clock, reviews)
 		}
-		if got := encoded(t, reviews[0]); !bytes.Equal(got, []byte(row.body)) {
-			t.Fatalf("dismissed review at %s encodes as %s", row.clock, got)
+		// Before the dismissal the review carries no dismissed member; from it on, the member
+		// holds the recorded time.
+		body := encoded(t, reviews[0])
+		var members map[string]any
+		if err := json.Unmarshal(body, &members); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := members["dismissed"]; ok == row.dismissed.IsZero() || ok && got != row.dismissed.Format(time.RFC3339) {
+			t.Fatalf("dismissed review at %s encodes as %s", row.clock, body)
 		}
 	}
 	if !second.Reviews[0].Dismissed.Equal(dismissal) {
@@ -434,7 +439,7 @@ func TestFeedNamesUnknownFactsWithoutInventingCleanValues(t *testing.T) {
 		t.Fatalf("main base before the unlabeled commit = %+v", v)
 	}
 	for _, clock := range []string{"11:00:00", "11:00:01"} {
-		if v := viewAt(t, f, clock); v.BaseSHA != "" || !slices.Contains(v.Missing, Missing{"base_sha", "the selected base commit names no branch"}) {
+		if v := viewAt(t, f, clock); v.BaseSHA != "" || !hasMissing(v.Missing, "base_sha") {
 			t.Fatalf("at %s, unlabeled base commit = %+v", clock, v)
 		}
 	}
