@@ -1194,6 +1194,7 @@ func TestConfigurationCommandsRequireWorkflow(t *testing.T) {
 	for _, args := range [][]string{
 		{"plan", "--configurations", "configurations.json", "--cold-seconds", "cold.tsv", "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD", "--registry-mode", "head", "--out", "plan.json"},
 		{"report-skips", "--plan", "plan.json", "--configurations", "configurations.json", "--results", "results"},
+		{"browser-legs", "--configurations", "configurations.json"},
 	} {
 		t.Run(args[0], func(t *testing.T) {
 			q := &fakeQuery{}
@@ -1204,4 +1205,121 @@ func TestConfigurationCommandsRequireWorkflow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func browserLegsFixture() string {
+	return `{"configurations":[
+		{"name":"x86-64-browser-full","architecture":"x86-64","job":"shard","command":"test",
+		 "flags":["--test_timeout=1800"],"pattern_sets":[{"from":"dispatch-browser/shard","patterns":[
+		 "//packages/dispatch:e2e_full_shard_3","//packages/dispatch:e2e_full_shard_1",
+		 "//.github/ci/jobs:dispatch-browser_steps","//packages/dispatch:e2e_full_shard_2"]}]},
+		{"name":"browser-alone","architecture":"x86-64","job":"browser","browser_job":"alone",
+		 "command":"test","flags":[],"pattern_sets":[{"from":"dispatch-browser/alone","patterns":["//web:alone"]}]},
+		{"name":"browser-embedder","architecture":"x86-64","job":"browser","browser_job":"embedder",
+		 "command":"test","flags":[],"pattern_sets":[{"from":"dispatch-browser/embedder","patterns":["//web:embedder"]}]},
+		{"name":"browser-multiprocess","architecture":"x86-64","job":"browser","browser_job":"multiprocess",
+		 "command":"test","flags":[],"pattern_sets":[{"from":"dispatch-browser/multiprocess","patterns":["//web:multiprocess"]}]},
+		{"name":"browser-visual","architecture":"x86-64","job":"browser","browser_job":"visual",
+		 "command":"test","flags":[],"pattern_sets":[{"from":"dispatch-browser/visual","patterns":["//web:visual"]}]}
+	]}`
+}
+
+func TestBrowserLegsDerivesBothMatrices(t *testing.T) {
+	var file struct {
+		Configurations []json.RawMessage `json:"configurations"`
+	}
+	if err := json.Unmarshal([]byte(browserLegsFixture()), &file); err != nil {
+		t.Fatal(err)
+	}
+	extra := json.RawMessage(strings.Replace(string(file.Configurations[1]), "browser-alone", "z-another-alone", 1))
+	slices.Reverse(file.Configurations)
+	file.Configurations = append([]json.RawMessage{extra}, file.Configurations...)
+	reordered, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, raw, want string
+	}{
+		{"registry order differs from kind order", browserLegsFixture(),
+			"{\"shards\":[1,2,3],\"browsers\":[\"browser-alone\",\"browser-multiprocess\",\"browser-embedder\",\"browser-visual\"]}\n"},
+		{"reordered registry and another configuration of a known kind", string(reordered),
+			"{\"shards\":[1,2,3],\"browsers\":[\"z-another-alone\",\"browser-alone\",\"browser-multiprocess\",\"browser-embedder\",\"browser-visual\"]}\n"},
+		{"a kind with no configuration adds no entry", strings.Replace(browserLegsFixture(), `"browser_job":"visual"`, `"browser_job":"alone"`, 1),
+			"{\"shards\":[1,2,3],\"browsers\":[\"browser-alone\",\"browser-visual\",\"browser-multiprocess\",\"browser-embedder\"]}\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "configurations.json")
+			if err := os.WriteFile(path, []byte(test.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			status := runWith([]string{"browser-legs", "--configurations", path, "--workflow", writeWorkflow(t)}, &stdout, &stderr, deps{})
+			if status != 0 || stdout.String() != test.want || stderr.Len() != 0 {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want %q", status, stdout.String(), stderr.String(), test.want)
+			}
+		})
+	}
+}
+
+func TestBrowserLegsRefusesInvalidInputs(t *testing.T) {
+	good := browserLegsFixture()
+	var file struct {
+		Configurations []json.RawMessage `json:"configurations"`
+	}
+	if err := json.Unmarshal([]byte(good), &file); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, raw, input string
+	}{
+		{"unknown mobile kind", strings.Replace(good, `"browser_job":"alone"`, `"browser_job":"mobile"`, 1), "mobile"},
+		{"empty browser population", `{"configurations":[` + string(file.Configurations[0]) + `]}`, ""},
+		{"malformed JSON", `{"configurations":[`, ""},
+		{"empty shard population", strings.Replace(good, "x86-64-browser-full", "other-shards", 1), ""},
+		{"missing shard", strings.Replace(good, "e2e_full_shard_3", "e2e_full_shard_4", 1), ""},
+		{"duplicate shard", strings.Replace(good, "e2e_full_shard_3", "e2e_full_shard_2", 1), ""},
+		{"zero shard", strings.Replace(good, "e2e_full_shard_3", "e2e_full_shard_0", 1), ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "configurations.json")
+			if err := os.WriteFile(path, []byte(test.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			status := runWith([]string{"browser-legs", "--configurations", path, "--workflow", writeWorkflow(t)}, &stdout, &stderr, deps{})
+			if status != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 2, no stdout and an error", status, stdout.String(), stderr.String())
+			}
+			if test.input != "" && !strings.Contains(stderr.String(), test.input) {
+				t.Fatalf("stderr %q does not identify input %q", stderr.String(), test.input)
+			}
+		})
+	}
+	t.Run("missing configuration file", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		path := filepath.Join(t.TempDir(), "missing.json")
+		status := runWith([]string{"browser-legs", "--configurations", path, "--workflow", writeWorkflow(t)}, &stdout, &stderr, deps{})
+		if status != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), path) {
+			t.Fatalf("exit %d, stdout %q, stderr %q", status, stdout.String(), stderr.String())
+		}
+	})
+	t.Run("output failure", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "configurations.json")
+		if err := os.WriteFile(path, []byte(good), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		closed, err := os.CreateTemp(t.TempDir(), "closed-output")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := closed.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		status := runWith([]string{"browser-legs", "--configurations", path, "--workflow", writeWorkflow(t)}, closed, &stderr, deps{})
+		if status != 1 || stderr.Len() == 0 {
+			t.Fatalf("exit %d, stderr %q; want output failure", status, stderr.String())
+		}
+	})
 }

@@ -33,22 +33,38 @@ jobs:
     timeout-minutes: 5
     outputs:
       shards: ${{ steps.legs.outputs.shards }}
+      browsers: ${{ steps.legs.outputs.browsers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/ci/configurations.json
+          sparse-checkout: |
+            /.github/ci/configurations.json
+            /.github/workflows/ci.yaml
+            /go.work
+            /go.work.sum
+            /packages/daemon/go.mod
+            /packages/daemon/go.sum
+            /packages/envoy/go.mod
+            /packages/envoy/go.sum
+            /packages/envoy/infra/go.mod
+            /packages/envoy/infra/go.sum
+            /tools/go.mod
+            /tools/go.sum
+            /tools/bazelci
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - name: List one leg for each shard target of the x86-64-browser-full configuration
         id: legs
         run: |
-          shards=$(jq -c --arg configuration x86-64-browser-full '
-            [.configurations[] | select(.name == $configuration) | .pattern_sets[].patterns[]
-              | capture("^//packages/dispatch:e2e_full_shard_(?<n>[0-9]+)$").n | tonumber] | sort
-            | if length > 0 and . == [range(1; length + 1)] then .
-              else error("\($configuration) lists the shard legs \(.), not 1 to N") end
-          ' .github/ci/configurations.json)
-          echo "shards=$shards" | tee -a "$GITHUB_OUTPUT"
+          legs=$(go run ./tools/bazelci/cmd/bazel-shards browser-legs \
+            --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml)
+          jq -r '"shards=\(.shards | tojson)\nbrowsers=\(.browsers | tojson)"' <<< "$legs" | tee -a "$GITHUB_OUTPUT"
 
   # why: .github/ci-notes/dispatch-browser.md#the-nightly-full-lane
   shard:
@@ -86,6 +102,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#the-nightly-full-lane
   browser:
+    needs: legs
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-nightly-full-lane
@@ -93,7 +110,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        configuration: [browser-alone, browser-multiprocess, browser-embedder, browser-visual]
+        configuration: ${{ fromJSON(needs.legs.outputs.browsers) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

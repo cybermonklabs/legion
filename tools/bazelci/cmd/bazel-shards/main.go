@@ -19,6 +19,7 @@
 //	                  [--root <checkout>] <target or directory>...
 //	bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir>
 //	                  [--root <checkout>]
+//	bazel-shards browser-legs --configurations <file> --workflow <file>
 //
 // # plan
 //
@@ -292,6 +293,15 @@
 // `bazel run`, the go of the Go SDK Bazel fetched. The counter's jq is the runner's, which
 // setup-bazel's LEGION_RUNNER_TOOLS fingerprints.
 //
+// # browser-legs
+//
+// browser-legs reads the configurations with the same validity rules as plan, including the
+// shard timeout of --workflow, and prints {"shards":[1,...],"browsers":["<configuration>",...]}.
+// dispatch-browser.yaml's existing legs job uses these as its shard and browser matrices.
+// Shards are the full-lane shard target numbers of x86-64-browser-full, sorted and required to
+// be 1 to N. Browsers are every browser configuration, in browserJobs order and in configuration
+// file order within a kind. An empty matrix is refused. No target is queried or run.
+//
 // Exit codes: 0 done; 1 a refusal, a failure of git, the query, the download or a write, a group's
 // Bazel command that failed, or a report-skips report that failed; 2 a usage error, or an error of
 // the configuration file or the cold-seconds file.
@@ -327,7 +337,8 @@ type deps struct {
 const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
-	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--root <checkout>]\n"
+	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--root <checkout>]\n" +
+	"       bazel-shards browser-legs --configurations <file> --workflow <file>\n"
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 	if len(args) == 0 {
@@ -343,6 +354,8 @@ func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 		return runTaggedTests(args[1:], stdout, stderr)
 	case "report-skips":
 		return runReportSkips(args[1:], stdout, stderr)
+	case "browser-legs":
+		return runBrowserLegs(args[1:], stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "bazel-shards: unknown command %q\n%s", args[0], usage)
 	return 2

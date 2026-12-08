@@ -85,9 +85,14 @@ The other places that need the count hold no copy of it:
 - `.github/ci/configurations.json` names each shard target in the `x86-64-browser-full` configuration, and `.github/scripts/ci-bazel-jobs.test.sh` holds that list to Bazel's targets: a pattern that matches no target fails it, and so does a test target that no configuration holds.
   A change of the count is that line and the configuration's list of targets, which the inventory test refuses to leave behind.
 
-- The nightly's `legs` job, `.github/workflows/dispatch-browser.yaml#legs`, reads the shard targets that configuration lists with `jq`, over a sparse checkout of that one file, and hands the `shard` job a matrix of one leg for each (`fromJSON`), so the shard job holds no count of its own.
+- The nightly's `legs` job, `.github/workflows/dispatch-browser.yaml#legs`, runs `bazel-shards browser-legs` over the configuration file and `ci.yaml`, whose shard timeout the shared configuration reader validates.
+  It hands the `shard` job the sorted shard target numbers of `x86-64-browser-full` as its matrix (`fromJSON`).
   It refuses a list other than 1 to N, which `--shard=<leg>/<legs>` numbers the legs by, rather than start a matrix that leaves some leg's rows to no job.
-  It runs the checkout and jq alone, so it runs on arm64 for the reason the merge job does (#why-the-merge-job-runs-on-arm64): at busy hours the x64 pool holds a short job far longer than it runs, and every shard leg of the night waits for this one.
+  The same command hands the `browser` job every configuration whose `job` is `browser`, in the planner's `browserJobs` order (`tools/bazelci/cmd/bazel-shards/config.go`) and in configuration-file order within each kind.
+  A second valid configuration of a known kind becomes another matrix entry without a workflow edit.
+  The reader retains its duplicate-name and architecture checks and refuses unknown browser kinds; the command refuses either empty matrix.
+  The sparse checkout holds those two inputs, the Go workspace and module files, and `tools/bazelci`, and the job sets up the Go version of `go.work` without saving a cache.
+  It runs on arm64 for the reason the merge job does (#why-the-merge-job-runs-on-arm64): at busy hours the x64 pool holds a short job far longer than it runs, and every leg of the night waits for this one.
 
 - `packages/dispatch/e2e/__tests__/shard-split.test.ts` lists the split at the count: `packages/dispatch/e2e/__tests__/shard-legs.ts#shardLegs` reads the one line `_SHARDS = <n>` out of the BUILD file's text, which the harness lane's data holds, and refuses no such line, a second one, or a value that is no whole number above 0, naming the file and `_SHARDS`.
   It reads the file rather than a variable the harness lane's target would set, because the harness lane also runs outside Bazel: `dispatch-unit-repeat.yaml`'s harness legs and a workstation's `bun run test` run `bun run test:harness e2e/__tests__` in the checkout.
@@ -203,11 +208,14 @@ A retried row contributes each attempt it passed, which is one.
 `dispatch-browser-nightly.yaml` calls `.github/workflows/dispatch-browser.yaml` with the full lane under the job id `dispatch-browser`, which keeps its artifact names those the readers of main's reports read.
 It runs the full lane's targets as `ci.yaml`'s jobs run them, with the flags of their configurations in `.github/ci/configurations.json`, so a night and a merge group run one command for each target:
 
-- `legs`, on arm64, which lists the shard targets of the `x86-64-browser-full` configuration as the `shard` job's matrix (#where-the-leg-count-is-written-and-how-it-was-chosen).
+- `legs`, on arm64, which derives both matrices from the configuration file, sharing the planner's browser-kind order (#where-the-leg-count-is-written-and-how-it-was-chosen).
 - `shard`, one leg on ubuntu-24.04 for each target `legs` lists, each running its `e2e_<lane>_shard_<n>` target with the `x86-64-browser-full` configuration's flags (`.github/scripts/dispatch-browser-run-legs.sh`), and uploading the target's test logs as `<job>-kept-shard-<n>-<attempt>`.
-- `browser`, four legs, each running the targets of one of the configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`.
+- `browser`, one leg for each browser configuration `legs` lists, currently `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`, in that order, each running its configuration's targets.
 - `merge`, on arm64, which runs the report over every leg's kept test logs (#the-report-of-a-runs-browser-targets) and uploads it.
 
 Its jobs read no remote cache (the cache's reader identity admits `ci.yaml`'s runs alone), so every target runs, as a nightly of the full lane should.
-A scheduled run is held to no bar (`.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip`): the leg jobs' 60 minutes and the merge job's 15 are bounds on a cold build of the binaries and the dashboard and a leg's rows, and the `legs` job's 5 a bound on a sparse checkout of one file and one jq program, which the first nightly after this change measures.
+A scheduled run is held to no bar (`.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip`).
+The leg jobs' 60 minutes and the merge job's 15 are bounds on a cold build of the binaries and the dashboard and a leg's rows.
+The `legs` job keeps its five-minute bound for its sparse checkout, Go setup and matrix preparation.
+Its complete cold duration on the hosted ARM runner must be measured; a local helper run does not measure that job.
 A red night fails the run, which notifies the person who last edited its cron; the run posts no check, since no job of it reports ci-ok.
