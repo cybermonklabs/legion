@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // While another build serves, settlement repairs an ask block's server-owned attributes - the
@@ -491,12 +493,12 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_lock(%") > 0
 	})
 	pause.let()
-	select {
-	case <-settled:
-	case <-time.After(recoveryBound):
-		endRoomLockHolders(t, service)
-		t.Fatal("deadlock: the settlement never returned once its room failed under its commit")
-	}
+	testcleanup.Add(t, func() {
+		if t.Failed() {
+			endRoomLockHolders(t, service)
+		}
+	})
+	testwait.Receive(t, "the settlement to return once its room failed under its commit", settled)
 	awaitRecovered(t, service, artifactID)
 
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
@@ -579,13 +581,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 				name string
 				done <-chan struct{}
 			}{{"the settlement", settled}, {"the second writer", written}, {"the room's close", closed}} {
-				select {
-				case <-step.done:
-				case <-time.After(10 * time.Second):
-					service.purgeSuppressedPersistence(artifactID)
-					endRoomLockHolders(t, service)
-					t.Fatalf("deadlock: %s never returned once the room closed under the settlement's repair commit", step.name)
-				}
+				testwait.Receive(t, step.name+" to return once the room closed under the settlement's repair commit", step.done)
 			}
 			if closeErr != nil || writeErr != nil {
 				t.Fatalf("close = %v, second writer = %v", closeErr, writeErr)
@@ -648,13 +644,19 @@ func settleUnderPause(t *testing.T, service *Service, pause *repairCommitPause, 
 		defer close(settled)
 		service.settleRoom(artifactID, generation)
 	}()
-	select {
-	case <-pause.held:
-	case <-settled:
-		t.Fatal("the settlement returned without committing into the room")
-	case <-time.After(10 * time.Second):
-		t.Fatal("the settlement never committed into the room")
-	}
+	testwait.Until(t, "the settlement's repair commit to reach the room", func() (string, bool) {
+		select {
+		case <-settled:
+			t.Fatal("the settlement returned without committing into the room")
+		default:
+		}
+		select {
+		case <-pause.held:
+			return "the repair commit is held", true
+		default:
+			return "the repair commit has not reached its hold", false
+		}
+	})
 	return settled
 }
 
@@ -678,29 +680,33 @@ func endRoomLockHolders(t *testing.T, service *Service) {
 // takes (CloseRoom, closeRoom and closeOwned, a failed room's eviction's); and closeInstance, which
 // the close of a room behind the head takes.
 func closeWaitsForRepair() bool {
-	return goroutinesIn("(*roomServer).closeWhenFree", "sync.(*RWMutex).Lock")+
-		goroutinesIn("(*roomServer).closeInstance", "sync.(*RWMutex).Lock") > 0
+	for _, stack := range goroutinetest.Traces() {
+		if strings.Contains(stack, "sync.(*RWMutex).Lock") &&
+			(strings.Contains(stack, "(*roomServer).closeWhenFree") || strings.Contains(stack, "(*roomServer).closeInstance")) {
+			return true
+		}
+	}
+	return false
 }
 
-// awaitCloseWaitingForRepair blocks until a close the service makes of the room waits for the
-// paused repair's commit (closeWaitsForRepair), failing at once if the close returns first, and
-// otherwise only after a ceiling no ordering of the close's own waits reaches - Shutdown's close
-// comes after its own settlement of the room has waited, up to its drain budget, for the document
-// lock the paused repair holds. On the ceiling it reports where the service's goroutines stand and
-// what the database's sessions wait on, so a close held up elsewhere names what held it.
+// awaitCloseWaitingForRepair waits for the close's repair gate, preserving the early-return
+// failure and reporting stacks and database sessions if the shared deadline comes first.
 func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan struct{}) {
 	t.Helper()
-	ceiling := time.After(ShutdownDrainBudget + 2*time.Minute)
-	for !closeWaitsForRepair() {
+	testcleanup.Add(t, func() {
+		if t.Failed() {
+			describeCloseWait(t, service)
+		}
+	})
+	testwait.Until(t, "the room's close to wait for the repair's commit", func() (string, bool) {
 		select {
 		case <-closed:
 			t.Fatal("the room's close returned without waiting for the repair's commit")
-		case <-ceiling:
-			describeCloseWait(t, service)
-			t.Fatal("the room's close never waited for the repair's commit")
-		case <-time.After(10 * time.Millisecond):
+		default:
 		}
-	}
+		waiting := closeWaitsForRepair()
+		return fmt.Sprintf("close waits for repair: %t", waiting), waiting
+	})
 }
 
 // describeCloseWait logs the stack of every goroutine standing in the service's close, shutdown

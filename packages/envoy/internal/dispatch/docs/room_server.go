@@ -40,6 +40,9 @@ type roomServer struct {
 	// afterClose runs after every close of a room the service makes that closed it, still holding
 	// the room's close gate (the test hooks' close count). It must not block. Nil runs nothing.
 	afterClose func(room string)
+	// awaitingCloseGate observes closeWhenFree finding its room's close gate contended.
+	// Nil outside tests; the callback must not block or change gate ownership.
+	awaitingCloseGate func(room string)
 	// gatesMu guards gates and every gate's holders.
 	gatesMu sync.Mutex
 	// gates holds a room's closeGate only while a close or a repair holds it or waits for it: the
@@ -99,7 +102,12 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 	defer r.releaseGate(room, gate)
 	wait := roomInUseFirstWait
 	for {
-		gate.Lock()
+		if !gate.TryLock() {
+			if r.awaitingCloseGate != nil {
+				r.awaitingCloseGate(room)
+			}
+			gate.Lock()
+		}
 		if err := ctx.Err(); err != nil {
 			gate.Unlock()
 			return err
