@@ -191,7 +191,7 @@ test("a priority the server refuses shows the header's own failure, whether the 
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 900 });
     // Routed before the load: a route first added to a page already loaded can miss the PATCH the
-    // digit key sends straight after it (README, "The rules a row follows").
+    // digit key sends straight after it (docs/testing/a-dispatch-browser-row.md).
     await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
