@@ -7,6 +7,7 @@ package requests
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -110,7 +111,9 @@ func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *polic
 	if err != nil {
 		return unread(fmt.Errorf("read the pod's requester: %w", err), false)
 	}
-	if decided, err := m.evaluate(set, names, requester, reason); err != nil || decided.state != "pending" || decided.approver != record.AnyoneApprover {
+	if decided, err := m.evaluate(set, names, requester, reason); err != nil || decided.state != "pending" || !slices.ContainsFunc(decided.decisions, func(d SecretDecision) bool {
+		return d.Decision == policy.Approval && d.approver == record.AnyoneApprover
+	}) {
 		return ""
 	}
 	bounded, cancel := m.clock().WithTimeout(ctx, assigneeBound)

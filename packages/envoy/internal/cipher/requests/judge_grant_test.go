@@ -58,15 +58,16 @@ func TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner(t *testing.T) {
 		return policytest.Judged(s, judge, "")
 	}
 	for name, c := range map[string]struct {
-		retag func(t *testing.T, m *Machine)
-		live  bool
+		retag      func(t *testing.T, m *Machine)
+		live       bool
+		personLive bool
 	}{
 		"the tag is the one the grant was decided under": {retag: func(t *testing.T, m *Machine) {
 			retag(t, m, policytest.Secret("UNRELATED_KEY", otherPerson, policy.TierAgent, "unrelated-v1"))
-		}, live: true},
-		"the tag's judge is exactly the grant's lifetime": {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(600)) }, live: true},
-		"the tag's judge is below the grant's lifetime":   {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(599)) }},
-		"the key carries no judge tag":                    {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(0)) }},
+		}, live: true, personLive: true},
+		"the cap equals the grant's lifetime":   {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(600)) }, live: true, personLive: true},
+		"the cap is below the grant's lifetime": {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(599)) }},
+		"the key is no longer judge tier":       {retag: func(t *testing.T, m *Machine) { retag(t, m, deel(0)) }, personLive: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, session, key := newJudgeFixture(t)
@@ -97,8 +98,12 @@ func TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner(t *testing.T) {
 			case !c.live && !errors.Is(err, ErrGrantChainInvalid):
 				t.Fatalf("Values(the judge's grant) = %+v, %v; want ErrGrantChainInvalid, the judge tag no longer admitting the approval", release, err)
 			}
-			if release, err := m.Values(t.Context(), byOwner.GrantID, own, ReleaseCall{}); err != nil || releasedValue(release, "DEEL_API_KEY") == "" {
-				t.Fatalf("Values(the owner's own grant) = %+v, %v; want DEEL_API_KEY released whatever the judge tag now says", release, err)
+			release, err = m.Values(t.Context(), byOwner.GrantID, own, ReleaseCall{})
+			if c.personLive && (err != nil || releasedValue(release, "DEEL_API_KEY") == "") {
+				t.Fatalf("the owner's grant within the ordinary cap = %+v, %v", release, err)
+			}
+			if !c.personLive && (!errors.Is(err, ErrGrantNotLive) || releasedValue(release, "DEEL_API_KEY") != "") {
+				t.Fatalf("the owner's grant above the ordinary cap = %+v, %v", release, err)
 			}
 		})
 	}
@@ -141,7 +146,7 @@ func TestJudgeStillDecidesReadsTheJudgeTag(t *testing.T) {
 func deelAsAdmin() memory.Secret {
 	admin := policytest.ListedSecret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, fixtureOperator, "deel-v1")
 	admin.Tags[policy.TagAdmin] = policy.AdminTrue
-	return policytest.Judged(admin, 900, "")
+	return admin
 }
 
 // TestAnAdministratorsTagEndsAJudgedGrantAndLeavesAPersonsAlone: a person approves every release

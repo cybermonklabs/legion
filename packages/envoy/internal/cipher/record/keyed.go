@@ -235,7 +235,7 @@ func (b KeyedBody) Validate() error {
 			previous = k.Name
 			ids[k.RecordID] = true
 		}
-		previous = ""
+		previous, approved := "", 0
 		for _, k := range a.Automatic {
 			if !orderedName(k.Name, previous) {
 				return errors.New("automatic companions must be sorted and unique")
@@ -244,10 +244,11 @@ func (b KeyedBody) Validate() error {
 			if err := k.Authority.validate(); err != nil {
 				return err
 			}
-			for _, ref := range a.Keys {
-				if ref.Name == k.Name {
-					return errors.New("name is both automatic and approved")
-				}
+			for approved < len(a.Keys) && a.Keys[approved].Name < k.Name {
+				approved++
+			}
+			if approved < len(a.Keys) && a.Keys[approved].Name == k.Name {
+				return errors.New("name is both automatic and approved")
 			}
 		}
 	default:

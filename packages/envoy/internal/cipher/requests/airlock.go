@@ -672,6 +672,24 @@ func (m *Machine) withheldOf(ctx context.Context, enrollmentID string) ([]string
 // type the policy snapshot in memory gives it. It applies the project rule to what is left
 // (airlockProjectRule), which ends the grant for good when a name breaks it.
 func (m *Machine) proxyNamesOf(ctx context.Context, grantID, decidedBy string, held map[string]map[string]string, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, error) {
+	var keyed bool
+	if err := m.Store.Pool.QueryRow(ctx, `select r.decision_mode='per-key' from grants g join requests r on r.id=g.request_id where g.id=$1`, grantID).Scan(&keyed); err != nil {
+		return nil, err
+	}
+	if keyed {
+		// Cached values do not bypass a constituent's current authority.
+		checked, err := m.checkRelease(ctx, grantID, enr.ID, "airlock")
+		if err != nil {
+			return nil, err
+		}
+		names := make(map[string]AirlockGrantName, len(held))
+		for _, g := range checked.granted {
+			if slots, ok := held[g.name]; ok {
+				names[g.name] = AirlockGrantName{Slots: slots, Type: checked.set.Secrets[g.name].Type()}
+			}
+		}
+		return names, nil
+	}
 	set := m.Policy.Get()
 	requester := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}

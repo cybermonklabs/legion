@@ -931,11 +931,10 @@ func TestWithholdingAProfileWithholdsEachNameOfItsSource(t *testing.T) {
 // TestTheJudgeSettlesNoProfileOfAWithheldSource pins the judge's own guard on the same rule: the
 // decision transaction refuses the judge's approval of a profile whose source the session's
 // operator withheld, as it refuses a name withheld directly (TestTheJudgeSettlesNoWithheldName).
-// The judge tag is the source's, which its profile APP_KEY_ADA is decided by.
+// The source was obtained automatically before its judge-tier metadata was set.
 func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 	t.Parallel()
 	m, enr, key := sourceFixture(t)
-	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "APP_KEY", 900, "")
 	m.Judge = func(PendingRequest) {}
 	source, err := m.Create(t.Context(), enr, signRequest(t, m, key, "the source's own name", "APP_KEY"), "")
 	if err != nil || source.GrantID == nil {
@@ -944,6 +943,7 @@ func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 	if err := m.RevokeByApprover(t.Context(), *source.GrantID, fixtureOperator, record.HumanActor(fixtureOperator)); err != nil {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
+	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "APP_KEY", 900, "")
 	req := pendingJudgeable(t, m, enr, key, "ACME-1353 wants it", 600, "APP_KEY_ADA")
 	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
 	if !errors.Is(err, record.ErrNotApprover) {

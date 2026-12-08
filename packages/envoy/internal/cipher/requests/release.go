@@ -259,9 +259,9 @@ func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 
 // readRelease reads every name checked found granted — or, for the proxy, the names behind the
 // airlock alone — in the grant's own name order, and takes the split of each name the airlock
-// holds back. Once every value is read, each stored one is checked against the policy as it
-// stands then (recheckStoredSources), so a retag that lands during the reads never releases
-// what the secret stores once it is a type. A read that fails after it minted a value for an
+// holds back. The final auditGrantUsed check repeats authority after every slow
+// read and mint, so neither a stored root nor a token escapes after a policy
+// change. A read that fails after it minted a value for an
 // earlier name, or for this one, hands that value to nobody, so it starts each such value's
 // give-back (giveBack) before it answers the failure; the give-back runs in the background, and a
 // broker that stops first cuts it short and leaves the token to lapse.
@@ -319,9 +319,6 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if _, _, mintedType, _ := policy.ParseTypeSource(g.source); mintedType {
 			m.logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
 		}
-	}
-	if err := m.recheckStoredSources(ctx, grantID, checked.granted); err != nil {
-		return nil, err
 	}
 	return read, nil
 }
@@ -444,6 +441,21 @@ func releasedNames(read []releasedName) []string {
 // holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
+	// All external reads precede row locks. This rechecks minted values as well
+	// as stored roots, including every constituent's actor and revocation.
+	at := "values"
+	if use.airlock {
+		at = "airlock"
+	}
+	fresh, err := m.checkRelease(ctx, grantID, checked.enrollmentID, at)
+	if err != nil {
+		return err
+	}
+	for i, g := range checked.granted {
+		if i >= len(fresh.granted) || g.name != fresh.granted[i].name || g.profileDigest != fresh.granted[i].profileDigest {
+			return ErrGrantNotLive
+		}
+	}
 	fields := use.recorded(checked.reason)
 	detail := make(auditDetail, len(fields))
 	attrs := make([]any, 0, 6+2*len(fields))
@@ -459,6 +471,9 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if m.testReleaseTxStarted != nil {
+		m.testReleaseTxStarted(tx.Conn().PgConn().PID())
+	}
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
 	}
@@ -471,6 +486,22 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 	if err != nil {
 		return err
+	}
+	// Directory membership and policy can change while the grant lock waits.
+	// Reuse the same pure authority pass here, with no external read under
+	// the lock. A permanent refusal is written only after releasing this tx.
+	requester, err := m.requester(ctx, tx, fresh.enr, fresh.facts)
+	if err != nil {
+		return err
+	}
+	if refusal, permanent := grantedAuthorityError(m.Policy.Get(), m.sourceRule(), fresh.granted, fresh.lifetime, requester, true, m.Groups); refusal != nil {
+		if permanent {
+			if err := tx.Rollback(ctx); err != nil {
+				return err
+			}
+			return m.endGrant(ctx, grantID, refusal)
+		}
+		return refusal
 	}
 	if err := audit(ctx, tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
 		return err

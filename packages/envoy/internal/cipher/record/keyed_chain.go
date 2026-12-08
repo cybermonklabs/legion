@@ -92,10 +92,10 @@ func (c *ChainVerifier) keyedApproval(ctx context.Context, id string) (TerminalE
 // for its decider now (ErrApproverNotAdmittedNow) pauses the grant only when no
 // other key's chain is broken, so a permanent failure is never hidden behind it.
 //
-// A stored row's source is not compared with the record's: the operator's move of
-// the store to another prefix rewrites request_secrets.source and no record. The
-// content-addressed source (Scoped.Authority.Source, Aggregate.Automatic) is the
-// one a release holds to the policy, through the second-prefix rule.
+// A prefix move rewrites only legacy source rows, never v2 bindings. Regardless
+// of any SQL row projection, the content-addressed source (Scoped.Authority.Source,
+// Aggregate.Automatic) is authority. Release holds it to current policy through
+// sourceRule.counts while the configured second prefix admits the old binding.
 func (c *ChainVerifier) VerifyAggregate(ctx context.Context, recordID string) (VerifiedAggregate, error) {
 	var zero VerifiedAggregate
 	if c.Kind != KindAgentSecret || c.FetchRecord == nil || c.FetchDecisions == nil || c.FetchKeyState == nil || c.Revoked == nil {
@@ -249,7 +249,7 @@ func (c *ChainVerifier) VerifyAggregate(ctx context.Context, recordID string) (V
 		return zero, broken("foreign aggregate constituent")
 	}
 	if lapsed != nil {
-		return zero, lapsed
+		return out, lapsed
 	}
 	return out, nil
 }

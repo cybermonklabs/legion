@@ -1,5 +1,5 @@
 // packages/envoy/internal/cipher/requests/judge_tag_end_test.go
-// What a later change of a key's judge tag does to a grant the model judge already made of it.
+// What later tier and max-grant changes do to a grant the judge already made.
 package requests
 
 import (
@@ -12,20 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood: the broker's docs say that
-// `agent-secrets secret retag --judge none` "ends each live grant the judge made of the secret at
-// its next release", and a change of the seconds ends the grants it no longer admits. A max-grant
-// tag lowered below a live grant does exactly that (TestAMaxGrantLoweredBelowAGrantAndRaisedBackLeavesItEnded):
-// the release that finds the tag no longer admits the grant ends it in the store, so putting the
-// tag back does not bring the grant back. A judge tag taken off the key, or lowered below the
-// grant's lifetime, is held to the same rule here. The control row lowers the tag to exactly the
-// grant's lifetime, which still admits it: that grant keeps releasing, before and after.
-//
-// A key the policy stops serving for a reason that is not its judge tag pauses the grant instead,
-// as it pauses a person's (noLongerServed): the paused row writes a judge tag of 1800, which the
-// load refuses (judge-out-of-range), so the key is served nowhere. The release is refused as a key
-// no longer served, with no broken-chain line and no end, and once the key is served again with a
-// tag that admits the grant, the same grant releases.
+// A lost judge tier or a cap below the accepted lifetime ends a grant for good.
+// Lowering a cap to exactly the accepted lifetime is the positive control.
+// Invalid metadata (here an 1800-second judge cap) instead leaves the key
+// unserved and pauses the grant; a valid source returning can resume that pause.
 func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) {
 	t.Parallel()
 	deel := func(judge int) memory.Secret {
