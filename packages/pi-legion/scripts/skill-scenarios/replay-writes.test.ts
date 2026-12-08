@@ -1400,9 +1400,9 @@ test("own-session answers accept command outcomes without capturing malformed or
     .trim()
     .split("\n")
     .map((line) => DispatchReadLine.parse(JSON.parse(line)));
-  expect(rows.map(({ path, status, captured, from }) => ({ path, status, captured, from }))).toEqual(
-    expected
-  );
+  expect(
+    rows.map(({ path, status, captured, from }) => ({ path, status, captured, from }))
+  ).toEqual(expected);
 });
 
 const specEdits = "/api/v1/artifacts/art-21/edits";

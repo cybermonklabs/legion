@@ -295,22 +295,22 @@ type versionRead struct {
 type answer struct {
 	Upload *api.SkillScenariosUpload `json:"upload,omitempty"`
 	*anchorAnswer
-	Text      *text                 `json:"text,omitempty"`
-	Refusal   *refusal              `json:"refusal,omitempty"`
-	Ops       []string              `json:"ops,omitempty"`
-	Applied   *int                  `json:"applied,omitempty"`
-	Changed   *bool                 `json:"changed,omitempty"`
-	Unchanged []int                 `json:"unchanged,omitempty"`
-	Written   *string               `json:"written,omitempty"`
+	Text            *text                         `json:"text,omitempty"`
+	Refusal         *refusal                      `json:"refusal,omitempty"`
+	Ops             []string                      `json:"ops,omitempty"`
+	Applied         *int                          `json:"applied,omitempty"`
+	Changed         *bool                         `json:"changed,omitempty"`
+	Unchanged       []int                         `json:"unchanged,omitempty"`
+	Written         *string                       `json:"written,omitempty"`
 	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
-	Response  *response             `json:"response,omitempty"`
-	Position  *model.AnchorPosition `json:"position,omitempty"`
-	Role      *string               `json:"role,omitempty"`
-	State     *string               `json:"state,omitempty"`
-	Version   *versionRead          `json:"version,omitempty"`
-	Untyped   bool                  `json:"untyped,omitempty"`
-	Multipart bool                  `json:"multipart,omitempty"`
-	CheckRule bool                  `json:"checkRule,omitempty"`
+	Response        *response                     `json:"response,omitempty"`
+	Position        *model.AnchorPosition         `json:"position,omitempty"`
+	Role            *string                       `json:"role,omitempty"`
+	State           *string                       `json:"state,omitempty"`
+	Version         *versionRead                  `json:"version,omitempty"`
+	Untyped         bool                          `json:"untyped,omitempty"`
+	Multipart       bool                          `json:"multipart,omitempty"`
+	CheckRule       bool                          `json:"checkRule,omitempty"`
 }
 
 func main() {

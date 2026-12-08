@@ -1205,63 +1205,67 @@ test("an inline or multipart Markdown upload keeps a leading U+FEFF in its store
 // Both document-text forms answer the real handler's refusal, not an unanswered write. Building
 // the undeclared form against this checkout exercises its handler call independently of the
 // declared form; the same inputs must leave the document unchanged through either path.
-test("both document-text forms answer Dispatch's refusal, store nothing, and then accept a valid upload", async () => {
-  const selection = selectParserBuild(ENVOY_MODULE, parser.commit);
-  const throughHandler = buildDispatchBlocks(
-    ENVOY_MODULE,
-    parser.commit,
-    path.join(fresh(), "dispatch-blocks"),
-    {
-      ...selection,
-      forms: {
-        ...selection.forms,
-        documentTextGlue: DOCUMENT_TEXT_GLUE.forms.undeclared.source,
-      },
+test(
+  "both document-text forms answer Dispatch's refusal, store nothing, and then accept a valid upload",
+  async () => {
+    const selection = selectParserBuild(ENVOY_MODULE, parser.commit);
+    const throughHandler = buildDispatchBlocks(
+      ENVOY_MODULE,
+      parser.commit,
+      path.join(fresh(), "dispatch-blocks"),
+      {
+        ...selection,
+        forms: {
+          ...selection.forms,
+          documentTextGlue: DOCUMENT_TEXT_GLUE.forms.undeclared.source,
+        },
+      }
+    );
+    const long = {
+      name: artifact.name,
+      content: "a".repeat(MARKDOWN_DOCUMENT_MAX_BYTES + 1),
+      actor,
+    };
+    for (const [input, type, status, code, error] of [
+      [
+        multipartBytes("text/markdown", Buffer.from("The \xff rule.\n", "latin1")),
+        MULTIPART,
+        400,
+        "INVALID_UTF8",
+        "file holds a byte that is not UTF-8 (0xFF) at character 5, which Dispatch cannot store",
+      ],
+      [
+        multipartBytes("text/markdown", Buffer.from("The \u0000 rule.\n", "latin1")),
+        MULTIPART,
+        400,
+        "NUL_CHARACTER",
+        "file holds a NUL character (U+0000) at character 5, which Dispatch cannot store",
+      ],
+      [long, undefined, 413, "CAP_EXCEEDED", MARKDOWN_DOCUMENT_TOO_LARGE],
+      [
+        multipartBytes("text/markdown", long.content),
+        MULTIPART,
+        413,
+        "CAP_EXCEEDED",
+        MARKDOWN_DOCUMENT_TOO_LARGE,
+      ],
+    ] as const) {
+      for (const built of [parser, throughHandler]) {
+        const writes = new ReplayWrites(reads(), { at }, built);
+        const refused = await send(writes, "POST", `${issuePath}/artifacts`, input, type);
+        expect([refused.status, refused.body]).toEqual([status, { code, error }]);
+        expect(refused.dispatchRefusal).toEqual({ status, code, error });
+        unchanged(writes);
+        const valid = multipartBytes("text/markdown", "The uploaded rule.\n");
+        const stored = await send(writes, "POST", `${issuePath}/artifacts`, valid, MULTIPART);
+        expect([stored.status, stored.body.code]).toEqual([201, undefined]);
+        expect(stored.body.version).toMatchObject({ number: 2 });
+        expect(writes.memory.document(artifact.id)?.markdown).toBe("The uploaded rule.\n");
+      }
     }
-  );
-  const long = {
-    name: artifact.name,
-    content: "a".repeat(MARKDOWN_DOCUMENT_MAX_BYTES + 1),
-    actor,
-  };
-  for (const [input, type, status, code, error] of [
-    [
-      multipartBytes("text/markdown", Buffer.from("The \xff rule.\n", "latin1")),
-      MULTIPART,
-      400,
-      "INVALID_UTF8",
-      "file holds a byte that is not UTF-8 (0xFF) at character 5, which Dispatch cannot store",
-    ],
-    [
-      multipartBytes("text/markdown", Buffer.from("The \u0000 rule.\n", "latin1")),
-      MULTIPART,
-      400,
-      "NUL_CHARACTER",
-      "file holds a NUL character (U+0000) at character 5, which Dispatch cannot store",
-    ],
-    [long, undefined, 413, "CAP_EXCEEDED", MARKDOWN_DOCUMENT_TOO_LARGE],
-    [
-      multipartBytes("text/markdown", long.content),
-      MULTIPART,
-      413,
-      "CAP_EXCEEDED",
-      MARKDOWN_DOCUMENT_TOO_LARGE,
-    ],
-  ] as const) {
-    for (const built of [parser, throughHandler]) {
-      const writes = new ReplayWrites(reads(), { at }, built);
-      const refused = await send(writes, "POST", `${issuePath}/artifacts`, input, type);
-      expect([refused.status, refused.body]).toEqual([status, { code, error }]);
-      expect(refused.dispatchRefusal).toEqual({ status, code, error });
-      unchanged(writes);
-      const valid = multipartBytes("text/markdown", "The uploaded rule.\n");
-      const stored = await send(writes, "POST", `${issuePath}/artifacts`, valid, MULTIPART);
-      expect([stored.status, stored.body.code]).toEqual([201, undefined]);
-      expect(stored.body.version).toMatchObject({ number: 2 });
-      expect(writes.memory.document(artifact.id)?.markdown).toBe("The uploaded rule.\n");
-    }
-  }
-}, rowLimit({ part: "the handler-refusal parser build", boundMs: 120_000 }));
+  },
+  rowLimit({ part: "the handler-refusal parser build", boundMs: 120_000 })
+);
 
 // Catches: a file whose declared type holds a byte that is not UTF-8 stored beside that type, or
 // refused in the stand-in's own words rather than by Dispatch's own unstorableText of its

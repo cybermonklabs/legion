@@ -1182,9 +1182,9 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
 test("shared declaration scans ignore fields and functions in Go literals", () => {
   const commit = "5".repeat(40);
   const { declared, undeclared } = READ_BACK_GLUE.forms;
-  expect(
-    readBackGlue(readBackModule("editBatch.readBack", "EditOutcome.Written"), commit)
-  ).toBe(declared.source);
+  expect(readBackGlue(readBackModule("editBatch.readBack", "EditOutcome.Written"), commit)).toBe(
+    declared.source
+  );
   for (const example of [
     "type EditOutcome struct {\nWritten string\n}",
     READ_BACK_DECLARATIONS["editBatch.readBack"],

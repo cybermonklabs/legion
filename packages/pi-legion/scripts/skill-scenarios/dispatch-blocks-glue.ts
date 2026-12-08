@@ -1063,9 +1063,10 @@ function declarationsOf(module: string, api: readonly GoCode[]): ParserDeclarati
         /^if\s+kind\s*!=\s*"doc"\s*\{/.test(text)
       )
     ),
-    fileVersionTokens: declaredMember("Version", "Token")(model).some(({ code }) =>
-      /^Token\s+\*string\b/.test(code)
-    ),
+    fileVersionTokens: declaredMember(
+      "Version",
+      "Token"
+    )(model).some(({ code }) => /^Token\s+\*string\b/.test(code)),
     uploadPrecondition: declaredMember("artifactUploadInput", "precondition")(api).length !== 0,
   };
 }
