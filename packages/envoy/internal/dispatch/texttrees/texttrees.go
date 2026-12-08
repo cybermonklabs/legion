@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -221,11 +220,9 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
-// ReadKeys is the stored tree of each of keys, by the key it is stored under, holding only the
-// keys the table answered for: a key with no row, or whose row was stored at another display
-// parser version, is simply absent, and its caller reads that text for display itself. The keys
-// may span more than one display mode and are read in one query, which asks for the union of
-// their modes and of their sums and filters the rows back to the exact pairs asked.
+// ReadKeys reads the stored trees for the exact keys in one statement. It looks up each
+// distinct (sum, mode) pair at the current display parser version. A key with no matching
+// row is absent from the result, so the caller reads that text for display itself.
 func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessage, error) {
 	if t.pool == nil {
 		return nil, errNoPool
@@ -233,29 +230,46 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	wanted := make(map[Key]struct{}, len(keys))
-	modes := make([]int16, 0, 2)
 	sums := make([][]byte, 0, len(keys))
-	seenSums := make(map[[32]byte]struct{}, len(keys))
+	modes := make([]int16, 0, len(keys))
+	seen := make(map[Key]struct{}, len(keys))
 	for index := range keys {
-		key := keys[index]
-		wanted[key] = struct{}{}
-		if mode := int16(key.Mode); !slices.Contains(modes, mode) {
-			modes = append(modes, mode)
+		key := &keys[index]
+		mode := int16(key.Mode)
+		// A mode outside the column's range has no row. Do not look up its truncated value.
+		if pmdoc.DisplayMode(mode) != key.Mode {
+			continue
 		}
-		if _, held := seenSums[key.Sum]; !held {
-			seenSums[key.Sum] = struct{}{}
-			sums = append(sums, keys[index].Sum[:])
+		if _, repeated := seen[*key]; repeated {
+			continue
 		}
+		seen[*key] = struct{}{}
+		sums = append(sums, key.Sum[:])
+		modes = append(modes, mode)
 	}
-	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), modes, sums)
+	// OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL
+	// can use a bitmap scan rather than probing the table once per requested key.
+	rows, err := t.pool.Query(ctx, `
+		select candidate.sum, candidate.mode, candidate.tree
+		from (
+			select sum, mode, tree
+			from text_trees
+			where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
+			offset 0
+		) as candidate
+		where exists (
+			select 1
+			from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
+			where requested.sum = candidate.sum and requested.mode = candidate.mode
+		)
+	`, pmdoc.DisplayTreeVersionNow(), sums, modes)
 	if err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
 	defer rows.Close()
-	stored := make(map[Key]json.RawMessage, len(wanted))
+	stored := make(map[Key]json.RawMessage, len(seen))
 	for rows.Next() {
-		if err := HoldTree(rows, wanted, stored); err != nil {
+		if err := HoldTree(rows, stored); err != nil {
 			return nil, err
 		}
 	}
@@ -265,28 +279,29 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	return stored, nil
 }
 
-// ReadStatement is the statement ReadKeys runs: $1 the display parser version this process runs at
-// (pmdoc.DisplayTreeVersionNow), $2 the modes (smallint[]) and $3 the sums (bytea[]), one row per
-// pair of a sum and a mode the table holds a tree of, read by HoldTree. It is exported for a
-// reader that reads the trees of its texts inside a statement of its own, binding $2 and $3 to the
-// modes and the sums of those texts (api's GET /api/v1/me/inbox).
+// ReadStatement reads the stored trees of texts: $1 the display parser version this process runs
+// at (pmdoc.DisplayTreeVersionNow), $2 the modes (smallint[]) and $3 the sums (bytea[]), one row
+// per pair of a sum and a mode the table holds a tree of, read by HoldTree. It answers every mode of
+// its modes beside every sum of its sums, so a reader binds one mode with the sums of the texts it
+// reads in that mode. It is exported for a reader that reads the trees of its texts inside a
+// statement of its own (api's GET /api/v1/me/inbox); ReadKeys reads exact pairs of a sum and a
+// mode in a statement of its own.
 const ReadStatement = `
 		select sum, mode, tree from text_trees where version = $1 and mode = any($2) and sum = any($3)
 	`
 
-// HoldTree reads one row of ReadStatement into stored, keyed by its sum and its mode, where wanted
-// holds that key or wanted is nil: ReadStatement asks for every mode of its modes beside every sum
-// of its sums, so a caller that asked for exact pairs passes them as wanted (ReadKeys), and a row
-// of a pair it did not ask for is passed over. A row's sum is a key's own 32 bytes, so a row of any
-// other width is a row this package did not write and no caller can look up, and it is passed over
-// too. row is a row of a read its caller still holds open, or a record whose bytes its caller
-// holds, never a QueryRow's: the tree is scanned as the bytes that row holds, which are good only
-// until the reader moves past it, and copied by append. An append's array is as long as the
-// allocation the runtime rounds it up to, where the scan into a []byte would make one exactly the
-// tree's length. The display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTree),
-// so this is the copy whose capacity is what the tree holds, at the same one allocation a row.
-func HoldTree(row pgx.Row, wanted map[Key]struct{}, stored map[Key]json.RawMessage) error {
-	var sum []byte
+// HoldTree reads one row of ReadStatement, or of ReadKeys' statement, into stored, keyed by its sum
+// and its mode. A row's sum is a key's own 32 bytes, so a row of any other width is a row this
+// package did not write and no caller can look up, and it is passed over. row is a row of a read
+// its caller still holds open, or a record whose bytes its caller holds, never a QueryRow's: the
+// sum and the tree are scanned as the bytes that row holds, which are good only until the reader
+// moves past it, so the key copies the sum and the tree is copied by append. An append's array is
+// as long as the allocation the runtime rounds it up to, where the scan into a []byte would make
+// one exactly the tree's length. The display cache charges a tree its array's capacity
+// (pmdoc.PutStoredDisplayTree), so this is the copy whose capacity is what the tree holds, at the
+// same one allocation a row.
+func HoldTree(row pgx.Row, stored map[Key]json.RawMessage) error {
+	var sum pgtype.DriverBytes
 	var mode int16
 	var tree pgtype.DriverBytes
 	if err := row.Scan(&sum, &mode, &tree); err != nil {
@@ -296,11 +311,6 @@ func HoldTree(row pgx.Row, wanted map[Key]struct{}, stored map[Key]json.RawMessa
 		return nil
 	}
 	key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
-	if wanted != nil {
-		if _, ask := wanted[key]; !ask {
-			return nil
-		}
-	}
 	stored[key] = append(json.RawMessage(nil), tree...)
 	return nil
 }

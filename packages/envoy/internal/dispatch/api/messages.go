@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/failpoint"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -675,16 +676,29 @@ func (s *server) createStoredMessage(
 	}
 	// An issue message's blocks, the mentions each holds and its own references are indexed as
 	// one write (planPendingItem); a direct message, which writes no mention, has its blocks
-	// indexed alone and moves nothing. The message's insert is queued below, so the issue the
-	// row will name is handed over: it gives the document its `#id`s resolve against, its
-	// issue's spec, which no read of the row can answer yet; and so is the message's node, out of
-	// which the blocks and the citations are stated (refs.WrittenItem).
-	referenceChanges, indexWrite, indexed, err := s.planPendingItem(
-		ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey},
-		refs.WrittenItem(stored.node), createdAt, issueKey != nil,
-	)
-	if err != nil {
-		return model.Message{}, nil, err
+	// indexed alone and moves nothing. The issue the queued row will name gives #ids their scope;
+	// the message's node gives its blocks and citations their scope (refs.WrittenItem).
+	cites := issueKey != nil
+	var referenceChanges model.ReferenceChanges
+	var indexWrite docs.WriteStep
+	var indexed graphstore.Uncaused
+	if !cites && input.InReplyTo == nil && chosenID == "" {
+		// This direct message has a fresh id and no mentions, so there is no index to read.
+		// Its blocks still name their nodes and state their part_of under the message's node.
+		index := refs.NewItemIndex(refs.ItemMessage, messageID).Scoped(refs.WrittenItem(stored.node))
+		plan, err := refs.PlanItemIndex(index, refs.ItemMessage, messageID, input.Body, s.deps.Origins, createdAt, nil, nil)
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+		indexWrite, indexed = plan.Queue, plan.Stated()
+	} else {
+		referenceChanges, indexWrite, indexed, err = s.planPendingItem(
+			ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey},
+			refs.WrittenItem(stored.node), createdAt, cites,
+		)
+		if err != nil {
+			return model.Message{}, nil, err
+		}
 	}
 	// A person's own reply takes its thread out of their Inbox: on an issue its Reply thread, on
 	// none the Agent thread whose root they wrote, where that thread names them (own_dismiss.go). A
@@ -873,7 +887,10 @@ func (s *server) createStoredMessage(
 		return model.Message{}, nil, err
 	}
 	s.publish(ctx, event)
-	s.storeBodyDisplayTrees(ctx, message.ID, input.Body)
+	// Publishing stores the event's body tree. Store the full body only if the event cut it.
+	if event.Payload.(model.MessageEventPayload).BodyTruncated {
+		s.storeBodyDisplayTrees(ctx, message.ID, input.Body)
+	}
 	if message.Target != nil {
 		// The send keeps the request's values (its transaction tracking) and drops its
 		// cancellation: a connection cut after the commit - a closed tab, a front door's pod

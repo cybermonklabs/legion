@@ -156,18 +156,23 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 	return nil
 }
 
-// ConcurrentIndexAuditQuery reads the (relation oid, mode) rows captured by the event trigger
-// InstallConcurrentIndexAudit installs for CREATE INDEX CONCURRENTLY statements.
+// ConcurrentIndexAuditQuery reads the (relation oid, mode) rows captured by the event triggers
+// InstallConcurrentIndexAudit installs: the table of each index CREATE INDEX builds, as
+// IndexTarget, and each relation lock the session of a DROP INDEX holds when sql_drop fires, by
+// its mode.
 const ConcurrentIndexAuditQuery = "select relation, mode from pgmigrate_audit_locks"
 
 // concurrentIndexAuditCleanupTimeout bounds the drop InstallConcurrentIndexAudit's cleanup runs,
 // so a wedged connection cannot hold the caller's deferred cleanup until the test binary times out.
 const concurrentIndexAuditCleanupTimeout = 5 * time.Second
 
-// InstallConcurrentIndexAudit installs a temporary table and ddl_command_end event trigger on conn
-// that records the table OID of each index created by CREATE INDEX (including CONCURRENTLY, whose
-// table lock is released before the statement returns). Call the returned cleanup function once
-// done reading ConcurrentIndexAuditQuery or ReadConcurrentIndexTargets.
+// InstallConcurrentIndexAudit installs a temporary table and two event triggers on conn. The
+// ddl_command_end trigger records the table OID of each index created by CREATE INDEX (including
+// CONCURRENTLY, whose table lock is released before the statement returns). The sql_drop trigger
+// records the granted relation locks of conn's own session when DROP INDEX drops an index: a
+// concurrent drop still holds its table's SHARE UPDATE EXCLUSIVE in its last transaction, where
+// sql_drop fires. Call the returned cleanup function once done reading ConcurrentIndexAuditQuery
+// or ReadConcurrentIndexTargets.
 func InstallConcurrentIndexAudit(ctx context.Context, conn *pgx.Conn) (func(), error) {
 	if _, err := conn.Exec(ctx, `create temp table pgmigrate_audit_locks (relation oid, mode text);
 		create function pg_temp.pgmigrate_audit_locks() returns event_trigger language plpgsql as $body$
@@ -176,20 +181,31 @@ func InstallConcurrentIndexAudit(ctx context.Context, conn *pgx.Conn) (func(), e
 			join pg_index i on i.indexrelid = d.objid where d.classid = 'pg_class'::regclass;
 		end $body$;
 		create event trigger pgmigrate_audit_locks on ddl_command_end when tag in ('CREATE INDEX')
-		execute function pg_temp.pgmigrate_audit_locks()`); err != nil {
+		execute function pg_temp.pgmigrate_audit_locks();
+		create function pg_temp.pgmigrate_audit_drop_locks() returns event_trigger language plpgsql as $body$
+		begin insert into pgmigrate_audit_locks
+			select l.relation, l.mode from pg_locks l
+			where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
+				and l.database = (select oid from pg_database where datname = current_database());
+		end $body$;
+		create event trigger pgmigrate_audit_drop_locks on sql_drop when tag in ('DROP INDEX')
+		execute function pg_temp.pgmigrate_audit_drop_locks()`); err != nil {
 		return nil, fmt.Errorf("install concurrent lock audit: %w", err)
 	}
 	return func() {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), concurrentIndexAuditCleanupTimeout)
 		defer cancel()
-		_, _ = conn.Exec(cleanCtx, "drop event trigger if exists pgmigrate_audit_locks; drop function if exists pg_temp.pgmigrate_audit_locks(); drop table if exists pgmigrate_audit_locks")
+		_, _ = conn.Exec(cleanCtx, `drop event trigger if exists pgmigrate_audit_locks; drop event trigger if exists pgmigrate_audit_drop_locks;
+			drop function if exists pg_temp.pgmigrate_audit_locks(); drop function if exists pg_temp.pgmigrate_audit_drop_locks();
+			drop table if exists pgmigrate_audit_locks`)
 	}, nil
 }
 
-// ReadConcurrentIndexTargets returns the distinct table OIDs captured on conn since
-// InstallConcurrentIndexAudit ran.
+// ReadConcurrentIndexTargets returns the distinct table OIDs of the indexes CREATE INDEX built on
+// conn since InstallConcurrentIndexAudit ran: its IndexTarget rows, and none of the locks a DROP
+// INDEX's session held, which ConcurrentIndexAuditQuery reads with their modes.
 func ReadConcurrentIndexTargets(ctx context.Context, conn *pgx.Conn) ([]uint32, error) {
-	rows, err := conn.Query(ctx, "select distinct relation from pgmigrate_audit_locks")
+	rows, err := conn.Query(ctx, "select distinct relation from pgmigrate_audit_locks where mode = 'IndexTarget'")
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +225,9 @@ func ReadConcurrentIndexTargets(ctx context.Context, conn *pgx.Conn) ([]uint32, 
 // each in its declared execution mode, on conn's database. Transactional migrations are checked
 // against pg_locks before commit: the tables CensusTables reads must be what they lock above
 // ACCESS SHARE, with index locks counted as their table. A concurrent build releases those locks
-// before returning, so its actual index target is read from the catalog at ddl_command_end.
+// before returning, so its actual index target is read from the catalog at ddl_command_end. A
+// concurrent drop holds SHARE UPDATE EXCLUSIVE on its table in the last of the transactions it
+// runs, in which sql_drop fires, so the granted locks of its own session are read there.
 // Only preexisting tables count: a newly created table holds no row or other session's lock.
 // Two ways to fail:
 //
@@ -266,7 +284,11 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 		}
 	}
 	// A concurrent build releases its table locks before ddl_command_end. For that single
-	// statement, audit the index's actual catalog target instead of claiming to observe locks.
+	// statement, audit the index's actual catalog target instead of claiming to observe locks. A
+	// concurrent drop, a marked migration's own or the drop of a build's leftover, still holds its
+	// table's SHARE UPDATE EXCLUSIVE in its last transaction, where sql_drop fires, so that
+	// trigger records the granted locks of the drop's own session. Its index is gone by then, so
+	// its pg_index row is not read, and the index's own lock names no table of the schema.
 	query := `
 		select coalesce(i.indrelid, l.relation), l.mode
 		from pg_locks l left join pg_index i on i.indexrelid = l.relation

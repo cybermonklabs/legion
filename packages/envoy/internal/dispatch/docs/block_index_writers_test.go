@@ -1055,7 +1055,7 @@ var indexPasses = map[string]string{
 	// Both state the answer or reply's own marks under its event, not a projection read later
 	// to repair the store.
 	"api/own_dismiss.go#queueOwnReplyDismissal": "the person's own answer or reply, its moment and event, and the eligible thread row its own update dismissed",
-	"api/own_dismiss.go#queueOwnAgentDismissal": "the person's own reply, its moment and event, its locked one-off Agent root and unread session replies, and the dismissal and reply-read rows its own statement wrote",
+	"api/own_dismiss.go#queueOwnAgentDismissal": "the person's own reply, its moment and event, its locked one-off Agent root, unread session replies, the person's read marks and Clear, and the dismissal and reply-read rows its own statement wrote",
 }
 
 // projectedWrite matches one statement of a Go source file that writes a projected table or the

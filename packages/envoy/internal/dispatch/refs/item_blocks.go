@@ -550,6 +550,14 @@ func ReadItemIndex(ctx context.Context, q Queryer, kind ItemKind, itemID string)
 	return index, nil
 }
 
+// NewItemIndex is the empty index of an item whose fresh id the calling write drew and whose
+// insert it has not run: no block, link, state or node can be read for it. A caller that queues the
+// item's node applies Scoped(WrittenItem(node)) before planning its blocks (PlanItemIndex), so
+// they are stated under that node without reading the absent item.
+func NewItemIndex(kind ItemKind, itemID string) ItemIndex {
+	return ItemIndex{kind: kind, itemID: itemID, state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+}
+
 // Scoped is the index with the item's scope set to scope: the node the calling write states of an
 // item whose row it has queued, which no read of the index could find (WrittenItem).
 func (i ItemIndex) Scoped(scope ItemScope) ItemIndex {
@@ -644,48 +652,6 @@ func PlanItemIndex(
 	carried *CarriedEdit,
 ) (ItemIndexing, error) {
 	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
-}
-
-// NewItemPlan is the index of a body planned for an item that does not exist yet, so carries no
-// id and no time: the blocks the body splits into, their ids, their sums and excerpts, and the
-// links located's mentions write. For binds it to each new item it indexes. It is for a write that
-// makes many items of one body, a broadcast's copies, to plan that body once, before its
-// transaction takes a transaction id, rather than once an item after each insert: a write holds
-// its transaction id only for its database statements (INFRA-636). Its caller is the api piece's
-// broadcast, which today still calls IndexItem once a message (api/broadcasts.go).
-type NewItemPlan struct {
-	indexing ItemIndexing
-}
-
-// PlanNewItemIndex is PlanItemIndex of body against the index of an item no index holds yet: the
-// index ReadItemIndex reads of an item whose insert the calling transaction has just made, never
-// indexed, with no block and no block mention, and no node in the store (ItemScope), so the plan
-// states nothing there. It reads nothing and writes nothing; its document work - the split of
-// body, the excerpts cut around the dashboard URLs of origins, the server's (BlockExcerpt), and
-// the extraction located came from - is all of the index's, so binding the plan does none.
-func PlanNewItemIndex(kind ItemKind, body string, origins text.Origins, located []text.Located) (NewItemPlan, error) {
-	fresh := ItemIndex{kind: kind, state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
-	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, itemBodySource(kind, body, origins, located, nil))
-	if err != nil {
-		return NewItemPlan{}, err
-	}
-	return NewItemPlan{indexing: indexing}, nil
-}
-
-// For is the plan bound to itemID, a new item written at `at`: the ItemIndexing PlanItemIndex
-// plans for that item against the never-indexed index ReadItemIndex reads of it, which Queue
-// writes. Binding sets the item and its time, in the plan and in the index it was planned
-// against, and nothing else: it parses, renders and extracts nothing.
-func (p NewItemPlan) For(itemID string, at time.Time) ItemIndexing {
-	indexing := p.indexing
-	indexing.itemID, indexing.at = itemID, at
-	indexing.index.itemID = itemID
-	// The plan's blocks record its own time as their making time (planItemBlocks), which is the
-	// item's here.
-	if indexing.madeAt != nil {
-		indexing.madeAt = &at
-	}
-	return indexing
 }
 
 // planItemBlocks plans the index of source, read at `at`, of item itemID against index, what its

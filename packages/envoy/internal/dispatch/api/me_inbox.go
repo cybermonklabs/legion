@@ -1022,7 +1022,7 @@ func (read *meInboxRead) readPage(types *pgtype.Map, columns *meInboxOnceColumns
 		return err
 	}
 	for _, record := range records(types, columns.trees) {
-		if err := texttrees.HoldTree(record, nil, read.trees); err != nil {
+		if err := texttrees.HoldTree(record, read.trees); err != nil {
 			return err
 		}
 	}

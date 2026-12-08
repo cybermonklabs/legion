@@ -88,12 +88,14 @@ func holdOwnMarkUnderTheNextEvents(login *string, kind, toKind string, toID *str
 
 // TestOwnAgentDismissalTakesTheStoreLockOrder follows a person's reply to a block of a message
 // below their one-off Agent root. There is no issue or document owner: the person's shared marks
-// lock comes first, the block parent is taken for no key update, then the root for update (held
-// here for key share, so a weaker root lock cannot pass), before the message's node, row, body
-// blocks, event, tuples and thread pass. The dismissal and reply-read rows are one statement,
-// held once at each table, before the new message's delivery attempt. Each run must commit both
-// marks and their standing tuples; requireEachStepIsWaitedAtInTurn also checks every earlier
-// table lock and RequireNoMarkedCause after each release.
+// lock comes before the block parent's and root's row locks, and both row locks come before the
+// message's node, row, body blocks, event, tuples and thread pass. The root is held here for key
+// share, so a weaker root lock cannot pass. The row locks share the messages table lock, so this
+// harness does not distinguish their order; TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot
+// proves the parent precedes the root. The dismissal and reply-read rows are one statement, held
+// once at each table, before the new message's delivery attempt. Each run must commit both marks
+// and their standing tuples; requireEachStepIsWaitedAtInTurn also checks every earlier table lock
+// and RequireNoMarkedCause after each release.
 func TestOwnAgentDismissalTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
