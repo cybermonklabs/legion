@@ -1,0 +1,19 @@
+{
+	"Dir": "/legion/scratch/tmp/golist-capture.B6YAQl/unresolvedimport",
+	"ImportPath": "example.com/golist/unresolvedimport",
+	"Match": [
+		"."
+	],
+	"GoFiles": [
+		"p.go"
+	],
+	"DepsErrors": [
+		{
+			"ImportStack": [
+				"example.com/golist/unresolvedimport"
+			],
+			"Pos": "p.go:3:8",
+			"Err": "no required module provides package example.com/missing; to add it:\n\tgo get example.com/missing"
+		}
+	]
+}

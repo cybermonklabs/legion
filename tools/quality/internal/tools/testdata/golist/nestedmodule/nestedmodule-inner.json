@@ -1,0 +1,10 @@
+{
+	"Dir": "/legion/scratch/tmp/golist-capture.B6YAQl/nestedmodule/inner",
+	"ImportPath": "example.com/golist/nestedmodule/inner",
+	"Match": [
+		"."
+	],
+	"GoFiles": [
+		"p.go"
+	]
+}

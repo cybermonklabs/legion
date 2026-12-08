@@ -1,0 +1,10 @@
+{
+	"Dir": "/legion/scratch/tmp/golist-capture.B6YAQl/testonly",
+	"ImportPath": "example.com/golist/testonly",
+	"Match": [
+		"."
+	],
+	"TestGoFiles": [
+		"p_test.go"
+	]
+}

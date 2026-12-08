@@ -1,0 +1,17 @@
+{
+	"Dir": "/legion/scratch/tmp/golist-capture.B6YAQl/tagonly",
+	"ImportPath": "example.com/golist/tagonly",
+	"Match": [
+		"."
+	],
+	"IgnoredGoFiles": [
+		"p_test.go"
+	],
+	"Error": {
+		"ImportStack": [
+			"example.com/golist/tagonly"
+		],
+		"Pos": "",
+		"Err": "build constraints exclude all Go files in /legion/scratch/tmp/golist-capture.B6YAQl/tagonly"
+	}
+}

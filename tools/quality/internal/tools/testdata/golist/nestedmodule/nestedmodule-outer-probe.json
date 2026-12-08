@@ -1,0 +1,11 @@
+{
+	"ImportPath": "./inner",
+	"Match": [
+		"./inner"
+	],
+	"Error": {
+		"ImportStack": [],
+		"Pos": "",
+		"Err": "main module (example.com/golist/nestedmodule) does not contain package example.com/golist/nestedmodule/inner"
+	}
+}

@@ -1,0 +1,10 @@
+{
+	"Dir": "/legion/scratch/tmp/golist-capture.B6YAQl/syntaxerror",
+	"ImportPath": "example.com/golist/syntaxerror",
+	"Match": [
+		"."
+	],
+	"GoFiles": [
+		"p.go"
+	]
+}
