@@ -14,10 +14,12 @@ import {
 } from "../../lib/page-address";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
+  INBOX_ANSWERED_BY,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
   INBOX_SHOWS,
   INBOX_SORTS,
+  type InboxAnsweredBy,
   type InboxGroupBy,
   type InboxSort,
 } from "../refs/routes";
@@ -50,10 +52,14 @@ export interface InboxRoute {
    *  array is the cleared filter, every question; a value is a person's lowercase email or the
    *  literal `unassigned`. */
   assignees?: readonly string[];
-  /** `?show=dismissed`, the View menu's **Show** switch on **Dismissed**: what the reader has
-   *  dismissed out of their Inbox, newest dismissal first. Absent is the Inbox itself, every
-   *  undismissed row, read or not. */
-  show?: "dismissed";
+  /** `?show=done`, the Done control in the Inbox's head: the threads the reader dismissed out of
+   *  their Inbox and the asks they answered or replied to, newest handled first. Absent is the
+   *  Inbox itself, every undismissed row, read or not. An older `?show=dismissed`, the View
+   *  menu's Dismissed of before, reads as Done and is written back as `?show=done`. */
+  show?: "done";
+  /** `?answered_by=`, Done's own narrowing (`INBOX_ANSWERED_BY`), a comma list; absent with
+   *  nothing chosen, and outside Done, where it narrows nothing. */
+  answeredBy?: readonly InboxAnsweredBy[];
   sort?: InboxSort;
   group?: InboxGroupBy;
   /** The chosen values of each filter field, one comma list per field in the address. A field
@@ -61,10 +67,14 @@ export interface InboxRoute {
   filters?: Partial<Record<InboxFilterField, readonly string[]>>;
 }
 
-/** An agent narrowing or the Dismissed view leaves no section switch. */
+/** An agent narrowing or Done leaves no section switch. */
 function allowsSection(route: InboxRoute): boolean {
-  return route.agent === undefined && route.show !== "dismissed";
+  return route.agent === undefined && route.show !== "done";
 }
+
+/** The word `?show=` carried for the View menu's Dismissed, whose threads Done holds now: an
+ *  older link or bookmark of it opens Done. */
+const SHOW_DISMISSED = "dismissed";
 
 /** `?agent=`, `?item=`, `?q=`, and each filter field's comma list as written. */
 const TEXT = textParam();
@@ -147,9 +157,17 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   if (assignees.length > 0 || everyone) {
     route.assignees = assignees;
   }
-  const show = SHOW.read(params, "show");
+  const show = params.get("show") === SHOW_DISMISSED ? "done" : SHOW.read(params, "show");
   if (show !== "inbox") {
     route.show = show;
+    const answeredBy: InboxAnsweredBy[] = [];
+    for (const list of REPEATED.read(params, "answered_by")) {
+      for (const part of list.split(",")) {
+        const value = INBOX_ANSWERED_BY.find((word) => word === part.trim());
+        if (value !== undefined && !answeredBy.includes(value)) answeredBy.push(value);
+      }
+    }
+    if (answeredBy.length > 0) route.answeredBy = answeredBy;
   }
   if (section !== "" && allowsSection(route)) {
     route.section = section;
@@ -194,6 +212,7 @@ export function buildInboxPath(route: InboxRoute = {}): string {
     REPEATED.write(query, "assignee", cleared ? [EVERYONE_FILTER_VALUE] : route.assignees);
   }
   SHOW.write(query, "show", route.show ?? "inbox");
+  TEXT.write(query, "answered_by", route.show === "done" ? (route.answeredBy ?? []).join(",") : "");
   SORT.write(query, "sort", route.sort ?? "newest");
   GROUP.write(query, "group", route.group ?? "priority");
   for (const field of INBOX_FILTER_FIELDS) {
@@ -214,7 +233,8 @@ export function buildInboxPath(route: InboxRoute = {}): string {
  * An Inbox address that holds both an agent and `section` - the Agents page's Needs you link
  * before it named the agent alone, kept in a bookmark or a history - is read as the agent
  * narrowing alone (`inboxRouteOf`), and written back without `section`, replacing its entry, so
- * no history entry holds an address the Inbox does not draw. The same holds for Dismissed.
+ * no history entry holds an address the Inbox does not draw. The same holds for Done, and for
+ * Done under its older word, `?show=dismissed`.
  * Only the Inbox's own address is rewritten: a page the drawer peeks over keeps its own.
  */
 export function useInboxRoute(): readonly [
@@ -230,7 +250,9 @@ export function useInboxRoute(): readonly [
     (next: InboxRoute, state?: unknown) => go(buildInboxPath(next), { state }),
     [go]
   );
-  const stale = pathname === "/" && !allowsSection(route) && params.has("section");
+  const stale =
+    pathname === "/" &&
+    ((!allowsSection(route) && params.has("section")) || params.get("show") === SHOW_DISMISSED);
   useEffect(() => {
     if (stale) go(buildInboxPath(route), { state });
   }, [go, route, stale, state]);

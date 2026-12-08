@@ -872,6 +872,11 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",
+		// A person's agree marks are INFRA-8121's own rows, and the person's as the answers
+		// above them are: a mark is the person's word on an answer given for them, and only that
+		// person writes or reads their own marks.
+		"GET /api/v1/me/agreements",
+		"PUT /api/v1/asks/{id}/agreement",
 		"GET /api/v1/me/replies",
 		"PUT /api/v1/me/threads/{id}/read",
 		// The Inbox's Mark all read is no older row either: it writes the person's own read

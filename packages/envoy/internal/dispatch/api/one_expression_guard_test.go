@@ -240,8 +240,8 @@ func sqlFilesSpellingTheRule(t *testing.T) []string {
 	return copies
 }
 
-// TestOneExpressionDecidesWhoWaitsInOneSpelling holds the six reads that name a person to the
-// one constant: each of the six names it, and the SQL it holds - the expression and the three
+// TestOneExpressionDecidesWhoWaitsInOneSpelling holds the seven reads that name a person to the
+// one constant: each of the seven names it, and the SQL it holds - the expression and the three
 // joins it reads over - is spelled once in the module's Go and never in its .sql files. The
 // precedent for reading the source rather than the behaviour is api/lock_level_test.go.
 func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
@@ -271,7 +271,7 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	}
 	for _, read := range []string{
 		"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesOwner",
-		"handAskOn's query", "askWaitingOnPerson's query",
+		"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
 	} {
 		node, declared := declarations[read]
 		if !declared {

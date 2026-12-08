@@ -19,7 +19,6 @@ import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
 // layout, so it can unmount both renders before the issue route loads. React can then report the
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
-import "./features/answers/AnswersPage";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/margin/Margin";
@@ -839,13 +838,28 @@ test("the credentials alias renders and times the Inbox, but not machine login",
     const inbox = renderRoute(alias);
     await screen.findByRole("heading", { name: "Inbox" });
     expect(startView).toHaveBeenLastCalledWith(CREDENTIALS_PATH);
-    const answers = screen.getByRole("link", { name: "Answered by you" });
-    expect(answers).toHaveAttribute("href", "/answers");
-    await user.click(answers);
-    expect(await screen.findByRole("heading", { name: "Answered by you" })).toBeTruthy();
-    expect(await screen.findByText("You have not answered or replied on an ask yet.")).toBeTruthy();
-    expect(startView).toHaveBeenLastCalledWith("/answers");
+    expect(await screen.findByRole("button", { name: "Done" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+    expect(screen.queryByRole("link", { name: "Answered by you" })).not.toBeInTheDocument();
+    expect(listMyAnswers).not.toHaveBeenCalled();
     inbox.unmount();
+
+    const answers = renderRoute("/answers");
+    await screen.findByRole("heading", { name: "Inbox" });
+    expect(await screen.findByRole("button", { name: "Done" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    expect(
+      await screen.findByText(
+        "Nothing here yet. The threads you dismiss and the asks you answer come here."
+      )
+    ).toBeTruthy();
+    expect(startView).toHaveBeenLastCalledWith(INBOX_PATH);
+    expect(listMyAnswers).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    answers.unmount();
 
     const machinePath = "/credentials/machine";
     const machine = renderRoute(machinePath);

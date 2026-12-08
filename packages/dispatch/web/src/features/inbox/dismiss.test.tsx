@@ -11,7 +11,7 @@ import {
   useInfiniteQuery,
   useQuery,
 } from "@tanstack/react-query";
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -27,6 +27,7 @@ import {
   dismissedThreadsQuery,
   inboxQuery,
   inboxThreadsQuery,
+  myAnswersQuery,
   myRepliesCountQuery,
   myRepliesKey,
   whoAmIQuery,
@@ -36,6 +37,7 @@ import type {
   DispatchEvent,
   InboxRow,
   IssueDetails,
+  MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
@@ -43,6 +45,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
@@ -80,11 +83,24 @@ function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
 }
 
+/** Done's answers read with nothing on it: every row of Done in this file is a dismissed
+ *  thread. */
+const NO_ANSWERS: MyAnswersResponse = { limit: 50, offset: 0, rows: [], total: 0 };
+
 /** A client holding everything the Inbox reads, with `asks` open and `rows` in the Inbox's own
- *  thread read. The refetch a landed press triggers is answered from the same rows. */
-function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): QueryClient {
+ *  thread read, and Done's answers read holding `answers`, none unless given. The refetch a landed
+ *  press triggers is answered from the same rows. */
+function seeded(
+  rows: readonly MyReplyRow[],
+  asks: readonly InboxRow[] = [],
+  answers: MyAnswersResponse = NO_ANSWERS
+): QueryClient {
   restores.push(spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] }));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
+  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answers));
+  restores.push(
+    spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 })
+  );
   restores.push(spyOn(api, "getMyAgentState").mockResolvedValue({}));
   // The reading column reads the issue behind the thread row it is on, with that issue's
   // comments and subscribers: answered here, since no test of this file asserts them.
@@ -103,6 +119,7 @@ function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): Qu
   client.setQueryData(inboxQuery().queryKey, [...asks]);
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
   client.setQueryData(myRepliesCountQuery().queryKey, rows.length);
+  client.setQueryData(myAnswersQuery().queryKey, { pageParams: [0], pages: [answers] });
   return client;
 }
 
@@ -731,16 +748,21 @@ test("Select all over the Inbox's own read names every row of the group by id an
   });
 });
 
-test("Select all in the paged Dismissed view sends the narrowing with that list's read mark", async () => {
+test("Select all in Done's paged list sends the narrowing with its Dismissed read's mark", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockResolvedValue({ dismissed: 2 });
   const client = seeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
+    pages: [
+      threadsRead([
+        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+        replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+      ]),
+    ],
   });
-  renderInbox(client, "/?show=dismissed");
+  renderInbox(client, "/?show=done");
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
@@ -758,6 +780,82 @@ test("Select all in the paged Dismissed view sends the narrowing with that list'
     restore: true,
   });
 });
+
+/** Done over the answered question `ask-1`, which waits on bob now and whose reply thread the
+ *  reader dismissed, and the dismissed Reply thread `c1`: each drawn under a Type filter and an
+ *  Assignee selection of its own below. */
+function seededDone(): QueryClient {
+  const client = seeded(
+    [],
+    [],
+    answersPage([answerEntry({ at: "2026-10-12T00:30:00Z", waiting_on_person: "bob" })])
+  );
+  client.setQueryData(dismissedThreadsQuery().queryKey, {
+    pageParams: [undefined],
+    pages: [
+      threadsRead([
+        dismissedAskThread("ask-1", "2026-10-12T01:00:00Z"),
+        replyRow("c1", { dismissed_at: "2026-10-12T01:30:00Z" }),
+      ]),
+    ],
+  });
+  return client;
+}
+
+/** Select all over Done's list at `address`, which draws `listed`, then Move to Inbox: answers
+ *  what the press sent. */
+async function moveAllToInbox(address: string, listed: readonly string[]): Promise<unknown> {
+  const user = userEvent.setup();
+  const dismissed = answerInboxDismisses();
+  dismissed.mockResolvedValue({ dismissed: listed.length });
+  renderInbox(seededDone(), address);
+  await waitFor(() => expect(rowIds()).toEqual([...listed]));
+  const first = document.querySelector<HTMLElement>(`[data-inbox-row="${listed[0]}"]`);
+  await user.click(within(first as HTMLElement).getAllByRole("checkbox")[0] as HTMLElement);
+  await screen.findByText("1 selected");
+  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await screen.findByText("Every row selected");
+  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+  return dismissed.mock.calls[0]?.[0];
+}
+
+// The narrowing a press names carries no Assignee value, and its kinds are the thread kinds the
+// Type filter names: no ask type, and an empty list read as both. So under any Type value, or an
+// Assignee selection naming anybody but the reader, the narrowing names threads the list hides -
+// every dismissed thread under Type = Question - and the press names the rows it has instead.
+test.each([
+  ["Type = Question", "/?show=done&type=question", ["reply:ask-1"]],
+  ["Type = Reply", "/?show=done&type=reply", ["reply:c1"]],
+  ["Type = Question and Reply", "/?show=done&type=question,reply", ["reply:c1", "reply:ask-1"]],
+  ["Assignee = another person only", "/?show=done&assignee=bob", ["reply:ask-1"]],
+  [
+    "Assignee = the reader and another person",
+    "/?show=done&assignee=alice&assignee=bob",
+    ["reply:c1", "reply:ask-1"],
+  ],
+] as const)(
+  "Select all in Done under %s moves the selected rows back by id",
+  async (_case, address, listed) => {
+    expect(await moveAllToInbox(address, listed)).toEqual({ restore: true, threads: [...listed] });
+  }
+);
+
+// With no Type value and an Assignee selection of the reader alone or of everyone, the narrowing
+// names exactly the dismissed threads the list holds, the ones behind Show more included.
+test.each([
+  ["the reader", "/?show=done&assignee=alice"],
+  ["everyone", "/?show=done&assignee=everyone"],
+] as const)(
+  "Select all in Done with no Type and Assignee = %s sends the narrowing",
+  async (_case, address) => {
+    expect(await moveAllToInbox(address, ["reply:c1", "reply:ask-1"])).toEqual({
+      dismiss_through: AS_OF,
+      kind: ["reply", "agent"],
+      restore: true,
+    });
+  }
+);
 
 /** The test DOM's window, whose viewport `matchMedia` answers from: from 1280 px the Inbox draws
  *  short rows beside a reading column, below it cards. */
@@ -850,7 +948,7 @@ test("a dismissal the reader stopped says it may have been made, not that it was
 });
 
 // A move back to the Inbox the reader stopped may have been made as well: the rows come back to
-// the Dismissed view, and the page says so in the words of the move, not of a dismissal.
+// Done, and the page says so in the words of the move, not of a dismissal.
 test("a move back to the Inbox the reader stopped says it may have been made", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -861,9 +959,14 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
   const client = seeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
+    pages: [
+      threadsRead([
+        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+        replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+      ]),
+    ],
   });
-  renderInbox(client, "/?show=dismissed");
+  renderInbox(client, "/?show=done");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
     await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);

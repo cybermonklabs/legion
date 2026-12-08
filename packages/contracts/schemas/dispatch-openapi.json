@@ -3203,6 +3203,67 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v1/asks/{id}/agreement": {
+      "put": {
+        "description": "Mark, or with agreed false take off, the caller's agreement with one answer of an ask, named by answer_event_id, the event_id GET /api/v1/me/answers carries on the answer's row. Only the answer the ask holds now can be marked or unmarked: an event that records none of the ask's answers is 409 ANSWER_NOT_FOUND, and an answer the ask no longer holds is 409 ANSWER_NOT_CURRENT. A mark records who made it: through_token names the agent that made it, a personal token or a signed-in session (its session, and token_name for a personal token), and a mark made in the browser carries none, so only a mark without through_token is the person's own agreement. The person's browser mark is never lost to an agent: an agent's mark or unmark over it changes nothing and answers that mark. The browser's mark over an agent's replaces the maker and agreed_at, and the browser's unmark takes off any mark; a repeated mark by the same kind of maker keeps its first agreed_at. Each person reads and writes their own marks alone. {ask_id, answer_event_id, agreed, agreed_at, through_token}.",
+        "operationId": "putApiV1AsksByIdAgreement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerAgreementInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerAgreement"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-write-scope": "session"
+      }
+    },
     "/api/v1/asks/{id}/answer": {
       "post": {
         "description": "Answer an ask with selected options and/or text. The answer's ask.answered event reaches whoever asked, each follower of the ask, and each agent and role the text names, recorded on the event as named_targets: a reference inside code names nobody, a named person is not told, nothing the text names refuses the answer, and an approve-only token's answer names nobody. An Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec.",
@@ -10722,6 +10783,69 @@
         "x-write-scope": "session"
       }
     },
+    "/api/v1/me/agreements": {
+      "get": {
+        "description": "The caller's own agree marks, newest mark first: each row names the marked answer by its ask and answer_event_id, with the answer's at, when the mark's maker marked it, whether it is still the ask's current answer, change, the first answer the ask took after it (its answer_event_id, at and the actor that gave it), absent while it took none, and through_token, the agent that made the mark, a personal token or a signed-in session (its session, and token_name for a personal token), absent on a mark made in the browser: only a mark without through_token is the person's own agreement. ask narrows the list to one comma list of at most 200 ask ids; pages with limit (1-200, default 50) and offset; {rows, total, limit, offset}. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1MeAgreements",
+        "parameters": [
+          {
+            "name": "ask",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyAgreementsResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ]
+      }
+    },
     "/api/v1/me/answers": {
       "get": {
         "description": "The caller's own answers and replies on asks across issues and project documents, newest first: each row is an answer (the ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link; pages with limit (1-200, default 50) and offset; {rows, total, limit, offset}. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -17007,6 +17131,57 @@
         },
         "required": [
           "artifact"
+        ],
+        "type": "object"
+      },
+      "AnswerAgreement": {
+        "properties": {
+          "agreed": {
+            "type": "boolean"
+          },
+          "agreed_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "answer_event_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ask_id": {
+            "type": "string"
+          },
+          "through_token": {
+            "$ref": "#/components/schemas/MyAgreementToken"
+          }
+        },
+        "required": [
+          "ask_id",
+          "answer_event_id",
+          "agreed",
+          "agreed_at"
+        ],
+        "type": "object"
+      },
+      "AnswerAgreementInput": {
+        "properties": {
+          "agreed": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "answer_event_id": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "answer_event_id",
+          "agreed"
         ],
         "type": "object"
       },
@@ -31457,6 +31632,103 @@
         ],
         "type": "object"
       },
+      "MyAgreementChange": {
+        "properties": {
+          "answer_event_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "$ref": "#/components/schemas/Actor"
+          }
+        },
+        "required": [
+          "answer_event_id",
+          "at",
+          "by"
+        ],
+        "type": "object"
+      },
+      "MyAgreementRow": {
+        "properties": {
+          "agreed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "answer_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "answer_event_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ask_id": {
+            "type": "string"
+          },
+          "change": {
+            "$ref": "#/components/schemas/MyAgreementChange"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "through_token": {
+            "$ref": "#/components/schemas/MyAgreementToken"
+          }
+        },
+        "required": [
+          "ask_id",
+          "answer_event_id",
+          "answer_at",
+          "agreed_at",
+          "current"
+        ],
+        "type": "object"
+      },
+      "MyAgreementToken": {
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "token_name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MyAgreementsResponse": {
+        "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/MyAgreementRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
       "MyAnswerReply": {
         "properties": {
           "body": {
@@ -31523,6 +31795,9 @@
               "string"
             ]
           },
+          "event_id": {
+            "type": "integer"
+          },
           "kind": {
             "type": "string"
           },
@@ -31550,6 +31825,12 @@
           },
           "reply": {
             "$ref": "#/components/schemas/MyAnswerReply"
+          },
+          "through_token": {
+            "$ref": "#/components/schemas/MyAnswerToken"
+          },
+          "waiting_on_person": {
+            "type": "string"
           }
         },
         "required": [
@@ -31563,6 +31844,29 @@
           "edited_at",
           "owner",
           "current"
+        ],
+        "type": "object"
+      },
+      "MyAnswerToken": {
+        "properties": {
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "session": {
+            "type": "string"
+          },
+          "token_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scopes"
         ],
         "type": "object"
       },

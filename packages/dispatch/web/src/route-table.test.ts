@@ -217,14 +217,15 @@ const redirectFixture = [
     module: "route-redirect.tsx",
     component: "RouteRedirect",
     load: "eager",
-    redirectTo: buildInboxPath({ show: "dismissed" }),
+    redirectTo: buildInboxPath({ show: "done" }),
   },
 ] as const satisfies readonly RouteEntry[];
 
 const expectedRedirectTargets: Readonly<Partial<Record<string, string>>> = {
+  answers: buildInboxPath({ show: "done" }),
   replies: buildInboxPath({ filters: { type: ["reply"] } }),
   "fixture-replies": buildInboxPath({ filters: { type: ["reply"] } }),
-  "fixture-dismissed": buildInboxPath({ show: "dismissed" }),
+  "fixture-dismissed": buildInboxPath({ show: "done" }),
 };
 
 const redirectGroups = [

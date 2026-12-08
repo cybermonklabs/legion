@@ -778,6 +778,13 @@ export function askSnoozeRequest(id: string, snoozedUntil: string) {
   );
 }
 
+/** `PUT /api/v1/asks/{id}/agreement`: the reader's Agree mark on one answer of an ask, named by
+ *  its event id, set (`agreed: true`) or taken off (`agreed: false`). Dispatch takes it only on
+ *  the ask's current answer (`setAgreement`). */
+export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
+  return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
+}
+
 /** `PUT /api/v1/me/threads/{id}/read`: a thread's read mark (`markThreadRead`). */
 export function threadReadRequest(threadId: string, readThrough: string) {
   return writeRequest(
@@ -1708,6 +1715,13 @@ export class DispatchApiClient {
    *  one page at a time. Needs the `person` scope. */
   listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
     return this.read("/api/v1/me/answers", {}, page);
+  }
+
+  /** `GET /api/v1/me/agreements`: the reader's own Agree marks on the asks `ask` names, newest
+   *  mark first, each with whether the answer it endorses is still its ask's current one and the
+   *  answer that replaced it. Needs the `person` scope. */
+  listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
+    return this.read("/api/v1/me/agreements", {}, query);
   }
 
   /** `GET /api/v1/people/{login}/nodes`: one person's page — what they wrote and what reached

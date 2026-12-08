@@ -1114,7 +1114,7 @@ export function RowActs({
  * What they wrote is drawn as the row draws its node's words (`RowText`): by the renderer, from
  * the server's reading of it, and where the read sent none from the page's own parse of it. What
  * they chose is drawn by the renderer from the reading of each option's name the answer carries,
- * as the Answers page draws it (the reading list's `answers-chosen-options`).
+ * as Done's record of the reader's answers draws it (the reading list's `answers-chosen-options`).
  */
 export function AskAnswer({
   answerer,

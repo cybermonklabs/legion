@@ -54,6 +54,8 @@ type RowFocus =
 interface DismissedWindowProps {
   /** The list column's or drawer's scroller; undefined when the page scrolls. */
   readonly box: RefObject<HTMLElement | null> | undefined;
+  /** The reading view keeps the list mounted but takes its layout away. */
+  readonly hidden: boolean;
   readonly handle: RefObject<DismissedWindowHandle | null>;
   /** Undefined while rows are being adopted, a page is loading, or there is no next page. */
   readonly nextCursor: string | undefined;
@@ -73,7 +75,10 @@ export function DismissedWindow(props: DismissedWindowProps): ReactNode {
   );
 }
 
-function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, margin: number) {
+function useDismissedWindowOptions(
+  { hidden, rowHeight, rows }: DismissedWindowProps,
+  margin: number
+) {
   // TanStack remeasures the loaded list when the callback changes. Keep immutable key snapshots
   // while the ordered IDs match, so old callbacks keep the sequence they captured.
   const keySequence = useRef<readonly string[]>([]);
@@ -91,6 +96,8 @@ function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, ma
     // TanStack's visible range already includes one offscreen row at an edge in a row gap.
     overscan: WINDOW_OVERSCAN - 1,
     scrollMargin: margin,
+    // ResizeObserver reports zero sizes under display:none. Keep the real row measurements.
+    useCachedMeasurements: hidden,
   };
 }
 
@@ -116,6 +123,7 @@ function DismissedBoxWindow(
 function DismissedRows({
   box,
   handle,
+  hidden,
   nextCursor,
   onMargin,
   onNearEnd,
@@ -189,6 +197,7 @@ function DismissedRows({
 
   // The header above the list can change height between commits. Measure from the scroll origin.
   useLayoutEffect(() => {
+    if (hidden) return;
     const element = list.current;
     if (element === null) return;
     const top = element.getBoundingClientRect().top;

@@ -88,6 +88,15 @@ const shellHandlers: RequestHandler[] = [
   // on a daemon spies `api.getLegionDaemon` above MSW and never reaches this.
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
+  // Done reads the reader's answers beside their dismissed threads wherever it is drawn
+  // (`useInboxThreadRows`), and the Agree marks of each page of answers it holds, so every test
+  // that opens Done makes the first read without being about answers. The answer is the server's
+  // own for a reader who has answered nothing, which reads no marks; a test about an answered
+  // ask spies `api.listMyAnswers` and `api.listMyAgreements` above MSW.
+  http.get("/api/v1/me/answers", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
+  http.get("/api/v1/me/agreements", () =>
+    Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
+  ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
   // The base an upload names: before it posts a markdown file, the Upload control reads the

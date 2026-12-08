@@ -7,6 +7,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../api/client";
+import type { Body, Result } from "../api/paths";
 import type {
   AskSnooze,
   CreateAgentMessageInput,
@@ -213,6 +214,17 @@ export const answerAskSnoozes = () =>
   answerRoute<
     (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnooze>
   >("PUT", "/api/v1/me/asks/*/snooze");
+
+/** `PUT /api/v1/asks/{id}/agreement` (`agreementRequest`): Done's Agree, called with the ask's
+ *  id, the body naming the answer's event id, and the bounds. */
+export const answerAgreements = () =>
+  answerRoute<
+    (
+      id: string,
+      body: Body<"/api/v1/asks/{id}/agreement", "put">,
+      bounds: WriteBounds
+    ) => Promise<Result<"/api/v1/asks/{id}/agreement", "put">>
+  >("PUT", "/api/v1/asks/*/agreement");
 
 /** `POST /api/v1/agents/{session}/messages` (`agentMessageRequest`). */
 export const answerAgentMessages = () =>

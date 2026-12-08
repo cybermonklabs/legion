@@ -42,10 +42,13 @@ import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
+  answerEntries,
   backToList,
+  DONE,
   inboxPane,
   inboxRow,
   paneScroller,
+  pressChangeAnswer,
   readingView,
   selectedRow,
   selectRow,
@@ -110,15 +113,10 @@ function block(page: Page | Locator): Locator {
   return page.locator(`[data-dispatch-ask-block="${ASK_TODAY.blockId}"]`);
 }
 
-function answerRow(page: Page, id: string): Locator {
-  return page.locator(`[data-answer-row="${id}"]`).filter({
-    has: page.getByRole("button", { exact: true, name: "Change answer" }),
-  });
-}
-
+/** Presses Change answer on the answered ask `id`'s row of Done, which the page shows, and
+ *  answers the ask's card that opens in its change form. */
 async function openChangeAnswer(page: Page, id: string): Promise<Locator> {
-  await button(answerRow(page, id), "Change answer").click();
-  return ask(page.locator(`[data-answer-card="${id}"]`), id);
+  return ask(await pressChangeAnswer(page, id), id);
 }
 
 async function wide(page: Page): Promise<void> {
@@ -222,11 +220,11 @@ const SURFACES: readonly Surface[] = [
   {
     changing: true,
     id: (seed) => seed.records.changed,
-    name: "Answers page in change mode",
+    name: "Done in change mode",
     question: "Which batch should run first?",
     async open(page, seed) {
       await wide(page);
-      await page.goto("/answers");
+      await page.goto(DONE);
       return openChangeAnswer(page, seed.records.changed);
     },
   },
@@ -662,14 +660,14 @@ test("the first line stands above the question on every surface @phone", async (
   }
 });
 
-// SLOW(>=2s): seed the real records and open the Answers page in change mode.
+// SLOW(>=2s): seed the real records and open Done's change form.
 test("the first line of an answered ask stands above it in change mode @phone", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
   if (!isPhone(page)) await wide(page);
-  await page.goto("/answers");
+  await page.goto(DONE);
   const card = await openChangeAnswer(page, data.records.changed);
   const body = card.locator(BODY);
   await expect(body).toHaveCount(1);
@@ -936,7 +934,7 @@ test("a question-shaped answer offers Ask back instead, and a settled ask draws 
   ).toBeVisible();
 });
 
-// SLOW(>=2s): answer in Conversation, then open the document and Answers on cold loads.
+// SLOW(>=2s): answer in Conversation, then open the document and Done on cold loads.
 test("an answer from today's Conversation is drawn the same in the block and Change answer opens the body", async ({
   page,
 }) => {
@@ -970,7 +968,7 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   await expect(settled.locator(ANSWER)).toHaveCount(0);
   await expect(settled.locator(BODY)).toHaveCount(1);
 
-  await page.goto("/answers");
+  await page.goto(DONE);
   const edit = (await openChangeAnswer(page, id)).locator(BODY);
   await expect(edit.locator(ANSWER)).toHaveValue(answer);
   const save = button(edit, "Save answer");
@@ -1362,7 +1360,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
-  const answers = surface.startsWith("Answers");
+  const done = surface.startsWith("Done");
   const conversationTab = surface === "Conversation tab";
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
@@ -1398,10 +1396,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       return false;
     }
-    if (answers) {
+    // Done reads the reader's answers, a page of them, and their Agree marks, one read per page
+    // (`myAgreementsQuery`). The column beside its list reads the ask of the row it opens on, and
+    // the ask whose answer Change answer opens. A person's answer drawn there cites the ask it
+    // settles and the statement it shaped, so each link reads its target (citedByPersonAnswer).
+    if (done) {
       return (
         sent.pathname === `${api}/me/answers` ||
-        path === askRead(data.records.changed) ||
+        sent.pathname === `${api}/me/agreements` ||
+        askReads.has(path) ||
         citedByPersonAnswer(sent, path)
       );
     }
@@ -1457,7 +1460,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     expect(batch, `${surface} read some statements' lines apart from the rest`).toEqual(statements);
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
-  if (answers) expect(paths).toContain(askRead(data.records.changed));
+  if (done) expect(paths).toContain(askRead(data.records.changed));
   if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
 }
 
@@ -1648,17 +1651,21 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await button(dialog, "Cancel").click();
   await measure("Conversation");
 
-  await page.goto("/answers");
+  // Done: each answered ask's row, then the record its opened pane holds, one entry per answer
+  // and reply of the reader's, newest first, and the change form its row's Change answer opens.
+  await page.goto(DONE);
   const answers = (await listMyAnswers()).rows ?? [];
   for (const [part, id] of all) {
-    const rows = page.locator(`[data-answer-row="${id}"]`);
     const count = answers.filter((answer) => answer.ask_id === id).length;
+    if (count === 0) continue;
+    await capture(`Done/${part}/row`, inboxRow(page, id));
+    await selectRow(page, id);
     for (let index = 0; index < count; index += 1) {
-      await capture(`Answers/${part}/${index + 1}`, rows.nth(index));
+      await capture(`Done/${part}/${index + 1}`, answerEntries(page, id).nth(index));
     }
   }
-  await capture("Answers/changed/edit", await openChangeAnswer(page, seeded.changed), true);
-  await measure("Answers");
+  await capture("Done/changed/edit", await openChangeAnswer(page, seeded.changed), true);
+  await measure("Done");
 
   await page.goto(data.blockPath);
   const frame = block(documentEditor(page));

@@ -19,6 +19,7 @@ import type { InboxDimension, InboxGroupBy, InboxSort } from "../refs/routes";
 import { NO_FILTER_VALUE } from "../refs/routes";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "./ask-urgency";
 import {
+  answeredWaitingOn,
   INBOX_ROW_TYPES,
   type InboxListRow,
   rowAssignee,
@@ -254,6 +255,9 @@ export function group(
  * How many rows each value of `field` would leave, counted under every OTHER field's chosen
  * values: a reader opening Priority sees what each priority holds inside the list they have
  * already narrowed, so ticking one of them never answers zero.
+ *
+ * An answered ask of Done is left by two Assignee values, the reader (whose own record it is)
+ * and the person it waits on now (`inAssigneeFilter`), so it counts under both.
  */
 export function filterCounts(
   rows: readonly InboxListRow[],
@@ -266,6 +270,10 @@ export function filterCounts(
     if (!matchesOtherFields(row)) continue;
     const value = dimensionValue(row, field, viewer);
     counts.set(value, (counts.get(value) ?? 0) + 1);
+    if (field === "assignee" && row.kind === "answered") {
+      const waiting = answeredWaitingOn(row.answered) ?? UNASSIGNED_FILTER_VALUE;
+      if (waiting !== value) counts.set(waiting, (counts.get(waiting) ?? 0) + 1);
+    }
   }
   return counts;
 }

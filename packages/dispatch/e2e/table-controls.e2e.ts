@@ -80,7 +80,6 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   barAction,
-  chooseShow,
   control,
   controlRow,
   displayChoice,
@@ -100,8 +99,10 @@ import {
   assigneeFilter,
   assigneeOptions,
   closeAssigneeFilter,
+  doneControl,
   inboxSearchBox,
   pickAssignee,
+  pressDone,
 } from "./inbox-filter";
 import {
   askCard,
@@ -736,16 +737,14 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
     idsWhere((row) => row.id === rows[2]?.id),
     "?q= lists the one row whose question holds those words"
   );
-  // `?show=dismissed` is the reader's other list, which nothing has been dismissed into. The
-  // reading is the **Show** control's own, not the empty list's: a list that has not drawn yet
-  // is empty too, so a count of nothing would pass whatever the address said.
-  await page.goto("/?assignee=everyone&show=dismissed");
-  const showing = await openDisplayMenu(page, "View", page.getByTestId("main-content"));
-  await expect(
-    showing.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]'),
-    "?show=dismissed does not put the Show control on the dismissed list"
-  ).toBeChecked();
-  await page.keyboard.press("Escape");
+  // `?show=done` is Done, the reader's other list, which nothing has been dismissed or answered
+  // into. The reading is the Done control's own, not the empty list's: a list that has not drawn
+  // yet is empty too, so a count of nothing would pass whatever the address said.
+  await page.goto("/?assignee=everyone&show=done");
+  await expect(doneControl(page), "?show=done does not press the Done control").toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
   await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
   // `?sort=` and `?group=` keep every row and change its place.
   await page.goto("/?assignee=everyone&sort=priority&group=none");
@@ -1213,11 +1212,12 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   }
   await page.keyboard.press("Escape");
 
-  // The dismissed view and the thread order.
+  // Done and back, by the Done control, and the thread order.
+  await pressDone(page, "done");
+  await expect(page).toHaveURL(/[?&]show=done(&|$)/);
+  await pressDone(page, "inbox");
+  await expect(page).not.toHaveURL(/[?&]show=/);
   const menu = await openDisplayMenu(page, "View", main);
-  await menu.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]').click();
-  await expect(page).toHaveURL(/show=dismissed/);
-  await menu.getByRole("group", { name: "Show" }).locator('input[value="inbox"]').click();
   await menu.getByRole("group", { name: "Thread order" }).locator("input").last().click();
   await expect(
     menu.getByRole("group", { name: "Thread order" }).locator("input").last()
@@ -1242,7 +1242,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   // sort, the grouping and the view. The agent is the session that asked the seed's questions,
   // so the narrowing is on and its chip drawn before the press.
   await page.goto(
-    `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=dismissed`
+    `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=done`
   );
   await expect(controlRow(main).getByRole("button", { name: /^Remove Asks from / })).toBeVisible();
   await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
@@ -1254,7 +1254,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   expect(address.searchParams.get("q"), "Clear filters took the text").toBe("rule");
   expect(address.searchParams.get("sort"), "Clear filters took the sort").toBe("priority");
   expect(address.searchParams.get("group"), "Clear filters took the grouping").toBe("type");
-  expect(address.searchParams.get("show"), "Clear filters took the view").toBe("dismissed");
+  expect(address.searchParams.get("show"), "Clear filters took the view").toBe("done");
 
   // Blocked on you, then one field's narrowing, which the switch's choice does not clear, then
   // Clear filters, which takes the field off and keeps `section=needs-you` (ST7 rows 5 and 6).
@@ -2730,8 +2730,8 @@ async function shutDisplay(root: Locator): Promise<void> {
 //   (`features/inbox/InboxGroups.tsx:53`); what waits on the reader, `Blocked on you: N items`
 //   (`Inbox.tsx:1558-1563`, `features/inbox/BlockedOnYou.tsx:111-137`); and the selection's
 //   `N selected` (`features/inbox/BulkBar.tsx:68-82`). Each read.
-// - Views: the Inbox and Dismissed (`ViewMenu.tsx:193-204`), and the thread order (:205-216). Each
-//   chosen and read.
+// - Views: the Inbox and Done (the Done control in the drawer's header line), and the thread
+//   order (`ViewMenu.tsx:205-216`). Each chosen and read.
 // - Bulk actions: Snooze selected asks, Dismiss and Move to Inbox selected threads, Select all
 //   and Clear selection (`BulkBar.tsx:98-147`); and Mark all read (`InboxBar.tsx:201-212`). Each
 //   pressed and its write read.
@@ -3025,18 +3025,16 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     .poll(dismissed, { message: "the two dismissals" })
     .toEqual([comment.id, message.id].sort());
 
-  // The Dismissed view, and Move to Inbox from it.
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "dismissed").click();
-  await shutDisplay(peek);
+  // Done, from the drawer's own Done control, and Move to Inbox from it.
+  await pressDone(page, "done", peek);
   await expect
-    .poll(async () => (await drawnIds(peek)).sort(), { message: "the Dismissed view" })
+    .poll(async () => (await drawnIds(peek)).sort(), { message: "Done" })
     .toEqual([comment.id, message.id].sort());
   await rowOf(comment.id).getByRole("checkbox").first().check();
   await bar.getByRole("button", { exact: true, name: "Move to Inbox selected threads" }).click();
   await expect(rowOf(comment.id), "Move to Inbox selected threads").toHaveCount(0);
   await expect.poll(dismissed, { message: "Move to Inbox" }).toEqual([message.id]);
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "inbox").click();
-  await shutDisplay(peek);
+  await pressDone(page, "inbox", peek);
   await expect(rowOf(comment.id)).toHaveCount(1);
 
   // What waits on the reader, counted on the switch's Blocked on you, and choosing it narrowing
@@ -3085,28 +3083,29 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     "aria-pressed",
     "true"
   );
-  // The Dismissed view takes the switch's choice off, and no switch is drawn in it.
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "dismissed").click();
-  await shutDisplay(peek);
-  await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
+  // Done takes the switch's choice off, and no switch is drawn in it.
+  await pressDone(page, "done", peek);
+  await expect(sections, "the switch is drawn in Done").toHaveCount(0);
   expect(page.url(), "the drawer wrote its choices into the page's address").toBe(address);
   if (size !== null) await page.setViewportSize(size);
+  await expect(doneControl(peek), "the drawer left Done").toHaveAttribute("aria-pressed", "true");
   const kept = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],
     ["Group by", "type"],
-    ["Show", "dismissed"],
   ] as const) {
     await expect(
       displayChoice(kept, section, value),
       `Clear filters took the ${section}`
     ).toBeChecked();
   }
+  await shutDisplay(peek);
 
   // The thread order and a folded band, stored for the reader and found again after a reload.
-  await displayChoice(kept, "Show", "inbox").click();
-  await displayChoice(kept, "Group by", "priority").click();
-  await displayChoice(kept, "Thread order", "newest").click();
+  await pressDone(page, "inbox", peek);
+  const view = await openDisplayMenu(page, "View", peek);
+  await displayChoice(view, "Group by", "priority").click();
+  await displayChoice(view, "Thread order", "newest").click();
   await shutDisplay(peek);
   await search.fill("");
   const p0 = peek.getByTestId("inbox-list").locator("h2 button").filter({ hasText: /^P0 / });
@@ -3156,12 +3155,12 @@ const PILL_CLASSES_AT_THE_BASE = classTokens(
 );
 
 // SLOW(>=2s): a seeded inbox of asks, threads and one credential request, read through the
-// switch, the Dismissed view, an agent narrowing and the project page.
+// switch, Done, an agent narrowing and the project page.
 // k-needs-you: the banner stays off; the switch's Blocked on you carries its number and narrows
-// the list to what waits on the reader, keeping the credential requests; All takes it off; the
-// Dismissed view and an agent narrowing take it out of the address, and no switch is drawn beside
-// either; with nothing waiting the part shows no number; the project page's pill is unchanged.
-test("k-needs-you: Blocked on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under the Dismissed view and an agent narrowing", async ({
+// the list to what waits on the reader, keeping the credential requests; All takes it off; Done
+// and an agent narrowing take it out of the address, and no switch is drawn beside either; with
+// nothing waiting the part shows no number; the project page's pill is unchanged.
+test("k-needs-you: Blocked on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under Done and an agent narrowing", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -3206,7 +3205,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
       title: "Controls",
     },
   ]);
-  // One thread she dismissed, which the Dismissed view lists.
+  // One thread she dismissed, which Done lists.
   const archived = await createIssue({ project: "CORE", title: "Archived mirror" });
   await seedDismissedThreads({ count: 1, issueKey: archived.key, prefix: "Archived" });
   // And one credential request waiting on her.
@@ -3259,8 +3258,8 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   );
   await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await blocked.click();
-  // Inbox is the default view and route writes omit show=inbox. Dismissed is the only other
-  // view and draws no switch, so check the address before checking the pressed switch.
+  // Inbox is the default view and route writes omit show=inbox. Done is the only other view and
+  // draws no switch, so check the address before checking the pressed switch.
   await expect(page, "Blocked on you changed the Inbox view").not.toHaveURL(/[?&]show=/);
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
   for (const param of ["assignee", "type", "priority", "urgency", "project", "q"]) {
@@ -3290,12 +3289,10 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
     control(bar, CONTROL.panelTrigger),
     "Filter counts Blocked on you"
   ).toHaveAccessibleName("Filter");
-  const view = await openDisplayMenu(page, "View", main);
-  await expect(
-    displayChoice(view, "Show", "inbox"),
-    "Blocked on you did not keep the Inbox view"
-  ).toBeChecked();
-  await page.keyboard.press("Escape");
+  await expect(doneControl(page), "Blocked on you did not keep the Inbox view").toHaveAttribute(
+    "aria-pressed",
+    "false"
+  );
 
   // All takes `section` out and changes nothing else: every item shows again.
   await all.click();
@@ -3305,15 +3302,15 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   // Her three asks, the one handed back to its agent, and the unread thread.
   await expect(rows).toHaveCount(mine.length + 2);
 
-  // With Blocked on you chosen, the Dismissed view takes `section` out and lists the dismissed
-  // thread, and no switch is drawn there.
+  // With Blocked on you chosen, Done takes `section` out and lists the dismissed thread, and no
+  // switch is drawn there.
   await blocked.click();
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
-  await chooseShow(page, "Dismissed");
-  await expect(page).toHaveURL(/[?&]show=dismissed(&|$)/);
+  await pressDone(page, "done");
+  await expect(page).toHaveURL(/[?&]show=done(&|$)/);
   await expect(page).not.toHaveURL(/section=/);
-  await expect(rows, "the Dismissed view lists no dismissed thread").toHaveCount(1);
-  await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
+  await expect(rows, "Done lists no dismissed thread").toHaveCount(1);
+  await expect(sections, "the switch is drawn in Done").toHaveCount(0);
 
   // The agent link must replace the section filter, not combine the two narrowings.
   await page.goto("/");

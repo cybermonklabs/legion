@@ -23,7 +23,7 @@ import {
 } from "./api";
 import { cliSession, runDispatch } from "./dispatch-cli";
 import { expiredCredentialRequest, setPendingCredentialRequests } from "./fake-broker-helpers";
-import { askCard, inboxRow } from "./inbox-pane";
+import { answerEntries, askCard, DONE, inboxRow, pressChangeAnswer } from "./inbox-pane";
 import { agentRowId, isThreadRow, replyRowId } from "./inbox-threads";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -466,16 +466,20 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(card).toContainText(`Answered by ${actingThrough}`);
     await expect(card).toContainText("Read DISPATCH_INBOX_FLAG.");
 
-    // The answers page says the same of it. Its rows are the person's own list, so no row names
-    // its answerer; the card a row's Change answer opens is the ask's own, and that card names
-    // the person with the agent beside them. The card opens on the form seeded with the answer,
+    // Done says the same of it. The token holds `approve`, so the answered ask's row names the
+    // agent that answered through it (R2 of dispatch://INFRA-8121/spec); the card its Change
+    // answer opens is the ask's own, which names the person with the agent beside them, and the
+    // record under the card holds the answer. The card opens on the form seeded with the answer,
     // and Cancel leaves it on the record it would have replaced.
-    await page.goto("/answers");
-    const answerRow = page.locator(`[data-answer-row="${seeded.ordinaryAsk}"]`);
-    await expect(answerRow).toContainText("Read DISPATCH_INBOX_FLAG.");
-    await answerRow.getByRole("button", { name: "Change answer" }).click();
-    const answerCard = page.locator(`[data-answer-card="${seeded.ordinaryAsk}"]`);
+    await page.goto(DONE);
+    await expect(inboxRow(page, seeded.ordinaryAsk).locator("[data-done-token]")).toContainText(
+      "answered through your token"
+    );
+    const answerCard = await pressChangeAnswer(page, seeded.ordinaryAsk);
     await expect(answerCard.getByLabel("Your answer")).toHaveValue("Read DISPATCH_INBOX_FLAG.");
+    await expect(answerEntries(page, seeded.ordinaryAsk, "answer")).toContainText(
+      "Read DISPATCH_INBOX_FLAG."
+    );
     await answerCard.getByRole("button", { name: "Cancel" }).click();
     await expect(answerCard).toContainText(`Answered by ${actingThrough}`);
 
