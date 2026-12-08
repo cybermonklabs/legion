@@ -133,8 +133,8 @@ function livePresence(
   return listFact === "gone" ? "not-listed" : status;
 }
 
-/** The relay's causes for a session nobody answers on its control subject, which both of the
- *  relay's texts below open with. They are the relay's alone: the registry's facts show neither
+/** The relay's causes for a session nobody answers on its control subject, which each of the
+ *  relay's texts below opens with. They are the relay's alone: the registry's facts show neither
  *  cause, so its texts name neither. */
 const NOT_ANSWERING_WHY =
   "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running.";
@@ -143,8 +143,17 @@ const NOT_ANSWERING_WHY =
  *  the registry's sentence where its last list says the session is silent too (`silenceTexts`). */
 export const NOT_ANSWERING_EMPTY_TEXT = `${NOT_ANSWERING_WHY} Nothing appears here until it answers.`;
 
-/** What the transcript says while the relay hears nobody but the view still holds turns. */
+/** What the transcript says while the relay hears nobody but the view still holds turns, none of
+ *  them the session's own: above the session's own it says `NOT_ANSWERING_GAP_NOTICE`. */
 export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} No new turns arrive until it answers.`;
+
+/** The line above a transcript that holds turns of the session's own - replayed, streamed, kept
+ *  through a rebuild or loaded from its history - once the relay says nobody answers: turns the
+ *  session took after the last that reached the view may be missing from this view - Dispatch
+ *  ends a view whose session stops answering while the view waits for its replay, and the view
+ *  opened again hears that nobody answers - and nothing streams in until it answers. Alone, or
+ *  before the registry's sentence (`silenceTexts`). */
+export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
 
 /** What the transcript says, in its empty slot and above its turns alike, while the registry's
  *  last list holds the session as unresponsive - alone, or after the relay's text where the relay
@@ -187,22 +196,27 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
  * view is open reads as silent once the first of them notices. Where both hold, the texts name
  * each, the relay's reason first, since it is the one that says nothing streams, and then the
  * registry's sentence: each source's words are its own, so neither is folded into the other's
- * and neither hides it. The relay uses different texts for an empty transcript and one with turns.
- * The relay's last answer stands through a reconnect until the relay answers again.
- * The registry's last list also stands through a failed read.
+ * and neither hides it. The relay has three texts: one for an empty transcript, one above turns,
+ * and one above turns of the session's own that reached this view (`streamed`), which also says
+ * that records may be missing. `relaySilent` is the relay's last answer, not the socket, which a
+ * reconnect leaves in place until the relay answers again, so a lost socket takes back no text the
+ * view showed; and `listFact` is the registry's last list, so a failed read of it takes back none
+ * either.
  */
 function silenceTexts(
   relaySilent: boolean,
+  streamed: boolean,
   listFact: ListFact | undefined
 ): SilenceTexts | undefined {
   const listed = listFact === undefined ? undefined : LIST_FACT_TEXT[listFact];
   if (!relaySilent) return listed === undefined ? undefined : { empty: listed, notice: listed };
+  const notice = streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE;
   if (listed === undefined) {
-    return { empty: NOT_ANSWERING_EMPTY_TEXT, notice: NOT_ANSWERING_NOTICE };
+    return { empty: NOT_ANSWERING_EMPTY_TEXT, notice };
   }
   return {
     empty: `${NOT_ANSWERING_EMPTY_TEXT} ${listed}`,
-    notice: `${NOT_ANSWERING_NOTICE} ${listed}`,
+    notice: `${notice} ${listed}`,
   };
 }
 
@@ -305,7 +319,9 @@ export function AgentConversationPage({
   // reader to upgrade, and the list's texts say only what the list shows. The relay keeps asking
   // and the registry is read again on its poll, so a session that answers again turns this
   // around without a reload, and the wording stays neutral until either says it is silent.
-  const texts = silenceTexts(responding === false, listFact);
+  // `conversation.messages` holds the session's own turns alone - replayed, streamed, kept through
+  // a rebuild or loaded from its history - and none of the messages Dispatch keeps (`stored`).
+  const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
   // The model and thinking level the session runs now (INFRA-195), next to its title: what its
   // newest `settings` frame reports, or, for a session that reports none, the most recent
   // assistant turn's own model (LEGION-548), nothing guessed for a client that never sends one.
