@@ -19,17 +19,30 @@ here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
 work=$(mktemp -d "${TMPDIR:-/tmp}/kind-at-cut.XXXXXXXX") || exit 1
 trap 'rm -rf -- "$work"' EXIT
 child=
+stopping=
+# Stops the capture with SIGTERM, which capture.ts answers with its one stop, and keeps $1 as this
+# script's status.
 stop_capture() {
   trap '' INT TERM
+  stopping=$1
   if [[ -n "$child" ]]; then
     kill -TERM "$child" 2>/dev/null
     wait "$child"
+    child=
   fi
 }
-trap stop_capture INT TERM
+trap 'stop_capture 130' INT
+trap 'stop_capture 143' TERM
+[[ -z "$stopping" ]] || exit "$stopping"
 bun "$here/capture.ts" --server "$server" --out "$out" --work "$work" &
 child=$!
-wait "$child"
-status=$?
-child=
-exit "$status"
+# A signal that came before $! named the child found nothing to stop.
+if [[ -n "$stopping" ]]; then
+  stop_capture "$stopping"
+fi
+status=0
+if [[ -n "$child" ]]; then
+  wait "$child"
+  status=$?
+fi
+exit "${stopping:-$status}"

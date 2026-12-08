@@ -2087,7 +2087,9 @@ Without an explicit version, `doc-read` checks the version with the highest numb
 If kind is omitted and that version carries `sha256`, it reads the version's bytes instead of the text route.
 It does not infer file versus image, select an earlier version, or invent a missing token.
 If the newest version stores neither Markdown nor bytes, the command preserves Dispatch's refusal.
-Document lists describe an omitted kind as `left out at <cut>`.
+An issue read's document list describes an omitted kind as `left out at <cut>`.
+A project read lists only the project's documents that no issue holds.
+The later server leaves out only the kind of an issue's document, so a project read prints each kind as before.
 The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
 Known-kind document and picture rendering stays unchanged.
 
@@ -2159,9 +2161,15 @@ The only application-state SQL writes are the legacy seeds, before conversion.
 Their SQL comes from `apitest.SeedRoleDocumentAsFile` and `seedEmptyVersion` at `d6685b59c3512fdbdcf36df84750414fb8fc7d28`.
 Each seeded artifact and version is named with its helper, statement and parameters under `seeds`.
 The seed keeps bytes inline, with no creation event, and the typeless seed adds version 2 without content or a hash.
-Project and issue creation, ordinary-file uploads, asks, gates and Markdown conversion all use real HTTP routes.
+Project and issue creation, ordinary-file uploads, the bytes project's own document, asks, gates and Markdown conversion all use real HTTP routes.
+That document, `handbook.md`, belongs to no issue, so the `project-list` command lists it at the cut.
+Its upload answer is under `reads` as `create-bytes-project-document`.
 The remaining SQL only reads the capture database's clock.
 Cleanup stops the exact owned processes, closes SQL and drops only the owned database.
+On SIGINT or SIGTERM, `capture.sh` sends its capture SIGTERM, waits for it, and exits 130 or 143.
+`capture.ts` and `replay.ts` exit 130 or 143 after one stop (`test/kind-at-cut/lifetime.ts`).
+That stop first waits for each acquisition under way, such as the database being made, to settle, with no deadline of its own, and then releases it with everything else.
+Once the stop has begun, no server or reader starts, and a reader that the stop ended is recorded as no run.
 Child environments carry fixture credentials and no inherited Dispatch, Envoy or NATS settings.
 
 `capture.json` records each answer's serving commit, method, route, status, status text, HTTP version and raw header pairs.

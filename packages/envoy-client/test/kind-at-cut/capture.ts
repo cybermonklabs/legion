@@ -5,10 +5,11 @@ import { parseArgs } from "node:util";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
-import { SQL, type Subprocess } from "bun";
+import { SQL } from "bun";
 import { dispatchServerEnvironment } from "../dispatch-child-environment";
-import { awaitReady, releaseAll, startOnHeldPort, stopProcess } from "../envoy-stack";
+import { awaitReady, startOnHeldPort } from "../envoy-stack";
 import { recordHttp } from "./http";
+import { lifetime, stopChild } from "./lifetime";
 import { fileHash, runBundle } from "./reader";
 import {
   BASE_COMMIT,
@@ -49,12 +50,11 @@ if (readdirSync(out).length !== 0) throw new Error(`Capture output ${out} must b
 const exchanges: Exchange[] = [];
 const reads: Record<string, number> = {};
 const seeds: Capture["seeds"][number][] = [];
-const owned = new Set<Subprocess>();
-const releases: (() => Promise<void>)[] = [];
-let stopping: Promise<void> | undefined;
-const stop = (): Promise<void> => (stopping ??= releaseAll(releases, "kind-at-cut cleanups"));
+// A signal stops the capture at any await: the database, client, server and readers it holds or is
+// making are released, and nothing more starts (lifetime.ts).
+const owner = lifetime("the kind-at-cut capture");
 const onSignal = (signal: "SIGINT" | "SIGTERM") => {
-  void stop().then(
+  void owner.stop().then(
     () => process.exit(signal === "SIGINT" ? 130 : 143),
     (error) => {
       console.error(error);
@@ -68,32 +68,38 @@ process.once("SIGINT", interrupted);
 process.once("SIGTERM", terminated);
 
 try {
-  const database = await ownDatabase("kind_at_cut", "DISPATCH_TEST_DATABASE_URL");
-  releases.push(() => database.drop());
+  const database = await owner.acquire(
+    "making the capture's database",
+    () => ownDatabase("kind_at_cut", "DISPATCH_TEST_DATABASE_URL"),
+    (made) => made.drop()
+  );
   const sql = new SQL(database.url);
-  releases.push(() => sql.close());
-  releases.push(async () => {
-    for (const child of owned) await stopProcess(child, "SIGINT");
-    owned.clear();
-  });
+  owner.hold("opening the capture database", () => sql.close());
   const home = join(work, "server-home");
   mkdirSync(home);
   const token = fixtureSecret("dsp");
   const log = join(out, "server.log");
-  const started = await startOnHeldPort("dispatch", "DISPATCH_LISTEN_FD", undefined, (port) => ({
-    command: [join(server, "envoy-dispatch")],
-    cwd: server,
-    log,
-    env: dispatchServerEnvironment({
-      path: PATH,
-      home,
-      databaseUrl: database.url,
-      token,
-      port,
-      webDist: join(server, "web"),
-    }),
-  }));
-  owned.add(started.child);
+  const started = await owner.acquire(
+    "starting the stamped Dispatch build",
+    () =>
+      startOnHeldPort("dispatch", "DISPATCH_LISTEN_FD", undefined, (port) => {
+        owner.refuseOnceStopping("starting the stamped Dispatch build");
+        return {
+          command: [join(server, "envoy-dispatch")],
+          cwd: server,
+          log,
+          env: dispatchServerEnvironment({
+            path: PATH,
+            home,
+            databaseUrl: database.url,
+            token,
+            port,
+            webDist: join(server, "web"),
+          }),
+        };
+      }),
+    ({ child }) => stopChild(child)
+  );
   const origin = `http://127.0.0.1:${started.port}`;
   await awaitReady(
     "the stamped Dispatch build",
@@ -323,6 +329,15 @@ try {
     );
     await request(`${name}-before-conversion`, "GET", `/api/v1/artifacts/${scenario.artifact}`);
   }
+  // A document of the bytes project that no issue holds. `read --project` lists only such
+  // documents, so the project-list command reads this one at the cut. Its upload answer, under
+  // `reads`, is the document's identity.
+  await write(
+    "create-bytes-project-document",
+    "POST",
+    `/api/v1/projects/${scenarios.bytes.project}/artifacts`,
+    { name: "handbook.md", content: "# Handbook\n\nThe project's own document.\n" }
+  );
   const [clock] =
     await sql`select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cut`;
   const cut = clock.cut as string;
@@ -416,7 +431,7 @@ try {
     token,
     (source, method, route, headers, body) =>
       recordHttp(origin, commit, `base-reader:${source}`, method, route, headers, body),
-    owned
+    owner
   );
   const offset = exchanges.length;
   exchanges.push(...baseline.exchanges);
@@ -455,7 +470,7 @@ try {
       token,
       (source, method, route, headers, body) =>
         recordHttp(origin, commit, `retained-reader:${source}`, method, route, headers, body),
-      owned
+      owner
     );
     writeFileSync(
       join(out, "retained-reader.json"),
@@ -471,7 +486,7 @@ try {
   }
   console.log(`Captured ${commit}: ${join(out, "capture.json")}`);
 } finally {
-  await stop();
+  await owner.stop();
   process.off("SIGINT", interrupted);
   process.off("SIGTERM", terminated);
 }

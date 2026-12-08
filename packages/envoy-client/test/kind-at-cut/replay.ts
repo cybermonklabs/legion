@@ -4,8 +4,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import type { Subprocess } from "bun";
-import { stopProcess } from "../envoy-stack";
+import { lifetime } from "./lifetime";
 import { runBundle } from "./reader";
 import { loadCaptureFile, replay } from "./recordings";
 
@@ -26,23 +25,19 @@ const capture = loadCaptureFile(resolve(values.capture));
 const out = resolve(values.out);
 mkdirSync(out, { recursive: true });
 if (readdirSync(out).length !== 0) throw new Error(`Replay output ${out} must be empty`);
+// A signal stops the replay at any await: the reader it runs is stopped, the directory is removed,
+// and no reader starts after (lifetime.ts).
+const owner = lifetime("the kind-at-cut replay");
 const work = mkdtempSync(join(tmpdir(), "kind-at-cut-replay-"));
-const owned = new Set<Subprocess>();
+owner.hold("making the replay's directory", async () =>
+  rmSync(work, { recursive: true, force: true })
+);
 const commands = Object.fromEntries(
   Object.entries(capture.runs).map(([name, run]) => [name, run.argv])
 );
 const recordings = new Map(Object.keys(commands).map((name) => [name, replay(capture, name)]));
-let stopping: Promise<void> | undefined;
-const stop = (): Promise<void> =>
-  (stopping ??= (async () => {
-    try {
-      for (const child of owned) await stopProcess(child, "SIGINT");
-    } finally {
-      rmSync(work, { recursive: true, force: true });
-    }
-  })());
 const onSignal = (signal: "SIGINT" | "SIGTERM") => {
-  void stop().then(
+  void owner.stop().then(
     () => process.exit(signal === "SIGINT" ? 130 : 143),
     (error) => {
       console.error(error);
@@ -65,7 +60,7 @@ try {
       if (recording === undefined) throw new Error(`No recorded command ${source}`);
       return recording.exchange(method, route);
     },
-    owned
+    owner
   );
   writeFileSync(
     join(out, "replay.json"),
@@ -82,7 +77,7 @@ try {
   if (result.failures.length !== 0) throw new Error(result.failures.join("\n"));
   console.log(`Replayed ${capture.server.commit}: ${join(out, "replay.json")}`);
 } finally {
-  await stop();
+  await owner.stop();
   process.off("SIGINT", interrupted);
   process.off("SIGTERM", terminated);
 }

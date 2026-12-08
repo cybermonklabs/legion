@@ -4,9 +4,8 @@ import { createServer, type IncomingHttpHeaders } from "node:http";
 import { join } from "node:path";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { settled } from "@legion/test-fixtures/wait";
-import type { Subprocess } from "bun";
 import { dispatchCliEnvironment } from "../dispatch-child-environment";
-import { stopProcess } from "../envoy-stack";
+import { type Lifetime, stopChild } from "./lifetime";
 import { bytesOf, type Exchange, pictureLines, type ReaderRun } from "./recordings";
 
 export function fileHash(path: string): string {
@@ -38,14 +37,16 @@ type ReaderTransport = (
   body: Buffer
 ) => Promise<Exchange>;
 
-/** Run a supplied bundle, not this checkout's reader. Keep refusals as results. */
+/** Run a supplied bundle, not this checkout's reader. Keep refusals as results. Each reader starts
+ *  through `owner`, so none starts once its stop has begun, and a reader that stop ended is no
+ *  result. */
 export async function runBundle(
   bundle: string,
   commands: Readonly<Record<string, readonly string[]>>,
   work: string,
   token: string,
   transport: ReaderTransport,
-  owned: Set<Subprocess>
+  owner: Lifetime
 ): Promise<{
   bundle_sha256: string;
   runs: Record<string, ReaderRun>;
@@ -108,14 +109,18 @@ export async function runBundle(
       requestedRoutes = [];
       const home = join(work, name);
       mkdirSync(home, { recursive: true });
-      const child = Bun.spawn([process.execPath, bundle, ...argv], {
-        cwd: home,
-        env: readerEnvironment(home, url, token),
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      owned.add(child);
+      const child = await owner.acquire(
+        `starting dispatch ${argv.join(" ")}`,
+        async () =>
+          Bun.spawn([process.execPath, bundle, ...argv], {
+            cwd: home,
+            env: readerEnvironment(home, url, token),
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          }),
+        stopChild
+      );
       try {
         const [stdout, stderr, code] = await settled(
           `dispatch ${argv.join(" ")} to exit`,
@@ -125,6 +130,7 @@ export async function runBundle(
             child.exited,
           ])
         );
+        owner.refuseOnceStopping(`recording dispatch ${argv.join(" ")}`);
         const stdoutBytes = Buffer.from(stdout);
         runs[name] = {
           argv,
@@ -138,10 +144,7 @@ export async function runBundle(
           requests: [...requestedRoutes],
         };
       } finally {
-        if (child.exitCode === null && child.signalCode === null) {
-          await stopProcess(child, "SIGINT");
-        }
-        owned.delete(child);
+        await stopChild(child);
       }
     }
   } finally {

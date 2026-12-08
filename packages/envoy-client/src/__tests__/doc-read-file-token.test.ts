@@ -272,7 +272,6 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
   );
   const sha256 = metadata.versions.find((version) => version.number === 1)?.sha256;
 
-  /** Exclude the identity read, but retain every document request and its order. */
   function documentRequests(calls: readonly string[]): string[] {
     return calls
       .map((call) => call.split("?")[0] ?? call)

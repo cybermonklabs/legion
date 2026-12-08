@@ -10,7 +10,13 @@ import {
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { runCapturedCli } from "../../test/kind-at-cut/cli-test";
-import { absentOf, answer, jsonBody, loadCapture } from "../../test/kind-at-cut/recordings";
+import {
+  absentOf,
+  answer,
+  jsonBody,
+  loadCapture,
+  outputOf,
+} from "../../test/kind-at-cut/recordings";
 import {
   ABSENT_FIELD_WORDS,
   absentFieldWords,
@@ -510,6 +516,30 @@ describe("kinds and approvals left out by the real producer at the cut", () => {
       expect(documentListLines(jsonBody<Artifact[]>(response), producer.cut)).toContain(
         `- plan-md (plan.md, left out at ${producer.cut})`
       );
+    }
+  });
+
+  test("the project list names the document no issue holds with its kind, which neither server leaves out", async () => {
+    for (const capture of [producer, loadCapture("base")]) {
+      const { project } = capture.scenarios.bytes;
+      const created = jsonBody<{ artifact: Record<string, unknown> }>(
+        answer(capture, "create-bytes-project-document")
+      ).artifact;
+      expect(created).toMatchObject({
+        project,
+        issue_key: null,
+        slug: "handbook-md",
+        name: "handbook.md",
+        kind: "doc",
+      });
+      const line = "- handbook-md (handbook.md, doc)";
+      const result = await runCapturedCli(capture, "project-list", makeDirectory());
+      expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+      expect(result.stdout).toContain(`Project: ${project}\nDocuments:\n${line}`);
+      expect(result.stdout).not.toContain("undefined");
+      const actual = capture.runs["project-list"];
+      if (actual === undefined) throw new Error("Missing base invocation project-list");
+      expect(outputOf(actual).stdout).toContain(`Project: ${project}\nDocuments:\n${line}`);
     }
   });
 
