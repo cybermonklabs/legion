@@ -27,6 +27,10 @@ const Schema = "legion-quality-report/v1"
 // summary, and this leaves a margin below it.
 const SummaryLimit = 1_000_000
 
+// CheckSummaryLimit is the most bytes the check run's summary takes. GitHub refuses a check run's
+// summary longer than 65,535 characters, and no character is shorter than one byte.
+const CheckSummaryLimit = 65_000
+
 // censusNames is the most paths with no class, and the most paths of one unknown class value, the
 // summary names.
 const censusNames = 20
@@ -177,26 +181,58 @@ const closeDetails = "</details>"
 // No line sums two tools. Past limit bytes, it stops at a whole line, closes an open <details>
 // and says how many findings it left out.
 func Markdown(r Report, limit int) string {
-	lines := summaryLines(r)
-	var full strings.Builder
-	findings := 0
+	return measure(summaryLines(r)).render(limit)
+}
+
+// Summaries is Markdown at SummaryLimit, for the job summary, and at CheckSummaryLimit, for the
+// check run, from one build of the summary's lines; a summary that fits CheckSummaryLimit is the
+// one string twice.
+func Summaries(r Report) (step, check string) {
+	m := measure(summaryLines(r))
+	step = m.render(SummaryLimit)
+	if m.size <= CheckSummaryLimit {
+		return step, step
+	}
+	return step, m.render(CheckSummaryLimit)
+}
+
+// measured is the summary's lines with the bytes of the whole text, each line with its newline,
+// and the count of findings among them.
+type measured struct {
+	lines          []line
+	size, findings int
+}
+
+func measure(lines []line) measured {
+	m := measured{lines: lines}
 	for _, l := range lines {
-		full.WriteString(l.text + "\n")
+		m.size += len(l.text) + 1
 		if l.finding {
-			findings++
+			m.findings++
 		}
 	}
-	if full.Len() <= limit {
-		return full.String()
-	}
-	reserve := len(closeDetails) + 2 + len(notice(findings)) + 1
+	return m
+}
+
+// render is the summary within limit bytes, as Markdown says.
+func (m measured) render(limit int) string {
 	var b strings.Builder
+	if m.size <= limit {
+		b.Grow(m.size)
+		for _, l := range m.lines {
+			b.WriteString(l.text)
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	reserve := len(closeDetails) + 2 + len(notice(m.findings)) + 1
 	open, shown := false, 0
-	for _, l := range lines {
+	for _, l := range m.lines {
 		if b.Len()+len(l.text)+1+reserve > limit {
 			break
 		}
-		b.WriteString(l.text + "\n")
+		b.WriteString(l.text)
+		b.WriteByte('\n')
 		if l.finding {
 			shown++
 		}
@@ -210,7 +246,7 @@ func Markdown(r Report, limit int) string {
 	if open {
 		b.WriteString(closeDetails + "\n\n")
 	}
-	b.WriteString(notice(findings-shown) + "\n")
+	b.WriteString(notice(m.findings-shown) + "\n")
 	return b.String()
 }
 

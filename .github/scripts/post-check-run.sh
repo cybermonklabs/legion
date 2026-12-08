@@ -28,7 +28,8 @@
 #   CHECK_NAME         the check's name, exactly as the ruleset requires it.
 #   CONCLUSION         success, neutral or failure (neutral: the quality report's PARTIAL rows).
 #   TITLE              one line, shown beside the check.
-#   SUMMARY_FILE       a file whose text is the check's summary (markdown), cut to GitHub's limit.
+#   SUMMARY_FILE       a file whose text is the check's summary (markdown), posted whole; GitHub
+#                      refuses a summary longer than 65,535 characters.
 #   DETAILS_URL        where the check links: the job that decided it.
 #   EXTERNAL_ID        the posted check run's `external_id`: the one field that tells a check run
 #                      posted here from a job's own check run of the same name, which
@@ -70,13 +71,13 @@ case $CONCLUSION in
     ;;
 esac
 
-# GitHub refuses a summary longer than 65535 characters. The body goes to a file rather than to
-# gh's stdin: a retried post must send it again, and the three attempts of gh-read.sh's ladder
-# share the one stdin a here-string gives them, which nothing rewinds. Measured under bash 5.2
-# over that ladder's shape: a refused attempt that read nothing leaves the whole body for the
-# next attempt, one that read the body to its end leaves it nothing, and one refused after 40 of
-# 121 bytes leaves the other 81 — so the body a retry sent would be whatever the refusal before
-# it happened to leave. `--input` names a file, which every attempt opens and reads in full.
+# The body goes to a file rather than to gh's stdin: a retried post must send it again, and the
+# three attempts of gh-read.sh's ladder share the one stdin a here-string gives them, which
+# nothing rewinds. Measured under bash 5.2 over that ladder's shape: a refused attempt that read
+# nothing leaves the whole body for the next attempt, one that read the body to its end leaves it
+# nothing, and one refused after 40 of 121 bytes leaves the other 81 — so the body a retry sent
+# would be whatever the refusal before it happened to leave. `--input` names a file, which every
+# attempt opens and reads in full.
 body=$(mktemp)
 trap 'rm -f "$body"' EXIT
 jq -n --arg name "$CHECK_NAME" --arg sha "$HEAD_SHA" --arg conclusion "$CONCLUSION" \
@@ -84,7 +85,7 @@ jq -n --arg name "$CHECK_NAME" --arg sha "$HEAD_SHA" --arg conclusion "$CONCLUSI
   --rawfile summary "$SUMMARY_FILE" \
   '{name: $name, head_sha: $sha, status: "completed", conclusion: $conclusion, details_url: $url,
     external_id: $external_id,
-    output: {title: $title, summary: ($summary | .[0:65000])}}' >"$body"
+    output: {title: $title, summary: $summary}}' >"$body"
 if posted=$(gh_read gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" --input "$body" --jq '.html_url'); then
   echo "posted $CHECK_NAME ($CONCLUSION) on $HEAD_SHA: $posted"
   exit 0

@@ -2888,6 +2888,8 @@ base's configuration files. A tool runs only when the change touches a file of a
 The job summary holds the table and the findings, the artifact `quality-report` holds
 report.json for 30 days, and a step posts the check run `quality-report` on the pull request's
 head.
+The report writes summary.md, the job summary, within 1,000,000 bytes, and check-summary.md, which .github/scripts/post-check-run.sh posts whole, within 65,000 bytes: GitHub refuses a check run's summary longer than 65,535 characters.
+Both come from `tools/quality/internal/report/report.go#Summaries`: one past its budget stops at a whole line, closes an open details block and says how many findings it left out, and report.json keeps every finding.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
 their own: a job of its own would add one runner allocation and one queue wait to every non-draft
@@ -2935,10 +2937,10 @@ files it did not read (a TypeScript or JavaScript file in no tsc program, a Go f
 default build tags leave out); the row keeps the counts of what it read, and the summary names
 each file it did not, so the row is neither clean nor failed. GitHub and the daemon count neutral
 as passed. Otherwise it is success. A new finding never fails it. The report writes the
-conclusion into `conclusion` beside summary.md, and the post step (after the quality pool's wait)
-posts failure when the file is missing, as it is when the 15-minute bound ended the report. A
-fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its
-job summary still holds the report.
+conclusion into `conclusion` beside check-summary.md, and the post step (after the quality pool's
+wait) posts failure when the file is missing, as it is when the 15-minute bound ended the report.
+Before reading the change, the report writes "The report did not finish." into both summary files, so an early failure or unfinished report still supplies the check summary.
+A fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its job summary still holds the report.
 
 The quality report reads the guide checker and its tests through
 `scripts/tsconfig.guide-layout.json`.
