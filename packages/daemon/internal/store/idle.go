@@ -380,9 +380,13 @@ const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and 
 // again, so a pod of it that still stands — one an operator's resume, task or retry, or the
 // controller's fresh session, built again after that close and whose roles have stopped since —
 // is a pod no other rule takes. Nearly every issue this answers has no pod at all, because its
-// close deleted it; the caller asks the runtime before it opens a transaction for one. A pod a
-// retro after the close holds (retroHoldsPod) is none of these: its retro's agent works in it, the
-// idle release takes it as an issue's in the workflow, and the retro's end stops it.
+// close deleted it; the caller asks the runtime before it opens a transaction for one. Two pods
+// are none of these. One is a pod a retro after the close holds (retroHoldsPod): its retro's agent
+// works in it, the idle release takes it as an issue's in the workflow, and the retro's end stops
+// it. The other is a pod of an issue whose production check is still open (checkHoldsPod): the
+// idle rules decide it (workflow.IdleRelease), and the close of the issue's last open check stops
+// it. That eligibility is the pod's alone: of the issue's claims, a wake reaches only the check's
+// own worker between looks (workflow.CheckWakeOf).
 func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
 	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
 	var issues []string

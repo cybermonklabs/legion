@@ -3566,7 +3566,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// A check start (CheckLook) runs after the close: its issue holds no phase, its generation may
 	// be a later run's and its tree may linger, so it is fenced on the open check — the instance the
 	// row names — its look and the look's id (checkLookHolds) where a phase start is fenced on the
-	// generation and the phase. So are the two starts of the retro Legion runs after a close
+	// generation and the phase. A checker's wake or a cancelled release's resume between looks
+	// (checkWaitStart) names the open check and no look: it is fenced on that check and its worker
+	// claim (workflow.CheckWakeOf). So are the two starts of the retro Legion runs after a close
 	// (INFRA-5602): the start of the retro's agent (RetroRun), its task's or the wake of the agent
 	// the idle release released, is fenced on the run's open retro and its agent (retroHolds), and
 	// the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
@@ -3579,8 +3581,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
 	// issue without acting (retireUnstartedOfLeftIssue, which says why). A check start is fenced on
-	// its check instead, and starts its look in a lingering tree, and so is a retro's start on its
-	// retro, which starts the retro's agent after the close.
+	// its check instead, and starts its look in a lingering tree, and so is a checker's resume
+	// between looks, and a retro's start on its retro, which starts the retro's agent after the
+	// close.
 	if payload.Op == "start" && workflowStart(payload) {
 		if _, err := r.retireUnstartedOfLeftIssue(ctx, row, issue.Key); err != nil {
 			return err
@@ -3707,9 +3710,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// status and not its root's, because a child carried into a tree of its own stands in the
 		// workflow while the tree it left lingers, and the tree is what the guard below reads. A
 		// production check's look is exempt — it is a start an issue out of the workflow
-		// still runs — which the enclosing workflowStart(payload) gives it, and so are the starts
-		// of the retro after a close (afterCloseStart), which runs after the close too: its record, which
-		// fenced the row above, holds it to an issue out of the workflow.
+		// still runs — which the enclosing workflowStart(payload) gives it, and so are a checker's
+		// resume between looks (checkWaitStart) and the starts of the retro after a close
+		// (afterCloseStart), which run after the close too: the check or the retro record that
+		// fenced the row above holds it to an issue out of the workflow.
 		if workflowStart(payload) {
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
@@ -3744,10 +3748,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// off) finishes without acting and records no start, so the close's suspend still
 			// applies. Re-admission starts the member again (admit's startMidPhaseMembers). A
 			// check start is one start a lingering tree runs: a look of a closed issue's
-			// production check, which resumes the role that check records
-			// (record.ProductionCheck.Role) the linger suspended. The starts of a retro after a
-			// close are the other (afterCloseStart): the retro's agent, and the root's architect a
-			// finding of it wakes.
+			// production check, on the role that check records (record.ProductionCheck.Role),
+			// whose worker the linger spares. A checker's resume between looks (checkWaitStart) is
+			// another. The starts of a retro after a close are the last (afterCloseStart): the
+			// retro's agent, and the root's architect a finding of it wakes.
 			//
 			// One start waits on its backoff rather than finishing: the first start of a child's own
 			// architect that finds no claim (childArchitectFirstStart), for as long as its tree
@@ -4889,9 +4893,9 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 	return nil
 }
 
-// suspendIssue is the issue_suspend executor, the durable effect of a close, a park, a linger or a
-// production check's look: the runtime suspends the issue's Sandbox under its pod lock once the
-// store authorizes the close (store.IssueSuspension), waits its pod out and deletes it
+// suspendIssue is the issue_suspend executor, the durable effect of a close, a park, a linger or
+// the close of an issue's last production check: the runtime suspends the issue's Sandbox under
+// its pod lock once the store authorizes the close (store.IssueSuspension), waits its pod out and deletes it
 // (runtime.IssueSuspender). A pod the runtime deleted, or found gone, once the store authorized
 // it, ends the pause's hold of that pod (podDeleted); a pod whose close the store did not refuse
 // ends (endPods).
@@ -5397,6 +5401,13 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // claim holds until the turn that takes it ends, so the end of another retro of the tree leaves
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
+//
+// Where an open production check keeps the pod of an issue out of the workflow eligible for
+// release, the cancel also hands this the opening of the check whose look has ended
+// (store.DroppedWake.CheckOpenedAt), on the resume of a claim of that check's role. The resume
+// carries it with no look (record.SuperviseRequest.CheckOpenedAt). That eligibility is the pod's:
+// the outbox starts the resume only for that check's own worker claim between looks
+// (checkWaitStart, workflow.CheckWakeOf), and finishes it without acting for any other claim.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 	return func(token claim.Token, role claim.Role, run store.IssueRun, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		read := record.Issue{Key: issue, Tree: run.Tree, Generation: run.Generation, TreeGeneration: run.TreeGeneration}

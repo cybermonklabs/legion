@@ -33,22 +33,30 @@ import (
 //
 // RetroRun and RetroWake are the marks of a retro Legion runs after a close that the resume
 // carries (record.SuperviseRequest.RetroRun and RetroWake). The outbox fences a start that carries
-// one on the retro's record rather than on the issue's standing, and finishes every other start of
-// an issue that has left the workflow, or whose tree lingers, without acting. So the cancel sets
-// them only where the pod is live only because such a retro holds it (retroHoldsPod,
-// issueStanding.retroMarks). An issue the ordinary rule reads as live runs again, and the todo
-// that took it back ended its retro: a mark there would have the outbox finish the resume as a
-// start of a retro that has nothing left to start (the daemon's retroHolds, retroWakeHolds), where
-// a resume with none brings the role back. RetroRun is the run of the issue's open retro after its
-// close, which the cancel reads in its own transaction, on the resume of the claim of that retro's
-// agent, whether or not the cancel dropped a wake of it, and 0 on every other resume. RetroWake is
-// the mark of the wake of the tree root's architect for a finding of such a retro, where the start
-// the cancel deleted carried it, beside that start's kind, detail and task; false otherwise.
+// one on the retro's record rather than on the issue's standing. It finishes without acting every
+// other start of an issue that has left the workflow, or whose tree lingers, but a checker's resume
+// that carries CheckOpenedAt (below). So the cancel sets the retro marks only where the pod is live
+// only because such a retro holds it (retroHoldsPod, issueStanding.retroMarks). An issue the
+// ordinary rule reads as live runs again, and the todo that took it back ended its retro: a mark
+// there would have the outbox finish the resume as a start of a retro that has nothing left to
+// start (the daemon's retroHolds, retroWakeHolds), where a resume with none brings the role back.
+// RetroRun is the run of the issue's open retro after its close, which the cancel reads in its own
+// transaction, on the resume of the claim of that retro's agent, whether or not the cancel dropped
+// a wake of it, and 0 on every other resume. RetroWake is the mark of the wake of the tree root's
+// architect for a finding of such a retro, where the start the cancel deleted carried it, beside
+// that start's kind, detail and task; false otherwise.
+//
+// CheckOpenedAt is the opening of an open production check whose look has ended, set on the resume
+// of a claim of that check's role where the ordinary rule no longer reads the pod as live
+// (checkHoldsPod, issueStanding.checks), and zero on every other resume, the retro agent's among
+// them. The check keeps the pod eligible for release, and that wakes no claim by itself. The resume
+// carries the opening with no look (record.SuperviseRequest.CheckOpenedAt), and the outbox starts
+// it only for that check's own worker claim between looks (workflow.CheckWakeOf).
 type DroppedWake struct {
 	Kind, Detail, Task string
 	RetroRun           uint64
 	RetroWake          bool
-	// CheckOpenedAt holds a resume of an inter-look checker to its still-open check.
+	// CheckOpenedAt names the still-open check whose worker this resume brings back between looks.
 	CheckOpenedAt time.Time
 }
 
@@ -626,11 +634,13 @@ func retellWakesOf(ctx context.Context, tx pgx.Tx, project, issue string, claims
 // the record the resume is built from (IssueRun), the phase whose worker a paused cancel may arm
 // a backstop for (ReleaseCancelPause.GetsBackstop decides, at the generation that worker's start
 // serves), whether the issue and its tree root are both still the workflow's to run
-// (pods.InWorkflowNotLingering), and what of a retro after a close its resumes carry
-// (retroMarks). retroOnly is whether the pod is live only because such a retro holds it
-// (retroHoldsPod), the issue or its root having left the workflow or lingering. retroRun and
+// (pods.InWorkflowNotLingering), and what of a retro after a close or an open production check its
+// resumes carry (retroMarks). retroOnly is whether the pod is live only because such a retro holds
+// it (retroHoldsPod), the issue or its root having left the workflow or lingering. retroRun and
 // retroAgent are the run of the issue's open retro after its close and the claim of that retro's
-// agent, 0 and "" where none is open.
+// agent, 0 and "" where none is open. checks is, where the pod is not live by the ordinary rule, the
+// opening of the oldest open check of each role whose look has ended (checkHoldsPod), and nil
+// otherwise.
 type issueStanding struct {
 	run        IssueRun
 	phase      phase.Phase
@@ -698,12 +708,14 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 }
 
 // retroMarks is wake, what the cancel dropped of r's wake, with the marks of a retro after a close
-// that r's resume carries (DroppedWake.RetroRun and RetroWake). Where the pod is live only because
-// such a retro holds it, the resume of the claim of the agent of the issue's open retro carries
-// that retro's run, read from the record whether or not the cancel dropped a wake of the agent, and
-// the resume of the tree root's architect keeps the dropped start's mark of a retro's wake. Where
-// the pod is live by the ordinary rule, as for an issue a todo took into its next run, which ended
-// its retro, no resume carries a mark.
+// or of an open production check that r's resume carries (DroppedWake.RetroRun, RetroWake and
+// CheckOpenedAt). The resume of a claim of a role that an open check between looks names carries
+// that check's opening (issueStanding.checks), but the retro agent's resume carries the retro's
+// marks instead. Where the pod is live only because such a retro holds it, the resume of the claim
+// of the agent of the issue's open retro carries that retro's run, read from the record whether or
+// not the cancel dropped a wake of the agent, and the resume of the tree root's architect keeps the
+// dropped start's mark of a retro's wake. Where the pod is live by the ordinary rule, as for an
+// issue a todo took into its next run, which ended its retro, no resume carries a mark.
 func (s issueStanding) retroMarks(r releasedClaimRow, wake DroppedWake) DroppedWake {
 	wake.CheckOpenedAt = s.checks[r.role]
 	if r.token == s.retroAgent {

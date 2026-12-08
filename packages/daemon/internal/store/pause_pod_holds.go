@@ -57,8 +57,7 @@ const (
 	PausePodHoldResumed PausePodHoldEnd = "resumed"
 	// PausePodHoldReady: a role of the pod became ready.
 	PausePodHoldReady PausePodHoldEnd = "ready"
-	// PausePodHoldDeleted: a close, a park, a linger, a production check's look or a teardown
-	// deleted the pod.
+	// PausePodHoldDeleted: the pod was deleted.
 	PausePodHoldDeleted PausePodHoldEnd = "deleted"
 )
 

@@ -331,21 +331,30 @@ It brings each named timer and newly queued immediate effect due through `next_a
 The safety case keeps an active role's pod and an unpushed workspace until those conditions clear.
 The fence cases preserve independent holds, failed or retired claims, other roles and closed checks.
 
-To exercise negative controls, restore each old suspension path separately, then restore the done/lingering wake refusal.
+To exercise negative controls, restore each old suspension path separately.
+One is the checking role's daemon suspension, with its `IssueSuspend`, in `endLookPending`.
+The other is the `idleRole` suspension, with its `IssueSuspend`, in `checkClosed`.
+Both are in `internal/workflow/check.go`.
+Then restore the done/lingering wake refusal: remove the `CheckWakeOf` exception from `wakeReleased` (`internal/workflow/wake.go`) and from `wakeableIssue` (`internal/daemon/wake.go`).
 Each control must fail its corresponding receiver assertion.
 Retaining a pod or replacing teardown with a claim relabel must fail the process, pod or Sandbox assertion.
 Removing either protection must fail its protected-pod case.
 Changing a check from a message or dropping a scheduled look must fail the saved-record or receiver assertion.
 The tagged `scripts/e2e/production-check-look-id.sh` proof remains the separate check of report identity and ended-task retirement.
 
-`TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon` also drives operator and controller suspensions, real failed launches, retirement, closed-check cleanup, another done-role, a new run, an independent retro and project pause on the Sandbox rig.
+`TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon` also drives operator and controller suspensions, real failed launches, retirement, closed-check cleanup, another done-role, two new runs, an independent retro and project pause on the Sandbox rig.
 It captures the real listener's wake report and waits for the daemon to commit it before inspecting blocked starts.
 A retirement sends no clean stop of its session, so the listener would forward a message to the retired session as a live holder and report no wake; the retired and closed-check cases free that stale role claim through the listener's forced release first.
-A new run's checker may still hold its role live, and then the listener's 200 delivery, with no wake, ends the message's effects before its receipt is read.
+In the `running-again` case, the new run's checker may still hold its role live, and then the listener's 200 delivery, with no wake, ends the message's effects before its receipt is read.
+The `running-again-open-look` case starts the new run while look 1 is still open.
+The new run's idle pod must still go through ordinary idle release: its launchers stop and its pod and Sandbox go.
+The earlier look's record and the new run's phase, status and generation must stay unchanged.
 The pause case enables wake pacing before boot, because a daemon with pacing disabled cannot pause its project.
 The protected-pod observer reads durable hold rows independently of the protected claim's credential, so an erroneous retirement cannot hide pod loss behind an authentication failure.
 
 ```sh
 go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
   -run '^TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon$'
+go -C packages/daemon test -count=1 -v -timeout 30m ./internal/daemon \
+  -run '^TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon$/^running-again-open-look$'
 ```

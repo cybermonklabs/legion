@@ -2705,8 +2705,8 @@ type MergeReadAnswer struct {
 // transaction that moves the check's wake: workflow's checkWakeDue, for an issue back in the
 // workflow, which finishes the row it came from, and a failure of the checking role's claim
 // between looks, which names the next look later (workflow's failedBetweenLooks) and leaves the
-// row before it standing. Nothing else wakes a check: no boot, no build and no deploy event reads
-// production any more.
+// row before it standing. Nothing else starts a look: no boot, no build and no deploy event reads
+// production any more. A message can resume the checking session without starting a look.
 //
 // Look is the look the check stood at when the wake was named, so a row left over from an earlier
 // look starts nothing. OpenedAt identifies the check, since each merge's check counts

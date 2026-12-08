@@ -24,11 +24,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The small outbox table isolates each fence. This test also drives those holds on the real
-// daemon/listener/launcher stack, observing completed listener reports and actual pod starts.
+// TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon drives on the real
+// daemon/listener/launcher stack the fences that
+// TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds isolates one at a time.
+// It observes completed listener reports and actual pod starts. Its running-again-open-look case
+// reenters an issue while the earlier look is still open, and the new run's idle pod still goes
+// through ordinary idle release (checkerWaitNewRunReleased).
 func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 	t.Parallel()
-	names := []string{"operator", "controller", "failed", "retired", "closed-check", "other-role", "running-again", "retro", "paused"}
+	names := []string{"operator", "controller", "failed", "retired", "closed-check", "other-role", "running-again", "running-again-open-look", "retro", "paused"}
 	plans := map[string]idleRigPlan{}
 	for _, name := range names {
 		plans[name] = idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
@@ -46,6 +50,10 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 			}
 			checkerWaitStanding(t, rig, issue, "lingering")
 			check := checkerWaitOpen(t, rig, issue, 1)
+			if issue.name == "running-again-open-look" {
+				checkerWaitNewRunReleased(t, rig, issue, check)
+				return
+			}
 			wake := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 			checkerWaitReport(t, rig, issue, check, "pending", &wake)
 			switch issue.name {
@@ -84,10 +92,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 			case "other-role":
 				rig.awaitReleased(issue)
 			case "running-again":
-				rig.person(issue, "todo")
-				idleRigEventually(t, "the new run to own the issue again", func() bool {
-					return record.RunsAgain(*readIssue(t, rig.pool, issue.key))
-				})
+				checkerWaitRunsAgain(t, rig, issue)
 			case "retro":
 				checkerWaitOpenRetro(t, rig, issue)
 				rig.awaitReleased(issue)
@@ -159,6 +164,48 @@ func checkerWaitState(t *testing.T, r *idleWakeRig, issue idleRigIssue, state su
 		got := r.api.claim(r.token(issue))
 		return got.State == string(state) && (source == "" || got.SuspendedBy == string(source))
 	})
+}
+
+// checkerWaitRunsAgain is a person's todo of issue inside its linger, which re-admits it. It waits
+// until the new run owns the issue (record.RunsAgain).
+func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
+	t.Helper()
+	r.person(issue, "todo")
+	idleRigEventually(t, "the new run to own the issue again", func() bool {
+		return record.RunsAgain(*readIssue(t, r.pool, issue.key))
+	})
+}
+
+// checkerWaitNewRunReleased re-admits issue while look 1 of check is still open: no report or
+// bound ended it. The earlier look stays open through the new run and holds nothing of the new
+// run's pod. Once the pod is idle, the ordinary idle release stops every launcher and role process
+// and deletes the pod and its Sandbox. The release changes neither the earlier look's identity,
+// schedule and bound nor the new run's standing.
+func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck) {
+	t.Helper()
+	checkerWaitRunsAgain(t, r, issue)
+	look := readCheckOpenedAt(t, r.pool, r.records, check)
+	if !look.Open() || !look.LookOpen || look.Looks != 1 || look.CurrentLookID() != check.LookID {
+		t.Fatalf("re-admitted check open=%t look_open=%t look=%d look_id_matches=%t; want true, true, 1, true",
+			look.Open(), look.LookOpen, look.Looks, look.CurrentLookID() == check.LookID)
+	}
+	run := readIssue(t, r.pool, issue.key)
+	starts := r.pods.starts(issue.pod)
+	r.awaitReleased(issue)
+	idleRigEventually(t, "every launcher and role process of the new run's released pod to end", func() bool {
+		return r.pods.stops(issue.pod) == starts
+	})
+	if after := readCheckOpenedAt(t, r.pool, r.records, check); !reflect.DeepEqual(after, look) {
+		t.Fatalf("the new run's release changed the earlier look opened %s (same look id: %t)",
+			look.OpenedAt, after.CurrentLookID() == look.CurrentLookID())
+	}
+	if after := readIssue(t, r.pool, issue.key); !record.RunsAgain(*after) || after.Phase != run.Phase ||
+		after.Status != run.Status || after.Generation != run.Generation {
+		t.Fatalf("the release changed the new run's standing: %+v -> %+v", run, after)
+	}
+	t.Logf("%s: claim=%+v, pod starts=%d, stops=%d, check opened=%s, look=%d, look_open=%t, bound=%s",
+		issue.name, r.api.claim(r.token(issue)), r.pods.starts(issue.pod), r.pods.stops(issue.pod),
+		look.OpenedAt, look.Looks, look.LookOpen, look.BoundAt)
 }
 
 // checkerWaitRetiredRoleFreed brings forward what the listener does by itself for the role of a

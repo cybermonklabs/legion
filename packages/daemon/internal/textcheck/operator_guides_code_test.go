@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// Nine cases of the operator guides each hold a few sentences that say what the code does, and
-// the sentences they replaced gone from their text. Each text is read as prose (onOneLine, every
-// marker), so a line break or a comment's `#` decides nothing. Each case names the code its
-// sentences state:
+// Each case below holds a few sentences of the operator guides that say what the code does,
+// and the sentences they replaced gone from their text. Each text is read as prose (onOneLine,
+// every marker), so a line break or a comment's `#` decides nothing. Each case names the code
+// its sentences state:
 //   - the daemon's controller: `controller: daemon` launches a pane of its own window under tmux
 //     too (runtime/tmux's controllerWindow);
 //   - a review bot's red: a CI settlement moves no phase and tells the worker of the issue's
@@ -24,11 +24,6 @@ import (
 //     pinned Oh My Pi restores a saved model only for a launch that names none;
 //   - the roles the boot gate refuses: an unset `smol` or `slow` takes the `default` role's model,
 //     and a missing `default` is refused nowhere (probe.mjs's agentModels);
-//   - a merged child's pod: a merged child that closes while its production check is still to
-//     open or open keeps its pod past the close, each look's end suspends it, the next look's wake
-//     makes it again and the check's close ends it (workflow's leave, endLookPending, closeCheck);
-//   - a wake of a suspended agent: it starts a released one, and a retro after a close starts its
-//     agent and the closed root's architect (workflow's retroWake);
 //   - a repository with no webhook App: the daemon's own read of the issue's pull request brings in
 //     an opened pull request, a head, its mergeability and a deciding review, and never a merge or
 //     a CI settlement (daemon's readIssuePullRequest);
@@ -155,14 +150,6 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 					"and the rest the example names): the daemon refuses to boot when an agent's role has no model",
 					"rather than let it run silently on another model",
 				},
-			}},
-		},
-		{
-			name: "a wake starts a released agent and the two a retro after a close needs",
-			texts: []text{{
-				path: kubernetes,
-				want: []string{"a wake starts again only one suspended as `released` ([Idle release](#idle-release)), and, through a retro after a close, the agent of that retro and a closed tree root's architect that the close suspended"},
-				gone: []string{"No wake acts on an agent that the daemon, the operator or the controller suspended"},
 			}},
 		},
 		{

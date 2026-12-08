@@ -867,16 +867,14 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 	if err != nil {
 		return err
 	}
-	if !retro {
-		if !roleStillChecks {
-			named, err := e.workerNamed(ctx, tx, issue, check.Role, nil)
-			if err != nil {
-				return err
-			}
-			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role, Claim: named,
-				Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
-				return err
-			}
+	if !retro && !roleStillChecks {
+		named, err := e.workerNamed(ctx, tx, issue, check.Role, nil)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role, Claim: named,
+			Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
+			return err
 		}
 	}
 	if issue.Phase == phase.Verifying {

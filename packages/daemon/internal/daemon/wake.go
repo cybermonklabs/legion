@@ -380,11 +380,14 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 //
 // The role's one open resume is what makes the wake one wake however often the row retries, so a
 // notice that backs off for ten minutes resumes the claim once. A claim of an issue that has left
-// the workflow, or whose tree lingers, is not woken: that pod is a close's to stop. The one
-// exception is a claim a retro after a close holds the pod for (wakeableIssue, retroHoldsClaim):
-// that retro's agent, and its tree root's architect, which the workflow's own wake brings back
-// too. An outbox with no supervisor — a test's, which supervises nothing — wakes nothing: there is
-// no machine to read a claim's state from.
+// the workflow, or whose tree lingers, is not woken: that pod is a close's to stop. Two exceptions
+// are read for the claim itself, not for its pod (wakeableIssue). One is the worker of an open
+// production check that waits between looks (workflow.CheckWakeOf). The other is a claim a retro
+// after a close holds the pod for (retroHoldsClaim): that retro's agent, and its tree root's
+// architect, which the workflow's own wake brings back too. An open check keeps the pod eligible
+// for release (pods.InWorkflowNotLingering), and that makes no other claim of the issue wakeable.
+// An outbox with no supervisor — a test's, which supervises nothing — wakes nothing: there is no
+// machine to read a claim's state from.
 //
 // mark is the pause that held the row the wake is for (record.OutboxRow.HeldByPause), 0 for a row
 // no pause held: the resume writes it on every row its pause holds, whatever the row's kind or due
@@ -423,9 +426,10 @@ type claimWake struct {
 
 // claimWakeOf reads the claim of token from its machine's View and decides whether a wake of it
 // is to be made or is under way: a released claim of a wakeable issue, or a launch the wake pacing
-// parked. A claim of an issue that has left the workflow, or whose tree lingers, is not woken:
-// that pod is a close's to stop. An outbox with no supervisor — a test's, which supervises
-// nothing — reads no claim: there is no machine to read a claim's state from.
+// parked. A claim of an issue that has left the workflow, or whose tree lingers, is not woken but
+// for wakeableIssue's exceptions: that pod is a close's to stop. An outbox with no supervisor — a
+// test's, which supervises nothing — reads no claim: there is no machine to read a claim's state
+// from.
 func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake, error) {
 	if r.supervisor == nil {
 		return claimWake{}, nil
@@ -453,10 +457,10 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 // over no process; or a launch under a resume of the role that has had no first turn yet
 // (store.Store.OpenPodResume), which a wake opened. The first two are claimWakeOf's, the decision
 // deliveryWake acts on, so the two cannot disagree. A released claim of an issue that has left the
-// workflow, or whose tree lingers, gets no wake, and a launch no wake opened is the role starting
-// as any role starts, so the hour holds for both: without it, a row of an issue moved out of the
-// workflow would be tried about once a minute for as long as the issue stayed out, and its end
-// would never come.
+// workflow, or whose tree lingers, gets no wake but for wakeableIssue's exceptions, and a launch no
+// wake opened is the role starting as any role starts, so the hour holds for both: without it, a
+// row of an issue moved out of the workflow would be tried about once a minute for as long as the
+// issue stayed out, and its end would never come.
 func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (bool, error) {
 	if wake.resume || wake.parked {
 		return true, nil

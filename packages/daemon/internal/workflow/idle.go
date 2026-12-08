@@ -302,7 +302,9 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //
 //   - the issue and its tree are live, or an open production check or a retro after a close
 //     still uses the pod (pods.InWorkflowNotLingering). An open check keeps its saved session,
-//     not idle compute. A look that is still open holds the pod until its report or bound.
+//     not idle compute. A look that is still open holds the pod of the run it checks until its
+//     report or bound. An issue that runs again (record.RunsAgain) keeps the earlier look open,
+//     but that look holds nothing of the new run's pod, which the rules below decide.
 //     Other pods outside the workflow remain a close's to stop (LeftPodClose);
 //
 //   - the daemon's project is not paused (IdleHoldPaused), and no pause holds the pod
@@ -389,7 +391,9 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 		view.CheckLookOpen && !pods.InWorkflowNotLingering(ordinary, root, record.OutOfWorkflow) {
 		return LeftPodClose(view, now, idle)
 	}
-	if view.CheckOpen && view.CheckLookOpen {
+	// A look open here is on a live issue. Outside verifying that issue runs again
+	// (record.RunsAgain), and the earlier look holds nothing of the new run's pod.
+	if view.CheckOpen && view.CheckLookOpen && issue.Phase == phase.Verifying {
 		return IdleDecision{Hold: IdleHoldInTurn}
 	}
 	if view.Paused {

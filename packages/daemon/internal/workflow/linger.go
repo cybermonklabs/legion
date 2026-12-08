@@ -591,9 +591,11 @@ func InWorkflow(issue record.Issue) bool {
 // (leaveState). Its one caller (leave) calls it once per close: a root that already lingers leaves
 // no second time. The suspension spares the agent of every retro of no phase open in the tree: a
 // retro after a close, or a retro beside the merge of a member in merging. It spares too
-// rootRetro, the agent of the retro the root's own close starts or keeps ("" for none). Each keeps
-// its turn, its session and its issue's pod, so no IssueSuspend is written for an issue with a
-// spared claim, and the retro's end writes it (finishRetroAfterClose).
+// rootRetro, the agent of the retro the root's own close starts or keeps ("" for none), and the
+// worker of each open production check of a member whose work does not run again. Each keeps its
+// turn, its session and its issue's pod, so no IssueSuspend is written for an issue with a spared
+// claim. The retro's end writes it (finishRetroAfterClose), and so does the close of the issue's
+// last open check (checkClosed).
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, rootRetro claim.Token) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
@@ -618,7 +620,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	for _, member := range members {
 		// A check that already outlives this close keeps its worker reachable too. Its idle
-		// release, not the linger's controller-only suspension, frees the otherwise-unused pod.
+		// release frees the otherwise-unused pod.
 		if !record.RunsAgain(member) {
 			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
 			if err != nil {

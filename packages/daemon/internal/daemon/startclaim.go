@@ -133,11 +133,13 @@ func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow
 }
 
 // workflowStart is whether payload is a start of a role in the workflow: not a look of the
-// production check (payload.CheckLook) and not a start of the retro after a close (afterCloseStart).
-// A phase worker's start, an architect's, a non-retro wake's and a news start's are all of this
-// kind.
-// Such a start is retired where its issue has left the workflow, and fenced on the issue's
-// generation, phase and entry, where a look is fenced on its check and a retro on its run.
+// production check (payload.CheckLook), not a wake or a cancelled release's resume of a checker
+// that waits between looks (checkWaitStart), and not a start of the retro after a close
+// (afterCloseStart). A phase worker's start, an architect's, a wake that serves neither the check
+// nor the retro, and a news start are all of this kind. Such a start is retired where its issue
+// has left the workflow, and fenced on the issue's generation, phase and entry, where a look is
+// fenced on its check, a checker's resume on its open check and worker claim
+// (workflow.CheckWakeOf), and a retro on its run.
 func workflowStart(payload record.SuperviseRequest) bool {
 	return payload.CheckLook == 0 && !checkWaitStart(payload) && !afterCloseStart(payload)
 }

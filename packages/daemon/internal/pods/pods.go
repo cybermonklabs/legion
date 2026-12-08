@@ -414,8 +414,9 @@ type IdleView struct {
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
 	// deletes its Sandbox, its pod and its disk. CheckLookOpen reads the open look from the
 	// production-check record, not a queued look-bound row: that row can outlive a pending
-	// report. An active look holds the pod. Between looks an open check keeps the pod eligible
-	// for ordinary release, with its workspace and other-role safety checks.
+	// report. An active look holds the pod of the run it checks, but not the pod of a new run of
+	// the issue (workflow.IdleRelease). Between looks an open check keeps the pod eligible for
+	// ordinary release, with its workspace and other-role safety checks.
 	RoleStopQueued     bool
 	IssueSuspendQueued bool
 	CheckLookOpen      bool
@@ -485,7 +486,8 @@ type IdleView struct {
 	// ends. The store's idle view fills it.
 	RetroHolds bool
 	// CheckOpen keeps an issue's pod eligible for ordinary release while a production check
-	// remains open. It does not reopen the issue or make its other claims wakeable.
+	// remains open. It does not reopen the issue, and it makes no claim of the issue wakeable
+	// (Standing.CheckOpen).
 	CheckOpen bool
 }
 
@@ -494,8 +496,8 @@ type IdleView struct {
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
 
 // Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
-// Dispatch status, whether it lingers after a close, and whether a retro after its close holds its
-// pod.
+// Dispatch status, whether it lingers after a close, whether a retro after its close holds its
+// pod, and whether a production check of it is still open.
 type Standing struct {
 	Phase   phase.Phase
 	Status  string
@@ -504,7 +506,12 @@ type Standing struct {
 	// (IdleView.RetroHolds): it leaves InWorkflow as it is, and InWorkflowNotLingering reads it to
 	// say the pod is still a retro's.
 	RetroHolds bool
-	CheckOpen  bool
+	// CheckOpen is whether a production check of the issue is still open (IdleView.CheckOpen). Where
+	// the issue waits in verifying or has left the workflow, InWorkflowNotLingering reads it to say
+	// the pod is still eligible for release. That is the pod's eligibility, not a claim's: a wake
+	// after the issue's close reaches only the check's own worker between looks
+	// (workflow.CheckWakeOf).
+	CheckOpen bool
 }
 
 // Standing is the issue's own standing, and RootStanding its tree root's.
