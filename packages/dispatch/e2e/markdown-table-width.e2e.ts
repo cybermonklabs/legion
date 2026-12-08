@@ -502,9 +502,9 @@ function referenceTable(reference: string): string {
   return markdownTable(["Step", "Note"], [["one", `${LONG_PROSE} See ${reference} for the list.`]]);
 }
 
-/** One spec holding the four tables and the reference's, and each of the four as a comment in
- *  the Conversation tab and as a session's reply in the reader's Inbox. */
-async function seedWidePlaces() {
+/** A spec holding the four tables and the reference's, which cites a document named `LONG_NAME`
+ *  on an issue of its own. */
+async function seedWideSpec() {
   await createProject({ key: "CORE", name: "Core" });
   const holder = await createIssue({ project: "CORE", title: "The cited checklist" });
   const { artifact } = await createIssueArtifact(holder.key, {
@@ -518,18 +518,36 @@ async function seedWidePlaces() {
     spec: `${tables.join("\n\n")}\n`,
     title: "Tables with long text",
   });
-  // A table's comment and its thread's root are independent writes; a reply waits for its root.
-  const posts = await Promise.all(
+  return { issue, reference };
+}
+
+/** Each of the four tables as bob's comment in the Conversation tab, on an issue with no spec:
+ *  the issue and the comments' ids, in `WIDE_TABLES`' order. */
+async function seedWideComments() {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Tables with long text" });
+  const comments = await Promise.all(
     WIDE_TABLES.map(async ({ markdown }) => {
-      const [comment, root] = await Promise.all([
-        createComment(issue.key, { body: markdown }, { login: "bob" }),
-        createComment(issue.key, { body: "Report on the work." }),
-      ]);
-      const reply = await createComment(issue.key, { body: markdown, reply_to: root.id }, AGENT);
-      return { comment: comment.id, reply: reply.id, root: root.id };
+      const { id } = await createComment(issue.key, { body: markdown }, { login: "bob" });
+      return id;
     })
   );
-  return { issue, posts, reference };
+  return { comments, issue };
+}
+
+/** Each of the four tables as a session's reply in a thread of the reader's Inbox, on an issue
+ *  with no spec: each thread's root and reply ids, in `WIDE_TABLES`' order. */
+async function seedWideThreads() {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Tables with long text" });
+  // The four threads are independent writes; a reply waits for its root.
+  return Promise.all(
+    WIDE_TABLES.map(async ({ markdown }) => {
+      const root = await createComment(issue.key, { body: "Report on the work." });
+      const reply = await createComment(issue.key, { body: markdown, reply_to: root.id }, AGENT);
+      return { reply: reply.id, root: root.id };
+    })
+  );
 }
 
 /** Reads one of the wide tables at `where`: its layout's reads, then its own shape's. */
@@ -549,15 +567,15 @@ async function readWideTable(
     assertPageFits(table.page()));
 }
 
-// SLOW(>=2s): stores a spec, four comments and four Inbox threads, then opens the spec page and
-// reads each of its five tables once its fonts load.
+// SLOW(>=2s): stores a cited document and a spec of five tables, then opens the spec page and
+// reads each table once its fonts load.
 // @webkit @firefox: each engine must give a table's room above its columns' narrowest widths to
 // the columns whose words wrap, from each column's one-line width.
 test("a Markdown table with long text takes the width of the spec page @webkit @firefox", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize(WIDE);
-  const { issue, reference } = await seedWidePlaces();
+  const { issue, reference } = await seedWideSpec();
 
   await page.goto(`/issues/${issue.key}/spec`);
   await pinFontFaces(page);
@@ -587,43 +605,43 @@ test("a Markdown table with long text takes the width of the spec page @webkit @
   await test.step("spec (e): the page does not scroll sideways", () => assertPageFits(page));
 });
 
-// SLOW(>=2s): stores a spec, four comments and four Inbox threads, then opens the Conversation
-// tab and reads each comment's table once its fonts load.
+// SLOW(>=2s): stores four comments, then opens the Conversation tab and reads each comment's
+// table once its fonts load.
 // @webkit @firefox: each engine must give a table's room above its columns' narrowest widths to
 // the columns whose words wrap, from each column's one-line width.
 test("a Markdown table with long text takes the width of the Conversation tab @webkit @firefox", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize(WIDE);
-  const { issue, posts } = await seedWidePlaces();
+  const { comments, issue } = await seedWideComments();
 
   await page.goto(`/issues/${issue.key}/conversation`);
   await pinFontFaces(page);
   for (const [at, wide] of WIDE_TABLES.entries()) {
-    const post = posts[at];
-    if (post === undefined) throw new Error(`no comment holds table (${wide.name})`);
-    const turn = await expandedComment(page, post.comment);
+    const comment = comments[at];
+    if (comment === undefined) throw new Error(`no comment holds table (${wide.name})`);
+    const turn = await expandedComment(page, comment);
     await readWideTable(`Conversation (${wide.name})`, turn.locator(POST_TABLE), wide, testInfo);
   }
 });
 
-// SLOW(>=2s): stores a spec, four comments and four Inbox threads, then opens the Inbox and reads
-// each thread's table in the reading pane once its fonts load.
+// SLOW(>=2s): stores four Inbox threads, then opens the Inbox and reads each thread's table in
+// the reading pane once its fonts load.
 // @webkit @firefox: each engine must give a table's room above its columns' narrowest widths to
 // the columns whose words wrap, from each column's one-line width.
 test("a Markdown table with long text takes the width of the Inbox's reading pane @webkit @firefox", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize(WIDE);
-  const { posts } = await seedWidePlaces();
+  const threads = await seedWideThreads();
 
   await page.goto("/");
   await pinFontFaces(page);
   for (const [at, wide] of WIDE_TABLES.entries()) {
-    const post = posts[at];
-    if (post === undefined) throw new Error(`no thread holds table (${wide.name})`);
-    await selectRow(page, replyRowId(post.root));
-    const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${post.reply}"]`);
+    const thread = threads[at];
+    if (thread === undefined) throw new Error(`no thread holds table (${wide.name})`);
+    await selectRow(page, replyRowId(thread.root));
+    const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${thread.reply}"]`);
     await readWideTable(`Inbox (${wide.name})`, turn.locator(POST_TABLE), wide, testInfo);
   }
 });
