@@ -380,7 +380,7 @@ jobs:
   # analysis at the latest, and with the setup's minute that is under 45, the most a new job may
   # hold. Cold (no Bazel cache), with the four side by side: every other step 24 s, the step 124 s.
   envoy-go-race-forced-order:
-    name: envoy-go-race (forced-order)
+    name: envoy-go-race (forced-order share)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45

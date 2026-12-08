@@ -64,6 +64,7 @@ env:
 
 jobs:
   dispatch-two-builds:
+    name: dispatch-two-builds-share
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:

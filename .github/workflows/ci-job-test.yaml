@@ -319,6 +319,7 @@ jobs:
           job-status: ${{ job.status }}
 
   tooling-checks:
+    name: tooling-checks-share
     if: inputs.job == 'tooling-checks'
     runs-on: ubuntu-24.04-arm
     # The steps the test job ran before the split, less its tests: the same Bun install, and the

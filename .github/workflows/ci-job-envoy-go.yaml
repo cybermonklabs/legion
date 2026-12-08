@@ -201,7 +201,7 @@ jobs:
   # The rows that a load on the runner can fail, on a runner nothing else loads, beside the legs.
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-alone:
-    name: envoy-go (alone)
+    name: envoy-go (alone share)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
     runs-on: ubuntu-24.04-arm
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
@@ -348,7 +348,7 @@ jobs:
 
   # The rest of the plain run the race build cannot make, beside the legs.
   envoy-go-race-impossible:
-    name: envoy-go (race-impossible)
+    name: envoy-go (race-impossible share)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-job-envoy-go.md#why-the-race-impossible-step-and-job-have-these-timeouts
@@ -503,7 +503,7 @@ jobs:
 
   # The skip counter's own test, the store-form count and the tagged vets, beside the legs.
   envoy-go-skips:
-    name: envoy-go (skip counter)
+    name: envoy-go (skip counter share)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['skips'] != null
     runs-on: ubuntu-24.04-arm
     # Each step's limit must leave its go test's -timeout room to fire before the runner cancels
@@ -663,7 +663,7 @@ jobs:
 
   # The container-backed NATS matrix, the integration suite and the callout check, beside the legs.
   envoy-go-natslive:
-    name: envoy-go (natslive)
+    name: envoy-go (natslive share)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive-plain'] != null
     runs-on: ubuntu-24.04-arm
     # Each go test's -timeout must fire before the runner cancels the job: about 2 minutes of
