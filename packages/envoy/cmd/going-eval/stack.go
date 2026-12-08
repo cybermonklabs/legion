@@ -113,8 +113,7 @@ func (d *databases) url(name string) string {
 // (testdb.WithoutJIT; docs/testing.md, "A database a Go test creates"). A copy does not take its
 // template's settings, so the template and each try's copy are each set as they are made.
 func (d *databases) create(ctx context.Context, name, template string) error {
-	quoted := pgx.Identifier{name}.Sanitize()
-	statement := "create database " + quoted + " strategy file_copy"
+	statement := "create database " + pgx.Identifier{name}.Sanitize() + " strategy file_copy"
 	if template != "" {
 		statement += " template " + pgx.Identifier{template}.Sanitize()
 	}

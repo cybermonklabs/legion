@@ -12,7 +12,7 @@
 // azure-anthropic run on Anthropic's, through agentloop/anthropicsdk (an AnthropicSDK), and
 // openai-responses on OpenAI's, through agentloop/responsessdk (a ResponsesSDK). A binary that
 // runs any of those three imports agentloop/protocols, whose init registers both (UseAnthropic,
-// UseResponses). Dispatch's reviewer imports it for Rewrite and Define's Anthropic model groups.
+// UseResponses). Dispatch's server imports it for Rewrite and Define's Anthropic model groups.
 // The broker's judge imports it for its configurable protocol (BROKER_JUDGE_MODEL_PROTOCOL).
 // Without the required SDK registered, Run refuses the request before any model call.
 // The error names its protocol and agentloop/protocols. openai-chat and systemone run on neither

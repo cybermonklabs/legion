@@ -70,32 +70,26 @@ func TestDatabasesCreateDisablesJITForSeedAndCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed, copy := prefix+"_seed", prefix+"_copy"
-	if err := d.create(ctx, seed, ""); err != nil {
+	d.prefix, d.template = prefix, prefix+"_seed"
+	if err := d.create(ctx, d.template, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.create(ctx, copy, seed); err != nil {
+	copy, err := d.copyFor(ctx, "copy")
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	for _, name := range []string{seed, copy} {
-		conn, err := pgx.Connect(ctx, d.url(name))
-		if err != nil {
-			t.Fatalf("connect to %s: %v", name, err)
+	for _, name := range []string{d.template, copy} {
+		var databaseOff bool
+		if err := admin.QueryRow(ctx, `
+			select coalesce(bool_or(setting = 'jit=off'), false)
+			from pg_database d
+			join pg_db_role_setting s on s.setdatabase = d.oid and s.setrole = 0, unnest(s.setconfig) setting
+			where d.datname = $1`, name).Scan(&databaseOff); err != nil {
+			t.Fatalf("read the settings of %s: %v", name, err)
 		}
-		t.Cleanup(func() {
-			ctx, cancel := testdb.DropContext(t)
-			defer cancel()
-			if err := conn.Close(ctx); err != nil {
-				t.Errorf("close the connection to %s: %v", name, err)
-			}
-		})
-		var jit string
-		if err := conn.QueryRow(ctx, "show jit").Scan(&jit); err != nil {
-			t.Fatalf("read jit on %s: %v", name, err)
-		}
-		if jit != "off" {
-			t.Errorf("%s runs with jit = %s; want off", name, jit)
+		if !databaseOff {
+			t.Errorf("%s holds no jit = off of its own (pg_db_role_setting); want the one WithoutJIT writes", name)
 		}
 	}
 }

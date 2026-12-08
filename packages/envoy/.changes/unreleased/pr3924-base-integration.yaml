@@ -3,8 +3,6 @@ body: |-
   The command bar checks a pointer retarget's `from` field before the person approves the plan.
   The eval seed belongs to the application assembly, so it can use the server's payload builders
   without permitting the Going library to depend on the API.
-  The eval quotes each database name once when turning JIT off for its seed and per-try clones.
-  Recorded approval responses include their null `carries_version` field.
 time: 2026-12-08T02:10:07Z
 custom:
     Issue: pr3924
