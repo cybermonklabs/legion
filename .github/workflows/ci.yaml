@@ -324,18 +324,11 @@ jobs:
       actions: read
       checks: write
     steps:
-      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
-      # merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
-      # edited-migrations-base.sh that one runs for main's commit under the group and its fetch
-      # helper (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the
-      # ci-ok-report action, so the .github cone is the whole checkout it needs.
+      # why: .github/ci-notes/ci.md#what-the-priority-conflicts-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
-      # On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base
-      # script's fetch as the changes job's base step is bounded, so the step's other reads keep the
-      # rest of the job's 10.
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1063,10 +1056,6 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
-      # pr-title-check.sh checks the text of every pull request the run lands: on a merge group the
-      # entries ahead of the group's own among them, which merge-group-entries.sh lists with the
-      # base script's fetch bounded by `.github/scripts/merge-group-entries.sh#base_seconds`, as the
-      # changes job's base step is bounded. The step fails when any fails.
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews

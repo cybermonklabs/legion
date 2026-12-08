@@ -2095,6 +2095,16 @@ ci-ok-report step's, the step every job ci-ok judges ends with. The script's fet
 token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
 step reads the queue's refs.
 
+## What the priority-conflicts job checks out
+
+The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
+merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
+edited-migrations-base.sh that one runs for main's commit under the group and its fetch helper
+(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the ci-ok-report action, so
+the .github cone is the whole checkout it needs. On a merge group,
+`.github/scripts/merge-group-entries.sh#base_seconds` bounds the base script's fetch as the
+changes job's base step is bounded, so the step's other reads keep the rest of the job's 10.
+
 ## What the changes job selects, and the two terms every job carries
 
 Selects the jobs that read what this change touched. Skipped on a draft pull request, so no
@@ -4868,6 +4878,11 @@ header). The deployment's own list is checked on each pull request's head and te
 `private-names` (.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
 checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
 check-private-names.sh from its own directory.
+
+pr-title-check.sh checks the text of every pull request the run lands: on a merge group the
+entries ahead of the group's own among them, which merge-group-entries.sh lists with the base
+script's fetch bounded by `.github/scripts/merge-group-entries.sh#base_seconds`, as the changes
+job's base step is bounded. The step fails when any fails.
 
 ## The merge queue's cancel act. Main's queue builds each group on top
 
