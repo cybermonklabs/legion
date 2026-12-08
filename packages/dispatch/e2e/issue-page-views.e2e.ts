@@ -6115,9 +6115,9 @@ const TALL_ABOVE = 300;
  *  where a press on the check's words or its results shuts them. */
 const CHECK_FACTS = ":scope > [data-node-body]";
 
-/** Puts R, the drawing of node `id` the view draws first, with its top `TALL_ABOVE` px above the
- *  column's top, presses its words where they stand on the screen, within `within` where given,
- *  and answers R, failing the case's setup unless its top still stands about so far above. */
+/** Presses R's real words, within `within` where given, to focus the first drawing of node `id`,
+ *  then scrolls inside that still-focused row until its top stands `TALL_ABOVE` px above the
+ *  column's top. Answers R at that departure place, failing unless the focus and top hold. */
 async function tallRow(
   page: Page,
   size: ViewSize,
@@ -6129,11 +6129,16 @@ async function tallRow(
   expect(drawing, `${where}: the view draws no row of ${id}`).not.toBeNull();
   const r = drawing as Drawing;
   await scrollRowToTop(page, id);
-  await page.evaluate((by) => window.scrollBy(0, by), TALL_ABOVE);
   const pressed = await pressRow(page, size, r, within === undefined ? {} : { within });
   expect(pressed, `${where}: R draws no words on the screen to press`).not.toBeNull();
+  expect(
+    sameDrawing((await readRows(page, r)).focused, r),
+    `${where}: the press put no focus on R`
+  ).toBe(true);
+  await scrollRowToTop(page, id);
+  await page.evaluate((by) => window.scrollBy(0, by), TALL_ABOVE);
   const reading = await readRows(page, r);
-  expect(sameDrawing(reading.focused, r), `${where}: the press put no focus on R`).toBe(true);
+  expect(sameDrawing(reading.focused, r), `${where}: the scroll moved the focus off R`).toBe(true);
   const top = reading.focused?.top ?? Number.NaN;
   expect(
     Math.abs(reading.edge - TALL_ABOVE - top),
@@ -6215,9 +6220,9 @@ async function openedCommand(
 }
 
 // SLOW(>=2s): the views seed, then at 390 px and at 1440 px Verification loaded at the check of
-// four statements, and each view loaded at its tallest row, put 300 px above the column's top, a
-// row pressed, a line of the index or a Contents entry pressed, then Back, Forward, Back, Forward
-// and Back.
+// four statements, and each view loaded at its tallest row, its words or facts pressed to focus
+// it, then scrolled to put its top 300 px above the column's top, a line of the index or a Contents
+// entry pressed, then Back, Forward, Back, Forward and Back.
 test("B10 R's own drawing: in Verification the later of a check's two drawings, the earlier on the screen, and in each view a tall R whose top stands 300 px above the column's top: after each of three Backs that drawing has the focus within 4 px of its top at the press @views", async ({
   browser,
 }) => {
@@ -6693,21 +6698,17 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
   const alone = decision(word);
   const roomWord = ownWord();
   const filler = Array.from({ length: 300 }, (_unused, at) => `word${at}`).join(" ");
-  // Untied decisions go to the foot, newest first, with ties in document order. These three
-  // share one API write. The first provides scroll above the tall predecessor, and the last is
-  // short. The drawn order and the reachable range are asserted before this case's Back.
+  // Untied decisions go to the foot, newest first. Write the short R before its two long supports
+  // so both precede it. Either support can be the tall predecessor; assert membership and R's
+  // final place without relying on the supports' equal-time order.
+  const roomLast = ownRows(() => writeDecisions(copy, [`Decision ${roomWord} last`], null));
   const room = ownRows(() =>
     writeDecisions(
       copy,
-      [
-        `Decision ${roomWord} first ${filler}`,
-        `Decision ${roomWord} preceding ${filler}`,
-        `Decision ${roomWord} last`,
-      ],
+      [`Decision ${roomWord} first ${filler}`, `Decision ${roomWord} preceding ${filler}`],
       null
     )
   );
-  let roomLastRemoved = false;
   const [among, only] = size.touch ? [90, 100] : [91, 101];
   const question = (part: number) => `Which way does part ${part} of the views go?`;
   const answered = await questionNode(copy, question(among));
@@ -6746,23 +6747,30 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
       lands: "before",
       line: (scope) => indexEntry(scope, "agents"),
       name: "R, a short final decision the unfolded foot draws, deleted with room for its predecessor at R's top",
-      prepare: room.prepare,
+      prepare: async () => {
+        await roomLast.prepare();
+        await room.prepare();
+      },
       range: "room",
       reach: async (page, at) => {
+        const rows = await unfoldedFoot(page, at);
         expect(
-          await unfoldedFoot(page, at),
-          "the room fixture's three decisions are not in their written order at the foot"
-        ).toEqual(room.nodes());
-        return atTheEnd(page, room.nodes().at(-1) ?? "");
+          [...rows].sort(),
+          "the room fixture's foot does not hold exactly its three decisions"
+        ).toEqual([...room.nodes(), ...roomLast.nodes()].sort());
+        expect(rows.at(-1), "the room fixture's short R is not the final row").toBe(
+          ownNode(roomLast)
+        );
+        return atTheEnd(page, ownNode(roomLast));
       },
-      remove: async () => {
-        await deleteDecisions(copy, [room.nodes().at(-1) ?? ""]);
-        roomLastRemoved = true;
-      },
+      remove: roomLast.takeBack,
       search: `?q=${roomWord}`,
       undo: async () => {
-        if (roomLastRemoved) await deleteDecisions(copy, room.nodes().slice(0, -1));
-        else await room.takeBack();
+        try {
+          await room.takeBack();
+        } finally {
+          await roomLast.takeBack();
+        }
       },
       view: "decisions",
     },
