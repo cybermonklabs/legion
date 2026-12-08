@@ -536,11 +536,13 @@ func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string
 }
 
 // closeSkew is how long before a participant's closing boundary, the earlier of the interval's
-// end and its leave, its stream's close can come and still cover it. Each program closes its
-// stream after its GitHub senders stop (ReceiptStream: "Close follows their stop"), but for one
-// daemon exception. Dispatch closes it when main returns (cmd/dispatch/main.go, deferred), and
-// its counter stays on every GitHub client, so an attempt after the close is refused
-// (errReceiptStreamClosed). The daemon closes it last in its workflow's stop
+// end and its leave, its stream's close can come and still cover it. After the close no attempt
+// of a client on the counter goes to GitHub without a receipt, but for one daemon exception.
+// Dispatch closes it when main returns (cmd/dispatch/main.go, deferred), without waiting for its
+// GitHub loops, and its two installation-token clients stay on the counter, so an attempt either
+// makes after the close is refused (errReceiptStreamClosed). Its webhook redelivery sweep calls
+// with the App's JWT alone, which GitHub charges to no installation, and is on no counter.
+// The daemon closes it last in its workflow's stop
 // (packages/daemon/internal/daemon/workflow.go), after it takes the counter off its REST
 // transport. The exception: a daemon API handler that outlives the API drain's deadline (8 s of
 // the 10 s stop budget, stopBudget in packages/daemon/internal/daemon/daemon.go) can reach GitHub

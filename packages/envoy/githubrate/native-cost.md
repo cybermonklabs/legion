@@ -115,8 +115,9 @@ The reader checks every listed participant against its stream, opening and closi
 An already-running participant needs an opening receipt at or before the interval starts.
 A participant that joins within the interval opens its stream before any sending client exists.
 Closing coverage is a checkpoint at or after `min(end,left)`, or the stream's `close` no more than one minute before it.
-Each program closes its stream after its GitHub senders stop, but for one daemon exception.
-Dispatch closes its stream when `main` returns, and its counter stays on every GitHub client, so an attempt after the `close` is refused.
+After its `close`, no attempt of a client on the counter goes to GitHub without a receipt, but for one daemon exception.
+Dispatch closes its stream when `main` returns, without waiting for its GitHub loops; its two installation-token clients stay on the counter, so an attempt either makes after the `close` is refused.
+Dispatch's webhook redelivery sweep calls with the App's JWT alone, which GitHub charges to no installation, so its client is on no counter and none of its calls has a receipt.
 The daemon closes its stream last in its stop, after it takes the counter off its REST transport.
 The exception: a daemon API handler that outlives the API drain's deadline (8 s of the 10 s stop budget) can reach GitHub through the default client after the stop, until the process exits, with no receipt.
 After the `close` the process exits within the 30 s a pod gets between SIGTERM and SIGKILL, so a `left` measured at the exit follows the `close` by less than that, and one minute leaves room for the census's own clock.
@@ -142,7 +143,7 @@ The conflict-merge account query requests `rateLimit{cost}` in its existing requ
 No extra GitHub read supplies a price.
 
 The stream keeps only its sequence and number of open attempts, not an in-memory history.
-It emits an `open`, each attempt and its terminal records, a checkpoint every minute, and a `close` at orderly shutdown, after the process's GitHub senders stop, but for the daemon exception under Independent membership.
+It emits an `open`, each attempt and its terminal records, a checkpoint every minute, and a `close` at orderly shutdown, after which no client on the counter sends without a receipt, but for the daemon exception under Independent membership.
 A failed receipt write still consumes its sequence, so a later record exposes the loss.
 An abrupt exit can leave no close; retain the first checkpoint after the interval end to establish closing coverage for a process that is still running.
 An unfinished attempt cannot become a zero merely because the process stopped.

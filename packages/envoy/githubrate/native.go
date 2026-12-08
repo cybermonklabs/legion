@@ -82,7 +82,8 @@ type Receipt struct {
 
 // ReceiptStream emits synchronously, retaining only a sequence and open count,
 // never a history. A lost write consumes its sequence, making the loss visible.
-// Open must precede every client's first send; Close follows their stop.
+// Open must precede every client's first send; Close comes at shutdown, and an
+// attempt through the counter after it is refused.
 type ReceiptStream struct {
 	mu       sync.Mutex
 	identity ProcessIdentity
