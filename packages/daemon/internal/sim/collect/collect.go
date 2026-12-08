@@ -2,6 +2,7 @@ package collect
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -795,9 +796,10 @@ func (c *collection) manifest() raw.RawManifest {
 // settings and parts the caller gave, each collector commit that wrote part of the directory
 // where more than one did, the issues whose ancestors Dispatch does not have, the repositories
 // the collection read nothing of, each repository whose rename it followed, the other inputs it
-// could not read, and the sha256 of every file it wrote. A resume that left a file of the
-// collection before it unread writes no manifest: the directory would hold an input the manifest
-// does not name, which no window reads.
+// could not read, and the sha256 of every file it wrote. The manifest itself is written whole
+// (writeWhole): a write of it that fails or is stopped leaves the manifest the directory held,
+// where it held one. A resume that left a file of the collection before it unread writes no
+// manifest: the directory would hold an input the manifest does not name, which no window reads.
 func (c *collection) writeManifest() error {
 	if c.out == "" {
 		return nil
@@ -817,14 +819,10 @@ func (c *collection) writeManifest() error {
 	if err != nil {
 		return fmt.Errorf("collect: encode %s: %w", raw.RawManifestFile, err)
 	}
-	file := filepath.Join(c.out, raw.RawManifestFile)
 	if err := os.MkdirAll(c.out, 0o755); err != nil {
 		return fmt.Errorf("collect: make %s: %w", c.out, err)
 	}
-	if err := os.WriteFile(file, append(content, '\n'), 0o644); err != nil {
-		return fmt.Errorf("collect: write %s: %w", raw.RawManifestFile, err)
-	}
-	return nil
+	return writeWhole(c.out, raw.RawManifestFile, bytes.NewReader(append(content, '\n')))
 }
 
 // collected is what the run read and wrote.

@@ -410,6 +410,11 @@ It reads the rest as it would have: the issues' own detail, the project's event 
 Without `--resume` a collection refuses a directory that holds anything, because a collection that started again from nothing would send GitHub every request twice and spend the hours again.
 
 Each file is written under a name of its own and renamed once it is whole, so a file under its own name is a whole file.
+`collect.json` and `raw.json` are written the same way, and each rename replaces the record the directory held.
+A run that fails as it writes one of them leaves the earlier record whole and tries to remove its part.
+A run that is stopped there leaves the earlier record whole beside its part, and the next resume removes any part a run left.
+The collection syncs no file to disk, so this holds when its process stops, not when the machine loses power.
+A copy of the directory made while a collection still writes it is not a whole collection: stop the collection before you copy the directory.
 A directory an older collector left has no `collect.json`, and a resume of it takes a file as whole when every line of it parses as the JSON its kind holds and it was written more than a minute before the directory's newest file; the files of that last minute are read again, since a stop can cut a file at a line boundary, where every line parses and the file is short all the same.
 
 A repository's git phase is the longest stretch of a collection of a busy one: one `git merge-tree` for each head a run reads the merge state at against each base commit it meets, and one for each pair of pull requests whose stretches and paths meet, hours of them for a repository of a few hundred pull requests.
@@ -460,6 +465,8 @@ A resume takes `collect-verdicts/<owner>__<repo>.jsonl`, the record the section 
 A resume whose own configuration differs is refused, naming each field that differs, so a window is never collected half under one configuration and half under another.
 The collector's commit is the one field a resume may differ in: a collection of several days outlives the collector that started it, and the fix that lets it carry on is a commit of the collector's own repository.
 Such a resume says on its standard error which commits wrote the directory, and `collect.json` and `raw.json` name them all, in order, in `collectors`, which `build` carries into the window beside `collector`.
+A resume adds its commit to `collectors` only where another commit wrote the directory last, so a second resume by the same commit adds nothing.
+The list names only the commits that ran a collection of the directory, not the commits between them in the collector's history.
 A resume may be given a clone the run before it was not, since the clones are the operator's to give and what was read with none is read again; one given no clone of a repository the directory was collected with is refused, because the readings that clone gave are ones it cannot make again.
 A resume with `--refresh-logs` may be given other files of the gathered lines and other manifests of them, as "Add the pod lines the gathered lines lacked" below says.
 A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.

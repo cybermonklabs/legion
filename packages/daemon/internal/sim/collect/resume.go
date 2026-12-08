@@ -51,7 +51,9 @@ const (
 // partSuffix ends the name a file of the raw directory is written under until it is whole, in
 // the directory it belongs to; it is renamed to its own name as it is closed. So a file under
 // its own name is a whole file, and a resumed collection reuses it; a file under a part name is
-// one a stop cut, and the resume removes it.
+// one a stop cut, and the resume removes it. The marker (collectMarkerFile) and the manifest
+// (raw.RawManifestFile) are written the same way (writeWhole), so a stop in the write of either
+// leaves the one the directory held before it.
 const partSuffix = ".part"
 
 // resumeCutWindow is how far back from the newest file of a raw directory an older collector
@@ -234,16 +236,14 @@ func (c *collection) openOut(ctx context.Context) error {
 	return c.writeMarker()
 }
 
-// writeMarker writes the marker of this collection's configuration into the output directory.
+// writeMarker writes the marker of this collection's configuration into the output directory,
+// whole (writeWhole): a write that fails or is stopped leaves the marker the directory held.
 func (c *collection) writeMarker() error {
 	content, err := json.MarshalIndent(c.marker(), "", "  ")
 	if err != nil {
 		return fmt.Errorf("collect: encode %s: %w", collectMarkerFile, err)
 	}
-	if err := os.WriteFile(filepath.Join(c.out, collectMarkerFile), append(content, '\n'), 0o644); err != nil {
-		return fmt.Errorf("collect: write %s: %w", collectMarkerFile, err)
-	}
-	return nil
+	return writeWhole(c.out, collectMarkerFile, bytes.NewReader(append(content, '\n')))
 }
 
 // tidyEarlier makes the directory this collection carries on ready for its writes, once its
@@ -1031,7 +1031,7 @@ func (c *collection) readGitRecord(name string) (gitBlocks, bool, error) {
 // no such record: the lines of a repository's pair verdicts this collection took from it, which
 // the lines it appends follow. What it cuts away is a line a stop cut, a record of lines that
 // are no prefix of the file this collection writes, or the lines from the first a resume reads
-// again (takePairs, reusePairs); a repository's git record is cut by cutGitRecord. A collection
+// again (takePairs, reusePairs); a repository's git record is cut by writeKept. A collection
 // with no output directory (GitWants) cuts nothing: it reads the records of the raw directory
 // it is given, so that a merge they hold is no merge it names, and leaves that directory as it
 // stands.
@@ -1042,19 +1042,26 @@ func (c *collection) cutRecord(name string, keep []byte) error {
 	return replaceRecord(c.out, name, keep)
 }
 
-// cutGitRecord replaces a repository's git record with its kept prefix. The replacement keeps
-// the original file open and unchanged for writeGit to copy its later blocks from. The prefix
-// is copied to the git file in the same pass (writeKept), and no record bytes stay in memory.
-func cutGitRecord(dir, name string, prefix io.Reader) error {
+// writeWhole writes the file name of the directory dir from content, in one pass, under a part
+// name in the same directory (partSuffix), and renames the part to its own name once it is
+// written and closed. So the file under its own name is always whole: a write that fails leaves
+// the file it would replace as it was and tries to remove its part, and the resume removes a part
+// a stop, or a removal that failed, left (tidyEarlier). The marker (writeMarker), the manifest
+// (writeManifest) and the cut of a repository's git record (writeKept) are written this way, and
+// content is copied as it is read, so no git record, gigabytes for a busy repository, is held in
+// memory. Its error is `collect: write <name>: ` and the error of the step that failed, which can
+// name the part's path. It syncs nothing: it holds against a stop of the collection's process,
+// not against a loss of the machine's power. The directory must exist.
+func writeWhole(dir, name string, content io.Reader) error {
 	file := filepath.Join(dir, filepath.FromSlash(name))
 	part, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*"+partSuffix)
 	if err != nil {
 		return fmt.Errorf("collect: write %s: %w", name, err)
 	}
-	_, err = io.Copy(part, prefix)
+	_, err = io.Copy(part, content)
 	if err == nil {
-		// A record is read by its owner and by anyone the directory is read by, as appendRecord
-		// makes it; os.CreateTemp makes the file readable by its owner alone.
+		// The file is read by its owner and by anyone the directory is read by, as every file
+		// of the directory is; os.CreateTemp makes the file readable by its owner alone.
 		err = part.Chmod(0o644)
 	}
 	if closed := part.Close(); err == nil {
