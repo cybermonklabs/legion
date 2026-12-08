@@ -4848,20 +4848,26 @@ merge-group-cancels.sh it runs, so the .github cone is the whole checkout it nee
 
 The verdict, one of the checks main's ruleset requires of this router. It needs every
 job of this file but the jobs outside its accounting
-(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `!cancelled()`, and fails when
-.github/scripts/ci-ok.sh's verdict over `toJSON(needs)` is failure.
-Failed or skipped needs still reach a verdict, as does a job cancelled without cancelling the whole run.
+(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `!cancelled()` so that a
+failed or skipped job, and a job cancelled without cancelling the whole run, still reaches a
+verdict, and fails when .github/scripts/ci-ok.sh's verdict over `toJSON(needs)` is failure.
 ci-ok is therefore this job's own check run, which
 GitHub puts in this run's own check suite, where a check run created with POST
 /repos/.../check-runs under GITHUB_TOKEN joins the Actions App's first suite at that commit
 instead, which is another workflow's as often as not (.github/scripts/post-check-run.sh's header
 holds that measurement).
 
-A whole-run cancellation makes `!cancelled()` false, so GitHub ends the verdict without starting
-a new runner wait; `always()` stays true on a cancelled run and can still queue that job.
-A verdict that already concluded keeps its conclusion.
+A whole-run cancellation makes `!cancelled()` false, so a verdict that has not completed by then
+ends `cancelled`, and takes no runner if it had not started; a cancelled check run is no pass.
+A verdict that completed before the cancel keeps its conclusion, and so does its check run.
+Neither is a skip: a job an `if:` holds back on a run that is not cancelled is `skipped`, and a
+skipped job's check run is a passing required check.
+`always()` stays true on a cancelled run, and can start the verdict on a runner after the cancel.
 The cancellation rule in ci_workflow_rules.py refuses calls of `always()` in the job condition of
-any job whose default name, plain name or name expression can carry ci-ok.
+any job that can carry ci-ok: one whose id is ci-ok and that has no `name:`, one whose plain
+`name:` is ci-ok, and one whose `name:` expression holds ci-ok among its single-quoted literal
+arms, which `.github/scripts/ci_filter_coverage.py#quoted_names` reads as the names it can
+evaluate to.
 It leaves step conditions alone and ignores quoted strings.
 This is a structural check, not proof of GitHub's actual cancellation behavior.
 

@@ -150,7 +150,11 @@
 #      check run is another check that ruleset requires — that is missing, that CI_OK_EXEMPT
 #      does not name, or whose
 #      needs: is not every job of the file but itself and the exempt ones, since a job outside
-#      that list ends after a verdict that says nothing about it,
+#      that list ends after a verdict that says nothing about it; or a job that can carry ci-ok
+#      (by its id with no `name:`, a plain `name:`, or a single-quoted literal arm of its `name:`
+#      expression) whose job-level `if:` calls `always()` outside a quoted string, since
+#      `always()` is true on a cancelled run too and starts the verdict after the whole run is
+#      cancelled; step conditions are not read,
 #   8. a workflow ci_job_reads.py's PUSH_WORKFLOWS pairs with a filter whose on.push.paths do not
 #      name exactly that computed filter's patterns, naming each missing and extra one, or that
 #      is missing or has no on.push.paths: it runs on main the work the filter's job runs on pull

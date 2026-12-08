@@ -21,8 +21,9 @@
 # those CI_OK_EXEMPT names must end with the ci-ok
 # report step, the ci-ok job must need every job but itself and the exempt ones, each check
 # main's ruleset requires must be the ci.yaml job of that name, carrying the one name that sets a
-# dispatch of any ref but exactly refs/heads/main apart, no other job may carry one, the ci-ok
-# job's reconcile step must carry its one if:, the changes job's ref step must test the ref with
+# dispatch of any ref but exactly refs/heads/main apart, no other job may carry one, no job that
+# can carry ci-ok may call always() in its job-level if:, the ci-ok job's reconcile step must
+# carry its one if:, the changes job's ref step must test the ref with
 # the shell's case-sensitive `=`, and a PUSH_WORKFLOWS workflow's
 # on.push.paths must equal its filter, no if: condition of ci.yaml may test for a push event or compare
 # github.ref with a branch ref, every job's if: but those two jobs' must hold the term that skips
@@ -3186,12 +3187,7 @@ replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' \
 run_check "$root"
 check "a name expression that names no required check passes" "$(is "$status" 0)"
 
-echo "case: R6, a cancellation-aware verdict passes with step-level always() unchanged"
-root=$(fixture ci-ok-cancel-aware)
-run_check "$root"
-check "!cancelled() passes the normal checker" "$(is "$status" 0)"
-
-echo "case: R6, a ci-ok carrier keeping always() is refused regardless of case and spacing"
+echo "case: a ci-ok carrier keeping always() is refused regardless of case and spacing"
 n=0
 for given in 'always()' 'AlWaYs ( )'; do
   n=$((n + 1))
@@ -3202,7 +3198,7 @@ for given in 'always()' 'AlWaYs ( )'; do
     "$(is "$status $(has "$out" "job ci-ok can carry ci-ok (\`name: $ciok_name\`) and its \`if:\` calls \`always()\`")" '1 true')"
 done
 
-echo "case: R6, a carrier named by its default job ID cannot keep always()"
+echo "case: a carrier named by its default job ID cannot keep always()"
 root=$(fixture ci-ok-cancel-default-name)
 replace "$root/.github/workflows/ci.yaml" "    name: $ciok_name"$'\n' ""
 replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' '    if: ${{ always() }}'
@@ -3210,7 +3206,7 @@ run_check "$root"
 check "the cancellation rule finds the default name, independently of the required-name refusal" \
   "$(is "$status $(has "$out" 'job ci-ok can carry ci-ok (`name: ci-ok`) and its `if:` calls `always()`')" '1 true')"
 
-echo "case: R6, plain and name-expression ci-ok carriers cannot evade the cancellation rule"
+echo "case: plain and name-expression ci-ok carriers cannot evade the cancellation rule"
 for form in plain expression; do
   root=$(fixture "ci-ok-cancel-extra-$form")
   named=ci-ok
@@ -3226,7 +3222,7 @@ for form in plain expression; do
     "$(is "$status $(has "$out" "job image can carry ci-ok (\`name: $named\`) and its \`if:\` calls \`always()\`")" '1 true')"
 done
 
-echo "case: R6, quoted always() text and a non-carrier's always() call are allowed"
+echo "case: quoted always() text and a non-carrier's always() call are allowed"
 root=$(fixture ci-ok-cancel-boundaries)
 replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' \
   "    if: \${{ !cancelled() && 'always()' != '' && 'it''s AlWaYs ( )' != '' }}"

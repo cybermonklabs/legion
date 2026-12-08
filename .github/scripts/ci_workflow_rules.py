@@ -10,8 +10,10 @@ reads a filter, a gate or the closure of a go command, so none belongs in the fi
 engine beside them; check-ci-filters.sh's header numbers them 7, 10, 12, 11, 13, 14, 16, 25 and 27, and
 ci_filter_coverage.main()
 is what runs them, over the documents it already loaded where the rule reads only those - the
-rerun-guard and verdict-cancellation rules over ci.yaml alone, since the `if:` they read is the
-caller job's; the cache rule over ci.yaml and every workflow its jobs call, since a job's restore moves with its steps,
+rerun-guard rule over ci.yaml alone, since the `if:` it reads is the caller job's; the
+verdict-cancellation rule over ci.yaml alone too, since the jobs that can carry ci-ok are jobs
+of ci.yaml and it reads their job-level `if:`; the cache
+rule over ci.yaml and every workflow its jobs call, since a job's restore moves with its steps,
 and over every other workflow of the directory, which it reads itself, for the key and paths,
 since a release build's restore misses as silently; the push-condition rule over
 ci.yaml and the called files that are ci.yaml's alone (ci_only_documents says why not the
@@ -27,8 +29,9 @@ the report rule, is ci_report_rule.py's.
 It sits beside that engine (and workflow_paths.py, the path model) in the repository it checks,
 and imports the engine's names for ci.yaml, ci-caches.yaml and the fill workflows rule 11 reads,
 the repository root, the checks
-main's ruleset requires, the reader of a job's `uses:` and the three
-helpers that read an `if:`, the comparison an Exact entry makes of a pinned step's text, the
+main's ruleset requires, the verdict job's name, the reader of a job's `uses:` and the three
+helpers that read an `if:`, the reader of the names a `name:` expression can evaluate to, the
+comparison an Exact entry makes of a pinned step's text, the
 reader of the lines of a script that hold a go command, a step's label and the
 readers of what surrounds a step (its directory, its env, the steps before it), the path
 model's reader of a workflow's `on:` and its loader that refuses a repeated key, and the report
