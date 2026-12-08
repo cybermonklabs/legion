@@ -20,6 +20,13 @@ body: |-
   the callable to one known callback. Fixed selections follow only their selected value, and
   opaque calls gain no builder exemption. Schema-valued callback literals remain structural
   candidates at their source.
+
+  The Dispatch frame schema's definitions take the names of the zod schemas they are rendered
+  from: `event`, `messageDelivery`, `commentDelivery`, `messagePayload` and `commentPayload` are
+  now `DispatchEvent`, `DispatchTargetedMessageDelivery`, `DispatchTargetedCommentDelivery`,
+  `DispatchTargetedMessagePayload` and `DispatchTargetedCommentPayload`, and so are the types
+  `@legion/contracts/generated/dispatch-frame` exports for them. The frame's wire members and the
+  edge listener's verdict on each payload do not change.
 time: 2026-12-08T12:50:28Z
 custom:
   Issue: pr7716
