@@ -2,7 +2,7 @@
 # The rig of the tool fallback proofs, //.github/ci/jobs:tool_fallback_test and
 # :tool_fallback_arm_test, the live proof that every tool install of this repository reads the
 # second source .github/ci-tools.yaml names when the first source does not serve the bytes, and
-# that no unverified byte is ever installed (dispatch://INFRA-1873).
+# that no unverified byte is ever installed.
 # The harnesses of those two targets (.github/ci/jobs/tool-fallback.test.sh and
 # tool-fallback-arm.test.sh) are this script's only callers, and it is this script's own exercise:
 # every verb below either prints a reading a proof is judged on or refuses the proof itself, so a
@@ -70,10 +70,8 @@
 #       carries — and of the arguments only the host of the request, never the rest of its URL
 #       and never another argument, because .github/scripts/ci-tools.sh hands curl its
 #       credentials as arguments.
-#       It exists because this job spent 1952 s of its 1994 s inside retry ladders the proof
-#       does not read: a case here is a refusal this rig arranged, and a refusal arranged is a
-#       ladder nobody reads (dispatch://INFRA-2621). One case keeps the ladder, and
-#       `ladder-report` below is the reading of it.
+#       A case here is a refusal this rig arranged, so retrying it measures no real outage.
+#       One case keeps the ladder, and `ladder-report` below is the reading of it.
 #
 #   start-fault
 #       Starts .github/scripts/ci-fault-proxy.py --mode fail over FAULT_HOSTS below, the release
@@ -262,11 +260,10 @@ STAGED_ROWS="crane changie jj bun-linux-x64 elan uv pulumi-docker pulumi-cli hel
 # github.com, where a release download starts, the two githubusercontent.com hosts it ends at,
 # rather than the whole githubusercontent.com domain, and get.helm.sh, the one host that
 # publishes helm's release tarball and the helm row's primary.
-# Measured on 2026-11-08: a release asset redirects to release-assets.githubusercontent.com and
-# a ghcr.io blob redirects to pkg-containers.githubusercontent.com, so faulting the domain takes
-# the second source down with the first and the proof reads nothing (run 42484733737, where
-# crane's copy answered curl exit 22 behind that fault). objects.githubusercontent.com is the
-# host release downloads ended at before, and the issue's own check names it.
+# A release asset redirects to release-assets.githubusercontent.com and a ghcr.io blob redirects
+# to pkg-containers.githubusercontent.com, so faulting the domain takes the second source down
+# with the first and the proof reads nothing. objects.githubusercontent.com also serves release
+# downloads and is included in the fault.
 # get.helm.sh is faulted where get.pulumi.com is not: get.pulumi.com is the second source of the
 # docker provider plugin row, and get.helm.sh is no row's second source. ci.yaml's changes job
 # fills the helm copy from get.helm.sh, and that job runs no step of this rig.
@@ -286,19 +283,15 @@ DEAD_ADDRESS="127.0.0.1:1"
 
 # The window in seconds the one case that keeps the pinned ladder must measure inside.
 # The pinned flags are `--retry 7 --retry-all-errors --retry-max-time 60` against a source that
-# refuses at once, whose back-off is 1+2+4+8+16+32 = 63 s; job 129874475871, whose stand-in
-# measured every fetch of the job, read that case at 63 s. The floor is those 63 s less the
+# refuses at once, whose back-off is 1+2+4+8+16+32 = 63 s. The floor is those 63 s less the
 # headroom a slow runner needs, and the ceiling is the worst the bound allows: a minute in
 # which a new attempt may still start, and one last attempt of the row's own `max_time` of
 # 60 s, with headroom on top.
-# Job 129743677408 ran without the stand-in, so it measured no fetch at all and can say
-# nothing about how long a fetch takes. Job 129874475871 did measure them: of its 36 fetches
-# that kept the pinned ladder, the npm fetch of the 107 MB Bun tarball reads 0 s, the PyPI
-# wheel 0 s and the package blobs 0 s or 1 s, and the only one above 1 s is the kept case at
-# 63 s. A reading of about 30 s for that tarball is a step duration and no fetch: setup-bun
-# measured 38 s, 40 s and 34 s in that job, and that step is the Node action and the unpack
-# around the fetch.
-# So the floor stands about 44 s above the largest honest fetch measured, and not about 15 s.
+# Fetch timings require the stand-in's per-fetch measurements, not the enclosing step's
+# duration: in a 36-fetch sample, the npm fetch of the 107 MB Bun tarball took 0 s, the PyPI wheel
+# 0 s and the package blobs 0 s or 1 s; only the kept ladder exceeded 1 s, at 63 s.
+# The setup-bun step took 38 s, 40 s and 34 s because it includes the Node action and unpacking.
+# The floor stands about 44 s above the largest non-ladder fetch measured.
 # A fetch that merely rode out a flap of its source reads as the warning `ladder-report` prints
 # below and not as a refusal.
 LADDER_FLOOR=45
@@ -312,11 +305,8 @@ LADDER_CEILING=150
 # (`.github/scripts/ci-tools.sh#ci_tools__fetch_release`), and then the pull token, the blob request to the package
 # and the read of the store that request's redirect points at, which ci_tools__fetch_ghcr makes
 # one after the other (`.github/scripts/ci-tools.sh#ci_tools__fetch_ghcr`). ghcr.io answers a blob's GET
-# with a 307 to pkg-containers.githubusercontent.com (measured 2026-11-17), and a request that
-# carries the bearer follows no redirect, so that store is read in a curl call of its own.
-# Merge_group run 42975857631, job 130374882879 (`tool-fallback`, success, head 9300f28b1c), read
-# three, as records 18 to 20 of its listing at 63 s, 0 s and 1 s, when the blob request still
-# followed that redirect inside its own call.
+# with a 307 to pkg-containers.githubusercontent.com, and a request that carries the bearer
+# follows no redirect, so that store is read in a curl call of its own.
 # A retry adds no record, because ci_tools_curl is one curl process with `--retry 7` and the
 # stand-in writes one line for each time it is called; a redirect ci_tools_curl follows is
 # followed inside that same process, so it adds none either. Of the six second-source words only
@@ -349,11 +339,10 @@ PROBE_BOUND=15
 # step the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome
 # `report` holds a case to, so a hung install would otherwise pass as a refusal.
 # A step held to its bound takes about 660 to 672 s. The longest single install measured over
-# 2422 executions between 2026-11-09T19:38Z and 2026-11-10T10:51Z, before the ladders stopped
-# sleeping (dispatch://INFRA-2621), is 326 s (`install-jj` on slow runs), so this leaves 274 s
-# over the slowest healthy install there has been and at least 60 s under the fastest a held
-# step can be, and it reads no ladder's length. Since the ladders stopped sleeping, the slowest
-# timed install is far shorter: 42 s, the Bun second-source case, in job 130289341628.
+# 2422 executions with sleeping ladders is 326 s (`install-jj` on slow runs), so this leaves
+# 274 s over that healthy install and at least 60 s under the fastest a held step can be,
+# and it reads no ladder's length. With no sleeping ladders, the slowest timed install measured
+# is 42 s, the Bun second-source case.
 # It is the one wall-clock bound `report` and the control step judge an install by, and this line
 # is the one place it is written. Two other bounds are not it: `timeout-minutes: 11`, which the
 # runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which
@@ -535,8 +524,8 @@ def corrupted_offset(row, name, file, size):
     For most names it is the last byte of the file, which is what the row's digest is of, and
     for a gzipped tarball it is part of the framing `tar -xz` reads, so the member read refuses
     it before any digest does.
-    A zip is the exception, measured on 2026-11-09 against this rig's own wheel: its last byte
-    is inside the end-of-directory record, which a reader taking a member out never looks at,
+    A zip is the exception: its last byte is inside the end-of-directory record,
+    which a reader taking a member out never looks at,
     so a wheel changed there hands the pinned binary back whole and the case installs it. The
     byte changed is the last one of the member's own stored data instead, which is what the
     row's `digest` answers for, and python3's zipfile then hands over no member at all, because

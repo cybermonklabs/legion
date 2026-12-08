@@ -38,11 +38,9 @@ go_test(
     # Bazel supplies the signal/cleanup test's prebuilt :legion-carry through LEGION_CARRY_BIN.
     # The specifier tests copy their fixture from ../../internal/transform/testdata/specifiers.
     data = [
-        ":legion-carry",  # keep
         "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
     ],
     embed = [":legion-carry_lib"],
-    env = {"LEGION_CARRY_BIN": "$(rlocationpath :legion-carry)"},  # keep
     # The TypeScript bridge runs `bun install --frozen-lockfile` from npm's registry, so it
     # needs network access and a writable cache outside the sandbox's read-only HOME.
     tags = [
@@ -53,6 +51,7 @@ go_test(
     tools = [
         "bun",
         "jj",
+        "legion_carry",
     ],
     deps = [
         "//tools/moves/internal/check",

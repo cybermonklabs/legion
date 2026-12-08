@@ -718,14 +718,9 @@ func namedStatuses(statuses []record.CommitStatus) string {
 //
 // Nor is a settlement of the same head told whose only change since told is runs of checks it
 // names skipped, each new to the head or a newer run of its name, beside newer runs of checks that
-// keep the word success (settledView.changesOnlySkippedRuns, dispatch://INFRA-6293 R6). While
-// cybermonklabs/legion ran its Large PR lanes workflow, every review of a pull request there
-// started a run whose three jobs skipped on every review but a trusted approval of a large pull
-// request: at a head's first review each was a check name new to the head, and at each later
-// review, and each reply to a review thread, a newer run of the same name. Every title or body edit
-// runs pr-title again, a newer run that stays success, and skipped the Large PR label job, whose
-// skipped run was a check name new to the head at the first edit of a labelled pull request. So
-// the head settles again,
+// keep the word success (settledView.changesOnlySkippedRuns). A review or edit can add skipped
+// checks or replace successful runs with newer successes without changing what the head's CI says,
+// so the head settles again,
 // and telling it would send three roles a message at every review and every edit that says
 // nothing new of the head's CI. Such a settlement wakes no released pod either
 // (wakeOnSettlement). It is still recorded (checks), so the next one told names those checks with

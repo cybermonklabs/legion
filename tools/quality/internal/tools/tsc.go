@@ -73,23 +73,32 @@ var (
 // tsc is the TypeScript compiler of the head's node_modules, run over each program the change
 // reaches with the flags of tscFlags, or tscCompositeFlags for a composite program, after one
 // build of the programs the composite ones reference (tscSteps).
-type tsc struct{}
+type tsc struct {
+	mu      sync.Mutex
+	planned map[tscConfigRoot]map[string]tscConfig
+}
 
 // NewTsc returns the adapter of tsc.
-func NewTsc() run.Tool { return tsc{} }
+func NewTsc() run.Tool { return &tsc{} }
 
-func (tsc) Name() string       { return census.Tsc }
-func (tsc) Triggers() []string { return tscTriggers }
-func (tsc) Configs() []string  { return nil }
+func (*tsc) Name() string       { return census.Tsc }
+func (*tsc) Triggers() []string { return tscTriggers }
+func (*tsc) Configs() []string  { return nil }
 
 // Plan reads the pin, the version the head's root bun.lock resolves for typescript, then picks
 // the programs: with whole, every program of either side (Run reads which are solutions, and
 // checks none of those); else, on each side, the programs whose file list (tsc --listFilesOnly)
 // holds a changed file of that side, and each program that references one of them, directly or
 // not (tscReferrers). Each program's configuration (tsc --showConfig) is read before any list, so
-// that a solution, which holds no file, is not listed. The plan is the union. A changed file that
-// no program's list holds is one tsc never reads: the plan names it in Unread, for a PARTIAL row.
-func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
+// that a solution, which holds no file, is not listed. Run reuses these configurations for the
+// same compiler and root before its first clean or build changes that root. The plan is the
+// union. A changed file that no program's list holds is one tsc never reads: the plan names it in
+// Unread, for a PARTIAL row.
+func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
+	t.mu.Lock()
+	t.planned = nil
+	t.mu.Unlock()
+	planned := make(map[tscConfigRoot]map[string]tscConfig)
 	lock, err := os.ReadFile(filepath.Join(env.HeadRoot, "bun.lock"))
 	if err != nil {
 		return run.Plan{}, &run.Unreadable{Reason: fmt.Sprintf("the head's root bun.lock, which pins tsc: %v", err)}
@@ -134,6 +143,7 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 		if err != nil {
 			return run.Plan{}, err
 		}
+		planned[tscConfigRoot{compiler, side.root}] = configs
 		lists, err := tscListFiles(ctx, compiler, side.root, tscChecked(programs, configs))
 		if err != nil {
 			return run.Plan{}, err
@@ -146,6 +156,9 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 		units = tscUnion(units, tscReferrers(configs, tscSelect(lists, real, side.files)))
 	}
 	slices.Sort(unread)
+	t.mu.Lock()
+	t.planned = planned
+	t.mu.Unlock()
 	return run.Plan{Pin: pin, Units: units, Whole: whole, Unread: slices.Compact(unread)}, nil
 }
 
@@ -163,7 +176,7 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 // of their output behind either. The first error of the first clean, the build and the checks is
 // Run's; the last clean's is Run's only where they returned none. A side that holds none of the
 // plan's programs, such as an empty base, reads nothing and installs nothing.
-func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	var programs []string
 	for _, p := range plan.Units {
 		if _, err := os.Stat(filepath.Join(side.Root, filepath.FromSlash(p))); err == nil {
@@ -184,7 +197,7 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 	if err != nil {
 		return run.Result{}, err
 	}
-	configs, err := tscConfigs(ctx, compiler, side.Root, programs)
+	configs, err := t.configs(ctx, compiler, side.Root, programs)
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -290,6 +303,45 @@ type tscConfig struct {
 	// reads nothing. tsc prints a program of its default include with the files that include
 	// matches, so such a program is no solution.
 	Solution bool
+}
+
+// tscConfigRoot identifies one root's configuration snapshot under the head's compiler.
+// Plan replaces the snapshots on every call, and a root's Run consumes its snapshot before
+// changing the tree, so neither another plan nor another run can reuse stale configurations.
+type tscConfigRoot struct {
+	compiler string
+	root     string
+}
+
+// configs takes the successful configurations Plan read for this compiler and root, and reads
+// any programs the plan did not discover on this side. Errors and Run's own reads are not kept.
+func (t *tsc) configs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
+	key := tscConfigRoot{compiler, root}
+	t.mu.Lock()
+	configs := t.planned[key]
+	delete(t.planned, key)
+	t.mu.Unlock()
+
+	var missing []string
+	for _, p := range programs {
+		if _, ok := configs[p]; !ok {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) == 0 {
+		return configs, nil
+	}
+	read, err := tscConfigs(ctx, compiler, root, missing)
+	if err != nil {
+		return nil, err
+	}
+	if configs == nil {
+		return read, nil
+	}
+	for p, config := range read {
+		configs[p] = config
+	}
+	return configs, nil
 }
 
 // tscConfigs runs `tsc --showConfig -p <program>` in root for each program and reads each

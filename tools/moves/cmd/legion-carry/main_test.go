@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -405,9 +404,6 @@ func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
 	dir := testrepo.Init(t, files)
 	bin := os.Getenv("LEGION_CARRY_BIN")
 	if bin != "" {
-		if !filepath.IsAbs(bin) {
-			bin = filepath.Join(cmp.Or(os.Getenv("TEST_SRCDIR"), os.Getenv("RUNFILES_DIR")), bin)
-		}
 		info, err := os.Stat(bin)
 		if err != nil {
 			t.Fatalf("LEGION_CARRY_BIN %q: %v", bin, err)

@@ -133,7 +133,7 @@ outputs:
     description: Whether this job signed in to read the remote cache.
     value: ${{ steps.remote-cache.outputs.read }}
   # The reader session's credentials, which the role sign-in masks, for a calling job's daily
-  # comparison step and the step that checks its uploads.
+  # comparison step.
   aws-access-key-id:
     description: The reader session's access key id, empty where this job did not sign in.
     value: ${{ steps.aws.outputs.aws-access-key-id }}
@@ -461,7 +461,7 @@ runs:
     # The pinned action exports neither the region nor the session's credentials to the job's
     # environment, where every later step, each Bazel command among them, would read them: the
     # start step below takes the credentials from its outputs, and a calling job's daily comparison
-    # and upload check steps from this action's outputs, which pass them on.
+    # step from this action's outputs, which pass them on.
     # A sign-in that fails, on a run decide found the trust admits, fails the job: it is a fault of
     # the cache's setup to fix, unlike R20's outage, where the bucket does not answer.
     # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads

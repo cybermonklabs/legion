@@ -25,6 +25,11 @@ The macro adds the tool's files to `data`, and `//bazel/tools:with_tools` puts i
 A Bun target already holds Bun and puts both `bun` and `bunx` on its own `PATH`.
 A shell or Go target that holds `"bun"` runs `bun x` rather than `bunx`, since `@bun//:bun` supplies the `bun` executable alone.
 A helper's subprocesses need the same declarations as a test's own commands, including tests in suites held back from pull requests.
+A checkout target that holds `bun_checkout` keeps an existing developer `node_modules`.
+Where none exists, `with-tools.sh` stages the root install beside the checkout, on the same filesystem, then renames it into `node_modules` under the checkout-install lock.
+The checkout's parent must be writable and share its filesystem; a mount boundary is refused rather than copied across.
+Workspace installs are placed under the same lock, without replacing an existing workspace `node_modules`.
+Staging stays outside the checkout so a concurrent version check cannot traverse a directory that the install renames.
 A Bun target holds its own workspace's `package.json` whole, and of each other manifest it installs from only its read fields, what `bun install`, Bun's module resolution and its bundler read and what the dashboard's build writes its notices from:
 that workspace's `package_fields` target (`bun_manifest_fields` in `bazel/bun/defs.bzl`, written by `tools/bazelci/cmd/bun-manifest-fields`), whose files are those of every workspace it links too.
 The macros add the `package_fields` of the root and of each workspace the target installs from (`BUN_WORKSPACES`:

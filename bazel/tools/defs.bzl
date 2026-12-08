@@ -29,6 +29,7 @@ go_tools gives a go_test that names no `tools` the tools of its module's tests.
 # Each tool: `path`, the executables first on PATH; `files` and `dirs`, the variables above.
 TOOLS = {
     "bazel_cache": struct(files = {"BAZEL_CACHE": "//tools/bazelci/cmd/bazel-cache"}),
+    "bazel_pins": struct(files = {"BAZEL_PINS": "//tools/bazelci/cmd/bazel-pins"}),
     "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
     "bun": struct(path = ["@bun//:bun"]),
     "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}),
@@ -43,6 +44,7 @@ TOOLS = {
     "helm": struct(path = ["@helm//:helm"]),
     "jj": struct(path = ["@jj//:jj"]),
     "lean": struct(path = ["@lean_toolchain//:lake"]),
+    "legion_carry": struct(files = {"LEGION_CARRY_BIN": "//tools/moves/cmd/legion-carry"}),
     "node": struct(path = ["@node//:node"]),
     "omp": struct(files = {"LEGION_TEST_OMP": "@omp//:omp"}),
     "patch": struct(path = ["@patch//:patch"]),

@@ -24,8 +24,8 @@ import (
 // GolangciVersion is the golangci-lint release the report installs and runs on both sides.
 const GolangciVersion = "v2.15.0"
 
-// golangciPackage is the command go install builds at GolangciVersion.
-const golangciPackage = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint"
+// golangciModule is the module whose ./cmd/golangci-lint golangciInstall builds at GolangciVersion.
+const golangciModule = "github.com/golangci/golangci-lint/v2"
 
 // golangciConfig is golangci-lint's configuration, which the report reads from the base.
 const golangciConfig = ".golangci.yml"
@@ -490,9 +490,18 @@ func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Findi
 }
 
 // golangciInstall returns golangci-lint at GolangciVersion from <env.Cache>/golangci-lint-<version>,
-// and first installs it there with go install, outside any workspace and with no GOFLAGS, when
-// that binary does not exist. The install builds into a directory of its own and renames it into
-// place, so a binary there is always a whole one.
+// and first builds it there when that binary does not exist, as lint's boundary target
+// (//.github/scripts:dispatch_envoy_boundary) builds it: `go build ./cmd/golangci-lint` in the
+// pinned module's own tree (golangciModuleTree), outside any workspace and with
+// GOFLAGS=-mod=readonly, so the module's go.mod and go.sum pin every dependency, with the release
+// stamped as -X main.version beside -X main.date, without which golangci-lint reports the
+// module's version, (devel) for a build in a module's tree. The command and its flags are the
+// target's, so the two builds ask Go's build cache, which keys each compile by its inputs, for
+// the same compiles. `go install <package>@<version>` would also ask the proxy for the module's
+// latest version, for a deprecation notice, which no module cache answers offline. The binary is
+// the report's own: the target's is in its test's temporary directory, which is no input of the
+// report's step. The build writes into a directory of its own, which is renamed into place, so a
+// binary there is always a whole one.
 func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 	cache, err := filepath.Abs(env.Cache)
 	if err != nil {
@@ -515,12 +524,17 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 			log.Printf("quality: remove linter staging directory %s: %v", staging, err)
 		}
 	}()
-	out, err := command(ctx, staging, []string{"GOBIN=" + staging, "GOWORK=off", "GOFLAGS="}, "go", "install", golangciPackage+"@"+GolangciVersion)
+	tree, err := golangciModuleTree(ctx, staging)
+	if err != nil {
+		return "", err
+	}
+	ldflags := "-X main.version=" + strings.TrimPrefix(GolangciVersion, "v") + " -X main.date=unknown"
+	out, err := command(ctx, tree, []string{"GOWORK=off", "GOFLAGS=-mod=readonly"}, "go", "build", "-ldflags", ldflags, "-o", filepath.Join(staging, "golangci-lint"), "./cmd/golangci-lint")
 	if err != nil {
 		return "", err
 	}
 	if out.Exit != 0 {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("go install %s@%s exited %d: %s", golangciPackage, GolangciVersion, out.Exit, lastLines(out.Stderr, 20))}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("go build ./cmd/golangci-lint in %s exited %d: %s", tree, out.Exit, lastLines(out.Stderr, 20))}
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err
@@ -533,6 +547,40 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 		return "", err
 	}
 	return bin, nil
+}
+
+// golangciModuleTree returns the directory of golangciModule at GolangciVersion in the module
+// cache. Like lint's boundary target, it first uses `go list -m`, which may fetch version metadata.
+// If that names no directory, it runs `go mod download` and `go list -m` again. Each command runs
+// in dir, outside any workspace and with no GOFLAGS.
+func golangciModuleTree(ctx context.Context, dir string) (string, error) {
+	module := golangciModule + "@" + GolangciVersion
+	env := []string{"GOWORK=off", "GOFLAGS="}
+	out, err := command(ctx, dir, env, "go", "list", "-m", "-f", "{{.Dir}}", module)
+	if err != nil {
+		return "", err
+	}
+	tree := strings.TrimSpace(string(out.Stdout))
+	if out.Exit != 0 || tree == "" {
+		download, err := command(ctx, dir, env, "go", "mod", "download", module)
+		if err != nil {
+			return "", err
+		}
+		if download.Exit != 0 {
+			return "", &run.Unreadable{Reason: fmt.Sprintf("go mod download %s exited %d: %s", module, download.Exit, lastLines(download.Stderr, 20))}
+		}
+		if out, err = command(ctx, dir, env, "go", "list", "-m", "-f", "{{.Dir}}", module); err != nil {
+			return "", err
+		}
+		if out.Exit != 0 {
+			return "", &run.Unreadable{Reason: fmt.Sprintf("go list -m %s exited %d: %s", module, out.Exit, lastLines(out.Stderr, 20))}
+		}
+		tree = strings.TrimSpace(string(out.Stdout))
+	}
+	if info, err := os.Stat(tree); err != nil || !info.IsDir() {
+		return "", &run.Unreadable{Reason: fmt.Sprintf("the module cache holds no tree of %s", module)}
+	}
+	return tree, nil
 }
 
 // golangciIsFile reports whether p is a regular file.
