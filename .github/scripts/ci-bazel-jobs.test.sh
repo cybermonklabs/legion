@@ -97,7 +97,7 @@ from pathlib import Path
 
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import Graph, named_labels, path_of  # noqa: E402
+from bazel_patterns import Graph, expression, named_labels, path_of  # noqa: E402
 
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
@@ -213,6 +213,12 @@ def configurations_match_targets():
     # graph. A pattern they hold nothing for is asked of Bazel on its own, so what this case says
     # of it is what `bazel query` says (a test_suite's tests, a file, an error).
     every_test, every_rule = graph("tests(//...)"), graph("//...")
+    missing_tag = "ci-bazel-jobs-nonexistent-target-tag"
+    found, error = query(expression(["//..."], missing_tag))
+    if found is None:
+        problems.append(f"the negative-control target_tag query fails: {error}")
+    elif found:
+        problems.append(f"the nonexistent target_tag {missing_tag} matches targets: {', '.join(sorted(found))}")
     for configuration in configurations():
         name = configuration["name"]
         for flag in configuration.get("flags") or []:
@@ -229,9 +235,11 @@ def configurations_match_targets():
                 if pattern.startswith("-"):
                     continue
                 universe = every_test if tested else every_rule
-                if universe is not None and universe.names(pattern):
+                tag = pattern_set.get("target_tag")
+                if not tag and universe is not None and universe.names(pattern):
                     continue
-                found, error = query(f'tests("{pattern}")' if tested else f'"{pattern}"')
+                selected = expression([pattern], tag)
+                found, error = query(f"tests({selected})" if tested else selected)
                 if found is None:
                     problems.append(f"{name} ({pattern_set['from']}): its pattern {pattern} fails: {error}")
                 elif not found:
@@ -632,6 +640,8 @@ def every_test_target_in_a_configuration():
     for configuration in configurations():
         named = named_labels(configuration)
         for pattern_set in configuration["pattern_sets"]:
+            if pattern_set.get("target_tag"):
+                continue
             try:
                 held |= every_test.tests(pattern_set["patterns"], named, manual)
             except bazel_patterns.QueryFailed as error:
@@ -708,12 +718,12 @@ STEP_TRANSITIVE_READS = [
         "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
     ),
     (
-        "//.github/scripts:go_release_notices",
+        "//bazel/go:release_notices",
         "go.work",
-        "go-release-notices.sh runs host `go` under the root Go workspace",
+        "the declared notices actions run host `go` under the root Go workspace",
     ),
     (
-        "//.github/scripts:go_release_notices",
+        "//bazel/go:release_notices",
         "packages/envoy/infra/internal/natschart/LICENSE",
         "go-third-party-notices.sh copies the NATS Helm chart's LICENSE into the notices of "
         "pulumi-resource-envoy-infra, which links internal/natschart, and fails when it is missing or empty",

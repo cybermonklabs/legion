@@ -223,16 +223,10 @@
 #            ::error:: on stderr naming what is wrong, and prints no tag.
 # legion-targets: print the targets .github/go-release-targets.json lists for
 #            legion, one <os>/<arch> a line in the list's order, and nothing
-#            else. Every script and workflow step of this repository that
-#            acts on that list runs it and reads its lines as they are:
-#            release-build-legion.sh, which builds the targets it prints;
-#            check-legion-release-paths.sh, a pull request's release path
-#            check; release.yaml's publish job, which names the archives it
-#            checks after them; and go-release-notices.sh, which writes each
-#            target's notices in lint's go_release_notices target and in
-#            ci-caches.yaml. No other reader holds a rule of the list: a list
-#            this refuses fails go_release_notices and the release path
-#            check, which a change to the list runs. Each entry must
+#            else. The release build, release path check and publish job run this mode.
+#            Bazel's release manifest repository reads the same JSON directly and refuses an
+#            empty list or malformed target before declaring its native build/notices actions.
+#            Each entry must
 #            be two names of lower-case letters and digits on each side of
 #            one /, as every GOOS and GOARCH go knows is: go builds an empty
 #            GOOS or GOARCH for the host's own and refuses a padded one only
@@ -240,8 +234,9 @@
 #            would read either another way. An empty list, an entry of
 #            another shape, named as JSON, a list jq cannot read and a
 #            legion key that is no list are each an ::error:: and exit 1,
-#            with nothing printed, so no caller keeps a rule of its own for
-#            them. It reads the list beside this script, at
+#            with nothing printed. This helper and bazel/go/release_repositories.bzl each
+#            validate the list for their shell and repository-rule callers.
+#            It reads the list beside this script, at
 #            ../go-release-targets.json, so the checkout whose copy runs is
 #            the one whose list it reads.
 # no-credential: the tripwire a build job runs last: fail when a credential is

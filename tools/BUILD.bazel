@@ -1,11 +1,11 @@
 load("//bazel/fetch:defs.bzl", "fetch_marker")
 
-# Build the checker once in Bazel's graph, not inside the notices test. An ordinary rules_go
+# Build the checker once in Bazel's graph for the release notices actions. An ordinary rules_go
 # binary takes MODULE.bazel's workspace-wide module selection; the release/image helper builds
 # from tools/go.mod and go.sum alone. Reuse that build with GOWORK=off, -mod=readonly and cgo off,
 # and the declared Go SDK in the execution configuration, so release GOOS/GOARCH cannot select
 # the checker's host. The private HOME/build cache affects no output key; the SDK, module files,
-# helper and fetch marker are all inputs. Cold compilation belongs to the complete notices path.
+# helper and fetch marker are all inputs. Cold compilation is part of the release notices build.
 # Reuse an inherited module cache without owning it; otherwise keep writable module extractions
 # under scratch, including in an exec action where target action_env settings do not apply.
 genrule(

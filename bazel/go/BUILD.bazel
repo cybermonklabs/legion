@@ -1,3 +1,7 @@
+load(":release.bzl", "release_checks")
+
+release_checks()
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

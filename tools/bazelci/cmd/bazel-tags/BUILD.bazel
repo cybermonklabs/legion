@@ -34,7 +34,7 @@ go_test(
         "release_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//.github/scripts:go-release-notices.sh",  # keep
+        "//:.github/legion-release-stamps.json",  # keep
         "//.github/scripts:release-build-legion.sh",  # keep
         "//.github/scripts:release-push.sh",  # keep
     ],

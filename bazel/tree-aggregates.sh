@@ -102,7 +102,10 @@ patterns=()
 for dir in "${GO_TREES[@]}"; do
   patterns+=("//$dir/...")
 done
-if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary\", set(${patterns[*]}))" \
+# Release cross-links are go_binary targets beside the host binary; source trees hold only the host.
+release='(^|[^a-z0-9-])release-cross-build($|[^a-z0-9-])'
+if ! "$bazel" query --output=label_kind \
+  "kind(\"go_library|go_binary\", set(${patterns[*]})) - attr(tags, \"$release\", set(${patterns[*]}))" \
   > "$scratch/go-targets" 2> "$scratch/query.err"; then
   echo "::error::bazel query of the Go packages under ${GO_TREES[*]} failed, so each go_tree_srcs' list is unknown:" >&2
   cat "$scratch/query.err" >&2

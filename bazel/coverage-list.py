@@ -872,7 +872,7 @@ def query_rules(text):
 
 
 def load_units(checkout):
-    """{job: {unit: [(patterns, configuration), ...]}}: each pattern set of the checkout's
+    """{job: {unit: [(patterns, configuration), ...]}}: each untagged pattern set of the checkout's
     .github/ci/configurations.json (bazel_patterns.pattern_sets), under the `<job>/<unit>` its
     `from` names. Keep its whole configuration for the command, flags and configuration-wide
     manual labels; a unit may name sets of several configurations."""
@@ -881,7 +881,10 @@ def load_units(checkout):
     except bazel_patterns.ConfigurationsFailed as error:
         raise Failed(str(error)) from error
     units = {}
-    for job, unit, patterns, configuration in found:
+    for job, unit, patterns, pattern_set, configuration in found:
+        # Tagged sets select binaries; untagged build sets still own compile-only tests.
+        if pattern_set.get("target_tag"):
+            continue
         units.setdefault(job, {}).setdefault(unit, []).append((patterns, configuration))
     return units
 
