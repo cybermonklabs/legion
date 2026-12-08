@@ -355,6 +355,7 @@ jobs:
           MISE_TASK_RUN_AUTO_INSTALL: 'false'
           GIT_NO_LAZY_FETCH: '1'
           MISE_AFFECTED_BASE: ${{ steps.lint-base.outputs.base }}
+          MISE_JOBS: '4'
         run: |
           if [[ -n $MISE_AFFECTED_BASE ]]; then
             echo "MISE_AFFECTED_BASE=$MISE_AFFECTED_BASE"
@@ -492,6 +493,7 @@ jobs:
           MISE_TASK_RUN_AUTO_INSTALL: 'false'
           GIT_NO_LAZY_FETCH: '1'
           MISE_AFFECTED_BASE: ${{ steps.lint-base.outputs.base }}
+          MISE_JOBS: '4'
           DISPATCH_MODULES_MODE: ${{ steps.dispatch-modules-mode.outputs.mode }}
         run: |
           if [[ -n $MISE_AFFECTED_BASE ]]; then
