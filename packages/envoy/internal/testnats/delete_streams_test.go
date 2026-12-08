@@ -5,13 +5,20 @@ package testnats
 import (
 	"context"
 	"fmt"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // errorRecorder is t with each Errorf recorded rather than failing t, and with a deadline of its
@@ -66,60 +73,161 @@ func (r *errorRecorder) recorded() []string {
 // noAnswer is an answer's delay that holds the answer for good.
 const noAnswer = time.Duration(-1)
 
-// lateJetStream is a server whose JetStream is a client of the test's, as createUnansweredBucket's
-// stand-in is (stream_create_test.go): it answers the account information Connect reads at once,
-// answers the listing of the account's streams with one stream, LATE, after listAfter, and answers
-// the delete of LATE after deleteAfter, each of them never when its delay is noAnswer. listAsked
-// receives once the listing has reached it, and deleteAsked once the delete of LATE has. answered,
-// when it is not nil, runs once, as the stand-in answers the first account information read, just
-// before that answer leaves: Connect waits for that answer, so what answered sets holds by the time
-// Connect returns.
-func lateJetStream(t *testing.T, listAfter, deleteAfter time.Duration, answered func()) (uri string, listAsked, deleteAsked <-chan struct{}) {
+// pipeCore creates a core NATS server and clients on its in-process net.Pipe
+// transport, all inside the caller's bubble. Clients close before the server.
+//
+// Only context-bearing requests and flushes are safe here. nats.go v1.55.0's
+// newRequest, NextMsg and FlushTimeout use a process-wide timer pool that can share
+// a timer across bubbles. FlushWithContext, RequestWithContext and the JetStream
+// API avoid that pool, as do Publish, Respond and Close. The same constraint keeps
+// live NATS out of synctest in cmd/listener/publish_refusal_exception_test.go.
+func pipeCore(t testing.TB) func() *natsgo.Conn {
 	t.Helper()
-	server := start(t, "", nil)
-	conn := connectWithoutJetStream(t, server.URL(), "the JetStream stand-in")
+	server, err := natsserver.NewServer(&natsserver.Options{
+		DontListen: true,
+		NoSigs:     true,
+		NoLog:      true,
+	})
+	if err != nil {
+		t.Fatalf("create the pipe-backed NATS server: %v", err)
+	}
+	server.Start()
+	t.Cleanup(func() {
+		server.Shutdown()
+		server.WaitForShutdown()
+		synctest.Wait()
+	})
+	return func() *natsgo.Conn {
+		conn, err := natsgo.Connect(natsgo.DefaultURL,
+			natsgo.InProcessServer(server), natsgo.NoReconnect(),
+			natsgo.Timeout(left(t)))
+		if err != nil {
+			t.Fatalf("connect to the pipe-backed NATS server: %v", err)
+		}
+		t.Cleanup(conn.Close)
+		return conn
+	}
+}
+
+type delayedReplies struct {
+	t       testing.TB
+	standIn *natsgo.Conn
+
+	mu       sync.Mutex
+	stopping bool
+	timers   []*time.Timer
+	pending  sync.WaitGroup
+}
+
+func signalCleanupRequest(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (r *delayedReplies) respond(m *natsgo.Msg, body string, answered chan<- struct{}) {
+	if err := m.Respond([]byte(body)); err != nil {
+		r.mu.Lock()
+		stopping := r.stopping
+		r.mu.Unlock()
+		if !stopping {
+			r.t.Errorf("the JetStream stand-in could not answer %s: %v", m.Subject, err)
+		}
+		return
+	}
+	if answered != nil {
+		signalCleanupRequest(answered)
+	}
+}
+
+func (r *delayedReplies) answer(m *natsgo.Msg, after time.Duration, body string, answered chan<- struct{}) {
+	if after == noAnswer {
+		return
+	}
+	if after == 0 {
+		r.respond(m, body, answered)
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopping {
+		return
+	}
+	r.pending.Add(1)
+	timer := time.AfterFunc(after, func() {
+		defer r.pending.Done()
+		r.respond(m, body, answered)
+	})
+	r.timers = append(r.timers, timer)
+}
+
+// close stops pending timers and joins running replies before closing the stand-in.
+func (r *delayedReplies) close() {
+	r.mu.Lock()
+	r.stopping = true
+	for _, timer := range r.timers {
+		if timer.Stop() {
+			r.pending.Done()
+		}
+	}
+	r.mu.Unlock()
+	r.pending.Wait()
+	r.standIn.Close()
+}
+
+// lateJetStream serves JetStream API replies on a core NATS server inside the
+// caller's bubble, as createUnansweredBucket's stand-in does on a real socket.
+// It answers account information at once, lists LATE after listAfter, and answers
+// its delete after deleteAfter; noAnswer withholds the corresponding reply.
+// listAsked and deleteAsked signal their requests, and deleteAnswered signals a
+// successful delete reply. answered runs once just before the first account
+// reply, so what it sets holds before the returned client's readiness read ends.
+func lateJetStream(t testing.TB, listAfter, deleteAfter time.Duration, answered func()) (client *natsgo.Conn, listAsked, deleteAsked, deleteAnswered <-chan struct{}) {
+	t.Helper()
+	open := pipeCore(t)
+	standIn := open()
+	replies := &delayedReplies{t: t, standIn: standIn}
+	t.Cleanup(replies.close)
 	listed := make(chan struct{}, 1)
 	deleted := make(chan struct{}, 1)
-	asked := func(signal chan<- struct{}) {
-		select {
-		case signal <- struct{}{}:
-		default:
-		}
-	}
-	answer := func(m *natsgo.Msg, after time.Duration, body string) {
-		if after == noAnswer {
-			return
-		}
-		time.AfterFunc(after, func() { _ = m.Respond([]byte(body)) })
-	}
+	answeredDelete := make(chan struct{}, 1)
 	var firstInfo sync.Once
-	if _, err := conn.Subscribe("$JS.API.>", func(m *natsgo.Msg) {
+	if _, err := standIn.Subscribe("$JS.API.>", func(m *natsgo.Msg) {
 		switch m.Subject {
 		case "$JS.API.INFO":
 			if answered != nil {
 				firstInfo.Do(answered)
 			}
-			_ = m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.account_info_response"}`))
+			replies.answer(m, 0, `{"type":"io.nats.jetstream.api.v1.account_info_response"}`, nil)
 		case "$JS.API.STREAM.NAMES":
-			asked(listed)
-			answer(m, listAfter, `{"type":"io.nats.jetstream.api.v1.stream_names_response","total":1,"offset":0,"limit":1024,"streams":["LATE"]}`)
+			signalCleanupRequest(listed)
+			replies.answer(m, listAfter, `{"type":"io.nats.jetstream.api.v1.stream_names_response","total":1,"offset":0,"limit":1024,"streams":["LATE"]}`, nil)
 		case "$JS.API.STREAM.DELETE.LATE":
-			asked(deleted)
-			answer(m, deleteAfter, `{"type":"io.nats.jetstream.api.v1.stream_delete_response","success":true}`)
+			signalCleanupRequest(deleted)
+			replies.answer(m, deleteAfter, `{"type":"io.nats.jetstream.api.v1.stream_delete_response","success":true}`, answeredDelete)
 		}
 	}); err != nil {
 		t.Fatalf("subscribe the JetStream stand-in: %v", err)
 	}
-	if err := conn.FlushWithContext(Context(t)); err != nil {
+	if err := standIn.FlushWithContext(Context(t)); err != nil {
 		t.Fatalf("flush the JetStream stand-in: %v", err)
 	}
-	return server.URL(), listed, deleted
+	client = open()
+	ready, err := client.JetStream(MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the cleanup connection's readiness: %v", err)
+	}
+	if _, err := ready.AccountInfo(natsgo.Context(Context(t))); err != nil {
+		t.Fatalf("read the cleanup connection's JetStream account information: %v", err)
+	}
+	return client, listed, deleted, answeredDelete
 }
 
 // inTime fails t unless a cleanup whose request the server never answered returned by end, the
 // recorder's own deadline, and its failure, failure, names the end its wait was given as an
 // RFC 3339 time no later than end.
-func inTime(t *testing.T, failure string, returned, end time.Time) {
+func inTime(t testing.TB, failure string, returned, end time.Time) {
 	t.Helper()
 	if returned.After(end) {
 		t.Errorf("the cleanup returned at %s, past the test's deadline %s", returned.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
@@ -171,90 +279,177 @@ func TestTheCleanupDeletesEveryStreamOfTheTestsAccount(t *testing.T) {
 	}
 }
 
-// The cleanup waits for the answer to a delete the server sends past nats.go's own wait for a
-// JetStream request: at a load near 1,400 on 288 CPUs the shared server answered cmd/listener's
-// deletes later than that, and the cleanup failed two tests that had passed. That span is the
-// row's subject: the stand-in answers the delete lateDelete, 6 s, after it is asked, a second past
-// nats.go's 5 s, and a cleanup that returned sooner than lateDelete did not wait for that answer.
+// The cleanup waits for a delete answer that arrives after nats.go's own
+// five-second JetStream request wait. The stand-in answers six seconds after the
+// delete reaches it. That span is the row's subject: a cleanup that returns sooner
+// did not wait for the delayed answer.
+// The stand-in's delay and the cleanup's elapsed time use the bubble's clock.
 func TestTheCleanupWaitsForADeleteAnsweredPastNatsGosOwnWait(t *testing.T) {
 	t.Parallel()
-	lateDelete := natsDefaultWait + time.Second
-	uri, _, deleteAsked := lateJetStream(t, 0, lateDelete, nil)
-	recorder := &errorRecorder{TB: t}
-	begun := time.Now()
-	deleteStreams(recorder, uri)
-	took := time.Since(begun)
-	t.Logf("the cleanup returned %s after it began; the stand-in answers the delete %s after it is asked", took, lateDelete)
-	if errs := recorder.recorded(); len(errs) != 0 {
-		t.Fatalf("the cleanup of a stream whose delete is answered %s late failed: %q", lateDelete, errs)
-	}
-	select {
-	case <-deleteAsked:
-	default:
-		t.Fatal("the cleanup never asked the server to delete LATE")
-	}
-	if took < lateDelete {
-		t.Fatalf("the cleanup returned after %s, before the delete's answer %s after it was asked", took, lateDelete)
-	}
+	testwait.Bubble(t, func(t testing.TB) {
+		lateDelete := natsDefaultWait + time.Second
+		conn, _, deleteAsked, deleteAnswered := lateJetStream(t, 0, lateDelete, nil)
+		recorder := &errorRecorder{TB: t}
+		begun := time.Now()
+		deleteStreamsOn(recorder, conn)
+		took := time.Since(begun)
+		t.Logf("the cleanup returned %s after it began; the stand-in answers the delete %s after it is asked", took, lateDelete)
+		select {
+		case <-deleteAsked:
+		default:
+			t.Fatal("the cleanup never asked the server to delete LATE")
+		}
+		if errs := recorder.recorded(); len(errs) != 0 {
+			t.Fatalf("the cleanup of a stream whose delete is answered %s late failed: %q", lateDelete, errs)
+		}
+		if took < lateDelete {
+			t.Fatalf("the cleanup returned after %s, before the delete's answer %s after it was asked", took, lateDelete)
+		}
+		synctest.Wait()
+		select {
+		case <-deleteAnswered:
+		default:
+			t.Fatal("the cleanup returned without the stand-in sending the delete's answer")
+		}
+	})
 }
 
-// A delete the server never answers fails the cleanup by name before the test's deadline, so a
-// cleanup that waits until that deadline still ends by it. That span is the row's subject: the
-// recorder's deadline is 2*window after the stand-in answers Connect's account read, so Connect's
-// dial and read run under the test's own deadline, the cleanup's wait ends halfway to the
-// recorder's deadline (testDeadline), and the cleanup must have returned by that deadline, its
-// failure naming an end no later than it (inTime).
+// A delete the server never answers fails the cleanup by name before the test's
+// deadline. The recorder's deadline is 2*window after the stand-in answers the
+// client's readiness account read. The cleanup's wait ends halfway to that
+// deadline (testDeadline); its actual return and the end named in its failure
+// must both be no later than that deadline (inTime), all on the bubble's clock.
 func TestACleanupDeleteTheServerNeverAnswersFailsByNameInTime(t *testing.T) {
-	// Not parallel: a wall-clock bound close to what it waits for: the cleanup's wait ends a window
-	// after the stand-in's answer, and the row fails when the cleanup returns a window after that,
-	// as a test running beside it can make it do.
-	const window = time.Second
-	recorder := &errorRecorder{TB: t}
-	uri, _, deleteAsked := lateJetStream(t, 0, noAnswer, func() { recorder.endIn(2 * window) })
-	deleteStreams(recorder, uri)
-	returned := time.Now()
-	end := recorder.ownEnd()
-	errs := recorder.recorded()
-	t.Logf("the cleanup returned at %s, with the test's deadline at %s: %q", returned.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), errs)
-	select {
-	case <-deleteAsked:
-	default:
-		t.Fatalf("the cleanup never asked the server to delete LATE: %q", errs)
-	}
-	if len(errs) != 1 || !strings.Contains(errs[0], "delete the test's stream LATE: no answer by ") || !strings.Contains(errs[0], "short of the test's deadline") {
-		t.Fatalf("a cleanup whose delete is never answered failed with %q, want one failure naming the stream and the test's deadline", errs)
-	}
-	inTime(t, errs[0], returned, end)
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const window = time.Second
+		recorder := &errorRecorder{TB: t}
+		conn, _, deleteAsked, _ := lateJetStream(t, 0, noAnswer, func() { recorder.endIn(2 * window) })
+		deleteStreamsOn(recorder, conn)
+		returned := time.Now()
+		end := recorder.ownEnd()
+		errs := recorder.recorded()
+		t.Logf("the cleanup returned at %s, with the test's deadline at %s: %q", returned.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), errs)
+		select {
+		case <-deleteAsked:
+		default:
+			t.Fatalf("the cleanup never asked the server to delete LATE: %q", errs)
+		}
+		if len(errs) != 1 || !strings.Contains(errs[0], "delete the test's stream LATE: no answer by ") || !strings.Contains(errs[0], "short of the test's deadline") {
+			t.Fatalf("a cleanup whose delete is never answered failed with %q, want one failure naming the stream and the test's deadline", errs)
+		}
+		inTime(t, errs[0], returned, end)
+	})
 }
 
-// A listing the server never answers fails the cleanup by name before the test's deadline: a
-// listing that ended with nothing listed once left every stream of the account in place, and the
-// cleanup said nothing. The span is the row's subject, as in
-// TestACleanupDeleteTheServerNeverAnswersFailsByNameInTime, and no delete follows the listing.
+// An unanswered listing fails the cleanup by name before the test's deadline.
+// An empty name channel does not prove that the listing succeeded, so the cleanup
+// also checks the iterator's error. No delete follows an unanswered listing.
+// As in TestACleanupDeleteTheServerNeverAnswersFailsByNameInTime, the row checks
+// both the cleanup's return and the end named in its failure, on the bubble's clock.
 func TestACleanupListingTheServerNeverAnswersFailsByNameInTime(t *testing.T) {
-	// Not parallel: a wall-clock bound close to what it waits for: the cleanup's wait ends a window
-	// after the stand-in's answer, and the row fails when the cleanup returns a window after that,
-	// as a test running beside it can make it do.
-	const window = time.Second
-	recorder := &errorRecorder{TB: t}
-	uri, listAsked, deleteAsked := lateJetStream(t, noAnswer, 0, func() { recorder.endIn(2 * window) })
-	deleteStreams(recorder, uri)
-	returned := time.Now()
-	end := recorder.ownEnd()
-	errs := recorder.recorded()
-	t.Logf("the cleanup returned at %s, with the test's deadline at %s: %q", returned.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), errs)
-	select {
-	case <-listAsked:
-	default:
-		t.Fatalf("the cleanup never asked the server for the account's streams: %q", errs)
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const window = time.Second
+		recorder := &errorRecorder{TB: t}
+		conn, listAsked, deleteAsked, _ := lateJetStream(t, noAnswer, 0, func() { recorder.endIn(2 * window) })
+		deleteStreamsOn(recorder, conn)
+		returned := time.Now()
+		end := recorder.ownEnd()
+		errs := recorder.recorded()
+		t.Logf("the cleanup returned at %s, with the test's deadline at %s: %q", returned.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), errs)
+		select {
+		case <-listAsked:
+		default:
+			t.Fatalf("the cleanup never asked the server for the account's streams: %q", errs)
+		}
+		if len(errs) != 1 || !strings.Contains(errs[0], "list the test's streams to delete them: no answer by ") || !strings.Contains(errs[0], "short of the test's deadline") {
+			t.Fatalf("a cleanup whose listing is never answered failed with %q, want one failure naming the listing and the test's deadline", errs)
+		}
+		synctest.Wait()
+		select {
+		case <-deleteAsked:
+			t.Error("the cleanup asked for a delete with no listing answered")
+		default:
+		}
+		inTime(t, errs[0], returned, end)
+	})
+}
+
+// failedConnectRecorder ends only the attempted Connect's goroutine on Fatalf.
+// Its deadline leaves the child's shared waits time to observe the server's close.
+type failedConnectRecorder struct {
+	*errorRecorder
+}
+
+func (r *failedConnectRecorder) Fatalf(format string, args ...any) {
+	r.Errorf(format, args...)
+	runtime.Goexit()
+}
+
+func (r *failedConnectRecorder) Deadline() (time.Time, bool) {
+	return testwait.GiveUpAt(r.TB)
+}
+
+// A core connection whose JetStream readiness fails closes before ownership can
+// reach the caller. The child keeps the real socket and readiness clocks, with a
+// separate, later deadline for observing the server's open-client count.
+func TestAConnectWhoseJetStreamNeverAnswersClosesItsConnection(t *testing.T) {
+	t.Parallel()
+	const marker = "ENVOY_TEST_CONNECT_WITHOUT_JETSTREAM_CHILD"
+	if os.Getenv(marker) != "1" {
+		stdout, stderr, err := testwait.RunChild(t, os.Args[0], 2*time.Minute,
+			"^TestAConnectWhoseJetStreamNeverAnswersClosesItsConnection$", marker+"=1")
+		if err != nil || !strings.Contains(stdout, "--- PASS: TestAConnectWhoseJetStreamNeverAnswersClosesItsConnection (") {
+			t.Fatalf("the failed Connect's connection-close child did not pass: %v\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		t.Logf("the connection-close child passed:\n%s\nstderr:\n%s", stdout, stderr)
+		return
 	}
-	if len(errs) != 1 || !strings.Contains(errs[0], "list the test's streams to delete them: no answer by ") || !strings.Contains(errs[0], "short of the test's deadline") {
-		t.Fatalf("a cleanup whose listing is never answered failed with %q, want one failure naming the listing and the test's deadline", errs)
+
+	server, err := natsserver.NewServer(&natsserver.Options{
+		Host:   testport.LoopbackIP().String(),
+		Port:   -1,
+		NoSigs: true,
+		NoLog:  true,
+	})
+	if err != nil {
+		t.Fatalf("create the core NATS server: %v", err)
 	}
-	select {
-	case <-deleteAsked:
-		t.Error("the cleanup asked for a delete with no listing answered")
-	default:
+	started := make(chan struct{})
+	t.Cleanup(func() {
+		server.Shutdown()
+		server.WaitForShutdown()
+		<-started
+	})
+	go func() {
+		defer close(started)
+		server.Start()
+	}()
+	testwait.Until(t, "the core NATS server to listen", func() (bool, bool) {
+		listening := server.Addr() != nil
+		return listening, listening
+	})
+
+	recorder := &failedConnectRecorder{errorRecorder: &errorRecorder{TB: t}}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		Connect(recorder, server.ClientURL()).Close()
+	}()
+	testwait.Receive(t, "Connect to end after its JetStream readiness fails", ended)
+	if errs := recorder.recorded(); len(errs) != 1 || !strings.Contains(errs[0], "JetStream to answer an operation") {
+		t.Fatalf("Connect without JetStream recorded %q, want one JetStream-readiness failure", errs)
 	}
-	inTime(t, errs[0], returned, end)
+	stats, err := server.Varz(nil)
+	if err != nil {
+		t.Fatalf("read the core NATS server's connection totals: %v", err)
+	}
+	if stats.TotalConnections == 0 {
+		t.Fatal("the core NATS server never took the attempted Connect's connection")
+	}
+	testwait.Until(t, "the server still holds the connection the failed Connect opened", func() (int, bool) {
+		open := server.NumClients()
+		return open, open == 0
+	})
 }
