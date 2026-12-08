@@ -126,10 +126,10 @@ func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *
 // generation and of the entry its row stands on, and only while the issue is in verifying. A
 // merger's held merging task of another entry is refused naming both entries. A task of another
 // generation, a task of another phase, another role's claim holding the merging task, and the
-// merger's own merging task while the issue is not in verifying (here in implementing, after a move
-// back) are each refused HANDOFF_NO_RUN with their case's reason. None records a completion or
-// clears what the issue still owes its merger.
-func TestAMergersCompletionFromAHeldTaskOtherThanItsUnreadMergeInVerifyingIsRefused(t *testing.T) {
+// merger's own merging task while the issue is in implementing, after a move back, are each
+// refused HANDOFF_NO_RUN with their case's reason. None records a completion or clears what the
+// issue still owes its merger.
+func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		role        claim.Role
