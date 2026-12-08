@@ -1525,7 +1525,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 		// with 55P03, rolls back and arms its retry pause.
 		var fillErr error
 		fillReturned := false
-		testwait.Until(t, "FillIssueSessions to arm its retry pause behind the truncate (a batch's nowait failed with 55P03), or to return", func() (string, bool) {
+		testwait.Until(t, "FillIssueSessions to arm its retry pause behind the truncate (a batch's nowait failed with "+pgerrcode.LockNotAvailable+"), or to return", func() (string, bool) {
 			requireNoWaitCycle(t, ctx, db, "while the fill retries behind the truncate")
 			select {
 			case fillErr = <-fillDone:
@@ -1539,7 +1539,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 			return "the fill has neither returned nor armed its retry pause", false
 		})
 		if fillReturned {
-			t.Fatalf("FillIssueSessions returned (err=%v) while the truncate held ACCESS EXCLUSIVE on events, want it to retry on 55P03 until the truncate commits", fillErr)
+			t.Fatalf("FillIssueSessions returned (err=%v) while the truncate held ACCESS EXCLUSIVE on events, want it to retry on "+pgerrcode.LockNotAvailable+" until the truncate commits", fillErr)
 		}
 		requireNoWaitCycle(t, ctx, db, "while the fill pauses behind the truncate's locks")
 

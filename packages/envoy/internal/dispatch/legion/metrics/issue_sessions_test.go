@@ -1593,7 +1593,7 @@ func TestTwoFillsEachReturnOnlyOnceTheFillHasEnded(t *testing.T) {
 		t.Errorf("two fills at once: %s", found)
 	}
 	gives := controlledFill(controlFill{statements: statements, returnWhenLocked: true})
-	requireControlFails(t, "a fill that returns on 55P03", twoFillsAtOnce(t, gives), "return: ")
+	requireControlFails(t, "a fill that returns on "+pgerrcode.LockNotAvailable, twoFillsAtOnce(t, gives), "return: ")
 }
 
 // fillRowCondition is the condition of the fill-row migration's insert, which the controls replace.

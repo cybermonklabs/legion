@@ -124,11 +124,11 @@ func TestTheEventWriteIDsMigrationCreatesItsTable(t *testing.T) {
 		err := insertWriteID(ctx, store, refused.writeID, refused.eventID)
 		refusal := ReadSQLState(err)
 		if !refusal.Is(pgerrcode.UniqueViolation) || refusal.PgError().ConstraintName != refused.constraint {
-			t.Errorf("%s: %v, want SQLSTATE 23505 from %s", refused.name, err, refused.constraint)
+			t.Errorf("%s: %v, want SQLSTATE "+pgerrcode.UniqueViolation+" from %s", refused.name, err, refused.constraint)
 		}
 	}
 	if err := insertWriteID(ctx, store, "5d2f8c1b-3a4e-4f6d-8b9c-0e1f2a3b4c5d", 1<<40); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
-		t.Errorf("a UUID beside no event: %v, want SQLSTATE 23503 from the key to events", err)
+		t.Errorf("a UUID beside no event: %v, want SQLSTATE "+pgerrcode.ForeignKeyViolation+" from the key to events", err)
 	}
 	if want := eventWriteIDsUUID + " " + strconv.FormatInt(marked, 10) + " ACME-1"; keptWriteIDs(t, store) != want {
 		t.Fatalf("the table keeps %q, want %q", keptWriteIDs(t, store), want)

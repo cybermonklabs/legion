@@ -668,7 +668,7 @@ func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRe
 	refusal := store.ReadSQLState(err)
 	if !refusal.Is(pgerrcode.ObjectNotInPrerequisiteState) ||
 		!strings.Contains(refusal.PgError().Message, "the events that carry them stay") || !strings.Contains(refusal.PgError().Message, "a second event") {
-		t.Fatalf("the way back over the UUID's row: %v, want SQLSTATE 55000 saying the events that carry the UUIDs stay and a copy would land on a second event", err)
+		t.Fatalf("the way back over the UUID's row: %v, want SQLSTATE "+pgerrcode.ObjectNotInPrerequisiteState+" saying the events that carry the UUIDs stay and a copy would land on a second event", err)
 	}
 	r.requireOneRow(t)
 	var recorded bool

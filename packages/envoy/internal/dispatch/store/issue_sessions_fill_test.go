@@ -422,7 +422,7 @@ func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
 			wg.Wait()
 		})
 
-		reading := testwait.Until(t, "FillIssueSessions beside the held lock of issue_sessions to return, to arm its retry pause (a batch's nowait lock failed with 55P03), or to wait on the helper's backend", func() (heldFill, bool) {
+		reading := testwait.Until(t, "FillIssueSessions beside the held lock of issue_sessions to return, to arm its retry pause (a batch's nowait lock failed with "+pgerrcode.LockNotAvailable+"), or to wait on the helper's backend", func() (heldFill, bool) {
 			var r heldFill
 			select {
 			case r.result = <-done:
@@ -449,7 +449,7 @@ func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
 	reading, _, _ := fillBesideHeldLock(t, ended)
 	switch {
 	case reading.paused:
-		t.Fatalf("FillIssueSessions after the fill ended armed its retry pause beside a held lock of issue_sessions: a batch tried a table lock (nowait, 55P03) where the fill should lock nothing; reading %+v", reading)
+		t.Fatalf("FillIssueSessions after the fill ended armed its retry pause beside a held lock of issue_sessions: a batch tried a table lock (nowait, "+pgerrcode.LockNotAvailable+") where the fill should lock nothing; reading %+v", reading)
 	case len(reading.waiting) > 0:
 		t.Fatalf("backends %v of the store wait on the helper that holds issue_sessions: FillIssueSessions after the fill ended waits for a table lock where it should lock nothing; reading %+v", reading.waiting, reading)
 	case !reading.returned || reading.result.err != nil || reading.result.rows != 0:
@@ -561,7 +561,7 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 		// behind updater's ROW EXCLUSIVE, got 55P03 and armed its retry pause.
 		var fillErr error
 		finished := false
-		testwait.Until(t, "FillIssueSessions to arm its retry pause behind updater's ROW EXCLUSIVE (a batch's nowait failed with 55P03), or to return", func() (string, bool) {
+		testwait.Until(t, "FillIssueSessions to arm its retry pause behind updater's ROW EXCLUSIVE (a batch's nowait failed with "+pgerrcode.LockNotAvailable+"), or to return", func() (string, bool) {
 			select {
 			case fillErr = <-fillDone:
 				finished = true
