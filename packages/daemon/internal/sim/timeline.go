@@ -84,7 +84,7 @@ type Stand struct {
 	// Unknown demand is counted conservatively, not read as an exemption (assumptions 33, 34).
 	Demand SlotDemand
 	// Holds says the issue holds one of the cap's slots and Blocked that a wait stands over it:
-	// a hold, a design gate, an unfinished blocked_by link, an open child or an unanswered ask.
+	// a hold, a design gate, an unfinished blocked_by link or an open child.
 	Holds   bool
 	Blocked bool
 	// PastReview says the issue stands past its review, in accepting, retro or merging.

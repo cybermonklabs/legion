@@ -113,8 +113,8 @@ type IssueState struct {
 	// Waiting says the issue waits on something outside it: a hold, a design gate, another
 	// issue, its children or a person.
 	Waiting bool
-	// WaitKind is what it waits on (WaitHeld, WaitGate, WaitLink, WaitChildren or
-	// WaitPerson), "" where it waits on nothing.
+	// WaitKind is what it waits on (WaitHeld, WaitGate, WaitLink or WaitChildren),
+	// "" where it waits on nothing.
 	WaitKind string
 	// Ready says the merger has marked the work the issue runs in merging ready: its own work
 	// is over and the issue waits in merging for the merge itself. A rule that gives the slot

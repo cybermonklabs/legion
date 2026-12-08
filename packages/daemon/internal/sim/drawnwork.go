@@ -88,9 +88,8 @@ func (r *run) drawLengths() {
 	segment, sendBack := r.draws.of(DrawSegment), r.draws.of(DrawSendBack)
 	for _, key := range r.keys {
 		iss := r.issues[key]
-		own := len(iss.in.Timeline.Segments) > 0
 		for _, stage := range iss.stages {
-			r.drawStage(stage, own, segment, sendBack)
+			r.drawStage(stage, iss.in, segment, sendBack)
 		}
 		if len(iss.stages) > 0 {
 			iss.left = iss.stages[0].pieces[0].length
@@ -110,7 +109,8 @@ func (r *run) drawLengths() {
 // issue's own record that ended before the window's start is the state the run enters there
 // (run.enter): it keeps the send-back the record shows, and adds no round. The pieces run back to
 // back from the stage's start.
-func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
+func (r *run) drawStage(stage *stage, in *window.Issue, segment, sendBack *rand.Rand) {
+	own := len(in.Timeline.Segments) > 0
 	// Future terminal facts of the held-out window are outcomes, not forecast inputs.
 	// Drawn forward work ends when its modelled pieces and queue obligations finish;
 	// recorded parking or censoring does not change that.
@@ -123,8 +123,18 @@ func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
 	pieces, rounds := make([]piece, 0, len(forward)), 0
 	var draw func(each piece)
 	draw = func(each piece) {
+		if !each.answer.IsZero() {
+			each.length, each.turns = max(each.answer.Sub(each.recStart), 0), nil
+			each.back, each.backFrom, each.backTo = "", "", ""
+			each.backAt, each.backMove, each.backConflict = time.Time{}, nil, false
+			pieces = append(pieces, each)
+			return
+		}
 		work := r.lengths.Segment(each.phase, segment)
 		each.length, each.turns = work.Length, work.Turns
+		if each.phase == phase.AwaitingPerson {
+			each.turns = nil
+		}
 		r.drew[DrawnSegment]++
 		if own && each.recEnd.Before(r.w.From) {
 			pieces = append(pieces, each)
@@ -154,12 +164,21 @@ func (r *run) drawStage(stage *stage, own bool, segment, sendBack *rand.Rand) {
 		draw(piece{phase: each.phase, recStart: each.recEnd, recEnd: each.recEnd, approved: approved, merged: merged})
 	}
 	for _, each := range forward {
+		// Bind only original forward person pieces, never the synthetic pieces draw adds.
+		// No endpoint or held-out answer participates in that identity decision.
+		if own && each.phase == phase.AwaitingPerson {
+			each.answer = r.personAnswer(in, each.recStart)
+		}
 		draw(each)
 	}
 	due := time.Duration(0)
 	for at := range pieces {
 		pieces[at].due = due
-		due += pieces[at].length
+		// An absolute answer supplies no fresh duration to a later start. Following modeled
+		// pieces fall due back to back from the actual end, not a second response interval.
+		if pieces[at].answer.IsZero() {
+			due += pieces[at].length
+		}
 	}
 	stage.pieces = pieces
 }
@@ -182,36 +201,80 @@ func reworkOf(path []phase.Phase, to, sent phase.Phase) []phase.Phase {
 	return nil
 }
 
-// drawAnswers gives each ask of the window the moment the models say a person answered it: its
-// own opening plus the time they draw. The record's own asks open the waits, which R5 takes
-// from the held-out window; only the time they wait is the models'.
+// personAnswer binds a recorded person piece to its wait by start alone. An explicit ask ID
+// wins; without one, an exact artifact with one eligible approval is enough. Ask records hold
+// no version, so none is inferred. Ambiguous or missing identity retains the Segment model.
+// This is called only on original forward pieces, before generated rework exists.
+func (r *run) personAnswer(in *window.Issue, start time.Time) time.Time {
+	var answer time.Time
+	var bound string
+	for _, wait := range in.Timeline.Waits {
+		if wait.Kind != window.WaitPerson || !wait.Start.Equal(start) {
+			continue
+		}
+		match := -1
+		for at, ask := range in.Asks {
+			if ask.Opened.After(wait.Start) {
+				continue
+			}
+			if wait.Ask != "" {
+				if ask.ID != wait.Ask {
+					continue
+				}
+			} else if wait.Artifact == "" || ask.Kind != "approval" || ask.Artifact != wait.Artifact {
+				continue
+			}
+			if match >= 0 {
+				return time.Time{}
+			}
+			match = at
+		}
+		if match < 0 {
+			continue
+		}
+		ask := in.Asks[match]
+		if bound != "" && bound != ask.ID {
+			return time.Time{}
+		}
+		bound, answer = ask.ID, r.answeredAt(ask.ID, ask.Answered)
+	}
+	return answer
+}
+
+// drawAnswers samples each ask once before lengths and signals read it. Its opening is input;
+// the modeled close is that opening plus the sampled duration, never a held-out answer or state.
 func (r *run) drawAnswers() {
 	if r.lengths == nil {
 		return
 	}
 	draw := r.draws.of(DrawAnswer)
-	r.answers = make(map[string][]time.Time, len(r.keys))
+	take := func(id string, opened time.Time) {
+		if _, known := r.answers[id]; known {
+			return
+		}
+		if r.answers == nil {
+			r.answers = make(map[string]time.Time)
+		}
+		r.answers[id] = opened.Add(r.lengths.Answer(draw))
+		r.drew[DrawnAnswer]++
+	}
 	for _, key := range r.keys {
-		asks := r.w.Issues[key].Asks
-		if len(asks) == 0 {
-			continue
+		for _, ask := range r.w.Issues[key].Asks {
+			take(ask.ID, ask.Opened)
 		}
-		answered := make([]time.Time, len(asks))
-		for at, ask := range asks {
-			answered[at] = ask.Opened.Add(r.lengths.Answer(draw))
-			r.drew[DrawnAnswer]++
-		}
-		r.answers[key] = answered
+	}
+	for _, ask := range r.w.Signals.Asks {
+		take(ask.ID, ask.Opened)
 	}
 }
 
-// answeredAt is when the ask at place of the issue key was answered: the moment the models
-// drew where the run takes its lengths from them, and the record's own otherwise.
-func (r *run) answeredAt(key string, place int, ask window.Ask) time.Time {
-	if answers := r.answers[key]; place < len(answers) {
-		return answers[place]
+// answeredAt is the ask's absolute sampled answer moment in a modeled run, or its recorded
+// answer in replay. Both the person piece and approvals signal read this same answer.
+func (r *run) answeredAt(id string, recorded time.Time) time.Time {
+	if answer, drawn := r.answers[id]; drawn {
+		return answer
 	}
-	return ask.Answered
+	return recorded
 }
 
 // drawStay gives a pull request offered to a merge queue the outcome the models draw in place

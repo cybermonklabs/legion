@@ -537,9 +537,9 @@ type run struct {
 	// each kind (Report.Distributions).
 	lengths Lengths
 	drew    map[Drawn]int
-	// answers is the moment each ask of an issue was answered, by the issue's key, where the
-	// models give the time a person takes rather than the record.
-	answers map[string][]time.Time
+	// answers is each ask's one absolute sampled answer moment, keyed by its Dispatch ID,
+	// shared by the person piece and approvals signal, including signal-only asks.
+	answers map[string]time.Time
 	// order is each issue in the order of keys, and active the issues a pass, the record and
 	// the end of held work can act on at the run's moment: those that hold a slot, run work,
 	// have a start due, are in flight or have an end held, and those a change has left a
@@ -629,23 +629,21 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		admission: admission,
 		merge:     merge,
 		priority:  priority,
-		stops: admission.WaitStopsPhase(WaitLink) || admission.WaitStopsPhase(WaitChildren) ||
-			admission.WaitStopsPhase(WaitPerson),
-		draws:    newDraws(opts.Seed),
-		issues:   make(map[string]*issueRun, len(w.Issues)),
-		queues:   make(map[string]*queueRun, len(w.Repositories)),
-		children: map[string][]childLink{},
-		blocking: map[string][]blockLink{},
-		scenario: opts.Scenario,
-		slowdown: opts.Slowdown,
-		bases:    baseIndexes{repos: w.Repositories},
+		stops:     admission.WaitStopsPhase(WaitLink) || admission.WaitStopsPhase(WaitChildren),
+		draws:     newDraws(opts.Seed),
+		issues:    make(map[string]*issueRun, len(w.Issues)),
+		queues:    make(map[string]*queueRun, len(w.Repositories)),
+		children:  map[string][]childLink{},
+		blocking:  map[string][]blockLink{},
+		scenario:  opts.Scenario,
+		slowdown:  opts.Slowdown,
+		bases:     baseIndexes{repos: w.Repositories},
 		// The window's reader keeps its down spans and its boots as it read them; the run
 		// reads the spans no pass runs in from both.
 		daemonDown: daemonDownSpans(w),
 		// No pass has read the holders yet.
 		holdersMoved: true,
 	}
-	r.signals = newSignalsRun(w)
 	// A run of every seed reads what it reads of the window alone once for all of them; a run
 	// of one seed reads its own.
 	fitted := opts.fitted
@@ -670,8 +668,9 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	}
 	r.dropRounds()
 	r.drawWork()
-	r.drawLengths()
 	r.drawAnswers()
+	r.drawLengths()
+	r.signals = newSignalsRun(r)
 	for _, key := range r.keys {
 		for _, link := range w.Issues[key].Parents {
 			r.children[link.Parent] = append(r.children[link.Parent], childLink{child: key, from: link.From, to: link.To})
@@ -999,10 +998,13 @@ func (r *run) scheduleFacts() {
 		for _, rank := range iss.in.Rank {
 			r.schedule(event{at: rank.At, kind: PassPriority, issue: key})
 		}
-		for place, ask := range iss.in.Asks {
-			r.schedule(event{at: ask.Opened, kind: PassWaitStart, issue: key})
-			r.schedule(event{at: r.answeredAt(key, place, ask), kind: PassWaitEnd, issue: key})
+	}
+	for _, fact := range r.signals.asks {
+		kind := PassWaitStart
+		if fact.event.Kind == signals.AskAnswered {
+			kind = PassWaitEnd
 		}
+		r.schedule(event{at: fact.at, kind: kind, issue: fact.event.Issue})
 	}
 	// No pass runs while the daemon is down or a process of it initializes (run.daemonDown), so
 	// the first pass after each such span runs at its end.
@@ -1422,10 +1424,10 @@ func (r *run) due(iss *issueRun) bool {
 // step, under a rule that holds it before its merge and its retro (retroHold); a hold on an
 // ancestor of it and the design gate of its tree standing closed, in the order of the parent
 // links; a blocked_by link whose blocker is not finished, where the rule lets one stand
-// (slotRule.linkWaitHolds); an open child holding the first worker phase of an issue standing at
-// admitted (firstPhaseHold); and an ask of it that stands unanswered. ""
-// is where nothing does. The holds and the gates stand at the moments the record gives them, and
-// the links, the children and the asks are read against the run's own work. The links are the
+// (slotRule.linkWaitHolds); and an open child holding the first worker phase of an issue standing
+// at admitted (firstPhaseHold). "" is where nothing does. A standing ask alone holds no start:
+// the explicit awaiting_person piece runs the genuine wait. Holds and gates stand at recorded
+// moments, and links and children are read against the run's own work. Links are the
 // issue's own facts (issueRun.factsAt): a child the run brought into being before the record
 // created it waits on each link it was created with from the run's filing on.
 //
@@ -1464,7 +1466,12 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	if admitted {
 		gateOpen, gateSince = r.gateOf(tree)
 	}
-	gateHolds := !gateOpen && (tree != iss.key || iss.started) && !iss.worksWithoutSlot()
+	rootHousekeeping := false
+	if stage := iss.current(); tree == iss.key && stage != nil && iss.piece < len(stage.pieces) {
+		next := stage.pieces[iss.piece].phase
+		rootHousekeeping = next == phase.Admitted || next == phase.AwaitingPerson
+	}
+	gateHolds := !gateOpen && (tree != iss.key || iss.started) && !rootHousekeeping && !iss.worksWithoutSlot()
 	// The gate is read where the walk of the holds meets the tree's root, so a hold above it
 	// and a gate below it are met in the order of the parent links, and after the walk where
 	// the tree's root stands on none of them.
@@ -1503,11 +1510,6 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	if admitted && gateOpen {
 		if since, held := r.firstPhaseHold(iss, tree, gateSince, iss.current().arrive); held {
 			return WaitChildren, since
-		}
-	}
-	for place, ask := range iss.in.Asks {
-		if standing(ask.Opened, r.answeredAt(iss.key, place, ask), r.now) {
-			return WaitPerson, ask.Opened
 		}
 	}
 	return "", time.Time{}
@@ -1813,14 +1815,19 @@ func (r *run) startIssue(key string, slot bool) {
 
 // startPiece runs what is left of the piece the issue stands at, places the facts of its work
 // that fall in that stretch, each at its share of the piece's run (pace), reads its turns from
-// where it stands (readTurn), and ends it when its length runs out. A piece that starts here for
-// the first time takes its recorded length times the slowdown factor of R3, which the issues in
-// flight in the run and in the record at the piece's recorded start decide (slowed).
+// where it stands (readTurn), and ends it when its length runs out. Worker pieces take the
+// slowdown factor of R3 at their first start. An external person wait has no slowdown, and a
+// bound modeled wait ends at its absolute sampled answer, or immediately if that moment passed.
 func (r *run) startPiece(iss *issueRun) {
 	current := iss.current().pieces[iss.piece]
 	iss.running, iss.out = true, false
-	if iss.ran == 0 {
-		iss.left = slowed(current.length, r.slowdown, r.flying, r.recordedInFlight(current.recStart))
+	if !current.answer.IsZero() {
+		iss.left = max(current.answer.Sub(r.now), 0)
+	} else if iss.ran == 0 {
+		iss.left = current.length
+		if current.phase != phase.AwaitingPerson {
+			iss.left = slowed(current.length, r.slowdown, r.flying, r.recordedInFlight(current.recStart))
+		}
 	}
 	r.closeRounds(iss, current.phase)
 	r.endBindingAtMerging(iss, current.phase)
@@ -2058,7 +2065,7 @@ func (r *run) stopWork() {
 			continue
 		}
 		switch kind, _ := r.heldOf(iss); kind {
-		case WaitLink, WaitChildren, WaitPerson:
+		case WaitLink, WaitChildren:
 			if r.admission.WaitStopsPhase(kind) && (kind != WaitChildren || !iss.standsAtAdmitted()) {
 				r.cutPiece(iss)
 			}

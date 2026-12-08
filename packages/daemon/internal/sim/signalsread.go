@@ -129,8 +129,10 @@ func (c *crossing) keep(from time.Time, limit float64, at time.Time, due bool) (
 	return at, due
 }
 
-// newSignalsRun reads w's record of the signals into the state a run reads them from.
-func newSignalsRun(w window.Window) *signalsRun {
+// newSignalsRun reads the signals after the run has sampled its answers, so every consumer
+// sees the same close. The flattened series keeps its recorded openings and assignees.
+func newSignalsRun(r *run) *signalsRun {
+	w := r.w
 	s := &signalsRun{
 		coverage:  make(map[string]signals.Coverage, len(signals.Names())),
 		assignees: w.DefaultAssignees,
@@ -147,16 +149,32 @@ func newSignalsRun(w window.Window) *signalsRun {
 		s.kills = append(s.kills, kill.At)
 	}
 	slices.SortFunc(s.kills, time.Time.Compare)
-	for _, ask := range w.Signals.Asks {
-		s.asks = append(s.asks, askFact{at: ask.Opened, event: signals.AskEvent{
-			Kind: signals.AskOpened, Ask: ask.ID, Issue: ask.Issue, AskedOfSet: true, AskedOf: ask.AskedOf,
-		}})
-		if ask.Answered.IsZero() {
-			continue
+	var seen map[string]bool
+	add := func(id, issue, askedOf string, opened, recordedAnswer time.Time) {
+		if seen[id] {
+			return
 		}
-		s.asks = append(s.asks, askFact{at: ask.Answered, event: signals.AskEvent{
-			Kind: signals.AskAnswered, Ask: ask.ID, Issue: ask.Issue,
+		if seen == nil {
+			seen = make(map[string]bool)
+		}
+		seen[id] = true
+		s.asks = append(s.asks, askFact{at: opened, event: signals.AskEvent{
+			Kind: signals.AskOpened, Ask: id, Issue: issue, AskedOfSet: true, AskedOf: askedOf,
 		}})
+		if answered := r.answeredAt(id, recordedAnswer); !answered.IsZero() {
+			s.asks = append(s.asks, askFact{at: answered, event: signals.AskEvent{
+				Kind: signals.AskAnswered, Ask: id, Issue: issue,
+			}})
+		}
+	}
+	for _, ask := range w.Signals.Asks {
+		add(ask.ID, ask.Issue, ask.AskedOf, ask.Opened, ask.Answered)
+	}
+	// Handwritten windows need not repeat their issue asks in the flattened series.
+	for _, key := range r.keys {
+		for _, ask := range w.Issues[key].Asks {
+			add(ask.ID, key, ask.AskedOf, ask.Opened, ask.Answered)
+		}
 	}
 	slices.SortStableFunc(s.asks, func(a, b askFact) int { return a.at.Compare(b.at) })
 	return s
@@ -229,8 +247,8 @@ func (s *signalsRun) value(r *run, name string, at time.Time) signals.Value {
 }
 
 // next is the next moment after at at which the signal name would cross limit with no new fact.
-// An ask opens and is answered only at a fact of the window, each of which makes a pass of its
-// own, so the approvals signal crosses at no moment of its own and asks for no pass.
+// An ask opens and closes at the same recorded or sampled moments scheduleFacts uses for
+// PassWaitStart/End, so approvals needs no separate deadline.
 //
 // The queue's signal reads only the run's own stays, so its crossing stands until a stay
 // begins or ends (queued, left). The provider's reads only the window's minutes, which never

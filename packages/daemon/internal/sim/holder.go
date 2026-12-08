@@ -3,6 +3,7 @@ package sim
 import (
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -22,8 +23,7 @@ type holderFacts struct {
 	working time.Time
 	// held is when the hold standing on the issue, or on an ancestor of it, began.
 	held time.Time
-	// person is when its wait on a person began: an unanswered ask of it, or its design gate
-	// standing closed.
+	// person is when its explicit awaiting_person piece began, or its design gate closed.
 	person time.Time
 	// issue is when its wait on another issue began: an unfinished blocked_by link, or a child
 	// of it that is still open.
@@ -71,13 +71,17 @@ func (f holderFacts) state() (record.HolderState, time.Time) {
 func (r *run) holderFacts(iss *issueRun) holderFacts {
 	facts := holderFacts{took: iss.slotSince, ended: iss.ended}
 	if iss.running {
-		facts.working = iss.since
+		if iss.standsAt() == phase.AwaitingPerson {
+			facts.person = iss.since
+		} else {
+			facts.working = iss.since
+		}
 	}
 	kind, since := r.heldOf(iss)
 	switch kind {
 	case WaitHeld:
 		facts.held = since
-	case WaitGate, WaitPerson:
+	case WaitGate:
 		facts.person = since
 	case WaitLink, WaitChildren:
 		facts.issue = since

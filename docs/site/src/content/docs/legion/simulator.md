@@ -605,6 +605,9 @@ Under `main`, a registered criteria row also joins a gate configured for spec al
 That row holds the gate from its registration on.
 No recorded release read a criteria row that way.
 The gate holds only a start of a first worker phase.
+It does not hold the root's own admitted or `awaiting_person` housekeeping, but still holds a member's first worker start.
+An open, unanswered or closed-unanswered ask alone holds no worker phase, member or unslotted root.
+The explicit `awaiting_person` piece is the genuine person wait.
 An issue that gave its slot back for a wait while its work goes on takes a slot again when that wait ends, whatever its tree's gate shows; a hold, an unfinished link and an open child that holds it still keep it waiting.
 
 Under every rule, an issue holds no slot and starts nothing while its tree's root is out of the workflow or lingers.
@@ -683,10 +686,23 @@ A proven-clean ambiguous endpoint is no conflict label or conflict-loop donor.
 It adds one ordinary send-back outcome with its retained cause.
 The segment denominator does not change.
 A forecast that draws that cause keeps the drawn send-back as ordinary rework.
-A forecast draws each work segment whole, its length and its turns at their offsets in it, so the time its slots hold a worker in a turn is the fitted segments' and not the whole of each segment.
+A forecast draws each worker segment whole, its length and its turns at their offsets in it, so the time its slots hold a worker in a turn is the fitted segments' and not the whole of each segment.
+External `awaiting_person` pieces have no worker turns and take no in-flight slowdown.
 `forecast` runs the held-out window under the rule its parts name and the queue settings in force in it, taking from the window only its arrivals with their priorities and ranks, its dependencies, its queues' entries of other projects and the forward phases of each issue's work.
 It leaves out each send-back round the window's record shows: after each segment it draws whether the work is sent back, and a send-back adds a round of rework through the issue's own phases, up to 32 rounds a stretch of work (assumption 30).
 A segment running at the window's start stays with what the record ran of it there, and the round it is sent back by after the start goes with the others.
+Ask openings and recorded wait identities remain inputs, not the held-out asks' answers or states.
+Before drawing lengths or building signals, a forecast samples one answer per ask, including an unanswered ask and one present only in the approvals series.
+Its answer moment is absolute: the recorded opening plus the one sampled response duration.
+An original forward `awaiting_person` piece binds by its recorded start and the wait's exact ask ID.
+With no ask ID, it can bind to exactly one approval of the exact artifact opened by the wait start.
+The ask record holds no version, so the run infers none.
+Ambiguous or missing identity retains the existing Segment model, and generated rework never borrows an original wait's answer.
+A bound piece ends at that answer moment, or immediately if it starts after the answer.
+It draws no separate segment, turns, send-back or response duration.
+Replay instead keeps the person's recorded piece length and offset when the work moves.
+The approvals signal keeps recorded openings and assignee folding, but closes each modeled ask at that same sampled answer moment.
+Each opening and close schedules its own wait-start or wait-end admission pass, even without periodic ticks.
 Another project's entry in a queue holds a build slot for the run of one group the models give, and not for the groups the window's record shows (assumption 31).
 It refuses models fitted on the held-out window itself, and it runs that window once more with its recorded lengths and outcomes, so a reader sees which part of an error comes from the models and which from the rule.
 The document it writes gives each measure with its recorded value, the forecast mean with its 95% interval and the error, and names the five measures with the largest errors, each with its cause or the words "no cause found" and the assumptions of R3 the miss puts in doubt.
@@ -840,6 +856,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 
 - **1.** A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.
   Evidence: In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.
+  The factor applies to worker pieces only; external `awaiting_person` waits keep their recorded or modeled response timing.
   If it is wrong, every measure: If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's.
   If it is wrong, `slotHours`: Slot-hours and the issues in flight are understated under a rule that starts more work at once.
   If it is wrong, `done`: The issues done are overstated under that rule.
@@ -876,10 +893,13 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   The reading that would test it: Read the offset of each link removal from the start of the wait it ended, over two windows whose work ran at different speeds.
 
 - **5.** A person answers at the recorded time, or at the recorded offset.
-  Evidence: Each ask of a recorded window carries the moment it was opened and the moment it was answered (`window.Ask`), and no window shows an answer waiting on the rule the daemon ran.
+  Evidence: Replay keeps each explicit `awaiting_person` piece's recorded length and offset when its start moves.
+  A modeled run samples one absolute answer per ask at its recorded opening plus the fitted response duration; a bound person piece and the approvals signal share that moment.
+  Binding uses the recorded wait start and exact ask ID, or one eligible approval of the exact artifact opened by that start; ask records hold no version, and ambiguous or missing identity retains the Segment model.
+  Standing asks alone hold no worker start.
   If it is wrong, every measure: Doubtful, and the direction is unknown: an answer that came sooner under another rule would start the work waiting on it sooner.
-  If it is wrong, `waits`: A wait on a person keeps its recorded length under every rule.
-  The reading that would test it: Read the hours of the day each answer came at, and the wait of each ask against the number of asks open, over a window with many asks.
+  If it is wrong, `waits`: Person waits are not waits on another issue; answer timing can instead move completions, line waits and slot-hours.
+  The reading that would test it: Compare the recorded person waits and modeled answer moments with the hours of the day each answer came at and the number of asks open; check the waits whose identity is missing or ambiguous separately.
 
 - **6.** The issues in flight at the window's start enter in their recorded state.
   Evidence: A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (`window.Window.Before`).

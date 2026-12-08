@@ -208,8 +208,8 @@ func (r *run) readHeights() {
 
 // turnsOf is every moment of the window's record of iss that a reading of it compares the
 // run's moment with: the moments its priorities, its board ranks and its statuses change, each
-// end of its parent and blocked_by links, of its holds and of its asks, each fact of its design
-// gate, each entry and each move of an entry into another tree, which turn the tree it stands
+// end of its parent and blocked_by links and of its holds, each fact of its design gate,
+// each entry and each move of an entry into another tree, which turn the tree it stands
 // in and the generation of the gate it roots (issueRun.tree, gateAt), and each leave and linger
 // of its record in a generation the run runs no work of, which say whether its tree has stopped
 // (issueRun.recordedExits, run.treeStopped).
@@ -239,9 +239,6 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 	}
 	for _, gate := range in.Gates {
 		out = append(out, gate.At)
-	}
-	for place, ask := range in.Asks {
-		out = append(out, ask.Opened, r.answeredAt(iss.key, place, ask))
 	}
 	out = append(out, entryFacts(in)...)
 	out = append(out, iss.recordedExits()...)

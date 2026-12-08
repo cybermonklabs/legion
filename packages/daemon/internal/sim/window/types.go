@@ -378,9 +378,9 @@ type Wait struct {
 	Told     bool      `json:"told,omitempty"`
 }
 
-// The kinds of wait of an issue (Wait.Kind), which sim names WaitHeld, WaitGate, WaitLink,
-// WaitChildren and WaitPerson. The reader of a raw directory writes each of them but WaitGate: a
-// run reads that wait from the design gate of the issue's tree (sim's run.waitingOn).
+// The kinds of recorded wait (Wait.Kind). The simulator names the first four as admission
+// holds; WaitPerson remains the raw protocol's explicit person wait, run as an awaiting_person
+// piece, not as a hold inferred from every standing ask. WaitGate is read from the tree's gate.
 const (
 	WaitHeld     = "held"
 	WaitGate     = "gate"

@@ -54,7 +54,7 @@ var Assumptions = []Assumption{
 	{
 		Number:   1,
 		Text:     "A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.",
-		Evidence: "In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.",
+		Evidence: "In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default. The factor applies to worker pieces only; external awaiting_person waits keep their recorded or modeled response timing.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's."},
 			{Measure: "slotHours", Moves: "Slot-hours and the issues in flight are understated under a rule that starts more work at once."},
@@ -95,12 +95,12 @@ var Assumptions = []Assumption{
 	{
 		Number:   5,
 		Text:     "A person answers at the recorded time, or at the recorded offset.",
-		Evidence: "Each ask of a recorded window carries the moment it was opened and the moment it was answered (window.Ask), and no window shows an answer waiting on the rule the daemon ran.",
+		Evidence: "Replay keeps each explicit awaiting_person piece's recorded length and offset when its start moves. A modeled run samples one absolute answer per ask at its recorded opening plus the fitted response duration; a bound person piece and the approvals signal share that moment. Binding uses the recorded wait start and exact ask ID, or one eligible approval of the exact artifact opened by that start; ask records hold no version, and ambiguous or missing identity retains the Segment model. Standing asks alone hold no worker start.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "Doubtful, and the direction is unknown: an answer that came sooner under another rule would start the work waiting on it sooner."},
-			{Measure: "waits", Moves: "A wait on a person keeps its recorded length under every rule."},
+			{Measure: "waits", Moves: "Person waits are not waits on another issue; answer timing can instead move completions, line waits and slot-hours."},
 		},
-		Reading: "Read the hours of the day each answer came at, and the wait of each ask against the number of asks open, over a window with many asks.",
+		Reading: "Compare the recorded person waits and modeled answer moments with the hours of the day each answer came at and the number of asks open; check the waits whose identity is missing or ambiguous separately.",
 	},
 	{
 		Number:   6,

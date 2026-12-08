@@ -39,8 +39,6 @@ const (
 	// (run.startedHold), and the merge and the retro of a parent past its last step, under a
 	// rule whose open children hold its acceptance (run.retroHold).
 	WaitChildren = window.WaitChildren
-	// WaitPerson is an ask of the issue that stands unanswered.
-	WaitPerson = window.WaitPerson
 )
 
 // piece is one recorded work segment as a run runs it: the phase it is of, the moment and the
@@ -52,6 +50,9 @@ type piece struct {
 	recStart time.Time
 	recEnd   time.Time
 	length   time.Duration
+	// answer is the one absolute modeled answer moment of an original person wait.
+	// It is unset for recorded lengths, unbound waits and generated rework.
+	answer time.Time
 	// due is the offset from the start of the stage's work at which the piece falls due: the
 	// record's own offset, and the offset the work before it gives where a rule or a model
 	// has moved that work (run.shapeWork, run.placeConflictLoop).

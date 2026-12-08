@@ -57,6 +57,17 @@ body: |-
     A started parent stopped for its actual children wait is slot-exempt in `awaiting_children`,
     without changing its flight or started-without-slot counts. Admitted parents and released
     link waiters gain no exemption from their wait kind alone.
+    A root's own admitted and person-wait housekeeping runs before its design gate opens;
+    members' first worker starts still wait for that gate. Standing asks alone hold no work.
+    Forecasts sample each ask once at its recorded opening plus the fitted response duration.
+    An original person wait binds by exact ask ID, or by one eligible approval of its exact
+    artifact opened by the wait start; the format holds no ask version, so none is inferred.
+    Ambiguous or missing identity keeps the existing Segment model. A bound wait ends at the
+    absolute sampled answer, immediately if it starts later, and draws no separate segment,
+    turns or send-back. External person waits have no in-flight slowdown or modeled worker
+    turns. Replay keeps recorded person-piece lengths and offsets. Approvals share the sampled
+    answer moment, including unanswered and signal-only asks, and wake admission at that close
+    even without periodic ticks.
     The collector writes `collect.json` and `raw.json` under a `.part` name in the same directory
     and renames each over the record the directory held once the write is closed whole, so a
     failed or stopped write leaves the earlier record whole; a failed write tries to remove its
