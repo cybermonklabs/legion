@@ -41,9 +41,9 @@ const privateNodePhrase = "wolfram tangerine"
 type privateNodeFixture struct {
 	handler  http.Handler
 	database *store.Store
-	// recorder keeps the statements of a read made on a recording context (recordingKey): the
-	// fixture's store is traced through it, so a route's statements are read as the route
-	// issued them.
+	// recorder keeps the statements of a read made on a recording context (recordingKey), a
+	// pipeline's one by one: the fixture's store is traced through it, so a route's statements
+	// are read as the route issued them.
 	recorder *statementRecorder
 	issue    string
 	specID   string
@@ -391,9 +391,10 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	// comment names the public comment alone, and is not ambiguous: the flag would tell the
 	// second person that a node they may not see carries that prefix, though no name of it is
 	// answered. That answer is the one the second person reads where the private nodes were
-	// never written, byte for byte once the short id asked for is substituted. The author reads
-	// both private nodes named, her private comment's own short id resolved to it, and the
-	// shared short id ambiguous between her two comments.
+	// never written, byte for byte once the short id asked for and the document the public
+	// comment's text resolves against (question_document, each fixture's own spec) are
+	// substituted. The author reads both private nodes named, her private comment's own short id
+	// resolved to it, and the shared short id ambiguous between her two comments.
 	commentRef := func(fixture privateNodeFixture, id string) string {
 		return "dispatch://" + fixture.issue + "/comment/" + id
 	}
@@ -423,7 +424,9 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	alone := asReader("the batched read of the shared short id", referenceTargetsOf(shared))
 	absentShared := commentRef(absent, absent.sharedCommentPrefix())
 	never := dispatchRequest(t, absent.handler, http.MethodGet, referenceTargetsOf(absentShared), nil, "bob")
-	if want := bytes.ReplaceAll(never.Body.Bytes(), []byte(absentShared), []byte(shared)); alone.Code != never.Code || !bytes.Equal(alone.Body.Bytes(), want) {
+	want := bytes.ReplaceAll(never.Body.Bytes(), []byte(absentShared), []byte(shared))
+	want = bytes.ReplaceAll(want, []byte(absent.specID), []byte(held.specID))
+	if alone.Code != never.Code || !bytes.Equal(alone.Body.Bytes(), want) {
 		t.Errorf("the batched read answers the second person the shared short id as %d\n%s\nand where the private nodes were never written as %d\n%s",
 			alone.Code, alone.Body.Bytes(), never.Code, want)
 	}

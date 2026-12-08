@@ -46,6 +46,8 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { CONTROL_LABELS } from "../issue-page/page-words";
+import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -1196,6 +1198,47 @@ test("a handoff's words are drawn from the trees the server sends, its JSON as J
     );
   } finally {
     view.unmount();
+    stub.restore();
+  }
+});
+
+// A field of JSON is drawn in a box no taller than 16 rem, which scrolls once its text runs past
+// it, and Firefox makes a box that scrolls a Tab stop of its own: the box is then a region named
+// as the issue page names its own box of a handoff's JSON text. The test's DOM loads no
+// stylesheet and lays nothing out, so the case gives the box its scroll and its overflow.
+test("a handoff's JSON field is a region named for what it holds while its text runs past its box", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    handoffs: [
+      handoffRecord(
+        "handoff-1",
+        1,
+        JSON.stringify({ files: ["a.ts"], summary: "Second pass" }),
+        "2026-09-10T09:00:00Z"
+      ),
+    ],
+  });
+  const sheet = document.createElement("style");
+  // Each axis by its own property: the test's DOM computes no axis from the `overflow` shorthand.
+  sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
+  document.head.append(sheet);
+  const restore = overflowing("[data-handoff-field] pre");
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Second pass");
+    // The box is named in the microtask after the commit that draws it.
+    await act(async () => {});
+    const field = view.container.querySelector('[data-handoff-field="files"] pre');
+    expect(field).not.toBeNull();
+    expect(screen.getByRole("region", { name: CONTROL_LABELS.handoff_data_text })).toBe(
+      field as HTMLElement
+    );
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
     stub.restore();
   }
 });
@@ -3028,7 +3071,7 @@ for (const order of ["oldest", "newest"] as const) {
   });
 }
 
-// INFRA-869: a message that is nothing but a reference shows the reference's card under it, as
+// A message that is nothing but a reference shows the reference's card under it, as
 // the margin's comments do.
 test("a message that is nothing but a reference shows its card", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
@@ -3062,9 +3105,10 @@ test("a message that is nothing but a reference shows its card", async () => {
   }
 });
 
-// INFRA-869: a turn's text is its message's, so its `#id` resolves against the question map the
-// server answers for that message (its issue's spec) - the one map the reference graph stores
-// its edges from.
+// A turn's text is its message's, so its `#id` resolves against the question map of
+// the document the server scopes that message to (its issue's spec) - the one map the reference
+// graph stores its edges from - which the messages read names for its reader
+// (`question_document`), so the turn reads that document's map and no read of the message's own.
 test("a Conversation turn links the `#q2` the question map of its message names", async () => {
   const question: IssueAskRow = {
     ...baseAsk,
@@ -3091,9 +3135,12 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     route_status: null,
     route_status_reason: null,
   });
-  const stub = stubLists({
-    messages: [thread(message("message-1", { body: "See #q2 for the rollout." }))],
-  });
+  // The messages read names the message's document for this reader.
+  const root = {
+    ...message("message-1", { body: "See #q2 for the rollout." }),
+    question_document: "spec-1",
+  };
+  const stub = stubLists({ messages: [thread(root)] });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
 
   try {
@@ -3109,7 +3156,7 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     });
     expect(link.getAttribute("data-dispatch-ref")).toBe("dispatch://CORE-1/ask/ask-2");
     expect(link.getAttribute("href")).toBe("/issues/CORE-1/asks/ask-2");
-    expect(getReferenceQuestions).toHaveBeenCalledWith("message", "message-1");
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "spec-1"]]);
   } finally {
     view.unmount();
     stub.restore();

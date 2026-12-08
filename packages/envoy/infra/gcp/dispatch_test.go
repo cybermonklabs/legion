@@ -126,8 +126,7 @@ func setInClusterNats(a *gcp.DispatchArgs) {
 	a.NatsUrl = pulumi.String(inClusterNatsURL)
 }
 
-// setNatsNumbers sets natsReplicas and streamMaxBytes, the two settings both NATS clients carry
-// in either mode.
+// setNatsNumbers sets the shared replica count and the listener's stream byte limit.
 func setNatsNumbers(a *gcp.DispatchArgs) {
 	a.NatsReplicas = pulumi.IntRef(dispatchNatsReplicas)
 	a.StreamMaxBytes = pulumi.IntRef(dispatchStreamMaxBytes)
@@ -293,12 +292,11 @@ func TestDispatchAppContainerDefaultsToOneCPUAnd4Gi(t *testing.T) {
 	require.Equal(t, appResources("1", "4Gi"), container["resources"])
 }
 
-// proxyContainer is the app pod template's cloud-sql-proxy native sidecar.
+// proxyContainer is the app pod template's cloud-sql-proxy native sidecar, which seed-stat runs
+// before in the seeded mode.
 func proxyContainer(t *testing.T, template map[string]any) map[string]any {
 	t.Helper()
-	proxy := template["spec"].(map[string]any)["initContainers"].([]any)[0].(map[string]any)
-	require.Equal(t, "cloud-sql-proxy", proxy["name"])
-	return proxy
+	return podInitContainer(t, template, "cloud-sql-proxy")
 }
 
 // Unset, proxyCpu and proxyMemory size the cloud-sql-proxy sidecar for one server pod's pools,
@@ -968,6 +966,15 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed inside the existing cluster's location", "existingCluster.location", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: "example-existing", Location: "us-" + lower + "1"}
 		}},
+		// A role's name is named by roles alone, so the refusal never quotes it.
+		{"a lowercase seed as a connection budget role's name", "connectionBudget.roles", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121, lower: 1}}
+		}},
+		{"a seed inside a connection budget process's kind", "connectionBudget.otherProcesses[1].kind", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121}, OtherProcesses: []gcp.DispatchProcessArgs{
+				{Kind: "census", Count: 1, Connections: 2}, {Kind: "backfill-" + seed, Count: 1, Connections: 1},
+			}}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -1523,6 +1530,20 @@ func podContainer(t *testing.T, template map[string]any, name string) map[string
 		}
 	}
 	require.Len(t, found, 1, "one container named %s", name)
+	return found[0]
+}
+
+// podInitContainer returns the pod template's single init container named name.
+func podInitContainer(t *testing.T, template map[string]any, name string) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	items, _ := template["spec"].(map[string]any)["initContainers"].([]any)
+	for _, item := range items {
+		if container := item.(map[string]any); container["name"] == name {
+			found = append(found, container)
+		}
+	}
+	require.Len(t, found, 1, "one init container named %s", name)
 	return found[0]
 }
 
@@ -2096,12 +2117,11 @@ func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]a
 	}
 }
 
-// dispatchNatsSettings are the NATS settings one container's environment holds: of the five keys
-// the two clients share, the ones that are there, an absent key left out rather than read as an
-// empty value, so a key one side does not render never matches the other side's empty one.
+// dispatchNatsSettings selects the settings shared by both containers, leaving absent keys out
+// so a key one container omits never matches the other's empty value.
 func dispatchNatsSettings(env map[string]any) map[string]any {
 	settings := map[string]any{}
-	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES"} {
+	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS"} {
 		if value, ok := env[key]; ok {
 			settings[key] = value
 		}
@@ -2111,8 +2131,8 @@ func dispatchNatsSettings(env map[string]any) map[string]any {
 
 // With natsInCluster both NATS clients dial natsUrl themselves, so neither names the front door's
 // proxy at all: the key is absent, not empty, since ENVOY_NATS_SOCKS5_PROXY="" is a setting the
-// binaries would read as a proxy to use. The two JetStream numbers are independent of the mode and
-// reach both containers here.
+// binaries would read as a proxy to use. Both containers carry the replica count; only the
+// listener carries the stream byte limit.
 func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -2121,17 +2141,19 @@ func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 
-	for container, env := range dispatchNatsEnvs(t, m) {
+	envs := dispatchNatsEnvs(t, m)
+	for container, env := range envs {
 		require.Equal(t, inClusterNatsURL, env["NATS_URLS"], container)
 		require.Equal(t, "1", env["ENVOY_ALLOW_REMOTE_NATS"], container)
 		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
-		require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), env["ENVOY_STREAM_MAX_BYTES"], container)
 		require.NotContains(t, env, "ENVOY_NATS_SOCKS5_PROXY", "%s dials the hub itself", container)
 	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
-// natsInCluster alone renders neither number: unset, each binary keeps one copy and sets no byte
-// limit (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes), which the variable's absence gives.
+// natsInCluster alone renders neither number: both binaries default to one copy and the
+// listener sets no byte limit (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
 func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -2141,12 +2163,12 @@ func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 
 	for container, env := range dispatchNatsEnvs(t, m) {
 		require.NotContains(t, env, "ENVOY_NATS_REPLICAS", "%s keeps one copy", container)
-		require.NotContains(t, env, "ENVOY_STREAM_MAX_BYTES", "%s sets no byte limit", container)
+		require.NotContains(t, env, "ENVOY_STREAM_MAX_BYTES", container)
 	}
 }
 
-// The two numbers are inputs of their own: with natsInCluster unset they reach both containers
-// beside ENVOY_NATS_SOCKS5_PROXY, the hub still being dialled through the front door's Service.
+// With natsInCluster unset, both containers carry the proxy and replica count, but the stream
+// byte limit still reaches only the listener.
 func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -2154,17 +2176,18 @@ func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 
-	for container, env := range dispatchNatsEnvs(t, m) {
+	envs := dispatchNatsEnvs(t, m)
+	for container, env := range envs {
 		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
-		require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), env["ENVOY_STREAM_MAX_BYTES"], container)
 		require.Equal(t, dispatchSocks5Proxy, env["ENVOY_NATS_SOCKS5_PROXY"], container)
 	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
-// The app's NATS settings are a list written out by hand in appEnv and the listener's come out of
-// core.ListenerConfig.Env: two renderings of one deployment's bus, which this is what keeps from
-// drifting apart. Each mode is compared as the settings present with their values, so a key one
-// container leaves out never passes for the other's empty value.
+// The app's shared NATS settings are written out in appEnv and the listener's come from
+// core.ListenerConfig.Env. Compare the settings present in each mode so a key one container
+// omits never matches the other's empty value.
 func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -2172,8 +2195,8 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 		edit     func(*gcp.DispatchArgs)
 		settings int
 	}{
-		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 5},
-		{"dialling the hub in the cluster", setInClusterNats, 4},
+		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 4},
+		{"dialling the hub in the cluster", setInClusterNats, 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -2184,9 +2207,9 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 
 			envs := dispatchNatsEnvs(t, m)
 			app := dispatchNatsSettings(envs["envoy-dispatch"])
-			require.Len(t, app, row.settings, "the app carries every NATS setting this mode renders")
+			require.Len(t, app, row.settings, "the app carries every shared NATS setting this mode renders")
 			require.Equal(t, app, dispatchNatsSettings(envs["envoy-listener"]),
-				"the two NATS clients of one deployment carry the same settings")
+				"the two NATS clients of one deployment agree on the shared settings")
 		})
 	}
 }
@@ -2448,8 +2471,9 @@ func requirePodGolden(t *testing.T, m *pulumitest.Mocks, deployment, golden stri
 	require.Equal(t, readGolden(t, golden), string(got)+"\n")
 }
 
-// The app's pod holds envoy-dispatch and the cloud-sql-proxy native sidecar alone, and reaches the
-// front door's proxy and the listener at their Services.
+// The app's pod holds envoy-dispatch, the cloud-sql-proxy native sidecar and, before both, the
+// seed-stat init container alone, and reaches the front door's proxy and the listener at their
+// Services.
 func TestDispatchPodMatchesGolden(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)
@@ -3221,6 +3245,71 @@ func TestDispatchRegistersTheChatTokenSecretOnlyWithTheEndpointForm(t *testing.T
 // chatTokenAccessorURN is the endpoint answerer's accessor, which the app's Deployment waits for.
 const chatTokenAccessorURN = "urn:pulumi:s::p::" + dispatchType + "$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-chat-token-accessor"
 
+// legionStateTokenSecret is the Secret Manager secret holding project key's Legion state reader
+// token, which a deployment makes for each project whose daemon Dispatch reads.
+func legionStateTokenSecret(key string) string {
+	return "projects/example-project/secrets/legion-state-token-" + strings.ToLower(key)
+}
+
+// Daemon API contract entry 20261130025255: each project's Legion state reader token is read at
+// run time from Secret Manager, all of them through one SecretProviderClass that mounts each as
+// the file of its project's key in /var/run/secrets/legion-state-tokens, the directory
+// DISPATCH_LEGION_STATE_TOKEN_DIR names, with one per-secret accessor for the pods' principal on
+// each, which the app's Deployment waits for. A deployment that names none renders none of it.
+func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
+	args := dispatchArgs()
+	args.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{
+		{Project: "LEGION", Secret: pulumi.String(legionStateTokenSecret("LEGION"))},
+		{Project: "ACME", Secret: pulumi.String(legionStateTokenSecret("ACME"))},
+	}
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	class := m.Named(t, "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", "example-dispatch-legion-state-tokens").Inputs.Mappable()
+	require.Equal(t, "- resourceName: "+legionStateTokenSecret("LEGION")+"/versions/latest\n  path: LEGION\n"+
+		"- resourceName: "+legionStateTokenSecret("ACME")+"/versions/latest\n  path: ACME\n",
+		class["spec"].(map[string]any)["parameters"].(map[string]any)["secrets"])
+	accessors := []string{"example-dispatch-legion-state-token-legion-accessor", "example-dispatch-legion-state-token-acme-accessor"}
+	require.ElementsMatch(t, append(slices.Clone(dispatchSeedAccessors), accessors...),
+		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")))
+	for i, key := range []string{"LEGION", "ACME"} {
+		inputs := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", accessors[i]).Inputs.Mappable()
+		require.Equal(t, legionStateTokenSecret(key), inputs["secretId"])
+		require.Equal(t, "roles/secretmanager.secretAccessor", inputs["role"])
+		require.Contains(t, m.Named(t, "kubernetes:apps/v1:Deployment", "example-dispatch").RPC.GetDependencies(),
+			"urn:pulumi:s::p::"+dispatchType+"$gcp:secretmanager/secretIamMember:SecretIamMember::"+accessors[i])
+	}
+	require.Equal(t, "/var/run/secrets/legion-state-tokens", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_DIR"])
+	container := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")
+	require.Contains(t, container["volumeMounts"], map[string]any{"name": "legion-state-tokens", "mountPath": "/var/run/secrets/legion-state-tokens", "readOnly": true})
+
+	m, err = runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	require.NotContains(t, appEnv(t, m), "DISPATCH_LEGION_STATE_TOKEN_DIR")
+	for _, r := range m.Registrations() {
+		require.NotEqual(t, "example-dispatch-legion-state-tokens", r.Name)
+	}
+}
+
+// A token's project is a Dispatch project key, named once: the key is the file's name Dispatch
+// reads, so another shape or a second entry for one key is refused naming the input.
+func TestDispatchRefusesALegionStateTokenOfNoProjectKey(t *testing.T) {
+	for name, tokens := range map[string][]gcp.DispatchLegionStateTokenArgs{
+		"a lower-case key": {{Project: "legion", Secret: pulumi.String(legionStateTokenSecret("legion"))}},
+		"a key twice": {
+			{Project: "LEGION", Secret: pulumi.String(legionStateTokenSecret("LEGION"))},
+			{Project: "LEGION", Secret: pulumi.String(legionStateTokenSecret("OTHER"))},
+		},
+		"no secret": {{Project: "LEGION"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.LegionStateTokens = tokens
+			_, err := runDispatch(t, args, true)
+			require.ErrorContains(t, err, "legionStateTokens")
+		})
+	}
+}
+
 // azureFederationVolume is the keyless form's projected volume in the app's pod template.
 func azureFederationVolume(t *testing.T, template map[string]any) map[string]any {
 	t.Helper()
@@ -3272,10 +3361,12 @@ func appResources(cpu, memory string) map[string]any {
 	return map[string]any{"requests": values, "limits": values}
 }
 
-// appCpu and appMemory size the app's envoy-dispatch container and nothing else: the app's pod
-// template is the default's with that one container's resources changed, so cloud-sql-proxy keeps
-// its default 1 CPU and 2Gi, and the front door's and the listener's pods match their goldens.
-func TestDispatchAppResourcesReachEnvoyDispatchAlone(t *testing.T) {
+// appCpu and appMemory size the app's envoy-dispatch container and the seed-stat init container
+// that runs on envoy-dispatch's image, resources and security context, and nothing else: the app's
+// pod template is the default's with those two containers' resources changed, so cloud-sql-proxy
+// keeps its default 1 CPU and 2Gi, and the front door's and the listener's pods match their
+// goldens.
+func TestDispatchAppResourcesReachEnvoyDispatchAndItsSeedStat(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -3289,6 +3380,7 @@ func TestDispatchAppResourcesReachEnvoyDispatchAlone(t *testing.T) {
 	require.Equal(t, appResources("2", "8Gi"), podContainer(t, got, "envoy-dispatch")["resources"])
 	want := deploymentPodTemplate(t, defaults, "example-dispatch")
 	podContainer(t, want, "envoy-dispatch")["resources"] = appResources("2", "8Gi")
+	podInitContainer(t, want, "seed-stat")["resources"] = appResources("2", "8Gi")
 	require.Equal(t, want, got)
 	require.Equal(t, appResources("1", "2Gi"), proxyContainer(t, got)["resources"])
 	requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
@@ -3403,10 +3495,12 @@ func TestDispatchAcceptsEphemeralStorageWithinAutopilotsBounds(t *testing.T) {
 	}
 }
 
-// Each ephemeral-storage input reaches its own container alone, beside the CPU and memory it had:
-// the app's pod template is the default's with that container's resources gaining it, the other
-// container still names none, and the front door's and the listener's pods match their goldens.
-func TestDispatchEphemeralStorageReachesItsContainerAlone(t *testing.T) {
+// Each ephemeral-storage input reaches its own containers and no other, beside the CPU and memory
+// they had: proxyEphemeralStorage the cloud-sql-proxy sidecar, and appEphemeralStorage
+// envoy-dispatch and the seed-stat init container, which takes envoy-dispatch's resources. The
+// app's pod template is the default's with those containers' resources gaining it, the other
+// containers still name none, and the front door's and the listener's pods match their goldens.
+func TestDispatchEphemeralStorageReachesItsOwnContainers(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -3429,6 +3523,7 @@ func TestDispatchEphemeralStorageReachesItsContainerAlone(t *testing.T) {
 			require.Equal(t, row.proxy, proxyContainer(t, got)["resources"])
 			want := deploymentPodTemplate(t, defaults, "example-dispatch")
 			podContainer(t, want, "envoy-dispatch")["resources"] = row.app
+			podInitContainer(t, want, "seed-stat")["resources"] = row.app
 			proxyContainer(t, want)["resources"] = row.proxy
 			require.Equal(t, want, got)
 			requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")

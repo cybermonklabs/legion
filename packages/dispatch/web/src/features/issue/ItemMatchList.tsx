@@ -124,7 +124,8 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
               source={textSourceOf(
                 textSourceKind(candidate.kind),
                 candidate.id,
-                candidate.issue_key
+                candidate.issue_key,
+                candidate.question_document
               )}
               surface="item-match-first-line"
               tree={candidate.first_line_tree}

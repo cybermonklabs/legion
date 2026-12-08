@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  The merger's prompt merges and enqueues no pull request whose base is the recorded head branch of
+  another Legion issue's pull request in the same project and repository: it tells the architect,
+  naming the base, and waits until the base's change is on the default branch and the pull request
+  targets it.
+  After the last step of a task passed, the prompts of the implementer's retro and of the merger send
+  a defect they see to the `legion` tool's `report_defect` and go on with their step. The retro
+  returns no task for any cause. A retro after the issue's close, and a retro of an issue whose pull
+  request merged into another issue's branch, send a defect to the tree's root architect instead.
+  The merger returns one, when GitHub refuses or dequeues the merge, only for a
+  conflict it cannot resolve or a required check that the change itself fails. The architect's
+  prompt answers a `defect-reported` notice with no move back, and asks only the merger to take an
+  accepted ancestor back.
+  The recorded agent of an open parallel retro can report defects while its issue is in merging,
+  held from merging, or verifying, including when another role's worker does the retro.
+  A completed retro, a stale run or a different agent grants no such permission.
+  Closed issues still refuse `DEFECT_ISSUE_CLOSED`.
+time: 2026-11-28T20:15:41Z
+custom:
+    Issue: pr6110

@@ -293,8 +293,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-children",
     path: (seed) => `/issues/${seed.issue}/children`,
     pattern: "/issues/:key/*",
-    // The child's own row, not the panel: the panel is in the DOM while another tab is open.
-    ready: (page) => [page.locator("#issue-children-panel").getByRole("listitem").first()],
+    // Inside the tab's panel, which is in the DOM while another tab is open: the first row of the
+    // list of children, read in that list alone and never in the map above it; and the map's first
+    // card, which its own chunk draws once the map's read has answered, after the list.
+    ready: (page) => {
+      const panel = page.locator("#issue-children-panel");
+      return [
+        panel.locator(":scope > ul > li").first(),
+        panel.getByTestId("issue-map").locator("[data-map-card]").first(),
+      ];
+    },
   },
   {
     kind: "reviewed",
@@ -489,13 +497,17 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "settings",
     path: () => "/settings",
     pattern: "/settings",
-    // The mint form's Set P0 box, which Settings draws only once `GET /api/v1/whoami` has
-    // answered that the person holds `p0` (`web/src/features/settings/AgentTokensSection.tsx`).
-    // The page's heading is drawn while that read is still out, so without this a run can shoot
-    // the page before the box and another after it, against the same baseline.
+    // The token list's own settled state, which Settings draws only once `GET
+    // /api/v1/me/agent-tokens` has answered (`web/src/features/settings/AgentTokensSection.tsx`):
+    // the review seed mints no personal token, so that is the empty list's line, drawn in the
+    // table and in the cards alike. The page's heading is drawn while that read is still out, so
+    // without this a run can shoot the page before the list and another after it, against the
+    // same baseline. The ready list does not wait on `GET /api/v1/whoami`: the one thing that
+    // read decides in this section, the Set P0 box, stands in the New token and Edit dialogs,
+    // which no shot opens.
     ready: (page) => [
       page.getByRole("heading", { level: 1, name: "Settings" }),
-      page.getByRole("checkbox", { name: "Set P0 (new token)" }),
+      page.getByText("No agent tokens yet.", { exact: true }),
     ],
   },
   {

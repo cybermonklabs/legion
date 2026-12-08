@@ -3,8 +3,10 @@ package docs
 import (
 	"context"
 	"log/slog"
+	"math"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The fixture every test of two envoy-dispatch processes on one database runs on: the rooms
@@ -59,13 +62,21 @@ func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock
 	return pair
 }
 
+// roomQueryTestWait gives each process what is left of the shared wait when its fixture is built.
+// The room query takes a duration, not an absolute deadline. Production's roomQueryWait
+// is a latency budget: on a loaded machine an answer can take longer to cross Postgres
+// twice (INFRA-3904). TestAMemberThatNeverAnswersCostsTheWaitAndAWarn sets that budget
+// itself. With -timeout 0, use the largest duration the query's timer can take.
+func roomQueryTestWait(t *testing.T) time.Duration {
+	t.Helper()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return max(time.Until(end), time.Nanosecond)
+	}
+	return time.Duration(math.MaxInt64)
+}
+
 // newSeededProcessPair is the pair on a document seeded with markdown and not settled, which
-// leaves task A holding no room of its own: where the room-query tests start. Each process's
-// queries wait for the other's answers for roomWait, not production's roomQueryWait: what the
-// tests over the pair check is what an answer holds and what a write does with it, and on a loaded
-// machine an answer can take longer than that latency budget to cross Postgres twice, which
-// failed TestAShareHoldsEveryQueuedUpdateOfAPendingBatch with no answer at all
-// (dispatch://INFRA-3904). TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds the budget itself.
+// leaves task A holding no room of its own: where the room-query tests start.
 func newSeededProcessPair(t *testing.T, markdown string) processPair {
 	t.Helper()
 	return newSeededProcessPairTo(t, markdown, nil)
@@ -88,7 +99,12 @@ func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Log
 	artifactID := createDocument(t, database, "# First")
 	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
 	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
-	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
+	taskA.roomQueries.wait = roomQueryTestWait(t)
+	taskB.roomQueries.wait = roomQueryTestWait(t)
+	// ygo's real-clock sweeper must not close an idle room on a slow run. Set both timeouts
+	// before the first room loads.
+	holdRoomsResident(t, taskA)
+	holdRoomsResident(t, taskB)
 	serverB := newTestServer(t, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)
 	return processPair{
@@ -110,7 +126,7 @@ func (pair processPair) runRoomSync(t *testing.T) {
 func (pair processPair) openReader(t *testing.T, server *httptest.Server, login string) *docstest.Peer {
 	t.Helper()
 	reader := connectPeer(t, server.URL, pair.artifactID, login)
-	if err := reader.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), roomWait(t)); err != nil {
+	if err := reader.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
 		t.Fatalf("%s's reader never received the document: %v", login, err)
 	}
 	return reader
@@ -123,7 +139,10 @@ func (pair processPair) heldEditOnB(t *testing.T, connection uint64, actor model
 	pair.gateB.hold()
 	pair.taskB.addConnection(pair.artifactID, connection, actor)
 	editAsPeer(t, pair.taskB, pair.artifactID, edit)
-	waitFor(t, roomWait(t), "task B's append of the edit to wait at the gate", func() bool { return pair.gateB.waiting.Load() == 1 })
+	testwait.Until(t, "task B's append of the edit to wait at the gate", func() (int32, bool) {
+		waiting := pair.gateB.waiting.Load()
+		return waiting, waiting == 1
+	})
 }
 
 // leaveTaskABehind loads task A's room, then has a browser on task B edit the document: task A's

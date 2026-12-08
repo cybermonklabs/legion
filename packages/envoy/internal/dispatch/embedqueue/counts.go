@@ -100,6 +100,17 @@ func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 // share (pg_advisory_xact_lock), which ends with the transaction that took it.
 const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 
+// lockCounts takes countsLock in tx, a wait that lifts only the session's default
+// statement_timeout and so keeps the bound a counts transaction sets of its own before it
+// (countsTransaction, store.ExecLockWait): the fold, the recount or the fill ahead holds the lock
+// through its whole transaction.
+func lockCounts(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
+		return fmt.Errorf("take the counts lock: %w", err)
+	}
+	return nil
+}
+
 // foldDeltas moves every delta row its snapshot sees into the base: it deletes them and adds their
 // sums to the base rows of their classes, in one statement, so a reader sees the delta rows or the
 // base they were folded into, never both and never neither. A delta of a transaction that has not
@@ -237,10 +248,9 @@ var errFillMadeToFail = errors.New("the search coverage counts fill was made to 
 // answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
 // mid-statement still hands its connection back to the pool.
 //
-// The bound and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
-// protocol, which takes a statement list, and Postgres bounds each statement of a list by the
-// statement_timeout in force when it starts, so the lock's wait is bounded too. The error of a
-// failed Exec names the two together.
+// The bound is one Exec, which carries no argument, so pgx sends it over the simple protocol
+// whatever its value. The lock comes after it, in a round trip of its own (lockCounts), so the
+// bound set before it bounds its wait too.
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -251,12 +261,13 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	setup, failed := store.StatementTimeoutSetting(deadline.Sub(c.Now())), "bound the statements"
-	if locked {
-		setup, failed = setup+"; "+countsLock, "bound the statements and take the counts lock"
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(c.Now()))); err != nil {
+		return fmt.Errorf("bound the statements: %w", err)
 	}
-	if _, err := tx.Exec(ctx, setup); err != nil {
-		return fmt.Errorf("%s: %w", failed, err)
+	if locked {
+		if err := lockCounts(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := fn(tx); err != nil {
 		return err

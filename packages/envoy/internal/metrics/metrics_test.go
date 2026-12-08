@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -60,6 +61,37 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	r.NewGauge("envoy_test_held", "Seconds the test holds").Set(7)
 	if body := scrape(t, r); !strings.Contains(body, "\nenvoy_test_held 7\n") {
 		t.Fatalf("scrape of a gauge set to 7 lacks the sample 7:\n%s", body)
+	}
+}
+
+// A float gauge writes each value its function computes at the scrape as the text format writes a
+// float: a fraction as it is, a value that is not a number as NaN, never as a zero, and the
+// infinities as +Inf and -Inf. An int64 gauge beside it keeps its integer sample.
+func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
+	var value atomic.Uint64
+	r := New()
+	r.NewFloatGaugeFunc("envoy_test_age_seconds", "Seconds the test's observation is old", func() float64 {
+		return math.Float64frombits(value.Load())
+	})
+	r.NewGaugeFunc("envoy_test_revision", "The revision the test holds", func() int64 { return 7 })
+	for _, row := range []struct {
+		value  float64
+		sample string
+	}{
+		{math.NaN(), "NaN"},
+		{0, "0"},
+		{599.5, "599.5"},
+		{600, "600"},
+		{math.Inf(1), "+Inf"},
+		{math.Inf(-1), "-Inf"},
+	} {
+		value.Store(math.Float64bits(row.value))
+		body := scrape(t, r)
+		for _, line := range []string{"# TYPE envoy_test_age_seconds gauge\n", "\nenvoy_test_age_seconds " + row.sample + "\n", "\nenvoy_test_revision 7\n"} {
+			if !strings.Contains(body, line) {
+				t.Fatalf("scrape of %v lacks %q:\n%s", row.value, line, body)
+			}
+		}
 	}
 }
 
@@ -163,5 +195,44 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 		"envoy_consumer_pending 5\n"
 	if body := scrape(t, r); body != want {
 		t.Fatalf("the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
+// A seconds counter renders each series it bound in seconds with three decimals, from the first
+// scrape on, as a counter: a series bound and never added to reads 0.000, 1500 milliseconds read
+// 1.500, a negative add is dropped, and an add to a bound series allocates nothing. A nil series
+// takes an add and counts nothing, as a nil counter does.
+func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
+	r := New()
+	charged := r.NewSecondsCounter("envoy_test_charged_seconds_total", "Seconds the test charges")
+	person := charged.Series([2]string{"caller_kind", "person"})
+	address := charged.Series([2]string{"caller_kind", "address"})
+	const header = "# HELP envoy_test_charged_seconds_total Seconds the test charges\n" +
+		"# TYPE envoy_test_charged_seconds_total counter\n"
+	if body, want := scrape(t, r), header+
+		`envoy_test_charged_seconds_total{caller_kind="address"} 0.000`+"\n"+
+		`envoy_test_charged_seconds_total{caller_kind="person"} 0.000`+"\n"; body != want {
+		t.Fatalf("the first scrape reads %q; want %q", body, want)
+	}
+
+	person.AddMilliseconds(1500)
+	person.AddMilliseconds(-40)
+	address.AddMilliseconds(7)
+	if again := charged.Series([2]string{"caller_kind", "person"}); again != person {
+		t.Fatal("binding the person series again gave another series")
+	}
+	var unset *SecondsSeries
+	unset.AddMilliseconds(5)
+	if body, want := scrape(t, r), header+
+		`envoy_test_charged_seconds_total{caller_kind="address"} 0.007`+"\n"+
+		`envoy_test_charged_seconds_total{caller_kind="person"} 1.500`+"\n"; body != want {
+		t.Fatalf("after 1500 ms to person, -40 ms to person and 7 ms to address, the scrape reads %q; want %q", body, want)
+	}
+	if text := string(r.Text("envoy_test_charged_seconds_total")); !strings.Contains(text, `{caller_kind="person"} 1.500`+"\n") {
+		t.Errorf("Text of the counter reads %q, want its person series at 1.500", text)
+	}
+
+	if allocations := testing.AllocsPerRun(100, func() { person.AddMilliseconds(3) }); allocations != 0 {
+		t.Errorf("an add to a bound series allocated %v times, want 0", allocations)
 	}
 }

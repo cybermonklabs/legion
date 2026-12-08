@@ -52,6 +52,7 @@ requests at a broker the caller runs, as the secrets broker's docs rig
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+Before starting Dispatch with a caller-supplied bus, start the Envoy listener on that bus and wait for `/readyz` to answer 200, or start the test `natsd` with `-envoy-stream` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
@@ -374,6 +375,31 @@ At the head, it runs the checked-in tests of the two diagnostics, in `e2e/__test
 At the merge base, set `BASE_DIR` to the directory you run it from, and set `FORCED_HEAD_DIR` to the root of a checkout of the head.
 The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
+
+`e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
+While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
+A page that does not answer within 5 s fails the click as a renderer that stopped answering.
+The probe gets 5 s because a page can still be running its own first render before the click.
+
+When the real click stalls, a probe bounded to 1 s distinguishes an unresponsive renderer from an unfinished click.
+`clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
+It reads that state in windows of 1 s, and starts a new window while less than the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) has passed since the click.
+After each window that misses the state, it probes the renderer again, so the last window and its probe can end after 15 s.
+
+`setExpanded` clicks only when the control does not already show the requested state.
+Its first read of that state waits in the same 1 s windows with the same 5 s renderer probe as the trial click, so a renderer that stopped before that read fails as a renderer that stopped answering.
+Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
+`clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
+
+`e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
+From the repository root, build the prerequisites, then run that file:
+
+```bash
+cd packages/dispatch
+bun run build:contracts
+bun run build:web
+bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
+```
 
 ## Projects
 
@@ -980,6 +1006,29 @@ The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clea
 HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
 grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
 priorities table by its grip and reads the order back.
+The engine makes a box that scrolls a Tab stop of its own, holding controls or not, where
+Chromium and WebKit make no stop of a box that holds a control, so these rows read each
+such box's stop: `scroll-box-names`' three rows, the sweep that finds every box that
+scrolls on each scanned page by its computed style, the Tab walk over a wide table, code
+block and Mermaid preview in a document and in a node's words and a wide code block in an ask
+footer, and the Tab walk over a handoff's data in the issue's history ("a handoff whose data
+runs past its box makes no unnamed Tab stop"); and the per-site rows in `issues-table.e2e.ts`
+("the issues table box makes no unnamed Tab stop"), `board.e2e.ts` ("a board lane box that
+draws no card is a Tab stop with a name"), `nav.e2e.ts` ("the sidebar navigation box makes no
+unnamed Tab stop"),
+`keyed-writes.e2e.ts` ("the pending changes list makes no unnamed Tab stop"),
+`agent-view.e2e.ts` ("the agent thread viewport makes no unnamed Tab stop" and "a tool
+call's arguments that stream in past their box are a Tab stop with a name"),
+`issue-page-i.e2e.ts` ("a tall staged document box makes no unnamed Tab stop"),
+`inbox-reading-pane.e2e.ts` ("the Inbox list beside the reading column is a Tab stop with a
+name"), `delivery.e2e.ts` ("the Delivery page at 1280 px makes no unnamed Tab stop" and
+"the PR list box makes no unnamed Tab stop"), `issue-page-j.e2e.ts` ("the Outline sheet list
+makes no unnamed Tab stop"), `margin-composer-hold.e2e.ts` ("the phone margin Thread dialog
+box makes no unnamed Tab stop"), `phone-conversation.e2e.ts` ("the phone Conversation Thread
+list makes no unnamed Tab stop" and "a phone reply composer taller than its frame makes no
+unnamed Tab stop"), `inbox-phone.e2e.ts` ("the phone Inbox More menu taller than its box
+makes no unnamed Tab stop"), and `broadcast.e2e.ts` ("the Broadcast notice on a short screen
+makes no unnamed Tab stop"). Each per-site row carries the same tag and names this clause.
 The CSP report the engine sends for a script from an origin the report-only policy does not
 allow: `csp`'s delivery row, which adds such a script element to the page and reads the
 server's count of the report the engine sends to the policy's `report-uri`.

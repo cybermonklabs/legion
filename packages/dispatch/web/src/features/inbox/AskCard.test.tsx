@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -20,6 +21,7 @@ import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AnswerAskInput,
+  ArtifactVersionContent,
   Ask,
   AskAnswer,
   AskRead,
@@ -191,6 +193,52 @@ test("a read of the thread asked before a changed answer landed does not put bac
   }
 });
 
+// The ask's read named no document for this reader (`question_document: null`), while the thread
+// the card holds is of a read that named one. A change writes the ask's own read into the thread
+// it holds, the `null` included: only an ask whose read named none of the three - the field absent
+// - keeps the thread's (`TextSource.document`).
+test("a changed answer keeps the null document of the ask's read in the thread it holds", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk({ question_document: null });
+  const secondAnswer: AskAnswer = {
+    at: "2026-10-08T02:00:00Z",
+    selected: ["Hold"],
+    text: null,
+    user: "alice",
+  };
+  const after = answeredAsk({ answer: secondAnswer });
+  const refreshed = Promise.withResolvers<AskRead>();
+  const { queryClient, view } = renderCard(
+    <AskCard
+      answerAsk={async () => after}
+      ask={before}
+      getAskThread={() => refreshed.promise}
+      initialThread={thread({ ...before, question_document: "the-document" })}
+    />
+  );
+  try {
+    expect(
+      queryClient.getQueryData<AskRead>(["ask-thread", before.id])?.ask.question_document
+    ).toBe("the-document");
+    await user.click(await view.findByRole("button", { name: "Change answer" }));
+    await user.click(await view.findByRole("radio", { name: "Hold" }));
+    await user.clear(view.getByLabelText("Your answer"));
+    await user.click(view.getByRole("button", { name: "Save answer" }));
+    await waitFor(() => expect(view.getByText("Show 1 earlier answer")).toBeTruthy());
+    expect(
+      queryClient.getQueryData<AskRead>(["ask-thread", before.id])?.ask.question_document
+    ).toBeNull();
+
+    // The change's own read of the thread answers as Dispatch reads it now.
+    await act(async () => {
+      refreshed.resolve(thread({ ...after, question_document: null }, [firstAnswer, secondAnswer]));
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  } finally {
+    view.unmount();
+  }
+});
+
 /** Reads an ask's thread with no seed of its own, as the reading column's thread does
  *  (`ThreadPane`). */
 function UnseededThreadRead({ id }: { id: string }): ReactNode {
@@ -246,10 +294,19 @@ test("a read of the thread asked before the card's seed does not put back the as
       .find({ exact: true, queryKey: ["ask-thread", open.id] })?.promise;
 
     // The card mounts from an Inbox read that answered after that read was asked: the ask is
-    // answered there, and its answer changed once.
-    view.rerender(
-      page(<AskCard ask={answered} initialThread={thread(answered, [firstAnswer, secondAnswer])} />)
-    );
+    // answered there, and its answer changed once. The card's render puts its seed into the
+    // column's query, and TanStack tells the column of it on a timer, after that render, as a
+    // browser does (`holdNotifications`).
+    const held = holdNotifications();
+    try {
+      view.rerender(
+        page(
+          <AskCard ask={answered} initialThread={thread(answered, [firstAnswer, secondAnswer])} />
+        )
+      );
+    } finally {
+      held.tell();
+    }
     await waitFor(() => expect(history()).toBe("Show 1 earlier answer"));
 
     // The older read answers the ask as it stood when it was asked.
@@ -703,6 +760,64 @@ test("the diff keeps a paragraph changed beside the decision blocks", async () =
     expect(diff.textContent).not.toContain("ask{");
   } finally {
     view.unmount();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+// A document keeps the versions of the file it was before a Markdown upload made it one, and the
+// read of such a version answers the file's bytes, no text (`getArtifactVersion`). The diff says
+// it is loading only while a read is out: once the approved version has answered bytes there is
+// nothing to diff, and it says it could not load them. An approved version whose text is "" is
+// text, and its diff is the change view.
+test("the diff stops loading at an approved version kept from a file, and diffs an empty one", async () => {
+  const user = userEvent.setup();
+  const fileRead = Promise.withResolvers<ArtifactVersionContent>();
+  // Version 11 is the file's, held until the row answers it; version 10 holds "".
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_id, version) =>
+      version === 11
+        ? fileRead.promise
+        : {
+            authors: [],
+            created_at: "2026-10-05T00:00:00Z",
+            markdown: version === 12 ? "After\n" : "",
+            named: false,
+            number: version,
+            summary: null,
+          }
+  );
+  try {
+    const fromFile = approvalAsk(earlierApproval);
+    const first = renderCard(<AskCard ask={fromFile} initialThread={thread(fromFile)} />);
+    const card = within(first.view.container);
+    try {
+      await user.click(card.getByRole("button", { name: "Show diff" }));
+      expect(card.getByText("Loading versions to compare…")).toBeInTheDocument();
+      await act(async () => {
+        fileRead.resolve({
+          blob: new Blob(['{"markdown":""}'], { type: "application/json" }),
+          mime: "application/json",
+          version: 11,
+        });
+      });
+      expect(await card.findByText("Could not load versions to compare.")).toBeInTheDocument();
+      expect(card.queryByText("Loading versions to compare…")).not.toBeInTheDocument();
+      expect(card.queryByTestId("change-view")).not.toBeInTheDocument();
+    } finally {
+      first.view.unmount();
+    }
+
+    const fromEmpty = approvalAsk({ approved: { ...earlierApproval.approved, version: 10 } });
+    const second = renderCard(<AskCard ask={fromEmpty} initialThread={thread(fromEmpty)} />);
+    const emptyCard = within(second.view.container);
+    try {
+      await user.click(emptyCard.getByRole("button", { name: "Show diff" }));
+      expect(await emptyCard.findByTestId("change-view")).toHaveTextContent("After");
+      expect(emptyCard.queryByText("Could not load versions to compare.")).not.toBeInTheDocument();
+    } finally {
+      second.view.unmount();
+    }
+  } finally {
     getArtifactVersion.mockRestore();
   }
 });

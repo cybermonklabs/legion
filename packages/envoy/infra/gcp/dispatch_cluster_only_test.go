@@ -219,6 +219,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"listenerReplicas", func(a *gcp.DispatchArgs) { a.ListenerReplicas = pulumi.IntRef(1) }},
 		{"preStopSeconds", func(a *gcp.DispatchArgs) { a.PreStopSeconds = pulumi.IntRef(5) }},
 		{"terminationGracePeriodSeconds", func(a *gcp.DispatchArgs) { a.TerminationGracePeriodSeconds = pulumi.IntRef(35) }},
+		{"connectionBudget", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121}}
+		}},
 		{"natsInCluster", func(a *gcp.DispatchArgs) { a.NatsInCluster = pulumi.BoolRef(true) }},
 		{"natsReplicas", func(a *gcp.DispatchArgs) { a.NatsReplicas = pulumi.IntRef(dispatchNatsReplicas) }},
 		{"streamMaxBytes", func(a *gcp.DispatchArgs) { a.StreamMaxBytes = pulumi.IntRef(dispatchStreamMaxBytes) }},
@@ -258,6 +261,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"chatEndpoint", func(a *gcp.DispatchArgs) { a.ChatEndpoint = pulumi.String(chatEndpointURL) }},
 		{"chatModel", func(a *gcp.DispatchArgs) { a.ChatModel = pulumi.StringRef("example-chat-model") }},
 		{"chatTokenSecret", func(a *gcp.DispatchArgs) { a.ChatTokenSecret = pulumi.String(chatTokenSecret) }},
+		{"legionStateTokens", func(a *gcp.DispatchArgs) {
+			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{{Project: "LEGION", Secret: pulumi.String(legionStateTokenSecret("LEGION"))}}
+		}},
 		{"consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh" }},
 		{"replaceUnderHold", func(a *gcp.DispatchArgs) { a.ReplaceUnderHold = true }},
 		{"callerOwnsNetworkAdmissionAndSeedIam", func(a *gcp.DispatchArgs) { a.CallerOwnsNetworkAdmissionAndSeedIam = true }},

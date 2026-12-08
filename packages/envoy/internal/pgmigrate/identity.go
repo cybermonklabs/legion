@@ -73,7 +73,13 @@ var replacesForm = regexp.MustCompile(`^-- replaces: ([^\s/]+\.up\.sql) sha256:(
 
 // isReplacesComment says whether text, from a -- on, reads as a replaces line, well formed or not.
 func isReplacesComment(text string) bool {
-	return strings.HasPrefix(text, "--") && hasPrefixFold(strings.TrimLeft(text[2:], " \t\f\v"), replacesMarker)
+	return isMarkerComment(text, replacesMarker)
+}
+
+// isMarkerComment says whether text, from a -- on, is a -- comment whose text, after its two
+// dashes and any space, begins with marker in any case.
+func isMarkerComment(text, marker string) bool {
+	return strings.HasPrefix(text, "--") && hasPrefixFold(strings.TrimLeft(text[2:], " \t\f\v"), marker)
 }
 
 // replacesLineFor is the replaces line that declares id for a file of version, and whether Load
@@ -114,7 +120,7 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 		}
 		replacesCommentStarts[token.start] = true
 		// The line is counted only for a refusal, which is the only place it is printed.
-		line := func() int { return 1 + strings.Count(sql[:token.start], "\n") }
+		line := func() int { return lineOf(sql, token.start) }
 		match := replacesForm.FindStringSubmatch(text)
 		if match == nil || token.start > 0 && sql[token.start-1] != '\n' {
 			problems = append(problems, fmt.Errorf(

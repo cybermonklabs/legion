@@ -15,7 +15,7 @@ import { decisionContent, decisionDocumentId } from "../decision-card/change-anc
 import { isDecisionEntry, personDecisionAsk } from "../issue/decision-entries";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import {
@@ -24,6 +24,7 @@ import {
   decisionChanges,
   inReviewList,
 } from "./decision-review";
+import type { HistoryTurn } from "./history-model";
 import { artifactsBySlug } from "./issue-artifacts";
 import type {
   IssueTreeReads,
@@ -368,7 +369,7 @@ function addDocumentBlocks(
       const tree = context.treeOf(reference);
       if (tree !== undefined) {
         draft.tree = tree;
-        draft.source = textSourceOf("artifact", document.artifactId, context.key);
+        draft.source = documentSourceOf(document.artifactId, context.key);
       }
       // A decision block's row holds the whole block, as does the row of the node the decisions
       // read draws in its place (`addDecisions`), so a tree reads its words as the block's own
@@ -476,7 +477,7 @@ function addAsks(
     }
     if (ask.multiple) draft.multiple = true;
     draft.reference = buildDispatchReference({ id: ask.id, key: context.key, kind: "ask" });
-    draft.source = textSourceOf("ask", ask.id, context.key);
+    draft.source = textSourceOf("ask", ask.id, context.key, ask.question_document);
     draft.state = askState(ask);
     draft.text = ask.question;
     draft.tree = ask.question_tree;
@@ -527,20 +528,12 @@ export function askState(ask: Ask): AskState | undefined {
 }
 
 /** One turn of the conversation as the tree holds it: a comment and a message are the same row
- *  here, told apart by the kind they are drawn as and by the address they carry. */
-interface Turn {
-  /** When it was made, which is the order the conversation is read in. */
-  readonly at: string;
-  readonly author: Actor;
-  readonly body: string;
-  /** The server's reading of `body`. */
-  readonly bodyTree?: DisplayTree;
-  /** Its author's delete of it (`postDeletion`), null for a turn nobody deleted. */
-  readonly deleted: PostDeletion | null;
-  /** When its author last replaced its body, null for a turn nobody edited. */
-  readonly editedAt: string | null;
-  readonly id: string;
-  readonly kind: "comment" | "message";
+ *  here, told apart by the kind they are drawn as and by the address they carry. It holds what a
+ *  turn of the history holds (`HistoryTurn`: when it was made, which is the order the
+ *  conversation is read in, its body and the server's reading of it, its author's edit and
+ *  delete of it, and the document a `#id` in its body resolves against for this reader), and the
+ *  node it answers. */
+interface Turn extends HistoryTurn {
   /** The node it answers, `null` for a root turn under the issue. */
   readonly replyTo: string | null;
 }
@@ -621,6 +614,7 @@ function addTurns(
       editedAt: comment.edited_at,
       id: comment.id,
       kind: "comment" as const,
+      questionDocument: comment.question_document,
       replyTo:
         comment.answers ??
         comment.reply_to ??
@@ -639,6 +633,7 @@ function addTurns(
         editedAt: message.edited_at,
         id: message.id,
         kind: "message" as const,
+        questionDocument: message.question_document,
         replyTo: message.in_reply_to,
       })),
   ].filter((turn) => !history.has(turn.id));
@@ -648,7 +643,7 @@ function addTurns(
     draft.author = turn.author;
     draft.parents = turn.replyTo === null ? [] : [turn.replyTo];
     draft.reference = buildDispatchReference({ id: turn.id, key: context.key, kind: turn.kind });
-    draft.source = textSourceOf(turn.kind, turn.id, context.key);
+    draft.source = textSourceOf(turn.kind, turn.id, context.key, turn.questionDocument);
     if (turn.deleted === null) {
       draft.text = turn.body;
       draft.tree = turn.bodyTree;
@@ -751,7 +746,7 @@ function addDecisions(
     draft.reference = decision.ref;
     draft.replaced = decision.replaced;
     const own = decisionContent(decision);
-    draft.source = textSourceOf("artifact", decisionDocumentId(reads.issue, decision), context.key);
+    draft.source = documentSourceOf(decisionDocumentId(reads.issue, decision), context.key);
     draft.text = own.text;
     draft.tree = own.tree;
     // `decisionContent` gives a reading that is one `decision` block as that block's content, a
@@ -921,7 +916,7 @@ function addRequirements(
     const tree = requirement.text_tree ?? held?.tree;
     if (tree !== undefined) {
       draft.tree = tree;
-      draft.source = held?.source ?? textSourceOf("artifact", specId, context.key);
+      draft.source = held?.source ?? documentSourceOf(specId, context.key);
     }
   });
 }
@@ -976,7 +971,7 @@ function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: T
     const tree = check.text_tree ?? held?.tree;
     if (tree !== undefined) {
       draft.tree = tree;
-      draft.source = held?.source ?? textSourceOf("artifact", check.artifact_id, context.key);
+      draft.source = held?.source ?? documentSourceOf(check.artifact_id, context.key);
     }
     (check.results ?? []).forEach((result, index) => {
       const row = add(drafts, blank(result.id, "result", index));

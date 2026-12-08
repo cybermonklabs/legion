@@ -1,36 +1,38 @@
 package legionfacts
 
-// This file holds main's pass under test (dispatch://INFRA-7766, the plan's "Main's statements and
-// main's pass under test"). testdata/main-6fe28d84-pass.json is what main's own code, commit
-// 6fe28d84 of cybermonklabs/legion, wrote and sent over legiontest.SeedOneTree's history and
+// This file holds main's pass under test. testdata/main-6fe28d84-pass.json is what main's own code,
+// commit 6fe28d84 of cybermonklabs/legion, wrote and sent over legiontest.SeedOneTree's history and
 // legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after its whole read
 // and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and the statements of its narrow
 // pass but its four reads that this change rewrites (TestAPassKeepsMainsOtherStatements). It was
-// recorded in a copy of that commit, not in a workspace, into which only this file,
-// legion/legiontest/legiontest.go and the four statements of
+// recorded in a copy of that commit, not in a workspace, into which only this file and
+// legion/legiontest/legiontest.go as fa1a79176 holds them, and the four statements of
 // ../legion/metrics/testdata/main-6fe28d84/ (main's own text) were copied, so no production file of
 // 6fe28d84 changed:
 //
 //	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
-//	cp packages/envoy/internal/dispatch/legion/legiontest/legiontest.go "$d/packages/envoy/internal/dispatch/legion/legiontest/"
-//	cp packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go "$d/packages/envoy/internal/dispatch/legionfacts/"
+//	git show fa1a79176:packages/envoy/internal/dispatch/legion/legiontest/legiontest.go > "$d/packages/envoy/internal/dispatch/legion/legiontest/legiontest.go"
+//	git show fa1a79176:packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go > "$d/packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go"
 //	mkdir -p "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84"
 //	cp packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/"
 //	cd "$d/packages/envoy" && LEGIONFACTS_RECORD_MAIN_PASS=1 go test -count=1 \
 //		-run '^(TestAPassWritesMainsFactsAndFilings|TestAPassKeepsMainsOtherStatements)$' ./internal/dispatch/legionfacts/
 //
-// run from the root of a workspace of this change, and the file that wrote under
-// "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. Two recordings wrote the
-// same bytes.
+// run from the root of a checkout with main's history. The two Go files are pinned together:
+// 6fe28d84 lacks the later phase names and timeout helpers their current versions use. Copy the
+// file written under "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" here, keeping the
+// two later statement replacements below. Two recordings wrote the same bytes.
 //
 // Two statements of the file are not 6fe28d84's, each put in the place of 6fe28d84's text when the
 // change that rewrote it met this file: legionProjects' read (scope.go's legionProjectsQuery), which
-// main rewrote after 6fe28d84 in #7062 (dispatch://INFRA-7788), and the server registry's read
-// (processes.Live), which reads the columns keyword_spec_vectors and excerpts_owed_by_document
-// beside 6fe28d84's.
+// main rewrote after 6fe28d84, and the server registry's read (processes.Live), which reads its
+// keyword registration from server_process_keyword_spec_vectors (missing reads as 0) and whether
+// it registered a row in server_process_excerpts_owed_by_document. Both registrations are tables
+// of their own so their migrations take no lock on server_processes.
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +49,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -75,7 +78,7 @@ var mainStatementFiles = []string{"read_session_issues.sql", "read_role_events.s
 // headStatements is this change's four statements in the place of main's four, normalized
 // (normalizedSQL): the narrow read of the sessions that wrote on the issues and the read of each
 // session's first event on them, both of issue_sessions, and the reads of the ask turns and of the
-// status marks, each of events through its partial index (the plan's "The four statements").
+// status marks, each of events through its partial index.
 var headStatements = []string{
 	`select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`,
 	`select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`,
@@ -344,14 +347,33 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 	}
 }
 
+// passStatementRecorder records individual queries and every statement returned by a batch.
+// ExecLockWait sends the cursor lock and its setting statements in one batch.
+type passStatementRecorder struct {
+	storetest.StatementRecorder
+}
+
+func (r *passStatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *passStatementRecorder) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	r.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL})
+}
+
+func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 // TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84 but the four this
-// change rewrites, and no other. Each statement is normalized (normalizedSQL), this head's four
-// (headStatements) are taken out of what the pass sent, and the sorted rest must equal the
-// statements of mainPassFile as a multiset. It fails where one of this head's four is not sent, or
-// where one of main's four (mainStatementsDir) still is. A recording takes main's four out instead,
-// and fails unless main's pass sent each exactly as its file holds it.
+// change rewrites, plus SaveStatementTimeout, LiftDefaultStatementTimeout and
+// RestoreStatementTimeout. ExecLockWait sends these around the cursor lock in one batch.
+// Each statement is normalized (normalizedSQL), this head's four (headStatements) are taken out
+// of what the pass sent, and the sorted rest must equal the statements of mainPassFile as a
+// multiset, with those three settings added. The cursor lock must still occur once.
+// It fails where one of this head's four is not sent, or where one of main's four
+// (mainStatementsDir) still is. A recording takes main's four out instead, and fails unless
+// main's pass sent each exactly as its file holds it.
 //
 // Its control: the recorded statements with one token of one of them changed must make the
 // comparison fail.
@@ -366,7 +388,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	}
 	run, cases := newOneTree(t)
 	run.pass(t)
-	recorder := &storetest.StatementRecorder{}
+	recorder := &passStatementRecorder{}
 	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
 	narrowPass(t, run, cases)
 	sent := recorder.Statements()
@@ -400,14 +422,19 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	}
 	rest := statementsWithout(normalized, headStatements)
 	want := readMainPass(t).Statements
+	if len(want) == 0 {
+		t.Fatalf("%s holds no statement, so the control has none to change", mainPassFile)
+	}
+	want = append(want,
+		normalizedSQL(store.SaveStatementTimeout),
+		normalizedSQL(store.LiftDefaultStatementTimeout),
+		normalizedSQL(store.RestoreStatementTimeout),
+	)
 	if difference := statementsDifference(rest, want); difference != "" {
 		t.Errorf("besides this change's four, the narrow pass sends statements main's narrow pass did not, or not as often (%s):\n%s",
 			mainPassFile, difference)
 	}
 
-	if len(want) == 0 {
-		t.Fatalf("%s holds no statement, so the control has none to change", mainPassFile)
-	}
 	perturbed := slices.Clone(want)
 	tokens := strings.Fields(perturbed[0])
 	tokens[len(tokens)-1] += "_perturbed"

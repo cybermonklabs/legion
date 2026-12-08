@@ -24,16 +24,18 @@ import (
 // name before it writes anything (readBoot).
 type bootReads struct {
 	project, operatorToken, dispatchToken string
-	secrets                               map[string]string
-	paneNatsUser                          string             // the pane seed's user's public key, "" with no pane seed
-	nats                                  natsConnection     // the user the daemon's own NATS connection authenticates as
-	privateNameRules                      *leakguard.RuleSet // compiled from the launch secret leakguard.RulesSecret; nil when the deployment names no rule file
-	instructions                          []byte             // nil when the configuration names none
-	variantInstructions                   []variantInstructions
-	hookPrompts                           map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
-	rolePrompts                           []rolePrompt      // the words read for each role with a configured prompt file
-	tmux                                  tmuxReads         // runtime: tmux
-	sandbox                               sandboxReads      // runtime: kubernetes
+	// stateToken is the read-only bearer state_token_file holds, "" when the file names none.
+	stateToken          string
+	secrets             map[string]string
+	paneNatsUser        string             // the pane seed's user's public key, "" with no pane seed
+	nats                natsConnection     // the user the daemon's own NATS connection authenticates as
+	privateNameRules    *leakguard.RuleSet // compiled from the launch secret leakguard.RulesSecret; nil when the deployment names no rule file
+	instructions        []byte             // nil when the configuration names none
+	variantInstructions []variantInstructions
+	hookPrompts         map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
+	rolePrompts         []rolePrompt      // the words read for each role with a configured prompt file
+	tmux                tmuxReads         // runtime: tmux
+	sandbox             sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
 	// (checkOperatorConfig).
 	warnings []string
@@ -62,9 +64,10 @@ type rolePrompt struct {
 
 // readBoot is every refusal boot makes from the configuration, the daemon's environment (lookup,
 // and getenv for the OMP invocation) and the files they name, writing nothing: the project key's
-// shape (config.CheckProjectKey), the project token, the operator bearer's file, operator
-// configuration colliding with Legion's own (checkOperatorConfig, whose warnings it logs on log,
-// each as it reads), the daemon's service token set beside a setting of its own NATS nkey seed
+// shape (config.CheckProjectKey), the project token, the operator bearer's file, the read-only
+// state bearer's file when configured (state_token_file), operator configuration colliding
+// with Legion's own (checkOperatorConfig, which supplies the warnings boot logs), the daemon's
+// service token set beside a setting of its own NATS nkey seed
 // (natsauth.RefuseServiceTokenBesideDaemonSeed, on presence alone, before the launch secrets or
 // any seed is read, so the refusal names both settings whatever the pane seed's file holds), the
 // launch secrets (readLaunchSecrets), the deployment's private-name rule file among them, which it
@@ -97,6 +100,11 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	}
 	if r.operatorToken, err = config.ReadSecretPointer("operator_token_file", cfg.OperatorTokenFile); err != nil {
 		return bootReads{}, err
+	}
+	if cfg.StateTokenFile != "" {
+		if r.stateToken, err = config.ReadSecretPointer("state_token_file", cfg.StateTokenFile); err != nil {
+			return bootReads{}, err
+		}
 	}
 	if r.warnings, err = checkOperatorConfig(cfg, lookup); err != nil {
 		return bootReads{}, err

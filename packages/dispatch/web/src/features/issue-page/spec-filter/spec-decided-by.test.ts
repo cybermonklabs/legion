@@ -206,7 +206,12 @@ test("another person's answer is not drawn as the reader's own words", () => {
 test("an agent's decision is quoted by its own words, with how sure it was and how it stands", () => {
   const text = "One batched read names every address. The page asks the server once for them all.";
   const tree = { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
-  const source = { id: "artifact-spec", issue: KEY, kind: "artifact" } as const;
+  const source = {
+    document: "artifact-spec",
+    id: "artifact-spec",
+    issue: KEY,
+    kind: "artifact",
+  } as const;
   const made = node({
     at: "2026-11-13T07:00:00Z",
     author: { id: "session-planner", kind: "agent" },

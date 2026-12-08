@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,7 +24,7 @@ import (
 // merge it makes, so this read is what tells the merge from a removal once GitHub reports the
 // merge. A read made before GitHub reports it answers the pull request open, and the merger is
 // told of a removal that was the merge: step 5 of its role prompt reads that removal's `merged`
-// reason as no removal, and the issue closes on the merge's own event (plan D12 of
+// reason as no removal, and the merge's own event applies the merge (plan D12 of
 // dispatch://INFRA-3274, which adds no second read for it).
 //
 // Each attempt first reads the issue, its tree's root and its pull request record, and finishes
@@ -259,6 +258,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return reviewerWait
 		}
 	}
+	// A role the project release stopped is not woken by this row (wakeForDelivery): the boot's
+	// start brings it back, which the outbox holds behind the design gate itself for a merger
+	// (mergerWaitsForTheDesignGate), and once that start's session holds the role it is told as
+	// every role whose session holds it is, gate or none. So the gate is read here for a released
+	// role alone.
 	if held.Released() {
 		if m.role == claim.RoleMerger {
 			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
@@ -272,20 +276,15 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder for the released
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
-	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
-	// whichever comes first (parkedWait).
+	// holds is waited for inside wakeForDelivery until it runs, the claim read again at its turn
+	// or parkedWakeBound on, whichever comes first (parkedWait).
 	// A released reviewer still needs this wake: its launch can record the pod that must
 	// be replaced. The floor wait blocks publication even if the wake has nothing to do.
-	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
+	if err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
 		if reviewerWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return reviewerWait
 		}
 		return err
-	} else if !turn.IsZero() {
-		return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.what, m.role, turn.UTC().Format(time.RFC3339)))
-	} else if waits {
-		return wait.Errorf("%s waits for its %s's released pod to come back", m.what, m.role)
 	}
 	if reviewerWait != nil {
 		return reviewerWait

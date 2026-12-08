@@ -187,8 +187,12 @@ type Config struct {
 	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when
 	// the file sets none.
 	OperatorTokenFile string
-	EnvoyURL          string
-	NatsURLs          []string
+	// StateTokenFile is the read-only bearer GET /legion/v1/state and an issue's record admit
+	// beside the operator's and a registered session's (Dispatch's whole read presents it), as a
+	// path; "" when the file sets none, and then no service reads the state.
+	StateTokenFile string
+	EnvoyURL       string
+	NatsURLs       []string
 	// EnvoyTokenFile is the Envoy bearer's file, "" when none; every pane receives the token as
 	// a 0600 file of its own.
 	EnvoyTokenFile string
@@ -506,6 +510,7 @@ type fileConfig struct {
 	// key: 0 is a value an operator may set, and the count reader refuses it.
 	WorkerWakesPerMinute *int
 	OperatorTokenFile    *string
+	StateTokenFile       *string
 	PrivateNameRulesFile *string
 	EnvoyURL             *string
 	NatsURLs             []string
@@ -1977,6 +1982,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 
 	if file.OperatorTokenFile != nil {
 		cfg.OperatorTokenFile = underConfig(*file.OperatorTokenFile, configDir)
+	}
+	if file.StateTokenFile != nil {
+		cfg.StateTokenFile = underConfig(*file.StateTokenFile, configDir)
 	}
 	if file.EnvoyURL != nil {
 		if _, err := endpointURL(*file.EnvoyURL, "envoy_url"); err != nil {

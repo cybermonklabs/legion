@@ -203,7 +203,7 @@ func TestANextChangeStartWithNoHeadAnywhereWaitsAndTellsTheArchitectOnce(t *test
 		t.Fatalf("told %v, want one next-change-workspace notice naming the branch and the issue and saying the start waits, once per generation", told)
 	}
 	held := mergedHeadWait(r.issue, payload, startMergedBranch)
-	if !errors.Is(held, wait.ErrWaiting) || !routineWait(held) ||
+	if !errors.Is(held, wait.ErrWaiting) || !wait.OnlyRoutine(held) ||
 		!strings.Contains(held.Error(), startMergedBranch) || !strings.Contains(held.Error(), "head") {
 		t.Fatalf("mergedHeadWait = %v, want a routine wait naming %s and the head it waits for", held, startMergedBranch)
 	}
@@ -280,7 +280,7 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 
 	for attempt := 1; attempt <= 2; attempt++ {
 		row, err := callerAttempt(t, r, key)
-		if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) || !strings.Contains(err.Error(), branch) ||
+		if !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) || !strings.Contains(err.Error(), branch) ||
 			!strings.Contains(err.Error(), "waits for the head") {
 			t.Fatalf("attempt %d of the start = %v, want a routine wait for the head %s's last pull request merged", attempt, err, key)
 		}

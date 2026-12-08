@@ -200,12 +200,12 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store
 // text refuses wherever the later one edits a migration it holds: the lane would be red for every
 // pull request that edits a shipped migration, its replaces line in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
-// this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
-// (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
-func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
+// (owner_lock_legacy_mark) is cleared after the boots, where the schema holds its table, as every
+// test database starts without one.
+func laneDatabase(t *testing.T, key string, binaries ...string) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		migrateInOrder(t, url, earlier, later)
+		migrateInOrder(t, url, binaries...)
 		ctx := context.Background()
 		config, err := store.ConnConfig(url)
 		if err != nil {
@@ -216,7 +216,9 @@ func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
 			return err
 		}
 		defer conn.Close(ctx)
-		_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark")
+		_, err = conn.Exec(ctx, `do $$ begin
+			if to_regclass('owner_lock_legacy_mark') is not null then delete from owner_lock_legacy_mark; end if;
+		end $$`)
 		return err
 	})
 }
@@ -239,7 +241,7 @@ func migrateInOrder(t *testing.T, url string, binaries ...string) {
 	_, nats := multiprocessNATS(t)
 	page := lanePage(t)
 	for _, binary := range binaries {
-		p := startDispatchProcessWith(t, url, dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: binary, WebDist: page})
+		p := startDispatchProcessWith(t, url, dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary, WebDist: page})
 		p.waitHealthy(t)
 		stop(t, p)
 	}
@@ -285,7 +287,7 @@ func requireEarlierBuildFirst(t *testing.T, b *twoBuilds) {
 
 // options is what both builds' processes start with: the pair's NATS, the one signing key, and env.
 func (b *twoBuilds) options(env map[string]string) dispatchOptions {
-	return dispatchOptions{NATSURL: b.nats, SigningKey: multiprocessSigningKey, Env: env}
+	return dispatchOptions{NATSURL: b.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env}
 }
 
 // startPrevious starts a process of the previous build, its own web app served, and returns once it
@@ -435,7 +437,7 @@ func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 	database := laneDatabaseAfter(t, build, cmdtest.Build(t, "envoy-dispatch"))
 	_, nats := multiprocessNATS(t)
 	probe := startDispatchProcessWith(t, databaseURLOf(t, database),
-		dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
+		dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
 	protocol := registeredOwnerLockProtocol(t, database, probe, name, 60*time.Second)
 	if err := probe.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the %s: %v", name, err)

@@ -125,9 +125,12 @@ const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 fo
 // answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
 // and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames
 // and writeGoneRun) try to take that row first. The backfill of a run that has no node
-// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun).
+// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun). The wait
+// lifts the session's default statement_timeout for that statement alone and keeps any bound the
+// transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
+// row through its whole transaction.
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	tag, err := tx.Exec(ctx, NodeRowLockSQL, KindInteraction, run)
+	tag, err := store.ExecLockWaitTag(ctx, tx, NodeRowLockSQL, KindInteraction, run)
 	if err != nil {
 		return false, fmt.Errorf("lock the interaction node of run %s: %w", run, err)
 	}

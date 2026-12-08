@@ -34,7 +34,7 @@ function FirstLine({
   const { line, reads } = useNodeLine(
     {
       id: record.id,
-      source: textSourceOf(record.kind, record.root.id, issueKey),
+      source: textSourceOf(record.kind, record.root.id, issueKey, record.root.question_document),
       text: ask?.question ?? post?.body ?? "",
       tree: ask?.question_tree ?? post?.body_tree,
       type: record.kind,

@@ -51,6 +51,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A fake GitHub server is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
   `Spec` carries the opt-in bearer gate and the opt-in request recorder.
+  `Webhook` serves the GitHub App delivery log and redelivery endpoint.
+  `Key` generates an App signing key, and `RequestDeadlineAtTheGiveUp` keeps a test's GitHub requests open until the test's own wait ends.
+  `WriteSecondaryLimit` serves GitHub's secondary rate-limit response, and `ReadFixture` reads shared GitHub response fixtures.
+  For Dispatch tests that stage or read the Postgres rate-limit ledger, use `PassLimits`, `HoldLimits` and `RecordedWait` from `packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest`, not the fake GitHub server.
   The `switch`, its `default:` arm and the fake's own state stay the caller's, because they are what each test proves: a fake that reads the per-owner token the daemon minted must answer a request it then reads, and a `default:` that logs, that answers 400 or that is the happy path says something a shared arm would take away.
   A server that is no fake GitHub keeps its body, whatever it mentions: the daemon's own API, the issue-sandbox API, a fake Dispatch, a fake secrets broker, a reverse proxy in front of another fake, and a real `git http-backend` CGI behind a TLS proxy.
   A fake a test builds inline, in its own body rather than in a function of its own, is the same skeleton and takes the helper the same way; it is no shared copy, though, so nothing counts it, and most of the two modules' inline fakes still write it out.
@@ -98,12 +102,16 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The probe is released before the bind, so a start a taken port refuses (`testport.AddressInUse`) is tried again on a fresh address and port.
 
 - Four listeners stay where they were, each for its own reason.
-  `internal/testnats/cmd/natsd`, the standalone server of the scripts and the TypeScript stacks, stays on `127.0.0.1`: no Go test runs it.
+  `internal/testnats/cmd/natsd`, used by scripts and TypeScript stacks, binds `127.0.0.1` even in `TestNatsdProvisionsTheEnvoyStream`, which reads the port from its log.
   `internal/smoke`'s NATS container keeps Docker's default binding: envoy-smoke runs that binary alone on its runner, and its one client, the listener container, reaches it over the Docker network.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
   A test still closes every client it opens before its server, and registers the close as soon as the connect succeeds, so a setup that fails closes it too: `cmd/listener`'s `setupTestNATS` left ten tests' bus clients dialing for minutes after their tests had ended, and they reached the test servers of other packages' binaries.
   A container start tried again after a taken port refused it builds its container's options anew, a configuration file's reader among them: testcontainers reads a file's reader to its end as it creates the container, before Docker refuses the publish, so a retry handed the first attempt's reader copies an empty file in, and a server started from it enforces none of the users its configuration names.
+
+- A test that needs `ENVOY_NOTIFICATIONS` takes it from `packages/envoy/testnatsstream.Provision`, or from `internal/bus/bustest.ProvisionStream` when it wants the wrapper that fails the test on error.
+  Both use the same provisioning body outside Dispatch's trees and read back the deployed configuration.
+  The fixture does not start the NATS server or leave a client or keeper running.
 
 - A test that needs `packages/envoy`'s notification stream full fills it with `internal/testnats`'s `FillStream`:
   `internal/bus/bustest`'s `FillStream` outside package bus, which passes it the bus's stream and subjects that stream captures, and `testnats.FillStream` itself in package bus, which cannot import `bustest`.

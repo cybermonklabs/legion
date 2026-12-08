@@ -40,8 +40,9 @@ import (
 //     (liveSocketAge), or when the rotate test hook asks, so no socket holds one of the browser's
 //     connections indefinitely: the page reopens at once and resumes every subscription. It closes
 //     with 4001 too once the credential its upgrade carried expires, an Identity-Aware Proxy
-//     assertion (whileCallerResolves, errCredentialExpired), and the reopened socket's fresh one is
-//     judged again;
+//     assertion (whileCallerResolves, errCredentialExpired), and once a broker-issued token's
+//     check has no answer from the broker one check past the verifier's kept answer
+//     (callerStillResolves), and the reopened socket's fresh credential is judged again;
 //   - 4002 (build retired, contracts.LiveSocketBuildRetiredClose) as it opens, when the page's build
 //     (contracts.LiveSocketWebBuildParam) is retired (retiredBuild): the page stops reconnecting and
 //     offers Reload, which a socket refused before the upgrade could not tell it;
@@ -360,14 +361,21 @@ func (socket *liveSocket) closeUnserved(code int, reason string) {
 	}
 }
 
-// write sends the page each queued frame, the hub's queue ahead of the stream, and every heartbeat
-// a ping beside a heartbeat frame (a browser shows the page no ping), until the reader ends,
-// something closes the socket, or the socket reaches its age, which aged receives. No stream frame
-// goes out ahead of a hub frame queued before it: a sub the read loop replaces has every frame the
-// hub sends it queued before the replacement starts (Unsubscribe takes the hub's lock, which the
-// hub sends under), so the replacement's frames follow the replaced view's last answer.
-func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, heartbeat time.Duration, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
-	ticker := clock.NewTicker(pings, heartbeat, false)
+// write sends the page each queued frame, the hub's queue ahead of the stream, and every
+// defaultStreamHeartbeat a ping beside a heartbeat frame (a browser shows the page no ping), until
+// the reader ends, something closes the socket, or the socket reaches its age, which aged receives.
+// No stream frame goes out ahead of a hub frame queued before it: a sub the read loop replaces has
+// every frame the hub sends it queued before the replacement starts (Unsubscribe takes the hub's
+// lock, which the hub sends under), so the replacement's frames follow the replaced view's last
+// answer.
+//
+// ctx is the request's, which whileCallerResolves cancels at the check that refuses the caller.
+// Go's select picks at random among the cases ready at once, so a frame queued when the cancel
+// lands could otherwise go out after it: the writer reads ctx before each frame it writes, a hub
+// frame, a stream frame, one the pick took out of the stream earlier, and a heartbeat's ping and
+// frame, and once it is done closes as its own case does (closeForCaller) and writes nothing more.
+func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
+	ticker := clock.NewTicker(pings, defaultStreamHeartbeat, false)
 	defer ticker.Stop()
 	// taken is a stream frame the pick took while a hub frame waited; its from is nil while it
 	// holds none. It goes out once the hub's queue is empty.
@@ -385,7 +393,7 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			if queued.from.stopped.Load() {
 				continue // its subscription has stopped, and what replaced it may already have written
 			}
-			if !socket.writeFrame(queued.frame) {
+			if !socket.writeFrame(ctx, queued.frame) {
 				return
 			}
 			continue
@@ -414,20 +422,20 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			socket.close(gws.CloseServiceRestart, "")
 			return
 		case <-ctx.Done():
-			if errors.Is(context.Cause(ctx), errCredentialExpired) {
-				socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
-			} else {
-				socket.close(gws.ClosePolicyViolation, "")
-			}
+			socket.closeForCaller(ctx)
 			return
 		case <-ticker.C():
 			ticker.Took()
+			if ctx.Err() != nil {
+				socket.closeForCaller(ctx)
+				return
+			}
 			beat, err := socket.ping(pings)
 			if err != nil {
 				socket.endReads(0)
 				return
 			}
-			if !socket.writeFrame(beat) {
+			if !socket.writeFrame(ctx, beat) {
 				return
 			}
 			ticker.Next()
@@ -446,15 +454,31 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			}
 			frame = queued.frame
 		}
-		if !socket.writeFrame(frame) {
+		if !socket.writeFrame(ctx, frame) {
 			return
 		}
 	}
 }
 
-// writeFrame writes frame to the page, and answers false once the socket is done: a frame that did
-// not encode closes it, and a failed write ends its reads.
-func (socket *liveSocket) writeFrame(frame any) bool {
+// closeForCaller closes the socket once ctx, the request's context, is done: with 4001 when the
+// credential its upgrade carried has expired (errCredentialExpired), on which the page reopens it
+// with a fresh one, and with 1008 when its caller no longer resolves (whileCallerResolves).
+func (socket *liveSocket) closeForCaller(ctx context.Context) {
+	if errors.Is(context.Cause(ctx), errCredentialExpired) {
+		socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
+	} else {
+		socket.close(gws.ClosePolicyViolation, "")
+	}
+}
+
+// writeFrame writes frame to the page, and answers false once the socket is done: a socket whose
+// request's context ctx has ended writes nothing and closes as that end asks (closeForCaller), a
+// frame that did not encode closes it, and a failed write ends its reads.
+func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
+	if ctx.Err() != nil {
+		socket.closeForCaller(ctx)
+		return false
+	}
 	var relayMillis int64
 	var measured bool
 	if agent, ok := frame.(LiveAgentFrame); ok && agent.timing.closing != 0 {
@@ -482,9 +506,12 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 // that caller's credential may do: a frame carries no credential, so the credential the caller
 // proved here is what each of its views is answered against (liveSocket.credential). The upgrade
 // keeps gorilla's same-origin check, so another site's page cannot open the socket with a
-// person's cookie.
+// person's cookie. Its resolution of the caller is the upgrade's last piece of authentication, so
+// the upgrade's time on authentication is observed as it returns (authTime), since the upgraded
+// request runs for the socket's whole life.
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
+	authTimeOf(r.Context()).observe()
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -496,7 +523,14 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
-	conn, err := upgrader.Upgrade(w, r, nil)
+	// gorilla writes the 101 itself on the hijacked connection, with the header it is handed and
+	// none of w's, so the personal token's expiry the limited-token gate set (nameTokenExpiry) is
+	// handed on; a refused upgrade answers through w and carries it already.
+	var answered http.Header
+	if expires := w.Header().Values(tokenExpiresHeader); len(expires) > 0 {
+		answered = http.Header{tokenExpiresHeader: expires}
+	}
+	conn, err := upgrader.Upgrade(w, r, answered)
 	if err != nil {
 		return // the upgrader has answered the request
 	}
@@ -522,7 +556,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer s.deliveryHub.Close(socket)
 	defer s.endLiveSubscriptions(socket)
 
-	pongWait := 2 * s.deps.StreamHeartbeat
+	pongWait := 2 * defaultStreamHeartbeat
 	conn.SetReadLimit(liveSocketReadLimit)
 	socket.awaitPong(pongWait)
 	pings := cmp.Or[clock.Clock](s.deps.LiveSocketPingClock, clock.Real())
@@ -535,7 +569,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(writerDone)
 		defer socket.ended()
-		socket.write(r.Context(), s.lifetime.Done(), s.deps.StreamHeartbeat, pings, aged.C(), readerDone)
+		socket.write(r.Context(), s.lifetime.Done(), pings, aged.C(), readerDone)
 	}()
 
 	var readErr error
@@ -565,7 +599,9 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 // or answers the error frame refusing it, which names the frame's sub when it has one Dispatch can
 // send back. Every frame passes the input layer's checks first: a U+0000 anywhere in its JSON
 // (unstorableJSON), and a delivery view's query as the GET routes' wrapper checks theirs
-// (unstorableQuery).
+// (unstorableQuery). Once the socket's context is done, because its caller no longer resolves
+// (whileCallerResolves) or its writer has ended, it takes no subscribe and no unsubscribe: the
+// socket is closing, and a view started then would serve a caller already refused.
 func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 	var head struct {
 		Type string `json:"type"`
@@ -581,6 +617,9 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 			sub = ""
 		}
 		socket.Send(liveRefusal(sub, refusal.code.V1Name(), refusal.message))
+		return
+	}
+	if (head.Type == "subscribe" || head.Type == "unsubscribe") && socket.ctx.Err() != nil {
 		return
 	}
 	switch head.Type {

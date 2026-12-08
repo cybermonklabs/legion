@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -64,18 +65,19 @@ import (
 // absent until the process's first tick has run.
 //
 // A tick with no work reads no table whole (probe): it reads the live processes, the newest event
-// and whether any document's block index is owed, each one probe of an index, and where events were
-// appended since its last read, a mark of the event log and whether one of them is of a write that
-// can move the count of what the restore and the conversion owe (recountOwed), which reads those
-// events through their primary key, and the document each version among them names by its key.
-// graphcensus.AsksOwed reads its kinds' tables to the end when nothing is owed, so it runs at
-// boot, on a tick that owes a catch-up, and after a tick that saw another build live, until it
-// finds nothing: this build's own create sites write their nodes and markers, so only another
-// build writes a row it finds. The count reads whole tables too, so
-// where it read zero it is read again only when something can have made it non-zero: another build
-// live, a phase of the step run, a block index owed, or an event of a write that can
-// (decisionStepOwedMoved). The events of every other write, which a fleet appends all the time, a
-// version of any document but an issue's spec among them, leave the count standing.
+// and whether any document that is not retired owes its block index, each through an index, and
+// where events were appended since its last read, a mark of the event log and whether one of them
+// is of a write that can move the count of what the restore and the conversion owe (recountOwed),
+// which reads those events through their primary key, and the document each version among them
+// names by its key. graphcensus.AsksOwed reads its kinds' tables to the end when nothing is owed,
+// so it runs at boot, on a tick that owes a catch-up, and after a tick that saw another build
+// live, until it finds nothing: this build's own create sites write their nodes and markers, so
+// only another build writes a row it finds. The count reads whole tables too, so where it read
+// zero it is read again only when something can have made it non-zero: another build live, a
+// phase of the step run, a block index a document that is not retired owes, or an event of a
+// write that can (decisionStepOwedMoved). The events of every other write, which a fleet appends
+// all the time, a version of any document but an issue's spec among them, leave the count
+// standing.
 //
 // The runner takes a session advisory lock of its own (decisionStepLock) for phases 1 and 2, so
 // two processes do not run them both at once. A booting process waits for it only while phase 1
@@ -131,7 +133,8 @@ type DecisionStep struct {
 	// build live, and after a tick that ran a phase, which states facts under events already
 	// appended. countedThrough is the writer floor of the event log read before the last count, or
 	// before a later read that found no event since able to move it (decisionStepOwedMoved), and
-	// countedIndexOwed whether a document's block index was owed when the count ran.
+	// countedIndexOwed whether a document that is not retired owed its block index when the count
+	// ran.
 	recount          bool
 	countedThrough   int64
 	countedIndexOwed bool
@@ -185,7 +188,8 @@ func (s *DecisionStep) OwedTotal() *int64 {
 //     (graphcensus.ReadRestoreWork, graphcensus.RestoreReturns): an answered `question` ask, as
 //     its node holds it, whose row names its issue's spec and whose block id no `document_blocks`
 //     row of type `ask` holds in that spec and that no person removed from it (removed_by),
-//     leaving out a spec whose block index is owed, whose blocks are not known yet - the second
+//     leaving out a spec whose block index is owed, whose blocks are not known yet, and a retired
+//     spec, which the restore reads none of (restoreIssueDecisions) - the second
 //     shape's asks stand in a decisions document, which the first part counts;
 //   - a list of gated steps that holds `decisions` is a projects row whose gated_steps does.
 //
@@ -269,11 +273,22 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 // connection holds it. key counts as held from before the statement, so a statement that fails
 // leaves release to unlock it, or to close the connection where Postgres does not answer that the
 // unlock freed it.
+//
+// A wait lifts the session's default statement_timeout while keeping any bound the session set of
+// its own: the lock's holder is another process running the step, a booting one among them, which
+// may rightly hold it past the role's default, and a wait that bound cut would fail this process's
+// boot during a roll. The set_config that lifts the default (store.LiftDefaultStatementTimeout)
+// and the lock go as one pipeline on a connection that holds no transaction, so Postgres runs them
+// in one implicit transaction of their own, and the setting, transaction-local, ends with the
+// wait: the connection's later statements run under the bound it had.
 // kept for one release: decisions-step
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		if _, err := c.conn.Exec(ctx, `select pg_advisory_lock($1)`, key); err != nil {
+		batch := &pgx.Batch{}
+		batch.Queue(store.LiftDefaultStatementTimeout)
+		batch.Queue(`select pg_advisory_lock($1)`, key)
+		if err := c.conn.SendBatch(ctx, batch).Close(); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -552,14 +567,27 @@ const retiredDecisionsOwed = `select exists (
 	where ` + refs.RetiredOwedAgain + `
 )`
 
+// recountProbe is recountOwed's first read: the id of the newest event, and whether any document
+// that is not retired owes its block index (refs.DocumentRetired).
+// kept for one release: decisions-step
+var recountProbe = `
+		select coalesce((select id from events order by id desc limit 1), 0),
+		       exists (select 1 from document_block_versions owed
+		               where owed.version is null and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)
+	`
+
 // recountOwed counts what the restore and the conversion owe (countDecisionStepOwed). It reads
 // the full count while debt remains, after seeing another build live or running a phase
 // (recount), or when a bounded probe finds new debt.
 // A spec whose block index is owed is left out. That debt can move without an event, so the
-// count is read again while any index is owed, and once more after. Before keeping a cached
-// zero, the tick checks for debt on retired decisions documents, even without an event
-// (retiredDecisionsOwed). If that probe finds nothing and no event was appended since
-// countedThrough, it leaves the last count standing.
+// count is read again while any document that is not retired owes its block index, and once
+// more after (recountProbe). A retired document is left out of that probe (refs.DocumentRetired):
+// it takes no new version (retiredWriteRefusal), and the block index's owed pass is to leave it as
+// it stands, so its null version would read the count again on every tick for as
+// long as the document stands. A retired decisions document that a later edit made owed again is
+// found by a probe of its own: before keeping a cached zero, the tick checks for debt on retired
+// decisions documents, even without an event (retiredDecisionsOwed). If that probe finds nothing
+// and no event was appended since countedThrough, it leaves the last count standing.
 //
 // If an event was appended, it marks the event log (writerFloor) and checks whether an event
 // above countedThrough can move the count (decisionStepOwedMoved), which reads only the events
@@ -571,10 +599,7 @@ const retiredDecisionsOwed = `select exists (
 func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	var newest int64
 	var indexOwed bool
-	if err := s.database.Pool.QueryRow(ctx, `
-		select coalesce((select id from events order by id desc limit 1), 0),
-		       exists (select 1 from document_block_versions where version is null)
-	`).Scan(&newest, &indexOwed); err != nil {
+	if err := s.database.Pool.QueryRow(ctx, recountProbe).Scan(&newest, &indexOwed); err != nil {
 		return fmt.Errorf("read whether the decisions step's count can have moved: %w", err)
 	}
 	last := s.owed.Load()
@@ -620,14 +645,25 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 // because the store holds the row's node in another project (graphstore.ErrProjectMoved) is one
 // no run cures, so it fails neither phase 1 nor the boot, and phase 1 owes nothing for it
 // (graphcensus.AsksOwed): it is logged for a person, and the project census names the row.
+//
+// Any other error stops phase 1 where it stands, and every batch committed before it stays.
+// Where it stops the asks pass or the follower pass, graphcensus.BackfillAsks still answers that
+// pass with the rows its committed batches stated, but the pass counted no rows left: it is not
+// Complete, and its Remaining is a zero no count gave (graphcensus.KindBackfill). So its line
+// names no remaining, and the error the step answers says why. Where it stops an object kind,
+// BackfillAsks answers neither that kind nor any pass after it, so no line names them.
 // kept for one release: decisions-step
 func (s *DecisionStep) backfill(ctx context.Context) error {
 	done, err := graphcensus.BackfillAsks(ctx, s.database)
 	for _, kind := range done.Kinds {
-		if kind.Rows > 0 {
-			s.log().Info("dispatch: decisions step stated rows written before this release on the store",
-				"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining)
+		if kind.Rows == 0 {
+			continue
 		}
+		line := []any{"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining}
+		if !kind.Complete && kind.Remaining <= 0 {
+			line = line[:len(line)-2]
+		}
+		s.log().Info("dispatch: decisions step stated rows written before this release on the store", line...)
 	}
 	if done.Moved != nil {
 		s.log().Error("dispatch: decisions step left rows whose node the store holds in another project", "error", done.Moved)

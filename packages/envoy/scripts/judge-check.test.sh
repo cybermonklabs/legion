@@ -29,17 +29,22 @@
 #       by the policy loader's read of the judge tag alone, and k10's control (k10_tag_control)
 #       builds its broker in that copy. For a tree with no such read to take out, or one whose read
 #       the edit does not match, the control reports UNKNOWN and builds nothing;
-#   (k) page_of and post_decision, the approval k10's card case makes, post back each
-#       profile_digest field the page prints, against a stand-in page that refuses an approval
-#       naming none, as the broker does (403 Profile changed); with page_of's profile_digest taken
-#       out, the same approval is refused.
+#   (k) page_of and post_decision send every signed scope_digest from the page.
+#       The stand-in refuses a missing digest with 403 PAGE_TOKEN_INVALID;
+#   (l) k10's assertion for its withheld case (k10_withheld_handed_over) passes the outcome the
+#       broker gives a request whose name is withheld from the session: the judge's withheld check
+#       stops the run before the model is asked, and the judge settles no withheld name, so the
+#       refusal that check ends the run with writes nothing and the request goes to its person. It
+#       fails that refusal committed as a denial, a request the run never handed over, and a
+#       request the model was asked about.
 # The lib is sourced into this shell, each other function is read out of the script that defines
 # it, and all of them run here. Needs bash, jq, perl and Linux's /proc.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/judge-check-test.XXXXXX")"
 stand_in=""
-trap '[[ -z "$stand_in" ]] || kill "$stand_in" 2>/dev/null || true; rm -rf "$work"' EXIT
+page_stand=""
+trap '[[ -z "$stand_in" ]] || kill "$stand_in" 2>/dev/null || true; [[ -z "$page_stand" ]] || kill "$page_stand" 2>/dev/null || true; rm -rf "$work"' EXIT
 failed=0
 check() { # <label> <command>...
   local label="$1"
@@ -324,11 +329,14 @@ check "k10's control builds its broker in its own copy of the tree, whose load.g
   test "$built_in" = "$work/control-work/k10-control-src 0"
 [[ "$built_in" == "$work/control-work/k10-control-src 0" ]] || printf 'the stand-in go ran as [%s]; the control said: %s\n' "$built_in" "$said"
 
-# --- (k) page_of and post_decision against a stand-in approval page: it prints a form with two
-# profile_digest fields, each "<record> <name> <digest>" with spaces, as the broker prints one for
-# each profile a request names, and holds the POST to the broker's rule (approval.profilesMoved):
-# every printed fingerprint must come back as printed, or the answer is 403 and nothing is decided.
-# JUDGE_CHECK_TEST_PAGE_OF, when set, names a file holding another page_of to run in its place. ---
+# --- (k) page_of and post_decision against a stand-in approval page with two
+# record=digest fields. Each signed digest must come back as printed or the
+# answer is 403 PAGE_TOKEN_INVALID and nothing is decided.
+# JUDGE_CHECK_TEST_PAGE_OF, when set, names a file holding another page_of to run in its place.
+# The stand-in appends each POST's record to posts, and while its mode file reads "stale" answers
+# every POST 503 with the page's POLICY_STALE words, as a broker process behind the committed
+# policy revision does: post_decision names it, records the record once for the run's verdict,
+# which policy_stale_decisions fails naming POLICY_STALE, and posts nothing again. ---
 for function in page_of post_decision; do
   definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/judge-check.sh")"
   [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$function"; exit 1; }
@@ -340,10 +348,13 @@ if [[ -n "${JUDGE_CHECK_TEST_PAGE_OF:-}" ]]; then
 fi
 page_dir="$work/page"
 mkdir -p "$page_dir"
+: >"$page_dir/mode"
 cat >"$page_dir/stand.py" <<'PY'
-import http.server, urllib.parse
+import http.server, sys, urllib.parse
+MODE, POSTS = sys.argv[1], sys.argv[2]
 REC = "ab" * 32
-DIGESTS = [REC + " AIRLOCK_JUDGED_TOKEN " + "1f" * 32, REC + " AIRLOCK_UNJUDGED_TOKEN " + "2e" * 32]
+DIGESTS = [REC + "=" + "1f" * 32, "cd" * 32 + "=" + "2e" * 32]
+STALE = b"<p>The secrets broker&#39;s policy is behind the committed policy revision, so it stopped deciding this form. Try again shortly.</p>"
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, body=b""):
@@ -352,21 +363,24 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/approve/" + REC or "__Host-broker-session=s" not in self.headers.get("Cookie", ""):
             return self.send(404)
-        fields = '<input type="hidden" name="printed" value="%s">' % REC
-        fields += "".join('<input type="hidden" name="profile_digest" value="%s">' % d for d in DIGESTS)
+        fields = "".join('<input type="hidden" name="printed" value="%s">' % rec for rec in [REC, "cd" * 32])
+        fields += "".join('<input type="hidden" name="scope_digest" value="%s">' % d for d in DIGESTS)
         fields += '<input type="hidden" name="token" value="tok"><input type="hidden" name="expires" value="9">'
         fields += '<input type="hidden" name="record" value="%s">' % REC
         self.send(200, ("<form>" + fields + "</form>").encode())
     def do_POST(self):
         form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode(), keep_blank_values=True)
+        with open(POSTS, "a") as posts: posts.write(form.get("record", [""])[0] + "\n")
+        if open(MODE).read().strip() == "stale":
+            return self.send(503, STALE)
         ok = (self.headers.get("Origin") and form.get("decision") == ["approve"] and form.get("record") == [REC]
-              and form.get("token") == ["tok"] and sorted(form.get("profile_digest", [])) == sorted(DIGESTS))
-        self.send(303 if ok else 403, b"" if ok else b"Profile changed")
+              and form.get("token") == ["tok"] and sorted(form.get("scope_digest", [])) == sorted(DIGESTS))
+        self.send(303 if ok else 403, b"" if ok else b"Page token invalid")
 s = http.server.HTTPServer(("127.0.0.1", 0), H)
 print(s.server_port, flush=True)
 s.serve_forever()
 PY
-python3 "$page_dir/stand.py" >"$page_dir/port" &
+python3 "$page_dir/stand.py" "$page_dir/mode" "$page_dir/posts" >"$page_dir/port" &
 page_stand=$!
 for _ in $(seq 1 50); do [[ -s "$page_dir/port" ]] && break; sleep 0.1; done
 record="$(printf 'ab%.0s' $(seq 1 32))"
@@ -374,19 +388,90 @@ record="$(printf 'ab%.0s' $(seq 1 32))"
 AGENT_SECRETS_URL="http://127.0.0.1:$(cat "$page_dir/port")" SIGNED_IN_COOKIE="__Host-broker-session=s" WORK_DIR="$page_dir"
 page_of "$record"
 posted="$(post_decision "$record" "$PAGE_TOKEN_FIELDS")"
-check "page_of and post_decision post back each profile_digest the page printed, and the approval is decided (303)" \
+check "page_of and post_decision post back each scope_digest the page printed, and the approval is decided (303)" \
   test "$posted" = 303
 [[ "$posted" == 303 ]] || printf 'the POST answered %s with the fields %s\n' "$posted" "$PAGE_TOKEN_FIELDS"
-# The control: the same page_of with profile_digest taken out of what it reads off the page.
+echo stale >"$page_dir/mode"
+: >"$page_dir/posts"
+page_of "$record"
+posted="$(post_decision "$record" "$PAGE_TOKEN_FIELDS")"
+stale_seen="$posted:$(cat "$page_dir/policy-stale" 2>/dev/null):$(wc -l <"$page_dir/posts")"
+check "post_decision answers a 503 POLICY_STALE page as 503 POLICY_STALE, records its record for the run's verdict, and posts once" \
+  test "$stale_seen" = "503 POLICY_STALE:$record:1"
+[[ "$stale_seen" == "503 POLICY_STALE:$record:1" ]] || printf 'the stale POST answered, recorded and posted: %s\n' "$stale_seen"
+stale_report() { # <work dir>: report's exit status and its FAIL lines, after policy_stale_decisions read the work dir
+  (
+    for name in pass fail report policy_stale_decisions; do
+      definition="$(sed -n "/^${name}() {/,/^}/p" "$script_dir/judge-check.sh")"
+      [[ -n "$definition" ]] || { echo "judge-check.sh defines no ${name}()"; exit 0; }
+      eval "$definition"
+    done
+    # shellcheck disable=SC2034 # report and policy_stale_decisions read each
+    CHECK_ID=test EXPECTED=() OBSERVED=() CONTROL=() VERDICTS=() PASSED=0 TOTAL=0 WORK_DIR="$1"
+    pass "a property"
+    policy_stale_decisions
+    status=0
+    report >"$work/stale-report.out" || status=$?
+    echo "$status:$(grep '^FAIL: ' "$work/stale-report.out")"
+  )
+}
+said="$(stale_report "$page_dir")"
+check "the run's policy_stale_decisions fails it once for the stale decision, naming POLICY_STALE and the record" \
+  test "$said" = "1:FAIL: the approval page answered the decision of record $record 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
+[[ "$said" == 1:FAIL:* ]] || printf 'the run with a stale decision reported: %s\n' "$said"
+# The control: the same post_decision without its reading of the POLICY_STALE answer answers a
+# bare 503 and records nothing, so the run would fail nothing for the stale replica.
+unread="$(sed -n '/^post_decision() {/,/^}/p' "$script_dir/judge-check.sh")"
+unread="${unread//"grep -q 'policy is behind the committed policy revision' \"\$WORK_DIR/decide.out\""/false}"
+[[ "$unread" != *"policy is behind"* ]] || { printf 'FAIL: the control could not take the POLICY_STALE reading out of post_decision\n'; exit 1; }
+eval "$unread"
+mkdir -p "$page_dir/unread"
+posted="$(WORK_DIR="$page_dir/unread" post_decision "$record" "$PAGE_TOKEN_FIELDS")"
+unread_seen="$posted:$(cat "$page_dir/unread/policy-stale" 2>/dev/null):$(stale_report "$page_dir/unread")"
+check "control: the same post_decision without its POLICY_STALE reading answers a bare 503 and records nothing, so the run fails nothing for the stale replica" \
+  test "$unread_seen" = "503::0:"
+[[ "$unread_seen" == "503::0:" ]] || printf 'the control answered, recorded and reported: %s\n' "$unread_seen"
+eval "$(sed -n '/^post_decision() {/,/^}/p' "$script_dir/judge-check.sh")"
+: >"$page_dir/mode"
+# The control: the same page_of with scope_digest taken out of what it reads.
 without="$(sed -n '/^page_of() {/,/^}/p' "$script_dir/judge-check.sh")"
-without="${without//\\|profile_digest/}"
-[[ "$without" != *profile_digest\\\)* ]] || { printf 'FAIL: the control could not take profile_digest out of page_of\n'; exit 1; }
+without="${without//\\|scope_digest/}"
+[[ "$without" != *scope_digest\\\)* ]] || { printf 'FAIL: the control could not take scope_digest out of page_of\n'; exit 1; }
 eval "$without"
 page_of "$record"
 posted="$(post_decision "$record" "$PAGE_TOKEN_FIELDS")"
-check "control: the same approval without the page's profile_digest fields is refused 403" \
+check "control: the same approval without the page's scope_digest fields is refused 403" \
   test "$posted" = 403
 kill "$page_stand" 2>/dev/null || true
+
+# --- (l) k10's withheld step. k10_withheld_handed_over is read out of judge-check.sh and run on
+# the answers k10_case reads back for the withheld request (K10[withheld_*]): the broker's outcome,
+# and that outcome with the fields named changed. ---
+definition="$(sed -n '/^k10_withheld_handed_over() {/,/^}/p' "$script_dir/judge-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no k10_withheld_handed_over()\n'; exit 1; }
+eval "$definition"
+withheld_case() { # <field=value>...: k10_withheld_handed_over's answer for the broker's outcome with these fields changed
+  (
+    # shellcheck disable=SC2034 # k10_withheld_handed_over, eval'd above, reads it
+    declare -A K10=(
+      [withheld_deciding]=true [withheld_asked]=0 [withheld_failed]=withheld [withheld_rows]=1
+      [withheld_verdict]="handed to the person" [withheld_state]=pending [withheld_decisions]=0
+      [withheld_listed]=yes [withheld_page]="https://broker.example/approve/0123" [withheld_detail]=""
+    )
+    for field in "$@"; do K10[withheld_${field%%=*}]="${field#*=}"; done
+    k10_withheld_handed_over
+  )
+}
+withheld_case_refused() { ! withheld_case "$@"; }
+check "k10's withheld step passes the broker's outcome: the request held for the judge, the model not asked, one request.judged row handing it to its person, no approval or denial written, and the request pending on its approver's list with its approve_url" \
+  withheld_case
+check "k10's withheld step fails the withheld request denied with the judge's final words" \
+  withheld_case_refused state=denied decisions=2 verdict=refused listed=no page= \
+  "detail=the model judge refused this request: AIRLOCK_JUDGED_TOKEN is withheld from this session. This request will not be granted. Tell whoever gave you this work."
+check "k10's withheld step fails a withheld request the run never handed to its person: no row, and on nobody's list" \
+  withheld_case_refused rows=0 verdict= listed=no page=
+check "k10's withheld step fails a withheld request the model was asked about, as with the checks before the model turned off" \
+  withheld_case_refused asked=1
 
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"

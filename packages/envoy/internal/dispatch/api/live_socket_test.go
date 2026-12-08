@@ -284,10 +284,11 @@ type socketArrival struct {
 }
 
 // arrival sends the next message but a heartbeat, or the socket's end, on a channel, for a wait
-// whose bound is not a clock (eventFeedFrame). It takes from frames on a goroutine of its own
-// until it has sent, so the caller takes from frames again only once it has received; the channel
-// is buffered, so the goroutine leaves even when nobody receives, at the latest when the test's
-// cleanup closes the socket.
+// the caller bounds itself: by the event log's horizon (eventFeedFrame) or by a deadline on the
+// wall clock (endedAsBy). It takes from frames on a goroutine of its own until it has sent, so the
+// caller takes from frames again only once it has received; the channel is buffered, so the
+// goroutine leaves even when nobody receives, at the latest when the test's cleanup closes the
+// socket.
 func (c *socketClient) arrival() <-chan socketArrival { return c.arrivalOf(false) }
 
 // arrivalOf is arrival, sending a heartbeat on too when heartbeats is set (take).
@@ -806,26 +807,28 @@ func TestABearerMayReadTheSocket(t *testing.T) {
 	}
 }
 
-// A bearer revoked while its socket is open loses the socket at the next heartbeat's resolution, as
+// A bearer revoked while its socket is open loses the socket at the next check's resolution, as
 // the document socket does: the request's context ends, and the socket closes with 1008. The
 // resolutions run on the server's clock (whileCallerResolves), a fake the row moves to each one
 // once the socket has armed it, so a resolution comes when the row moves there and at no other
 // moment. The socket's read deadline runs on a fake no one moves (liveSocketClock), so no pong the
-// runner holds back ends the socket before the revocation.
+// runner holds back ends the socket before the revocation. The revoke runs on the socket's own
+// server, which drops the token's entry from its identity cache once the revoke commits
+// (revokeAgentTokenOf), so the check after it reads the revoked row.
 func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	t.Parallel()
 	resolutions := clocktest.New(time.Now())
 	opened := resolutions.Now()
 	rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held()}, nil)
-	heartbeat := rig.served.deps.StreamHeartbeat
+	check := rig.served.deps.CredentialCheck
 	minted := mintAgentToken(t, rig.handler)
 	client := rig.dial(t, withBearer(minted.Token))
 
-	// Three resolutions while the token resolves. The socket arms its next heartbeat before it
-	// resolves its caller again and takes that heartbeat only once the resolution has returned, so
-	// the heartbeat after the three, seen armed, says each resolution before the last found the token
+	// Three resolutions while the token resolves. The socket arms its next check before it
+	// resolves its caller again and takes that check only once the resolution has returned, so
+	// the check after the three, seen armed, says each resolution before the last found the token
 	// resolving (driveHeartbeats): one that refused would have closed the socket, which arms no more.
-	next := driveHeartbeats(t, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
+	next := driveHeartbeats(t, resolutions, opened.Add(check), 3, check, 1)
 	// The idle socket is open and was sent nothing but heartbeats meanwhile: every frame it was sent
 	// is read here without a wait.
 	client.sentNothingUnread(t, "the idle socket of a token that resolves")
@@ -1261,7 +1264,7 @@ func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 	heartbeats := clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: heartbeats, liveSocketPingClock: heartbeats}, nil)
-	heartbeat := rig.served.deps.StreamHeartbeat
+	heartbeat := defaultStreamHeartbeat
 	answering := rig.open(t, gws.DefaultDialer, asUser("alice"))
 	var pings atomic.Int32
 	answering.conn.SetPingHandler(func(data string) error {
@@ -1313,7 +1316,7 @@ func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	pings, deadlines := clocktest.New(start), clocktest.New(start)
 	frames := &servedCloseFrames{}
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: deadlines, liveSocketPingClock: pings}, frames.listen)
-	heartbeat := rig.served.deps.StreamHeartbeat
+	heartbeat := defaultStreamHeartbeat
 	// Where a page that answers no ping ends with the wrong close, it does so through a race in the
 	// writer, so one silent page would show a regression only in some runs. Eight pages, each racing
 	// on its own, make it fail nearly every run: at an even race a run misses with odds of 1 in 256.
@@ -1382,7 +1385,7 @@ func TestAnIdleDeliverySocketIsSentAHeartbeat(t *testing.T) {
 	pings := clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), liveSocketPingClock: pings}, nil)
 	client := rig.dial(t, asUser("alice"))
-	first := start.Add(rig.served.deps.StreamHeartbeat)
+	first := start.Add(defaultStreamHeartbeat)
 	pings.AwaitArmedAt(t, "the socket's first heartbeat", first)
 	pings.Set(first)
 	if data := client.take(t, "the heartbeat"); string(data) != `{"type":"heartbeat"}` {
@@ -1403,7 +1406,7 @@ func TestLiveHeartbeatReportsOnlyMatchingPongs(t *testing.T) {
 		return nil
 	})
 	client.read()
-	interval := rig.served.deps.StreamHeartbeat
+	interval := defaultStreamHeartbeat
 	tick := func(at time.Time, want string) string {
 		t.Helper()
 		pings.AwaitArmedAt(t, "the next heartbeat", at)

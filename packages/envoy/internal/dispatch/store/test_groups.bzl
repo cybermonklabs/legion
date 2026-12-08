@@ -155,6 +155,8 @@ GROUPS = [
         "TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay",
         "TestTheEmbeddedMigrationsPassEveryCheckLoadMakes",
         "TestTheEnqueueOnceMigrationPassesTheCensusAndEnqueuesAMultiVersionInsertOnce",
+        "TestTheEventWriteIDsDownMigrationDropsAnEmptyTable",
+        "TestTheEventWriteIDsMigrationCreatesItsTable",
         "TestTheFillStoresTheTitleTheEventsReadAnswered",
         "TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead",
         "TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer",

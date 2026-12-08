@@ -17,9 +17,8 @@ Envoy carries events between GitHub, Slack, Dispatch, Legion, and agent sessions
   role. Envoy also keeps its own state in JetStream key-value buckets:
   which session is subscribed to what (`envoy_interests`), each session's registration and when it
   last registered (`envoy_sessions`), who holds each role (`envoy_roles`), and pull request check
-  results (`envoy_ci_state`). The stream and every bucket are kept in at least as many copies as
-  the deployment's `ENVOY_NATS_REPLICAS` says, when every Envoy program of the deployment carries
-  the same value ([Keeping the stream](#keeping-the-stream)).
+  results (`envoy_ci_state`). Shared listeners keep the stream and their buckets at or above
+  the deployment's `ENVOY_NATS_REPLICAS` ([Keeping the stream](#keeping-the-stream)).
 - **The listener** is an HTTP service in front of it. It takes webhooks in, publishes them as
   events, and delivers events to the agent sessions that subscribed to them. Agents and Legion
   call its `/v1` API to subscribe, publish, claim roles, and send messages. For each session it
@@ -177,10 +176,17 @@ read a thread with the token
 Dispatch publishes every change it records to NATS itself, under the thing it belongs to:
 
 ```text
+notifications.dispatch.issue.<PROJECT>.<KEY>.<type>      an issue in a project
 notifications.dispatch.issue.<KEY>.<type>                an issue, e.g. issue.updated, ask.answered
 notifications.dispatch.document.<PROJECT>.<slug>.<type>  a project document
 notifications.dispatch.project.<PROJECT>.<type>          project settings
 ```
+
+Dispatch publishes issue events, including events for documents owned by an issue, on both issue subjects.
+Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
+If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
+
+Unlinked project documents and project settings keep their own subjects.
 
 All of them are kept in the stream. Some are also delivered straight to an agent:
 
@@ -263,6 +269,7 @@ back as bookkeeping alongside `thread_logins` and `references_changed`.
 | --- | --- |
 | `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
 | `notifications.role.<role>` | A role, held by one session at a time. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
+| `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Events of one Dispatch issue in the named project. |
 | `notifications.dispatch.issue.<KEY>.>` | Every event of one Dispatch issue. |
 | `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
 | `notifications.legion.<project>.controller` | A Legion project's controller, from a Legion daemon of an earlier release. A current daemon sends its controller notices to the controller's role, `notifications.role.legion-<project>-controller`, once the controller's session holds that role live. |
@@ -308,7 +315,7 @@ role comes back to take it. A sender that keeps its own queue can send `keep: fa
 With no live holder and no successful handoff, the listener then returns `404` with reason
 `unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
-no handoff succeeds, and the request names neither a `source_session` nor a `dispatch_post`.
+no handoff succeeds, and the request names no `source_session`, no `dispatch_post` and no `keep_for`.
 The error says why the listener kept nothing: no session could receive a dead letter.
 For these publishes the listener reads the holder from the leaders of the role and session buckets.
 A lagging copy of either bucket cannot cause a refusal of a message that a live holder can take.
@@ -363,6 +370,26 @@ Either way the forward to the live holder is stored on
 the holder's inbox, and it counts as delivered once the stream has stored it, so a holder that
 restarts or loses its connection gets the forward once when it is back. No session answers a
 receipt for one.
+Dispatch can ask for a keep time of its own on a role publish and on a send it marks with a role:
+`keep_for`, a Go duration such as `3h` or `90m`, a whole number of minutes from 1 minute to 3
+hours. The listener takes that field from Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`)
+alone, and answers `403` naming it to every other caller, and to every caller of a listener that
+names no Dispatch principal. A publish to a topic that is not a role's and a send with no role are
+refused `400` naming `keep_for`, and so is a value that does not parse, is not a whole number of
+minutes, or is below 1 minute or above 3 hours, whose refusal names both bounds. When no live
+session holds the role and no Legion daemon takes the message, the listener keeps it for that time
+though it names no `source_session`, and answers `202` with `kept_until` at the end of that time; a
+marked send whose role's claim names the target while the target is not live is kept the same way.
+Each keep time has a kept lane of its own, `notifications.envoy.kept.for.<minutes>.role.<role>`,
+so a message ends at its own end and never waits behind one kept for longer. A session that holds
+the role live before then is handed the message, and a session that takes the role from it before
+it read the message is handed it in turn, with the same keep time. When the time ends with no
+session taking it, the listener stores an expiry notice for Dispatch with the send's own dedupe
+key and the keep time (below), and sends no dead letter. A repeat of the send's key while its
+message is kept stores nothing new and names the first `kept_until`. A request with no `keep_for`
+keeps the message for one hour on the role's default lane.
+A role publish can also set `connected_only: true`, as a send can: when no live session takes the
+publish, it is refused `409`, with nothing handed off and nothing kept.
 A send or a role publish that no live session takes can go to a stopped Legion agent's daemon
 instead. Where the Legion agent registry names the target session (for a role, the role's newest
 session) and the answering record of its project last said it answers, the listener hands the
@@ -383,9 +410,10 @@ session whether its issue has left the workflow or not. A message handed off rai
 report, and costs its sender
 what its publish stored, as a send's own publish does. For a role the registry holds no entry
 for, the listener keeps the message for the role's first holder and wakes the role. A kept copy
-that Dispatch answers for, a copy Dispatch's outbox kept or a copy of a publish that names a
-Dispatch post, can end with no session taking it: its hour ends, or the role's live holder does
-not take its delivery mode. The listener then stores an expiry notice for
+that Dispatch answers for, a copy Dispatch's outbox kept, a copy of a publish that names a
+Dispatch post or a copy kept for a time Dispatch asked (`keep_for`), can end with no session
+taking it: its hour or its keep time ends, or the role's live holder does not take its delivery
+mode. The listener then stores an expiry notice for
 Dispatch. When the listener had begun to forward the copy and never confirmed that forward, the
 notice says so (`forward_unconfirmed`), because the holder may already have the message. An edge
 listener hands nothing off: its grant
@@ -553,6 +581,10 @@ notification topic.
 with `include=unresponsive`; `GET /v1/registry/<session_id>` answers for one and takes the same
 selector, so without it an `unresponsive` session is a `404` that still names that session's
 `state` and `last_seen`.
+`GET /v1/sessions?ids=<id>,<id>` lists only the named sessions, in the same rows and under the
+same selector, and leaves out an id that names no session it would list. It takes at most 200
+distinct ids (`listenerwire.MaxSessionQueryIDs`), and refuses more with `400` naming the bound and
+`ids`, and a request that sends `ids` more than once with `400` naming `ids`.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:
@@ -781,10 +813,10 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE` | Also accept Kubernetes service-account tokens from that issuer for that audience. Set both or neither. The listener reads the issuer's discovery document in the background and when such a token needs it, never before it starts: while the issuer cannot be read, the listener serves everything else and answers such a token `503` with `Retry-After`, so its caller tries again. A listener started then still becomes ready, so watch `/healthz`'s `oidc` field or the `envoy_listener_oidc_issuer_discovered{issuer="cluster"}` gauge, which read `false` and `0` until the issuer is read. |
 | `ENVOY_OIDC_ACCOUNTS` | The service accounts whose tokens the OIDC pair admits, as `system:serviceaccount:<namespace>:<name>` subjects separated by commas or spaces. Unset or empty, every account the issuer signs for is admitted; a value that names no account, only spaces or commas, refuses startup, and so does a stray comma that leaves an entry empty. Any pod of a cluster can get a token for any audience, so set it on a listener that takes no shared token. |
 | `ENVOY_OIDC_GOOGLE_AUDIENCE`, `ENVOY_OIDC_GOOGLE_ACCOUNTS` | Also accept a Google identity token that Google signed for that audience, for a caller that runs on Google Cloud and holds no Kubernetes token, such as a Cloud Run service. The accounts are service account addresses separated by commas or spaces; the token must name one of them, with its address verified, so the caller asks its metadata server for the token with `format=full`. Set both or neither. Google's discovery document is read as the issuer's above: while it cannot be read, such a token is answered `503` and the listener serves everything else, and `/healthz`'s `google` field and the gauge's `issuer="google"` series report it. |
-| `ENVOY_DISPATCH_PRINCIPAL` | Dispatch's own account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a Google service account address the Google pair admits. Only a send whose token proves this account may carry `role`. Other callers that send `role` get `403`, as do all callers while this value is unset. If the role moved to another live holder, the listener keeps the message for that holder and answers `202` with `kept`. If the role has no live holder, no Legion daemon takes the send, and the send names no `source_session`, the listener keeps nothing and answers `404` with `role_not_kept`. The publish route's `404` omits the code. If the send names a `source_session`, the listener keeps it and answers `202`. A value no configured identity pair can prove prevents startup. |
+| `ENVOY_DISPATCH_PRINCIPAL` | Dispatch's own account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a Google service account address the Google pair admits. Only a request whose token proves this account may carry `role` (on a send), `dispatch_post` (on a publish) or `keep_for` (on either). Other callers that send one of these fields get `403`, as do all callers while this value is unset. If the role moved to another live holder, the listener keeps the message for that holder and answers `202` with `kept`. If the role has no live holder, no Legion daemon takes the send, and the send names neither a `source_session` nor a keep time (`keep_for`), the listener keeps nothing and answers `404` with `role_not_kept`. The publish route's `404` omits the code. If the send names a `source_session` or a keep time, the listener keeps it and answers `202`. A value no configured identity pair can prove prevents startup. |
 | `ENVOY_ALLOWED_HOSTS` | Comma-separated host names or addresses, with no port, that a listener with no bearer serves `/v1` to besides loopback. Set it to each name clients reach such a listener by, such as a forward to it. |
-| `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The listener creates the `ENVOY_NOTIFICATIONS` stream and its buckets with this many copies and raises one it finds with fewer, at start and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it, and the listener then exits at start with an error naming the variable. Any other value refuses startup. Give every Envoy program of a deployment the same value: a clustered deployment sets it in every listener and in Dispatch's server. |
-| `ENVOY_STREAM_MAX_BYTES` | The `ENVOY_NOTIFICATIONS` stream's size limit, a positive whole number of bytes. Once the stream holds that much it refuses every new message and keeps every one it holds, which leaves only when it is 72 hours old, and the sender gets an error it can retry: the listener answers a GitHub webhook `503`, which Dispatch's redelivery sweep has GitHub send again (on a doubling backoff, until GitHub records the delivery or 72 hours after its first failed attempt); Dispatch's outbox retries its event; an agent's send or publish fails with `stream ENVOY_NOTIFICATIONS is full`. Size the limit above what the stream takes in 72 hours at its busiest, with room to spare. Unset, the listener creates the stream with no limit and keeps a limit the stream already has; set, it raises a smaller limit, or none, to its own at start and every 30 seconds, and never lowers one ([Keeping the stream](#keeping-the-stream)). A limit larger than the NATS server can reserve makes the listener exit at start with an error naming the variable. Give every Envoy program of a deployment the same value: a clustered deployment sets it in every listener and in Dispatch's server. |
+| `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The shared listener creates the `ENVOY_NOTIFICATIONS` stream and its buckets with this many copies and raises one it finds with fewer, at start and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it, and the listener then exits at start with an error naming the variable. Any other value refuses startup. Give every shared listener the same value. Dispatch reads it only for its webhook redelivery bucket. |
+| `ENVOY_STREAM_MAX_BYTES` | The `ENVOY_NOTIFICATIONS` stream's size limit, a positive whole number of bytes. Once the stream holds that much it refuses every new message and keeps every one it holds, which leaves only when it is 72 hours old, and the sender gets an error it can retry: the listener answers a GitHub webhook `503`, which Dispatch's redelivery sweep has GitHub send again (on a doubling backoff, until GitHub records the delivery or 72 hours after its first failed attempt); Dispatch's outbox retries its event; an agent's send or publish fails with `stream ENVOY_NOTIFICATIONS is full`. Size the limit above what the stream takes in 72 hours at its busiest, with room to spare. Unset, the listener creates the stream with no limit and keeps a limit the stream already has; set, it raises a smaller limit, or none, to its own at start and every 30 seconds, and never lowers one ([Keeping the stream](#keeping-the-stream)). A limit larger than the NATS server can reserve makes the listener exit at start with an error naming the variable. Give every shared listener the same value. Dispatch does not read it. |
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | How many messages one agent session may send through this listener in a minute, sends and publishes together: a whole number from 0 to 60000. Unset, blank or `0` sets no limit. A message past the limit is answered `429` with a sentence that says when the session can send it again ([The sender limit](#the-sender-limit)). Any other value refuses startup with an error that names the variable. |
 | `ENVOY_SENDER_MESSAGE_BURST` | How many of those messages one session may send at once: a whole number of 1 or more. Unset, it equals the rate. Set with no rate, or with a rate of `0`, it refuses startup, and so does any other value. |
 | `ENVOY_SESSION_LIVE_WINDOW` | How long after its last registration a session reads `live`, as a Go duration; default `5m`. Past it the session reads `unresponsive`, which is not dead ([Live, unresponsive, gone](#live-unresponsive-gone)). It is also how long a role claim stands renewed after its holder's last registration: a claim renewed inside it is kept, and the process that holds it keeps the role. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value. |
@@ -831,16 +863,12 @@ naming the bucket and the variable:
 
 ### Keeping the stream
 
-Every Envoy program of a deployment carries `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES`, so
-a clustered deployment sets both in every listener and in Dispatch's server. A start never writes
-fewer copies or a smaller limit than it found, so an operator's raise of either stands, and
-programs with different values do not fight: the most copies and the largest limit stand. But
-JetStream's stream update has no compare-and-swap: a start with other settings, or none, or
-another subject list, that reads the stream before another start writes it and writes after puts
-the old subjects, copies, limit and metadata back.
+Shared listeners alone create and reconcile `ENVOY_NOTIFICATIONS` in a deployment.
+Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` alike on every shared listener.
+A start never writes fewer copies or a smaller limit than it found.
+But JetStream's stream update has no compare-and-swap: a concurrent start can write back old subjects, copies, limit or metadata it read before another start's update.
 
-So every program that owns the stream, each listener and Dispatch's server, reads it again every
-30 seconds and puts back copies below its `ENVOY_NATS_REPLICAS`, a limit below its
+A shared listener runs a keeper that reads the stream every 30 seconds and puts back copies below its `ENVOY_NATS_REPLICAS`, a limit below its
 `ENVOY_STREAM_MAX_BYTES` or none (when set), a consumer cap below the 24000 its binary carries, a
 missing `envoy_stream_id`, and the 72-hour age and duplicate window and the discard policy (the
 same in every release), and adds back each subject its own build carries that the stream lacks,
@@ -853,10 +881,12 @@ adds subjects and never removes or replaces one, so two releases with different 
 lists do not switch the stream back and forth, and a subject a concurrent write dropped comes
 back within 30 seconds from the keeper of the release that carries it. A stream that still
 carries a role-lane subject is left to a start, which moves the role lanes off. It also raises
-the buckets its program opens back to `ENVOY_NATS_REPLICAS` (`envoy nats keeper raised a bucket`,
+the buckets its listener opens back to `ENVOY_NATS_REPLICAS` (`envoy nats keeper raised a bucket`,
 with `replicas="1 -> 3"`). A pass that fails logs `envoy nats keeper could not restore the stream`
 or `envoy nats keeper could not raise a bucket` and is tried again 30 seconds later; it never
 stops the program.
+
+Dispatch and edge listeners do not reconcile the notification stream.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap
@@ -1069,11 +1099,10 @@ the start only after ten tries a second apart, as before, so a connect begun nea
 still makes them. A reconcile that fails for any other reason, such as `ENVOY_NATS_REPLICAS` above
 `1` on a single server, ends the start at once, and so does a step after a connect that got in, such
 as the role lane's subscribe; such a line names the step that failed, and the credential only when a
-server refused it. An edge
-listener (`ENVOY_EDGE_PROJECTS`) only reads the stream and opens no role lane, and its start waits
-out a refused credential at the connect, and a grant that refuses that read, the same way. A stream
-the server does not hold, a read that times out, or any other failure of the read ends its start at
-once.
+server refused it. An edge listener (`ENVOY_EDGE_PROJECTS`) only reads the stream and opens no role lane.
+It waits out a refused credential at the connect, or a grant that refuses the read, in the same way.
+A read that times out or fails for another reason ends its start at once.
+If NATS confirms the stream is absent, it exits with `edge mode: the server holds no ENVOY_NOTIFICATIONS stream, and an edge listener may not create it: a shared listener creates it`.
 
 `GET /readyz` needs no credential either. It answers whether /v1 can serve, and a load balancer's
 health check reads it: `503 {"status":"starting"}` until the /v1 gate opens; after that
@@ -1107,10 +1136,18 @@ such as through a NATS outage. That answer is "try again", never an empty list: 
 from it is not a session that ended, and neither is one whose row reads `unresponsive`. A read of
 the bucket again keeps every row until it completes.
 
-`GET /v1/interests/?subject=<subject>` lists only the interests whose topics match the subject in
-either name form, stopped sessions included, each matching session once with all its topics. It
-answers the same `refilling` `503` as the whole list, and an edge listener refuses it as it refuses
-the whole list.
+`GET /v1/interests/?subject=<subject>` lists only the interests that follow the subject, stopped
+sessions included, each with only its topics that match the subject, in the spelling the session
+stored them, and leaves out an interest with none. A topic matches when it, or its other name
+form, matches the subject as given, as NATS matches a subscription: the rule by which a message
+published on that subject is delivered. So `notifications.dispatch.issue.TEST.>`, which follows
+every issue of project `TEST` in the project form, matches
+`notifications.dispatch.issue.TEST.TEST-2.marker` and not `notifications.dispatch.issue.TEST-2.marker`.
+`GET /v1/interests/<session_id>?subject=<subject>` answers one session's row with its topics
+narrowed the same way, and `topics` is `[]` when none matches. With no `subject`, or an empty one,
+both answer every topic. The list answers the same `refilling` `503` as the whole list, and an
+edge listener refuses it as it refuses the whole list; at the edge a session reads its own row
+alone, with the topics of its token's projects alone, before the narrowing.
 
 Give the listener about 30 seconds to stop after `SIGTERM`. It stops taking requests, lets
 deliveries in progress finish, then exits with a non-zero code so a restart policy brings it back.

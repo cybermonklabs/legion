@@ -413,7 +413,7 @@ func (c *Claim) lastLaunchFailureCause() string {
 func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
 	m.takePluginRelaunch()
 	loc := cloneLocator(m.claim.Locator)
-	after := m.letGo(ctx, cause)
+	after := m.letGo(ctx, cause, holdEndLetGo)
 	if loc != nil {
 		after.stops = []processStop{{loc: loc}}
 	}

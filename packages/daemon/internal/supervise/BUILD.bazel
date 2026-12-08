@@ -1,9 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The two pins of the supervision table that text-checks runs (supervise_table_pins_test).
+# The four pure pins of internal/supervise that text-checks runs (supervise_table_pins_test).
 # keep
 TABLE_PINS = [
     "TestNoTwoEventTypesShareAKind",
+    "TestStatesIsEveryDeclaredStateOnce",
+    "TestSuspendSourcesIsEveryDeclaredSourceOnce",
     "TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState",
 ]
 
@@ -17,6 +19,7 @@ go_library(
         "delivery.go",
         "endedwork.go",
         "gate.go",
+        "held_prompt.go",
         "lifecycle.go",
         "machine.go",
         "outcome.go",
@@ -29,6 +32,7 @@ go_library(
         "readprocess.go",
         "rebuild.go",
         "relaunch.go",
+        "release_task.go",
         "repoint.go",
         "reviewhead.go",
         "secrets.go",
@@ -74,6 +78,7 @@ go_test(
         "adoption_retry_test.go",
         "agedsession_test.go",
         "answer_test.go",
+        "ask_first_drop_test.go",
         "backgroundturn_test.go",
         "boundwrite_test.go",
         "budgets_test.go",
@@ -96,6 +101,11 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
+        "held_prompt_compaction_ask_first_test.go",
+        "held_prompt_compaction_retirement_ask_first_test.go",
+        "held_prompt_rebuild_turn_end_test.go",
+        "held_prompt_release_refusal_test.go",
+        "held_prompt_test.go",
         "identity_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
@@ -141,9 +151,11 @@ go_test(
         "pod_end_test.go",
         "pod_session_test.go",
         "podroundwait_test.go",
+        "podstart_release_test.go",
         "podstart_stop_test.go",
         "podstart_test.go",
         "podupdate_test.go",
+        "project_release_test.go",
         "promptrefused_test.go",
         "providererror_test.go",
         "readmark_test.go",
@@ -189,6 +201,7 @@ go_test(
         "sessionloss_test.go",
         "sessionmissing_test.go",
         "sessionrun_test.go",
+        "sign_off_queue_test.go",
         "spawn_agent_test.go",
         "stale_contract_test.go",
         "stallbackstop_test.go",
@@ -201,6 +214,7 @@ go_test(
         "takeback_restart_test.go",
         "task_confirmed_test.go",
         "task_text_test.go",
+        "tentative_test.go",
         "toolstep_test.go",
         "turnbound_test.go",
         "turnlog_test.go",
@@ -209,6 +223,8 @@ go_test(
         "unpromptedturn_test.go",
         "view_test.go",
         "wake_cause_test.go",
+        "wake_class_places_test.go",
+        "wake_priority_test.go",
         "wake_test.go",
         "working_copy_test.go",
         "writefirst_test.go",
@@ -240,6 +256,7 @@ go_test(
         "//packages/daemon/internal/runtime/fake",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/stream",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testtypes",

@@ -130,7 +130,7 @@ func TestPendingForApproverTerminalEventsLiteralMatchesTheList(t *testing.T) {
 // TestPendingForApproverAvoidsSequentialScans pins the query plans of both of PendingForApprover's
 // statements — pendingForApproverQuery for a list with no states, and
 // pendingOrExpiredForApproverQuery for one with both — the way Dispatch's
-// api.TestListIssueAsksOpenQueryUsesAsksOpenIndex pins queryOwnerAsks's: Postgres automatically
+// api.TestListIssueAsksOpenQueryUsesAsksOpenIndex pins readOwnerAsks's: Postgres automatically
 // switches a prepared statement from a per-execution custom plan (built for that call's actual
 // bound values) to a cached generic plan starting on its 6th execution, which an empty test table
 // cannot trigger organically, so force_generic_plan pins every execution (including the first) to
@@ -420,7 +420,7 @@ func TestAJudgedRecordAndItsGrantNameTheJudge(t *testing.T) {
 	judge := record.JudgeActor(judgeModel)
 
 	judged := pendingJudgeable(t, m, session, key, "INFRA-1353 wants it", 600, "DEEL_API_KEY")
-	byTheJudge, err := m.ApplyJudgeDecision(t.Context(), *judged.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	byTheJudge, err := m.ApplyJudgeDecision(t.Context(), *judged.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *judged.RecordID))
 	if err != nil || byTheJudge.GrantID == "" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want a grant", byTheJudge, err)
 	}

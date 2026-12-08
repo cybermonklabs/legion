@@ -13,6 +13,11 @@ import (
 
 type bootConfig struct {
 	DatabaseURL string
+	// ConnectionBudget is DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as
+	// resolveConnectionBudget read them: a budget whose processes, at store.ConnectionsPerProcess
+	// each, fit it, for resolveBootConfig refuses one they pass before anything connects. The zero
+	// value is neither set: no budget. main logs it once (logConnectionBudget).
+	ConnectionBudget connectionBudget
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one. Nil when the setting is unset or empty: the API then
 	// accepts no shared agent token.
@@ -77,11 +82,9 @@ type bootConfig struct {
 	SignInGroup        string
 	SignInDomain       string
 	NATSDisabled       bool
-	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
-	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
-	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
+	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the webhook
+	// redelivery bucket (bus.ParseNATSReplicas).
 	NATSReplicas     int
-	StreamMaxBytes   int64
 	TestHooksEnabled bool
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
@@ -98,6 +101,10 @@ type bootConfig struct {
 	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks,
 	// sets it.
 	RouteRosterTTL time.Duration
+	// CredentialCheck is how often a document socket and a live socket resolve their caller
+	// again, zero for the server's own one second; only DISPATCH_TEST_CREDENTIAL_CHECK, under the
+	// test hooks, sets it, so a test can show what a longer check leaves open.
+	CredentialCheck time.Duration
 	// ListenerTakeoverWindow is how long a sender keeps trying a listener that is being replaced,
 	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under
 	// the test hooks, sets it.
@@ -220,6 +227,11 @@ type bootConfig struct {
 	// its jittered first tick; only DISPATCH_TEST_RECONCILE_AT_START=1, under the test hooks, sets
 	// it.
 	ReconcileAtStart bool
+	// PoolBudget is how many connections this process may open to Postgres in all, which its pools
+	// scale to (store.OpenWithin), zero for production's sizes; only DISPATCH_TEST_POOL_BUDGET,
+	// under the test hooks, sets it, which cmd/dispatch's test harness sets
+	// (startDispatchProcessWith).
+	PoolBudget int
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
@@ -246,6 +258,11 @@ type bootConfig struct {
 	// leaves it under no labelled issue, but for the status write of the architect of an issue
 	// above (api's legion_status_scope.go). Unset or off, it is false (api.Deps.LegionStatusScope).
 	LegionStatusScope bool
+	// LegionStateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, trimmed: the directory of the
+	// read-only bearers the Legion state intake's whole reads present, a file per project key
+	// (legion.StartIntake, daemon API contract entry 20261130025255). It is read at each whole
+	// read, never here; "" for none, and the reads then present no credential.
+	LegionStateTokenDir string
 	// ProofOrigins is DISPATCH_PROOF_ORIGINS read (proofOriginEntries): the origins Dispatch is
 	// reached at beside DISPATCH_SERVER_URL's, each written scheme://host, which a broker token's
 	// proof may name in its 'htu' (proofOrigins). Empty, unset, adds none.
@@ -350,6 +367,7 @@ type bootConfig struct {
 // (loadAppCredentials), the envoy.json overrides (loadEnvoyConfig) and NATS's reach and nkey (the
 // bus connects). A new setting goes wherever its reader takes it, and always into the table.
 // A variable a release removed (removedSettings) refuses startup before anything else is read.
+// A retired setting warns without refusing the start (retiredSettings).
 //
 // It reads in three stages, in this order, and answers the first refusal: resolveBootCore, then
 // resolveBootTestSettings, which reads the core's TestHooksEnabled, then resolveBootFeatures,

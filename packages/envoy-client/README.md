@@ -1136,7 +1136,12 @@ the body the same way, and a retry may succeed, since a proxy or a captive porta
 be got past. Before, its text was handed back as the route's answer, and `dispatch open-asks` read a
 portal's page as no asks at all. Such a 2xx reaches that advice only for a read, a `PUT` or a
 `DELETE`: a keyed write's 2xx, a `POST`'s or a `PATCH`'s, is read by its own table
-(`write-outcome.ts`), which says the write may have landed.
+(`write-outcome.ts`), which says the write may have landed. A 2xx such a read gets that carries
+`Content-Disposition: attachment` is a stored file's bytes, as Dispatch serves a file's version and
+each version a document keeps from the file it was before a Markdown upload made it one, whatever
+their type: it is refused with a plain `Error` before its body is read, never parsed and never
+asked again, since a file saved as JSON can spell any answer, a document version holding `""` among
+them. `docRead` of such a version fails so; `fileVersion` reads its bytes.
 `readRoute` and `sendRoute`, which send the route `dispatch api`'s caller wrote, give every 2xx
 but Dispatch's JSON back as the bytes that came, with its Content-Type (`RouteAnswer`): a file
 version's bytes and a document version's Markdown download are such answers, and an answer that
@@ -1173,9 +1178,10 @@ can follow an earlier commit of the write. Each is unsettled the same way, with 
 `key`, when
 its transport fails after it went out, its answer's body breaks off after the status came, the
 call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
-write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE`, which it answers
-before any handler runs (`tokenNotChecked`); its message says to check whether it took effect
-before retrying it, with no words of a key. A body lost so names the request and the status
+write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE` and `503
+PROOF_STORE_UNAVAILABLE`, which it answers before any handler runs (`tokenNotChecked`); its message
+says to check whether it took effect before retrying it, with no words of a key. A body lost so
+names the request and the status
 ("lost the body of its <status> answer (<the failure's class>)"), as a keyed write's does. A
 gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says the write may or may
 not have reached Dispatch, and its caller's cancellation in flight and a transport failure that
@@ -1478,8 +1484,9 @@ the broker's words, unless an attempt of a keyed write may have landed: then tha
 on its pacing, and with no ask left it is `DispatchWriteUnsettledError`. `dispatch api`'s request,
 its GET or its write, goes through one `#send`: one resend after `401 BROKER_TOKEN_NOT_ACTIVE`, and
 never on a pacing. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
-and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE`, or
-where it got no answer after it went out or its answer's body broke off after the status came,
+and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE` and
+`503 PROOF_STORE_UNAVAILABLE`, or where it got no answer after it went out or its answer's body
+broke off after the status came,
 but for the caller's own stop in flight and a transport failure that reached no server, which are
 thrown as they are (`#send`, above). Dispatch's answer of no route does not repeat it, and the
 command prints a refusal, the broker's refusal of the trade among them, as it came.
@@ -1897,9 +1904,9 @@ command's deadline; and once more after Dispatch answers that the token it prese
 `Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
-other than its `503 BROKER_UNAVAILABLE`: it
-exits 1 with the message of a `DispatchWriteUnsettledError` of one attempt and no key (`#send`),
-which says so and to check whether it took effect before retrying it. On a 2xx answer it exits 0
+other than its `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`: it exits 1 with the
+message of a `DispatchWriteUnsettledError` of one attempt and no key (`#send`), which says so and to
+check whether it took effect before retrying it. On a 2xx answer it exits 0
 and prints Dispatch's JSON, indented as every command prints it;
 any other 2xx body as it came, byte for byte, with nothing added and nothing else on standard
 output: a bodiless 204 as nothing, a body typed JSON that is empty or does not parse, and stored
@@ -2028,9 +2035,17 @@ one call that is no session's, run under `agent-secrets result-grant`, which giv
 placeholder of its run and no Dispatch credential; a session reads those results, and the results
 Dispatch's own read of a CI-results run writes, with `dispatch results --project`, and an issue's
 checks with `dispatch results --issue`: [`docs/ci-results.md`](docs/ci-results.md) says how each
-works.
+works (including its 9 s reserve at the end of the 60 s call bound and its retry on
+`503 PROOF_STORE_UNAVAILABLE`).
 A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
 `dispatch results` prints, which `dispatch result --retract` takes.
+
+For a `dispatch` run that authenticates with a bearer (`dispatchFetch` in `dispatch-cli.ts`),
+`readingTokenExpiry` (`dispatch-http.ts`) inspects `Dispatch-Token-Expires` (`TOKEN_EXPIRES_HEADER`)
+on every answer: when the token's expiry is still in the future and within 7 days, the command
+prints one warning line on stderr — `dispatch: warning: this personal token expires at <RFC 3339
+time>; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.` — however
+many requests the run makes.
 
 `dispatch-session-state.ts` keeps one directory per session under `DISPATCH_STATE_DIR` (default
 `<XDG_STATE_HOME or ~/.local/state>/dispatch/sessions/<id>`): `state.json` carries what a

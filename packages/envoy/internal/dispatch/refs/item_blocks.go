@@ -455,11 +455,12 @@ func PlanItemIndex(
 
 // NewItemPlan is the index of a body planned for an item that does not exist yet, so carries no
 // id and no time: the blocks the body splits into, their ids, their sums and excerpts, and the
-// links located's mentions write. For binds it to each new item it indexes. It is for a write that
-// makes many items of one body, a broadcast's copies, to plan that body once, before its
-// transaction takes a transaction id, rather than once an item after each insert: a write holds
-// its transaction id only for its database statements (INFRA-636). Its caller is the api piece's
-// broadcast, which today still calls IndexItem once a message (api/broadcasts.go).
+// links located's mentions write. For binds it to each new item it indexes. It lets a write plan
+// that body before its transaction takes a transaction id, rather than read and index the item
+// after its insert (IndexItem): a write holds its transaction id only for its database
+// statements. Its caller is the api piece's createStoredMessage (api/messages.go), which plans
+// the body of a direct message that has a fresh id and answers no message, and binds the plan to
+// the message's id and created_at in its write's batch.
 type NewItemPlan struct {
 	indexing ItemIndexing
 }
@@ -922,12 +923,15 @@ func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables it
 // queueStateLock queues the item's state row, the first statements of the index's write phase:
 // its insert when it has none, then the row `for no key update`, which the reconciliation takes
 // as well (IndexOwedItemBlocks), so the index of one item is written by one transaction at a
-// time. Its row is not read back: the index was planned from the state the read phase found.
+// time. Its row is not read back: the index was planned from the state the read phase found. The
+// lock's wait lifts the session's default statement_timeout and keeps any bound the transaction
+// set of its own (store.WriteBatch.QueueLockWait): another index of the item ahead holds the row
+// through its whole transaction.
 func (i ItemIndexing) queueStateLock(b *store.WriteBatch) {
 	b.Queue(fmt.Sprintf("create the block state of %s %s", i.kind, i.itemID), `
 		insert into `+i.tables.state+` (`+i.tables.item+`) values ($1::uuid) on conflict do nothing
 	`, i.itemID)
-	b.Queue(fmt.Sprintf("lock the block state of %s %s", i.kind, i.itemID), `
+	b.QueueLockWait(fmt.Sprintf("lock the block state of %s %s", i.kind, i.itemID), `
 		select 1 from `+i.tables.state+` where `+i.tables.item+` = $1::uuid for no key update
 	`, i.itemID)
 }

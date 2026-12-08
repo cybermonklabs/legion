@@ -73,9 +73,8 @@ import (
 //  10. the roots of step 8 are admitted when that blocker closes.
 func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
-	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon then consumes
-	// from.
+	// testnats.URL empties the server of streams. The scratch fixture provisions
+	// ENVOY_NOTIFICATIONS before Dispatch starts, and the daemon consumes from it.
 	natsURL := testnats.URL(t)
 	baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 
@@ -886,7 +885,7 @@ func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (a
 	var state api.State
 	var body []byte
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
-		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		body = read
 		if status != http.StatusOK {
 			t.Fatalf("GET the state = %d; body %s", status, body)

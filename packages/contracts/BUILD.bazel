@@ -94,6 +94,7 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
+        "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
     ],
@@ -144,6 +145,7 @@ filegroup(
 filegroup(
     name = "reads_pi_envoy",
     srcs = [
+        "fixtures/command-reply-outcomes.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
@@ -289,6 +291,17 @@ exports_files(
         "//packages/daemon/internal/notify:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/store:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/command-reply-outcomes.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/sessionanswers:__pkg__",
     ],
 )
 

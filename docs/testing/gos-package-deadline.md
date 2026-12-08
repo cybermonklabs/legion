@@ -11,7 +11,7 @@ go test -timeout 20m ./internal/dispatch/api
 A Legion issue pod does not run that whole package: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
 
 CI runs that package under `-race` in `envoy-go-race-api`, the job that runs it by itself, which gives it 70 minutes (`.github/workflows/ci-job-envoy-go-race-api.yaml`, which holds that job's steps);
-`envoy-go` leaves it out of its unit legs, and `text-checks` runs its nineteen source-guard tests by name.
+`envoy-go` leaves it out of its unit legs, and `text-checks` runs its source-guard tests by name (`TEXT_CHECK_TESTS` in `.github/scripts/ci_job_reads.py`).
 `docs` runs under `-race` in `envoy-go-race-docs`, which gives it 60.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
@@ -26,7 +26,11 @@ A hand-back the intake makes is armed on that fake (`Intake.handBackAfter`, the 
 The fake's moment is the wall clock plus the moves made on it, so a due time is a lower bound:
 wall time brings each deadline nearer while the test runs, and once wall time has made a deadline due, the next move of any size fires it, a `rig.runUntil` move of 0 included.
 A stalled read moves the intake's clock on by `RequestTimeout` and then ends at once with no answer (`fakeDaemon.stalls`), so it fails at its stall.
-A test checks that something did not happen after a barrier on the project's runner (`rig.drained`), or once the rig is quiet (`rig.quiet`: every message delivered, nothing in hand, every wake handled, and the same counts before and after a barrier on each runner), not after a span.
+A test checks that something did not happen after a barrier on the project's runner (`rig.drained`), or once the rig is quiet (`rig.quiet`: every message delivered, the durable past every message of the rig's the stream acknowledged, nothing in hand, every wake handled, and the same counts before and after a barrier on each runner), not after a span.
+The rig records the stream sequence of each publish's acknowledgement (`rig.publishEnvelope`), and quiet wants the durable's ack floor there, or, with a hand-back parked, its delivery there (`rigState.received`):
+nats-server acknowledges a publish before it signals the stream's consumers of the message, and a consumer counts the message as pending only at that signal, so between the two the durable's counts say nothing is pending or waiting for an ack.
+`rig.judgedOrWaiting` waits for the same thing, the durable's delivery there, before it counts each message the durable has not acknowledged on the project's runner or parked.
+`TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted` and `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted` reuse the existing signal hold point (`testnats.Point("stream.signal")`) and check that quiet and judgedOrWaiting each answer false; `packages/envoy/scripts/forced-order.sh` runs them in `envoy-go-race (forced-order)`, on the nats-server the module links.
 `rig.runUntil` waits for a condition, and each time the rig is quiet and the condition does not hold, it moves the clock forward to the earliest deadline armed on it, within the budget of moves the test gives it.
 The move only goes forward (`clocktest.Fake.Advance`):
 the hand-back it fires is redelivered while the move still runs, and a reading the intake makes meanwhile moves the clock on by the test's jump, which a move that ends at its own target (`clocktest.Fake.SetWhen`, as `Set`) would take back.
@@ -58,9 +62,10 @@ Every other bounded wait here whose end fails the test (`rig.waitFor`, the deadl
 A test that runs an intake holds a rig of its own:
 its own database (`storetest.Open`), its own NATS account (`testnats.URL`), its own fake daemons and its own intake, whose clock, logger (`Intake.log`) and client window (`Intake.stateOptions`, `rig.windowed`) are the rig's.
 A test of the client or of a whole read has a fake daemon or a database of its own, and the rest share nothing.
-So every top-level test but one calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
-The one that stays serial says why in a `// Not parallel:` comment on its first line:
-`TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own.
+So every top-level test but three calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
+The three that stay serial say why in a `// Not parallel:` comment on their first line:
+`TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
+and the two forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
 Nothing checks the marker here:
 a new test with neither the call nor the comment runs alone for no reason.
 
@@ -98,14 +103,15 @@ A test you add needs no edit of that file, since `daemon_test` runs it.
 A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
 rule 1 of `.github/scripts/go_name_lists.py`, which the `lint` job runs, fails on a name the package does not declare.
 `.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced.
-The figures below were measured while these steps were the `test` job's.
+The figures below were measured while these steps were the `test` job's, but for those of 2026-11-20, which are `daemon-go`'s race step's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).
-Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; the race step gives it 30 minutes.
-On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`:
+Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; on a busy machine it took longer still (908 s under `-race` on a shared devbox).
+With the project release's tests the whole package took 1,731.355 s to more than 1,980.274 s on 2026-11-20, against main's 1,409.674 s to 1,475.337 s that day; the slower of those runs pass 30 minutes, the `-timeout 30m` each of the three legs gives its group, about a third of the package.
+So a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 40m`, the 1,980.274 s plus 21% rounded up:
 
 ```sh
 cd packages/daemon
-go test -race -timeout 30m ./internal/daemon/
+go test -race -timeout 40m ./internal/daemon/
 ```
 
 A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.

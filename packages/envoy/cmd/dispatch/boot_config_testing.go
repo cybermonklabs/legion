@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
+		{"DISPATCH_TEST_CREDENTIAL_CHECK", &boot.CredentialCheck},
 		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
 		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
 		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
@@ -84,6 +86,11 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_OIDC_DISCOVERY_RETRY")), oidcDiscoveryRetryBound)
 	}
+	budget, err := testHookPoolBudget(env, boot.TestHooksEnabled)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.PoolBudget = budget
 	return boot, nil
 }
 
@@ -143,4 +150,25 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	}
 	*target = value
 	return nil
+}
+
+// testHookPoolBudget reads DISPATCH_TEST_POOL_BUDGET, how many connections a test process may open
+// to Postgres in all, which its pools scale to (store.OpenWithin); zero when it is unset, which
+// keeps production's sizes. Like every test-only setting it is refused without
+// DISPATCH_TEST_HOOKS=1, and so is a value that is not a whole number of at least
+// store.MinBudget.
+func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
+	const name = "DISPATCH_TEST_POOL_BUDGET"
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return 0, nil
+	}
+	if !testHooksEnabled {
+		return 0, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	budget, err := strconv.Atoi(raw)
+	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {
+		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget())
+	}
+	return budget, nil
 }

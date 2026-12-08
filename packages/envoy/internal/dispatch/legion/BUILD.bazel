@@ -44,11 +44,13 @@ go_test(
         "board_rules_test.go",
         "client_test.go",
         "crowded_test.go",
+        "forced_order_quiet_test.go",
         "golden_state_test.go",
         "hold_takeover_test.go",
         "intake_starting_point_test.go",
         "intake_test.go",
         "issue_test.go",
+        "lock_waits_test.go",
         "observations_lock_test.go",
         "phase_work_test.go",
         "read_rule_model_test.go",
@@ -58,6 +60,7 @@ go_test(
         "sqlstate_sites_test.go",
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
+        "state_token_test.go",
         "tree_test.go",
         "waiting_line_test.go",
         "whole_read_test.go",
@@ -69,8 +72,11 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state-narrowed-repositories.json",  # keep
     ],
     embed = [":legion"],
+    # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_go_srcs.
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -83,9 +89,12 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testnatsstream",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )

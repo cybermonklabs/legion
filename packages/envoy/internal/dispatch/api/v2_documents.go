@@ -144,6 +144,14 @@ func artifactUploadRefusals(moreInput string) string {
 		"file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
 }
 
+// earlierVersionIndexOwedText is what the edit routes and the upload routes say of the refusal of a
+// write of a document's next version whose latest version still owes its block index and which
+// could not pay it first (docs.ErrBlockIndexOwed, earlierVersionIndexOwedRefusal).
+const earlierVersionIndexOwedText = "A write of a document's next version first pays the block index the document's latest " +
+	"version still owes in its own committed transaction; where that payment fails, or another write leaves an owed version " +
+	"at each of three tries, the write is 409 EARLIER_VERSION_INDEX_OWED with Retry-After: 1 and writes no new version: " +
+	"send the same write again."
+
 // uploadBodyRefusals are the refusals an upload answers for its body (storeUpload,
 // storeArtifact), with more, the upload's own, after them.
 func uploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -624,7 +632,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf}
+	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf, scopeFor: &who}
 	read.where("a.artifact_id = " + read.argument(artifact.ID))
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)
@@ -709,21 +717,25 @@ type artifactCommentsV2Query struct {
 // those of /api/v1's comment lists (commentListRoute), whose bodies for the same document differ.
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-// artifactCommentsV2ETag is commentListETag for one page of a document's /api/v2 comment list,
-// under a line
-// naming the version, so no validator one version gave matches the other's answer.
-func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
+// artifactCommentsV2ETag is commentListETag for one page of a document's /api/v2 comment list for
+// who, with who's credential and the scopes of the comments the page answers (readCommentPageBasis,
+// writeReaderScopes), under a line naming the version, so no validator one version gave matches
+// the other's answer.
+func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.watermark, basis.lastSeq, query.Limit, query.Offset)
+	writeReaderScopes(hash, who, basis.scopes)
 	return s.listETag(hash, trees)
 }
 
 // listArtifactCommentsV2 answers GET /api/v2/artifacts/{id}/comments: one page of the comment list
 // GET /api/v1/artifacts/{id}/comments answers (answerCommentList), under a validator of its own and
-// kept under the /api/v2 route's own key.
+// kept under the /api/v2 route's own key, each the caller's own as that list's are. The validator
+// reads the scopes of the page's comments alone (readCommentPageBasis).
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
@@ -732,13 +744,13 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := v2Query[artifactCommentsV2Query](r).pageQuery
-	basis, err := s.readCommentListBasis(r.Context(), owner)
+	basis, err := s.readCommentPageBasis(r.Context(), owner, "", query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.artifactCommentsV2ETag(artifact.ID, basis, query, trees)
+	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -746,7 +758,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	listed, err := s.commentPageV2(r.Context(), everyReader, owner, "", query)
+	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, "", query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

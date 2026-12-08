@@ -181,9 +181,8 @@ that document after the carry closes your gate, and a gate carried closed opens 
 approves the old document at the carried version or a later one; you are told so with
 `carried-gate-opened`, never `design-approved`, and start nothing for it. Do nothing else about
 an old root's document: never revise it, request its approval, or register it. Resume the tree
-from there; a root carried in
-`accepting` is yours to accept with `sign_off`, as above, or to send back with
-`request_backward_move`, once you have read its evidence.
+from there. For a root carried in `accepting`, follow **Owner acceptance** in the shared daemon
+prompt.
 
 A `catch-up` that says `handed_over` but not `carried` is a child handed over from a tree that had
 no design gate to carry (a root reopened in its linger loses its gate, and its second close hands
@@ -253,7 +252,9 @@ default steps, the reviewer's approval). That step's notice of it comes to you f
 for another issue when neither its own architect nor an architect between it and the root holds its
 role. You then read `dispatch results --issue <issue>` at the head that step passed, the tester's
 handoff where a tester step comes before yours, and the reviewer's approval of the head by SHA
-where a reviewer step comes before yours (the daemon refuses a sign-off while an issue beneath it
+where a reviewer step comes before yours; where the reviewer pushed a text commit, also that
+commit and the implementer's comment that accepts it, or the implementer's push and the reviewer's
+approval of the head that push made (the daemon refuses a sign-off while an issue beneath it
 is still in the workflow and not in `verifying`, `SIGNOFF_CHILD_IN_WORKFLOW`; a parent's passes
 must name a base commit that carries every needed child's merge, `skill://legion-architect`,
 section 4). A task with no `acceptance:owner` step has no `accepting`:
@@ -270,13 +271,22 @@ Accept an issue whose pull request is based on another issue's unmerged branch o
 has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch; a
 `base-merged` notice tells you of that merge, and this prompt's rule for stacked work, which reads
 `compare/<merge commit>...<head>`, says the rest.
-Then
-`sign_off` (which moves the task to its next step, or, where your acceptance is its last step,
-starts the merger and the retro together; a run that started before this release keeps the retro
-before the merge) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of
-the task, and `reason`), a parent whose pass names an older base commit,
-or none, to `testing` (`implementing` where no tester step comes before acceptance); a parent's code fix goes to a child.
+Decide a head whose base moved, parent integration and stacked work included, by **A head whose base
+moved** in the shared daemon prompt.
+A later base commit that carries no needed child's merge asks for no new round.
+A merge of the base by itself restarts no phase.
+File a child for a parent's code fix.
 Your acceptance comment names each check with its result.
+Where the reviewer pushed a text commit or left a thread for the implementer's last chance, hold
+`sign_off` until the implementer, or you in its place, has answered and the reviewer has approved
+the head that the answer left (your daemon part below says what you do while you wait). Then
+check three things: that the reviewer's commit and the implementer's correction change no code
+that runs; that an agent that did not make each commit recorded each pass that holds at it; and
+that each such reason holds when you read it against the change. Say on the issue what you read
+and decided.
+On a task with a reviewer step, the reviewer resolves each thread it opened and each bot thread it
+adjudicated, and the implementer resolves none: where a skill says that the implementer resolves
+the threads, follow this part instead.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which
 `dispatch results --issue <issue>` shows. A result a child recorded against one of the root's

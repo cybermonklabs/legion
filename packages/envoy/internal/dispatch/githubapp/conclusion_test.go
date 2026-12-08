@@ -2,9 +2,10 @@ package githubapp
 
 import (
 	"encoding/json"
-	"os"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // documentedConclusions is the class each conclusion GitHub documents has. The empty string is a
@@ -25,14 +26,11 @@ var documentedConclusions = map[string]ConclusionClass{
 }
 
 // TestEveryConclusionGitHubDocumentsHasOneClass reads every conclusion enum of GitHub's OpenAPI
-// description (testdata/github-conclusions.json) and holds each value, and no conclusion, to its
-// class in the class table (conclusionClasses). A value GitHub adds fails the test until it has a
-// class.
+// description (internal/githubtest/testdata/github-conclusions.json) and holds each value, and no
+// conclusion, to its class in the class table (conclusionClasses). A value GitHub adds fails the
+// test until it has a class.
 func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
-	raw, err := os.ReadFile("testdata/github-conclusions.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := githubtest.ReadFixture(t, "github-conclusions.json")
 	var schemas []struct {
 		Schema      string    `json:"schema"`
 		Conclusions []*string `json:"conclusions"`

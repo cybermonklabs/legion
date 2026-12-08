@@ -41,10 +41,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -743,100 +740,28 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 	if scope == "" || scope != cached.scope || branch != cached.branch {
 		cached = windowRulesRead{}
 	}
-	const pageSize = 100
-	var validator string
-	var names map[string]bool
-	for page := 1; ; page++ {
-		if page > windowRulePages {
-			return nil, fmt.Errorf("branch rules of %s: more than %d pages", branch, windowRulePages)
-		}
-		path := fmt.Sprintf("/repos/%s/rules/branches/%s?per_page=%d&page=%d", repo.full, url.PathEscape(branch), pageSize, page)
-		var etag string
-		if page == 1 {
-			etag = cached.etag
-		}
-		body, status, header, err := r.github.ReadConditionalWithin(ctx, token, path, etag, 1<<20)
-		if err != nil {
-			return nil, err
-		}
-		if status == http.StatusNotModified {
-			if etag == "" {
-				return nil, fmt.Errorf("branch rules of %s: 304 without a validator", branch)
-			}
-			if header.Get("Link") == "" {
-				return cached.required, nil
-			}
-			// The page may no longer stand alone. Discard the validator and read once
-			// without it, so this pass can discover and read the rest.
-			r.rulesMu.Lock()
-			delete(r.rulesCache, repo.full)
-			r.rulesMu.Unlock()
-			body, status, header, err = r.github.Read(ctx, token, path)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if err := githubapp.CheckResponse(status, header, body); err != nil {
-			return nil, fmt.Errorf("branch rules of %s: %w", branch, err)
-		}
-		var rules []struct {
-			Type       string `json:"type"`
-			Parameters struct {
-				Checks []struct {
-					Context string `json:"context"`
-				} `json:"required_status_checks"`
-				Tools []struct {
-					Tool string `json:"tool"`
-				} `json:"code_scanning_tools"`
-			} `json:"parameters"`
-		}
-		if err := json.Unmarshal(body, &rules); err != nil {
-			return nil, fmt.Errorf("branch rules of %s: %w", branch, err)
-		}
-		if rules == nil {
-			return nil, fmt.Errorf("branch rules of %s: expected a rules array", branch)
-		}
-		// A full page can acquire a successor without its own content changing. Revalidate
-		// only a complete short first page, never rely on a 304 to prove pagination.
-		if page == 1 && len(rules) < pageSize && header.Get("Link") == "" {
-			validator = header.Get("ETag")
-		}
-		if names == nil {
-			names = make(map[string]bool)
-		}
-		for _, rule := range rules {
-			switch rule.Type {
-			case "required_status_checks":
-				for _, check := range rule.Parameters.Checks {
-					names[check.Context] = true
-				}
-			case "code_scanning":
-				for _, tool := range rule.Parameters.Tools {
-					names[tool.Tool] = true
-				}
-			}
-		}
-		if !strings.Contains(header.Get("Link"), `rel="next"`) {
-			break
-		}
+	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, func() {
+		r.rulesMu.Lock()
+		delete(r.rulesCache, repo.full)
+		r.rulesMu.Unlock()
+	})
+	if err != nil {
+		return nil, err
 	}
-	delete(names, "")
-	required := make([]string, 0, len(names))
-	for name := range names {
-		required = append(required, name)
+	if result.NotModified {
+		return cached.required, nil
 	}
-	sort.Strings(required)
 	r.rulesMu.Lock()
-	if scope != "" && validator != "" {
+	if scope != "" && result.ETag != "" {
 		if r.rulesCache == nil {
 			r.rulesCache = make(map[string]windowRulesRead, len(r.repos))
 		}
-		r.rulesCache[repo.full] = windowRulesRead{branch: branch, scope: scope, etag: validator, required: required}
+		r.rulesCache[repo.full] = windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required}
 	} else {
 		delete(r.rulesCache, repo.full)
 	}
 	r.rulesMu.Unlock()
-	return required, nil
+	return result.Required, nil
 }
 
 // windowReviewArgs are the arguments of every read of a pull request's opinionated reviews, its
@@ -1902,6 +1827,14 @@ const lockParkableLinkReads = `
 	from (select distinct ` + headLinkReadLockKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 
+// lockParkableLinkReadsOf takes, for the rest of tx, the link read's lock of each pull request of
+// repo that numbers names, in lock-key order (lockParkableLinkReads). A head write of any of them
+// (UpsertPullRequestHead) holds its lock to its commit. The wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
+	return store.ExecLockWait(ctx, tx, lockParkableLinkReads, repo, numbers)
+}
+
 // The park takes the same transaction advisory lock as the head writer, in lock-key order
 // for all candidates before locking any owed row. A fresh snapshot then sees any head writes
 // that committed first. If the park commits first, the head writer can see the parked entry.
@@ -1922,7 +1855,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 		return err
 	}
 	if len(numbers) > 0 {
-		if _, err := tx.Exec(ctx, lockParkableLinkReads, repo.full, numbers); err != nil {
+		if err := lockParkableLinkReadsOf(ctx, tx, repo.full, numbers); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `

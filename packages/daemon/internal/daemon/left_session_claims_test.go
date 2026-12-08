@@ -173,6 +173,12 @@ func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, stat
 	return dispatch.Issue{Key: issue.Key, Status: status}, nil
 }
 
+// SetStatusMarked is this stand-in's own SetStatusAt too: without it the embedded stand-in's own
+// would take the write, and statuses would show none.
+func (d *leftDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // takes is session claiming issue, as `dispatch claim` run as that session does; a claim Dispatch
 // refuses fails the test.
 func (d *leftDispatch) takes(issue, session string) {
@@ -825,7 +831,7 @@ func (r *leftRig) controllerFreshSession(issue string, role claim.Role) {
 // role's read_record reads the body: plain JSON. It is nil where the record names none.
 func (r *leftRig) claimLeft(key string) map[string]any {
 	r.t.Helper()
-	recorder := r.call(http.MethodGet, "/legion/v1/issues/"+key+"/record", nil, "")
+	recorder := r.call(http.MethodGet, "/legion/v1/issues/"+key+"/record", nil, leftOperatorToken)
 	if recorder.Code != http.StatusOK {
 		r.t.Fatalf("the record of %s = %d, want 200; body %s", key, recorder.Code, recorder.Body)
 	}

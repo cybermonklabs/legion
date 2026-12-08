@@ -669,7 +669,10 @@ function scrollAway(away: RegExp): () => void {
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    if (this.matches('[data-testid="pending-writes"] ul')) return new DOMRect(0, 400, 400, 192);
+    // The box the named writes scroll in, under the panel's status line.
+    if (this.matches('[data-testid="pending-writes"] [aria-label="Each pending change"]')) {
+      return new DOMRect(0, 400, 400, 192);
+    }
     if (this.matches("button") && this.textContent === "Elsewhere") {
       return new DOMRect(0, -200, 80, 28);
     }

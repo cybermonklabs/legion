@@ -823,7 +823,7 @@ type gitHubRoute struct {
 }
 
 // fixtureAppKey is the App key the test servers share: the PEM text of an RSA-2048 key in the
-// PKCS1 form githubapptest.Key writes, generated once per test binary rather than once per server,
+// PKCS1 form githubtest.Key writes, generated once per test binary rather than once per server,
 // since generating one costs more under -race than many of the tests that build such a server. No
 // server needs a key of its own: no stand-in GitHub checks a signature, each minting an
 // installation token for any request to its token route, so the key need only be one the App
@@ -3769,6 +3769,9 @@ func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	from, to := min((page-1)*100, len(runs)), min(page*100, len(runs))
+	if to < len(runs) {
+		githubtest.LinkNextPage(w, r, page+1)
+	}
 	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs[from:to]})
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)

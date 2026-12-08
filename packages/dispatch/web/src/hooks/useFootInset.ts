@@ -379,9 +379,10 @@ export const DOCUMENT_SCROLL_ATTRIBUTE = "data-document-scroll";
 /** The bound of a frame that fixes a composer at the foot of the screen: a phone thread's and a
  *  phone reply's in the Conversation, and a phone margin thread's. The frame leaves 6rem of the
  *  screen above it, the shell's status corner and the 1rem it keeps clear, so the band above it
- *  holds the floats; a composer taller than that scrolls inside its frame. Unbounded, the field's
- *  hint line, a four-line draft and a refusal's row filled a 320x568 screen to its top, and the
- *  connection pill fell back over the composer. */
+ *  holds the floats; a composer taller than that scrolls inside its frame, which takes no Tab
+ *  stop of its own (`MentionComposer` draws the frame). Unbounded, the field's hint line, a
+ *  four-line draft and a refusal's row filled a 320x568 screen to its top, and the connection
+ *  pill fell back over the composer. */
 export const FOOT_COMPOSER_FRAME_BOUND = "max-h-[calc(100dvh-6rem)] overflow-y-auto";
 
 /** The kind of box each computed `display` makes, of those where a spacer can land below the

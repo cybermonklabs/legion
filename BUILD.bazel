@@ -141,11 +141,13 @@ filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
         # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
-        # way_back_doc_test.go every Markdown file of docs/rollbacks, from the directory as it
-        # stands.
+        # way_back_doc_test.go every Markdown file of docs/rollbacks and its sections directory.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
-    ] + glob(["docs/rollbacks/*.md"]),
+    ] + glob([
+        "docs/rollbacks/*.md",
+        "docs/rollbacks/sections/*.md",
+    ]),
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
 
@@ -190,8 +192,8 @@ filegroup(
         "docs/kubernetes.md",
         "docs/testing.md",
     ] + glob([
-        "docs/rollbacks/*.md",
-        "docs/testing/*.md",
+        "docs/rollbacks/**/*.md",
+        "docs/testing/**/*.md",
     ]),
     visibility = ["//scripts:__pkg__"],
 )
@@ -762,6 +764,7 @@ filegroup(
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
+        "//packages/envoy/dispatchwire/live:all_files",
         "//packages/envoy/envoybus:all_files",
         "//packages/envoy/fileerr:all_files",
         "//packages/envoy/githubrate:all_files",
@@ -797,6 +800,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
         "//packages/envoy/internal/cipher/approval:all_files",
+        "//packages/envoy/internal/cipher/approvalload:all_files",
         "//packages/envoy/internal/cipher/awssdk:all_files",
         "//packages/envoy/internal/cipher/ciphertest:all_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:all_files",
@@ -831,6 +835,7 @@ filegroup(
         "//packages/envoy/internal/cipher/placeholder:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
+        "//packages/envoy/internal/cipher/policyrev:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:all_files",
         "//packages/envoy/internal/cipher/projectrepos:all_files",
@@ -877,6 +882,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest:all_files",
         "//packages/envoy/internal/dispatch/answerswindow:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
+        "//packages/envoy/internal/dispatch/api/answertreetest:all_files",
         "//packages/envoy/internal/dispatch/api/apicode:all_files",
         "//packages/envoy/internal/dispatch/api/apitest:all_files",
         "//packages/envoy/internal/dispatch/architecture:all_files",
@@ -916,8 +922,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/files/filestest:all_files",
         "//packages/envoy/internal/dispatch/githubapi:all_files",
         "//packages/envoy/internal/dispatch/githubapp:all_files",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest:all_files",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit:all_files",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest:all_files",
         "//packages/envoy/internal/dispatch/githubreads:all_files",
         "//packages/envoy/internal/dispatch/graphcensus:all_files",
         "//packages/envoy/internal/dispatch/graphcensus/censustest:all_files",
@@ -1004,6 +1010,7 @@ filegroup(
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
         "//packages/envoy/internal/legionagents:all_files",
         "//packages/envoy/internal/legionclaim:all_files",
+        "//packages/envoy/internal/listenertest:all_files",
         "//packages/envoy/internal/logging:all_files",
         "//packages/envoy/internal/logtest:all_files",
         "//packages/envoy/internal/mcpbridge:all_files",
@@ -1085,6 +1092,7 @@ filegroup(
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
+        "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/tlstimeout:all_files",

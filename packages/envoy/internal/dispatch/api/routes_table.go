@@ -262,6 +262,16 @@ type routeDecl struct {
 	// (refs.Reader).
 	ID *idRoute
 
+	// ResolvesQueryIDPrefix marks a route whose handler resolves an id its query writes short,
+	// which the prefix layer never sees (it rewrites path values alone): the reference of
+	// GET /api/v1/references (?to=, wholeReference) and the source of
+	// GET /api/v1/references/questions (?id=, readQuestionMapWithTag). Such a handler answers a
+	// prefix two items or more carry 409 ID_AMBIGUOUS itself (writeIDPrefixError), so v1Route
+	// copies the mark into the column a routeRow declares that refusal in, its Refusals
+	// (refPrefixAmbiguousRefusal), and the OpenAPI document declares the refusal's body for the
+	// route (apiRoute.answersAmbiguousID).
+	ResolvesQueryIDPrefix bool
+
 	// OAuthScopes is the set the route needs of the credential that calls it, which
 	// gateRouteScopes enforces; GET /api/v1 and `envoy-dispatch routes` list it.
 	//
@@ -529,6 +539,33 @@ func goingCatalogueDescription() string {
 func replyQuoteDescription(field, code string) string {
 	return fmt.Sprintf("Beside %[1]s, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without %[1]s, an empty quote and an occurrence below 0 are each 400 %[2]s, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
 		field, code)
+}
+
+// blockIndexOwedDescription is what each of the ten rows whose route names a block of a document
+// says of a block of a document whose block index is owed (blockIndexOwed): what is the row's own
+// words for the block, which "of a document" follows, and naming what the refusal names, with the
+// blocks that answer in its place (blockIndexOwedResolved). Its Retry-After is
+// blockIndexOwedRetryAfter, the header the refusal sends. It is one definition, as
+// replyQuoteDescription is, so that the ten rows state one rule and one number.
+func blockIndexOwedDescription(what, naming string) string {
+	return fmt.Sprintf("%s of a document whose block index is owed - its newest version is not indexed - is 409 BLOCK_INDEX_OWED with Retry-After: %d, naming %s",
+		what, blockIndexOwedRetryAfter, naming)
+}
+
+// blockIndexOwedResolved is what the refusal names on nine of those rows, the blocks that answer in
+// its place (owedBlock), and the blocks the caller may not see, which answer it as a block the
+// document does not hold does (refs.OwedBlockNode); the pre-mortem conversion's names its entry as
+// well, and no decision or reading is a check.
+const blockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, and the caller may see, which answers that node: a write of more than 2,000 blocks states one for each decision and reading its version holds. A block the caller may not see, of a document the caller may see, is that 409, as a block the document does not hold is, and once the document is indexed both answer as a block nobody holds"
+
+// referenceBlockIndexOwedDescription is blockIndexOwedDescription as both reference reads state it
+// (GET /api/v1/references and GET /api/v2/references), with the decisions and readings they refuse
+// that the other rows answer - one the owed version does not hold, whose node an earlier version's
+// typed-node pass left standing (blockWithText) - and the text and the last change they answer of
+// a block that answers.
+func referenceBlockIndexOwedDescription() string {
+	return blockIndexOwedDescription("An unpinned reference to a block", blockIndexOwedResolved) +
+		". A decision or a reading the owed version does not hold is that 409 as well, though its node stands: a write that runs no typed-node pass, an older build's among them, leaves the nodes an earlier version stated. A decision or a reading that answers carries its text as the owed version holds it and the last change the index records for it when it indexes that version, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version while the index is owed."
 }
 
 // threadPageDescription is what each of the three issue thread lists says of its page

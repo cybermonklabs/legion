@@ -333,56 +333,56 @@ func IsGithubAppID(id string) bool {
 // "check_suite") to the observation the CI store records under owner/repo and pull request
 // number. ok is false when the object carries nothing recordable.
 //
-// object is the object itself, not the webhook body that carries it: GitHub's REST listing
-// GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns the same shape outside any webhook,
-// so a reconcile pass over that listing and the webhook produce the same observation for the same
-// object. The number comes from the caller, because that listing returns a short check_suite with
-// no head_branch to attribute by.
+// The object is the check itself, not the webhook body that carries it, and the caller supplies
+// the pull request number: GithubCIObservations takes it from the object's pull_requests, else
+// from the suite's head branch. The CI reconcile maps the same check, read from GitHub's REST
+// listing, through its typed mappings into NormalizeCIObservation, and takes the number from its
+// caller too, because GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns a short
+// check_suite with no head_branch to attribute the run by.
 func GithubCIObservation(event string, object map[string]any, owner, repo, number string) (CIObservation, bool) {
-	sha := stringValue(object["head_sha"])
-	if sha == "" {
-		return CIObservation{}, false
-	}
-	// The listener writes an observation to its CI store with a publish, so each text it copies is
-	// capped like an envelope's.
-	text := func(key string) string {
-		return truncateWithEllipsis(stringValue(object[key]), maxEnvelopeTextRunes)
-	}
 	obs := CIObservation{
 		Owner:      owner,
 		Repo:       repo,
 		Number:     number,
-		SHA:        sha,
+		SHA:        stringValue(object["head_sha"]),
 		AppID:      nestedNumberString(object, "app", "id"),
-		Status:     text("status"),
-		Conclusion: text("conclusion"),
+		Status:     stringValue(object["status"]),
+		Conclusion: stringValue(object["conclusion"]),
 	}
-	if event == "check_run" {
-		checkRunID := githubPositiveUint64(object["id"])
-		if checkRunID == 0 {
+	if obs.SHA == "" {
+		return CIObservation{}, false
+	}
+	run := event == "check_run"
+	if run {
+		obs.CheckRunID = githubPositiveUint64(object["id"])
+		if obs.CheckRunID == 0 {
 			log.Printf("github ci check run skipped: invalid id=%v", object["id"])
 			return CIObservation{}, false
 		}
-		obs.CheckName = checkName(stringValue(object["name"]))
-		obs.CheckRunID = checkRunID
-		obs.URL = text("html_url")
-		obs.ObservedAt = text("completed_at")
-		if obs.ObservedAt == "" {
-			obs.ObservedAt = text("started_at")
-		}
-		if obs.CheckName == "" {
-			return CIObservation{}, false
-		}
+		obs.CheckName = stringValue(object["name"])
+		obs.URL = stringValue(object["html_url"])
+		obs.ObservedAt = cmp.Or(stringValue(object["completed_at"]), stringValue(object["started_at"]))
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
 		if listed, ok := object["pull_requests"].([]any); ok {
 			obs.SuiteListsNoPullRequest = len(listed) == 0
 		}
-		obs.ObservedAt = text("updated_at")
-		if obs.SuiteID == "" {
-			return CIObservation{}, false
-		}
+		obs.ObservedAt = stringValue(object["updated_at"])
 	}
+	return NormalizeCIObservation(obs, run)
+}
+
+// NormalizeCIObservation checks required fields and caps text from a webhook or REST read.
+// A check run needs an ID and name; a check suite needs a suite ID.
+func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
+	if obs.SHA == "" || (run && (obs.CheckRunID == 0 || obs.CheckName == "")) || (!run && obs.SuiteID == "") {
+		return CIObservation{}, false
+	}
+	obs.CheckName = checkName(obs.CheckName)
+	obs.Status = truncateWithEllipsis(obs.Status, maxEnvelopeTextRunes)
+	obs.Conclusion = truncateWithEllipsis(obs.Conclusion, maxEnvelopeTextRunes)
+	obs.URL = truncateWithEllipsis(obs.URL, maxEnvelopeTextRunes)
+	obs.ObservedAt = truncateWithEllipsis(obs.ObservedAt, maxEnvelopeTextRunes)
 	return obs, true
 }
 
@@ -430,39 +430,25 @@ func TerminalStatusState(state string) bool {
 	return false
 }
 
-// GithubStatusObservation maps one commit status object to the observation the CI store records
-// under owner/repo, pull request number and head sha. ok is false for a status with no context or
-// no head, and for one in a state the record does not keep (TerminalStatusState): a pending status
-// is never recorded, so a newer pending status leaves the recorded one in place.
+// NormalizeStatusObservation lowercases the state and caps each text as a check run's is; a
+// context past the cap keeps a digest of the whole context (checkName), because the record is
+// keyed by context. ok is false for a status with no context or no head, and for one in a state
+// the record does not keep (TerminalStatusState): a pending status is never recorded, so a newer
+// pending status leaves the recorded one in place.
 //
-// object is in the shape GitHub's REST answer GET /repos/{owner}/{repo}/commits/{ref}/status lists
-// each status in: context, state, created_at, target_url and description. Dispatch's CI reconcile
-// maps a status its GraphQL query read into that same shape, as it maps a check run into the
-// webhook's, so one status read either way maps to one observation. The sha and the number come
-// from the caller, because a listed status carries neither. The state is lower-cased, since
-// GraphQL's StatusState is upper case (SUCCESS) where REST's is lower case (success). Each text is
-// capped as a check run's is (GithubCIObservation), and a context past the cap keeps a digest of
-// the whole context after its ellipsis (checkName), because the record is keyed by context.
-func GithubStatusObservation(object map[string]any, owner, repo, number, sha string) (StatusObservation, bool) {
-	name := checkName(stringValue(object["context"]))
-	state := strings.ToLower(stringValue(object["state"]))
-	if sha == "" || name == "" || !TerminalStatusState(state) {
+// Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
+// GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
+// carries no pull request, and the listener drops it.
+func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
+	obs.Context = checkName(obs.Context)
+	obs.State = strings.ToLower(obs.State)
+	if obs.SHA == "" || obs.Context == "" || !TerminalStatusState(obs.State) {
 		return StatusObservation{}, false
 	}
-	text := func(key string) string {
-		return truncateWithEllipsis(stringValue(object[key]), maxEnvelopeTextRunes)
-	}
-	return StatusObservation{
-		Owner:       owner,
-		Repo:        repo,
-		Number:      number,
-		SHA:         sha,
-		Context:     name,
-		State:       state,
-		CreatedAt:   text("created_at"),
-		URL:         text("target_url"),
-		Description: text("description"),
-	}, true
+	obs.CreatedAt = truncateWithEllipsis(obs.CreatedAt, maxEnvelopeTextRunes)
+	obs.URL = truncateWithEllipsis(obs.URL, maxEnvelopeTextRunes)
+	obs.Description = truncateWithEllipsis(obs.Description, maxEnvelopeTextRunes)
+	return obs, true
 }
 
 // LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.

@@ -90,14 +90,14 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 	return 0
 }
 
-// storeCensus runs `census --store`: it migrates nothing and writes nothing, reading one
-// read-only snapshot of its own, so a deployment can take it before it rolls, exactly as it
+// storeCensus runs `census --store`: it migrates nothing and writes nothing, reading
+// read-only snapshots of its own, so a deployment can take it before it rolls, exactly as it
 // takes the migration census. verbose prints each citation the dangling-citation counter counted,
 // whose returning set holds the returns the restore makes, judged by the restore's own test of a
 // person's removal (docs.ReturnDeclined), which graphcensus cannot read itself.
-// Beside the store's lines it prints what the decisions step's third phase still owes
-// (graphcensus.DecisionsCensus), which docs reads in a read-only snapshot of its own, since only
-// docs reads a decisions document's sections; it refuses nothing.
+// After the store snapshot closes, it reads what the decisions step's third phase still owes
+// (graphcensus.DecisionsCensus) in a second read-only snapshot; only docs reads a decisions
+// document's sections. Both snapshots have no statement timeout; the decisions census refuses nothing.
 func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, out, errOut io.Writer) int {
 	report, err := graphcensus.StoreCensus(ctx, databaseURL, sizing, docs.ReturnDeclined)
 	if err != nil {
@@ -148,12 +148,16 @@ func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) in
 	return 0
 }
 
+// kept for one release: decisions-documents-fn
+const decisionsCensusApplicationName = "envoy-dispatch census --store"
+
 // readDecisionsCensus reads what the decisions step's third phase still owes
 // (docs.ReadDecisionsCensus) in a read-only snapshot on a connection of its own.
+// Like the store snapshot it follows, this operator pass has no statement timeout.
 //
 // kept for one release: decisions-documents-fn
 func readDecisionsCensus(ctx context.Context, databaseURL string) (graphcensus.DecisionsCensus, error) {
-	conn, err := pgx.Connect(ctx, databaseURL)
+	conn, err := store.Connect(ctx, databaseURL, decisionsCensusApplicationName)
 	if err != nil {
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("connect for the decisions census: %w", err)
 	}
@@ -163,6 +167,9 @@ func readDecisionsCensus(ctx context.Context, databaseURL string) (graphcensus.D
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("open the decisions census snapshot: %w", err)
 	}
 	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		return graphcensus.DecisionsCensus{}, fmt.Errorf("turn statement_timeout off for the decisions census snapshot: %w", err)
+	}
 	return docs.ReadDecisionsCensus(ctx, tx)
 }
 

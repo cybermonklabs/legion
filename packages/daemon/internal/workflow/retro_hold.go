@@ -361,8 +361,12 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
 	// conflict. The start is the release's own, of a step that never ran, from held, with the report
 	// of the task's last step and the pull request (startReport).
+	report, err := startReport(parent, last, pr)
+	if err != nil {
+		return false, err
+	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: into, role: phase.RoleFor(into),
-		start:             record.WaitedStart{StartReport: startReport(parent, last, pr), StepWaitFrom: phase.Held},
+		start:             record.WaitedStart{StartReport: report, StepWaitFrom: phase.Held},
 		skipsMergeForward: !w.RetroBesideMerge}); err != nil {
 		return false, err
 	}

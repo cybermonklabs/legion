@@ -1,0 +1,1 @@
+ Read the head against the issue's goal and each requirement of its approved spec. If the head meets the goal and every requirement, call `sign_off`. One unmet requirement stops the sign-off, declared or not: call `request_backward_move` to the task's earlier step that must change, naming the unmet requirement in `reason`.

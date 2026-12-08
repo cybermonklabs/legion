@@ -164,8 +164,9 @@ type StoreReport struct {
 	AbsentBecause string
 	// StoreOnly is, for each tuple kind no table projects (copied_from, moved_to and removed_by),
 	// how many the store states now, how many of those reach a far end that does not resolve and
-	// how many reach one in a document that still owes its block index (storeOnlyRead). An
-	// unresolved far end refuses the census; a count does not, and neither does a far end left out.
+	// how many reach one in a document that still owes its block index and is not retired
+	// (storeOnlyRead). An unresolved far end refuses the census; a count does not, and neither does
+	// a far end left out.
 	StoreOnly []StoreOnlyReport
 	// Dangling is the dangling-citation counter over the restore's work (danglingCitations), and
 	// Collisions the collision census of the same work (CollisionsOf), the block ids the restore
@@ -195,7 +196,8 @@ type StoreReport struct {
 // StoreOnlyReport is one tuple kind no table projects: how many relations of it the store states
 // now, how many of those reach a far end that does not resolve, and how many the census leaves
 // out, because the far end they reach is in a document that still owes its block index, which
-// holds no row yet for a block its latest version holds.
+// holds no row yet for a block its latest version holds, and is not retired, so its index will
+// run (storeOnlyRead).
 type StoreOnlyReport struct {
 	Kind                        string
 	Tuples, Unresolved, LeftOut int64
@@ -278,8 +280,8 @@ func (r *StoreReport) Refused() bool {
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` it opens with and the savepoint the growth pass reads the store's type nodes in
-// (installStoreBlockSchema).
+// off` and `set local statement_timeout = 0` it opens with and the savepoint the growth pass reads
+// the store's type nodes in (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -325,6 +327,13 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	// as a table's statistics count its rows.
 	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
+	}
+	// The census reads the whole store in one snapshot, an operator's read-only pass that ran with
+	// no bound before the role's default statement_timeout and has no measurement, so its
+	// transaction runs with none. `envoy-dispatch census` alone (store.Census) keeps its own bound,
+	// pgmigrate.CensusStatementTimeout.
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 	}
 	report := &StoreReport{}
 	// The store is looked up before any kind is read, so a database this build's migrations have
@@ -499,7 +508,11 @@ func relationNodes(name string, nearKinds []string) string {
 // still owes its block index (document_block_versions.version null, as typedNodeOwed reads it) is
 // left out, a class of its own and not an unresolved far end: such a document holds no row yet for
 // a block its latest version holds - one past the deferral bound, or one a build before wrote
-// during the roll - and the block-index reconciliation writes it.
+// during the roll - and the block-index reconciliation writes it. A retired document
+// (refs.DocumentRetired) is never left out so: it takes no new version (docs'
+// retiredWriteRefusal), and the block index's owed pass is to leave it as it stands,
+// so the row its marks say it owes is no row an index is to write. A moved_to into it that
+// reaches no block that stands is unresolved, whatever its marks say.
 //
 // The read takes the three kinds' tuples out of every block, ask and document node the log holds
 // (currentOutOfNodes), the near ends their writers state them out of - a copied_from and a
@@ -532,7 +545,8 @@ var storeOnlyRead = `
 		where f.kind = '` + refs.BlockNodeKind + `' and exists (
 			select 1 from artifacts a
 			join document_block_versions owed on owed.artifact_id = a.id
-			where a.ref_key = split_part(f.address, '#', 1) and owed.version is null)
+			where a.ref_key = split_part(f.address, '#', 1) and owed.version is null
+			  and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)
 	),
 	resolved as (
 		select s.kind, case s.kind

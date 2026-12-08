@@ -12,6 +12,8 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/ratelimit",
     ],
 )
 
@@ -20,17 +22,21 @@ go_test(
     srcs = [
         "cache_test.go",
         "contract_test.go",
+        "proxy_names_test.go",
+        "proxy_no_answer_test.go",
         "proxy_test.go",
+        "proxy_upstream_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":githubapi"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",

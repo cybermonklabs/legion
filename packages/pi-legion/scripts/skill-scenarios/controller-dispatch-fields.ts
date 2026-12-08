@@ -52,12 +52,13 @@ const BODY = exclusions(
     "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] visibility",
     "state or routing tags",
   ],
+  ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
   [
     "design_gates.[].step gated_steps.[] gates.[].step result source steps.[]",
     "enum choices for workflow steps, results or plan source",
   ],
   [
-    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at newest_reply read_through snoozed_until started_at",
+    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at expires_at newest_reply read_through snoozed_until started_at",
     "timestamps and cursors",
   ],
   [
@@ -99,6 +100,16 @@ const SCOPED_BODY = [
     fields: exclusions([
       "due_date",
       "calendar date (YYYY-MM-DD) or null, not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/status-writes"],
+      ["POST", "/api/v2/issues/{key}/status-writes"],
+    ]),
+    fields: exclusions([
+      "write_id",
+      "the marked status write's machine UUID, not person-written prose",
     ]),
   },
   {

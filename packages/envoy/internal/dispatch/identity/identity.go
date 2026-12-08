@@ -2,6 +2,7 @@
 package identity
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,10 +22,10 @@ var ErrNoIdentity = errors.New("no identity")
 // verifies, for this deployment's audience, naming a person Rule still admits (IAPIdentity,
 // oidc.IAPExpiredError). An expired assertion wrong in any other way is plain ErrNoIdentity. It is
 // ErrNoIdentity to every caller, so WriteError answers it 401 NO_IDENTITY and it admits nobody. A
-// websocket's heartbeat re-checks the assertion its upgrade verified, and reads this as the end of
-// that assertion's life rather than of the person's: the socket closes with a code on which the
-// page reopens it at once, and the reopened socket's fresh assertion is judged again
-// (api.whileCallerResolves).
+// websocket's credential check (api.whileCallerResolves, every api.Deps.CredentialCheck) re-checks
+// the assertion its upgrade verified, and reads this as the end of that assertion's life rather
+// than of the person's: the socket closes with a code on which the page reopens it at once, and
+// the reopened socket's fresh assertion is judged again.
 var ErrCredentialExpired = fmt.Errorf("%w: the credential has expired", ErrNoIdentity)
 
 // ErrSignInUnavailable means a sign-in needed the sign-in issuer and could not reach it: a sign-in
@@ -48,11 +49,24 @@ type CookieIdentity struct {
 	// dev sign-in server, whose people never signed in through an issuer: a cookie server with no
 	// sign-in configured gets NoBrowserIdentity instead, never a CookieIdentity of its own.
 	Membership *Membership
+	// Cache is the process's identity cache, which keeps the generation a cookie resolved under
+	// and how long its confirmation stands; nil keeps nothing.
+	Cache *Cache
 }
 
 // Login returns the email of a valid session cookie whose generation is current and whose person
 // is still a member; otherwise ErrNoIdentity, an error matching ErrSignInUnavailable when a lapsed
 // confirmation could not be renewed (Membership.Confirm), or the store's own error.
+//
+// While the cache holds an entry for the cookie's login, the cookie is judged against it with no
+// statement (fromEntry): a cookie of the entry's generation resolves, and one of an older
+// generation is ErrNoIdentity, since generations only advance. A cookie of a newer generation
+// reads through and replaces the entry: it was signed after a sign-out or a sign-in under another
+// account that another process wrote, and would otherwise be refused until the entry ran out. A
+// read keeps its answer only when the cookie resolved, for as long as the confirmation stands
+// (Membership.Confirm), cut to IdentityCacheTTL; a lapsed confirmation goes to the issuer as it
+// always has. Concurrent misses on one cookie, its login and generation, share one read
+// (Cache.join).
 func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	session, ok := auth.SessionFromRequest(r, i.SigningKey)
 	if !ok {
@@ -61,19 +75,55 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	if i.Sessions == nil {
 		return "", ErrNoIdentity
 	}
-	generation, found, err := i.Sessions.CurrentSessionGeneration(r.Context(), session.Login)
+	held, err := i.fromEntry(session)
+	if !held {
+		key := cacheKey{kind: sessionEntry, login: session.Login}
+		_, err = i.Cache.join(r.Context(), key, session.Generation, func(ctx context.Context, read Read) (any, error) {
+			if held, err := i.fromEntry(session); held {
+				return nil, err
+			}
+			return nil, i.readSession(ctx, session, read)
+		})
+	}
 	if err != nil {
 		return "", err
 	}
-	if !found || generation != session.Generation {
-		return "", ErrNoIdentity
+	return session.Login, nil
+}
+
+// fromEntry judges session by the entry the cache holds for its login, as Login says. held is
+// false where no entry stands or the cookie is of a newer generation than the entry's, which reads
+// through.
+func (i CookieIdentity) fromEntry(session auth.Session) (held bool, err error) {
+	kept, held := i.Cache.Session(session.Login)
+	switch {
+	case !held || session.Generation > kept:
+		return false, nil
+	case session.Generation < kept:
+		return true, ErrNoIdentity
 	}
+	return true, nil
+}
+
+// readSession reads the session generation of session's login and confirms its person, and keeps
+// the answer from read when the cookie resolves: ErrNoIdentity where the database holds no session
+// of the cookie's generation, Membership.Confirm's error, or the store's own.
+func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, read Read) error {
+	generation, found, err := i.Sessions.CurrentSessionGeneration(ctx, session.Login)
+	if err != nil {
+		return err
+	}
+	if !found || generation != session.Generation {
+		return ErrNoIdentity
+	}
+	stands := IdentityCacheTTL
 	if i.Membership != nil {
-		if err := i.Membership.Confirm(r.Context(), session.Login); err != nil {
-			return "", err
+		if stands, err = i.Membership.Confirm(ctx, session.Login); err != nil {
+			return err
 		}
 	}
-	return session.Login, nil
+	i.Cache.KeepSession(session.Login, generation, read, stands)
+	return nil
 }
 
 // UserHeader is the one header HeaderIdentity reads a person from. It is fixed, not a setting, so
@@ -84,9 +134,11 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 const UserHeader = "X-Dispatch-User"
 
 // HeaderIdentity resolves the person a test or local harness names in UserHeader, by email.
-// Every person it resolves is recorded as having signed in.
+// Every person it resolves is recorded as having signed in, once for each entry Cache keeps of
+// them; a nil Cache records them on every request.
 type HeaderIdentity struct {
 	People auth.PeopleStore
+	Cache  *Cache
 }
 
 // Login returns the header's person, lowercased, or ErrNoIdentity when the header is absent.
@@ -95,8 +147,27 @@ func (i HeaderIdentity) Login(r *http.Request) (string, error) {
 	if email == "" {
 		return "", ErrNoIdentity
 	}
-	if err := i.People.Record(r.Context(), email); err != nil {
-		return "", err
+	return recordPerson(r.Context(), i.People, i.Cache, email)
+}
+
+// recordPerson records email in people as having signed in, skipping the write while cache holds a
+// live record entry for them, and answers email on success. Concurrent misses on one person share
+// one write (Cache.join).
+func recordPerson(ctx context.Context, people auth.PeopleStore, cache *Cache, email string) (string, error) {
+	if !cache.Recorded(email) {
+		key := cacheKey{kind: personEntry, login: email}
+		if _, err := cache.join(ctx, key, 0, func(ctx context.Context, read Read) (any, error) {
+			if cache.Recorded(email) {
+				return nil, nil
+			}
+			if err := people.Record(ctx, email); err != nil {
+				return nil, err
+			}
+			cache.KeepRecorded(email, read)
+			return nil, nil
+		}); err != nil {
+			return "", err
+		}
 	}
 	return email, nil
 }

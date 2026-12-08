@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,11 +52,11 @@ import (
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
 // less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
 // (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
-// which askedOfPersonExpression decides: the person the ask was handed to, the assignee of its
-// issue until somebody hands it on, and its project's default assignee while the issue holds
-// nobody. The issue is reached by a left join, deliberately, and so are the ask's own document
-// and their project, so an ask on a project document is tested too: it waits on the person it
-// was handed to, else on that project's default, and either way it is that person's Inbox row
+// which askedOfPersonExpression decides: the explicit recipient, the assignee of its issue
+// when no recipient is named, and its project's default assignee while the issue holds nobody.
+// The issue is reached by a left join, deliberately, and so are the ask's own document and
+// their project, so an ask on a project document is tested too: it waits on its explicit
+// recipient, else on that project's default, and either way it is that person's Inbox row
 // and not their Reply row. An ask on another person's issue is a Reply row here the same way. A
 // close withdraws its issue's open asks, so an open ask on a closed issue is one a close by an
 // older release left during a roll; it stays too.
@@ -190,16 +191,21 @@ const myRepliesDismissedCut = `
 		order by u.dismissed_at desc, u.thread_id desc
 		limit $4`
 
-// myRepliesPageRest is what every state selects over the rows the cut kept. The unread count
+// myRepliesPageRestFor is what every state selects over the rows the cut kept. The unread count
 // reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
 // asks.NodeAnsweredAtOf), as every read of an answer reads it (R3). A row carries the priority its
 // issue resolves to and its source beside the issue's own (refs.IssuePriorityTerms), climbed once
 // for the page from the issues of its rows (`subjects`), never once per row. The subjects keep the
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
-// over the page, which no Reply read may make (replies_plan_test.go). It is a variable, as the
-// terms are, so the four page reads below it are too.
-var myRepliesPageRest = `
+// over the page, which no Reply read may make (replies_plan_test.go).
+//
+// Each row ends with two scopes for the reader whose credential param binds, the statement's last
+// parameter (refs.ScopeColumnByKind): the document the thread root's text, the row's subject,
+// resolves against, and the document the text of the newest write the row shows resolves against
+// - a comment or a message, or the ask's own answer where that write is the answer.
+func myRepliesPageRestFor(param string) string {
+	return `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
 	), ` + refs.IssuePriorityTerms + `,
@@ -231,7 +237,13 @@ var myRepliesPageRest = `
 	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
 	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
 	       coalesce(counted.unread_count, 0), coalesce(root.anchor, a.anchor), p.dismissed_at,
-	       p.version, coalesce(a.author, root.author, mroot.author)
+	       p.version, coalesce(a.author, root.author, mroot.author),
+	       ` + refs.ScopeColumnByKind(`p.kind`, `p.thread_id`, param) + `,
+	       ` + refs.ScopeColumnByKind(`case
+	         when p.kind = 'message' then 'message'
+	         when p.kind = 'ask' and p.last_reply_id = p.thread_id then 'ask'
+	         else 'comment'
+	       end`, `p.last_reply_id`, param) + `
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
@@ -293,17 +305,20 @@ var myRepliesPageRest = `
 	left join issues i on i.key = p.issue_key
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
+}
 
+// Each page statement binds the reader's credential last, after its cursor where it has one, for
+// the scopes myRepliesPageRestFor reads (readMyReplies).
 var (
-	myRepliesPageQuery      = myRepliesPage + myRepliesUnread + myRepliesPageCut + myRepliesPageRows + myRepliesPageRest
-	myRepliesInboxPageQuery = myRepliesPage + myRepliesInbox + myRepliesPageCut + myRepliesPageRows + myRepliesPageRest
+	myRepliesPageQuery      = myRepliesPage + myRepliesUnread + myRepliesPageCut + myRepliesPageRows + myRepliesPageRestFor("$5")
+	myRepliesInboxPageQuery = myRepliesPage + myRepliesInbox + myRepliesPageCut + myRepliesPageRows + myRepliesPageRestFor("$5")
 	// The Dismissed view's first page and the page that follows a cursor, two statements for the
 	// reason the states are three: a cursor behind a parameter is a filter, not an index
 	// condition.
 	myRepliesDismissedPageQuery = myRepliesPage + myRepliesDismissed +
-		myRepliesDismissedCut + myRepliesPageRows + myRepliesPageRest
+		myRepliesDismissedCut + myRepliesPageRows + myRepliesPageRestFor("$5")
 	myRepliesDismissedFromQuery = myRepliesPage + myRepliesDismissed + myRepliesDismissedCursor +
-		myRepliesDismissedCut + myRepliesPageRows + myRepliesPageRest
+		myRepliesDismissedCut + myRepliesPageRows + myRepliesPageRestFor("$7")
 )
 
 // The Dismissed view read forward from an after, which /api/v2's GET /me/threads alone names (a
@@ -332,14 +347,33 @@ func dismissedAbove(markColumn, idColumn string, first int) string {
 }
 
 // myRepliesDismissedForwardQuery is the Reply half's page of the Dismissed view read forward from
-// an after, below before where it is given.
+// an after, below before where it is given. The after binds the two parameters after the cursor,
+// and the reader's credential the one after those. Both statements are built once
+// (myRepliesDismissedForwardFrom, myRepliesDismissedForwardBelow), since each row's scopes make
+// them long.
 func myRepliesDismissedForwardQuery(before *myRepliesCursor) string {
-	query, next := myRepliesPage+myRepliesDismissed, 5
 	if before != nil {
+		return myRepliesDismissedForwardBelow
+	}
+	return myRepliesDismissedForwardFrom
+}
+
+// myRepliesDismissedForwardFrom and myRepliesDismissedForwardBelow are
+// myRepliesDismissedForwardQuery's statements without and with a before.
+var (
+	myRepliesDismissedForwardFrom  = myRepliesDismissedForward(false)
+	myRepliesDismissedForwardBelow = myRepliesDismissedForward(true)
+)
+
+// myRepliesDismissedForward builds myRepliesDismissedForwardQuery's statement, below a before
+// where below is true.
+func myRepliesDismissedForward(below bool) string {
+	query, next := myRepliesPage+myRepliesDismissed, 5
+	if below {
 		query, next = query+myRepliesDismissedCursor, 7
 	}
 	return query + dismissedAbove("u.dismissed_at", "u.thread_id", next) + myRepliesDismissedForwardCut +
-		myRepliesPageRows + myRepliesPageRest
+		myRepliesPageRows + myRepliesPageRestFor("$"+strconv.Itoa(next+2))
 }
 
 // myAgentDismissedForwardQuery is the Agent half's page of the Dismissed view read forward from an
@@ -690,7 +724,9 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			}
 			response.Total += total
 		}
-		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(countArgs, reach, from), after))
+		// The reader's credential binds last, for each row's scopes (myRepliesPageRestFor).
+		replyArgs := append(withAfter(myRepliesPageArgs(countArgs, reach, from), after), refs.VisibilityArg(caller))
+		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, replyArgs)
 		if err != nil {
 			return model.MyRepliesResponse{}, err
 		}
@@ -873,13 +909,14 @@ func (s *server) readMyReplyRows(
 		// The version is a Reply row's alone, so this scan is the one place that sets it: an
 		// Agent row carries none and sends none (model.MyReplyRow.Version).
 		var version int64
+		var rootScope, replyScope *string
 		if err := rows.Scan(
 			&row.ThreadID, &row.Kind, &row.Ref,
 			&issueKey, &issueTitle, &project, &slug, &name,
 			&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 			&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-			&row.DismissedAt, &version, &rootAuthor,
+			&row.DismissedAt, &version, &rootAuthor, &rootScope, &replyScope,
 		); err != nil {
 			return nil, fmt.Errorf("scan my reply: %w", err)
 		}
@@ -929,6 +966,8 @@ func (s *server) readMyReplyRows(
 			row.Anchor = &value
 		}
 		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
+		row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(rootScope))
+		row.Reply.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(replyScope))
 		read = append(read, row)
 	}
 	if err := rows.Err(); err != nil {

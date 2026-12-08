@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -100,9 +99,7 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == g.secondaryPath {
 		header.Set("X-RateLimit-Used", "10")
 		header.Set("X-RateLimit-Remaining", "4990")
-		header.Set("Retry-After", "90")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+		githubtest.WriteSecondaryLimit(w, "90")
 		return
 	}
 	header.Set("X-RateLimit-Used", "10")
@@ -120,7 +117,7 @@ func startRateGitHub(t *testing.T, options ...Option) (*rateGitHub, *Client) {
 	t.Helper()
 	fake := &rateGitHub{app: `{"id":4242,"slug":"example-app"}`, installed: []int64{7}, reset: time.Now().Add(time.Hour).Unix()}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.serve})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
@@ -151,7 +148,9 @@ func (g *rateGitHub) answerGrant(granted string) {
 // A client built with a Counter counts each call made with a token it minted under the token's
 // installation, by the counter GitHub's answer names and the caller kind the call's context
 // carries, and one untagged as other. A call under the App's JWT and a call with a token the client
-// did not mint are in no count.
+// did not mint are in neither of the installation's own counts: the Counter counts the first among
+// the App's calls (Counter.AppJWT, the reading's app_jwt_own) and the second under installation
+// none, and tells its recorder of both, as of every call, for the series on /metrics.
 func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *testing.T) {
 	counter := githubrate.NewCounter()
 	_, client := startRateGitHub(t, WithRateCounter(counter))
@@ -174,7 +173,7 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 	if _, _, _, err := client.Read(githubrate.WithCaller(ctx, "api"), "ghs_not_minted_here", "/repos/acme/web/pulls/1"); err != nil {
 		t.Fatalf("read with a token the client did not mint: %v", err)
 	}
-	core, graphql := client.OwnCalls(7)
+	core, graphql, _ := client.OwnCalls(7)
 	if fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
 		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[other:1]", core, graphql)
 	}
@@ -209,7 +208,7 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 			if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 				t.Fatalf("read as the API: status %d, %v", status, err)
 			}
-			if core, graphql := client.OwnCalls(7); fmt.Sprint(core) != "map[api:1]" || len(graphql) != 0 {
+			if core, graphql, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[api:1]" || len(graphql) != 0 {
 				t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:1] and none: the read sent through the given HTTP client, counted", core, graphql)
 			}
 			if given.Transport != nil {
@@ -219,7 +218,7 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 	}
 }
 
-// A client built without a Counter reads as before and counts nothing: its OwnCalls answers two
+// A client built without a Counter reads as before and counts nothing: its OwnCalls answers three
 // empty maps, never nil, as does a nil client's.
 func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 	_, client := startRateGitHub(t)
@@ -233,9 +232,9 @@ func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 		t.Fatalf("read: %d %q %v, want GitHub's 200 answer", status, body, err)
 	}
 	for name, own := range map[string]*Client{"a client without a Counter": client, "a nil client": nil} {
-		core, graphql := own.OwnCalls(7)
-		if core == nil || graphql == nil || len(core) != 0 || len(graphql) != 0 {
-			t.Errorf("%s's own calls are %#v and %#v, want two empty maps, never nil", name, core, graphql)
+		core, graphql, points := own.OwnCalls(7)
+		if core == nil || graphql == nil || points == nil || len(core) != 0 || len(graphql) != 0 || len(points) != 0 {
+			t.Errorf("%s's own calls are %#v and %#v, and their GraphQL points %#v, want three empty maps, never nil", name, core, graphql, points)
 		}
 	}
 }
@@ -296,7 +295,7 @@ func TestAListedInstallationHoldsEveryPermissionGitHubNamed(t *testing.T) {
 		}
 		_, _ = fmt.Fprint(w, listed)
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
@@ -337,7 +336,7 @@ func TestAPermissionThatIsNoStringFailsNoDecode(t *testing.T) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
@@ -463,9 +462,9 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 
 // A token can expire and be removed by another mint while its last request is still in flight.
 // The refusal belongs to the installation that sent the request even after that cache cleanup.
-// GitHub holds the request while the row mints anew, however long a loaded machine takes over
-// that, so the client's calls end at the test's give-up (githubapptest.RequestDeadlineAtTheGiveUp)
-// and not at RequestTimeout, which would end the held request as GitHub's failure.
+// GitHub holds the request while the row mints anew, however long that takes.
+// githubtest.RequestDeadlineAtTheGiveUp ends the held call at the test's deadline.
+// RequestTimeout would end the held request as GitHub's failure.
 func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	limits := &holdingLimits{}
 	fake := &rateGitHub{limitedPath: "/repos/acme/web/actions/workflows", reset: time.Now().Add(time.Hour).Unix()}
@@ -483,9 +482,9 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 		}
 		fake.serve(w, r)
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base, WithLimits(limits),
-		WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+		WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

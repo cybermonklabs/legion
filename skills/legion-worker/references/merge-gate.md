@@ -2,7 +2,7 @@
 
 Read it when you review or approve, or work a look of a merged issue's production check.
 Your role prompt gives the review submission, its footer, the thread rule and the CI read; this page gives the rest.
-The merger's steps are all in its role prompt.
+The merger uses only *What the base requires*.
 
 ## The reviewer
 
@@ -27,14 +27,15 @@ Read the base's required checks, the base name escaped in the same command (a ra
 
 ```bash
 base=$(gh pr view <n> -R <o>/<r> --json baseRefName -q .baseRefName) && \
-  base_path=$(jq -rn --arg b "$base" '$b | split("/") | map(@uri) | join("/")') && \
-  echo rulesets: && gh api --paginate "repos/<o>/<r>/rules/branches/$base_path" --jq '.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context' && \
-  echo protection: && gh api "repos/<o>/<r>/branches/$base_path" --jq '.protection.required_status_checks.checks[].context' && \
-  echo code_scanning: && gh api --paginate "repos/<o>/<r>/rules/branches/$base_path" --jq '.[] | select(.type=="code_scanning") | .parameters'
+  b=$(jq -rn --arg b "$base" '$b | split("/") | map(@uri) | join("/")') && \
+  echo rules: && gh api --paginate "repos/<o>/<r>/rules/branches/$b" --jq '.[] | {type, parameters}' && \
+  echo protection: && gh api "repos/<o>/<r>/branches/$b" --jq .protection.required_status_checks
 ```
 
 A `code_scanning` rule requires an analysis that no status-check list names.
 A read GitHub refuses leaves the required set unknown: report it to the architect, do not approve, and wait with a `WAITING` line naming the read.
+A head must be current where a rule's `strict_required_status_checks_policy` is `true`, or where `protection:` reads an `enforcement_level` other than `off` and `gh api "repos/<o>/<r>/branches/$b/protection/required_status_checks" --jq .strict` reads `true`.
+A refused `strict` read holds no approval and asks for no merge of the base.
 
 ### The head's checks
 
@@ -86,7 +87,7 @@ Cases 2, 3, 4 and 6 end: tell the architect, do not approve, and wait with a `WA
 
 - Approval is gated by the issue's own `before_merge` checks, as your role prompt says;
   a `ci_check` check as `skill://legion-worker/references/ci-checks.md` says.
-  With no earlier tester step, the implementer's evidence for each is what you read.
+  With no tester step, you run and record each yourself.
   A check whose `run` is a whole test suite with no pass standing is a finding for the architect: wait for its rewrite, and request no changes for it.
 
 ### A merge of the base is reviewed for what it changed

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -553,100 +552,6 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	return drifted, nil
 }
 
-// contractAnnotation records on a pod template's metadata the daemon API contract of the daemon
-// that made the pod (Contracts.Daemon, api.DaemonAPIVersion()). It is written where the template is
-// built (podTemplate), so every pod this release makes carries it, and read against the floor
-// (floorDrift). A template that carries none was made by a daemon before the record existed.
-const contractAnnotation = "legion.dev/daemon-api-version"
-
-// Contracts is what a pod's record of its maker is read against (floorDrift). Daemon is the
-// contract this daemon speaks (api.DaemonAPIVersion()), which each pod it makes records
-// (contractAnnotation). Floor is the oldest contract whose pods it can still run roles in
-// (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
-// (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
-// the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
-// BelowTaskBranch), and MergedHeads the first whose pods' shim and launcher leave a workspace
-// read's merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads,
-// BelowMergedHeads); zero holds no pod below either.
-type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads int }
-
-// floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
-// whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
-// runtime's contracts.
-func (r *Runtime) floorDrift(annotations map[string]string) (runtime.DriftReason, bool) {
-	raw, recorded := annotations[contractAnnotation]
-	return r.contracts.Below(PodContract{Recorded: raw, Present: recorded})
-}
-
-// PodContract is the contract a pod's template records its maker at (contractAnnotation): Pod is
-// the pod's uid, where the reading names one; Recorded is the value as the template holds it, and
-// Present whether the template holds one at all.
-type PodContract struct {
-	Pod      string
-	Recorded string
-	Present  bool
-}
-
-// Below is the floor's reason for pod, whose template records its maker's contract, and whether
-// the pod was made below c's floor: the one floor rule, which the drift read (floorDrift), a
-// reviewer's launch (reviewerAwaitsFloor) and the daemon's reviewer rule (internal/daemon's
-// reviewerPods) each read. A pod that records no contract counts as made at the first floor, so
-// the move onto the release that began the record replaces no pod, and a later floor above the
-// first replaces such a pod. A pod recorded above this daemon's own contract, after a pin moved
-// back, is above the floor and gets no reason: a newer daemon's pod is no pod this one has
-// declared it cannot serve. A record this daemon cannot read as a number is read as below the
-// floor, since nothing shows the pod's maker is one this daemon can serve.
-func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
-	floor := c.Floor
-	if !pod.Present {
-		if c.FirstFloor >= floor {
-			return runtime.DriftReason{}, false
-		}
-		return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract (no record, read as the first floor %d), below the floor %d",
-			c.FirstFloor, floor)}, true
-	}
-	made, err := strconv.Atoi(pod.Recorded)
-	if err != nil {
-		return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %q (cannot be read), below the floor %d", pod.Recorded, floor)}, true
-	}
-	if made >= floor {
-		return runtime.DriftReason{}, false
-	}
-	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
-}
-
-// BelowTaskBranch is whether pod, whose template records its maker's contract, was made below c's
-// TaskBranch, so its shim cannot adopt the working copy of a task's own branch: the rule a start of
-// a step on such a branch waits by (Runtime.PodLacksTaskBranch), read by belowEntry.
-func (c Contracts) BelowTaskBranch(pod PodContract) bool {
-	return c.belowEntry(c.TaskBranch, pod)
-}
-
-// BelowMergedHeads is whether pod, whose template records its maker's contract, was made below c's
-// MergedHeads, so its shim and launcher ignore a workspace read's merged heads and count a
-// squash-merged pull request's final head as work: the rule the daemon's drift read of such a pod
-// takes (Runtime.PodLacksMergedHeads), read by belowEntry.
-func (c Contracts) BelowMergedHeads(pod PodContract) bool {
-	return c.belowEntry(c.MergedHeads, pod)
-}
-
-// belowEntry is whether pod was made below entry, the number of a contract entry from which a
-// pod's own binaries do something an older pod's cannot. It reads the record as Below does: a pod
-// that records no contract counts as made at the first floor, which stands below every entry since
-// the record began, and a record this daemon cannot read as a number is below, since nothing shows
-// the pod's maker is at the entry. A pod recorded at or above entry is not below, whatever image
-// it runs. A zero entry holds no pod below it.
-func (c Contracts) belowEntry(entry int, pod PodContract) bool {
-	if entry <= 0 {
-		return false
-	}
-	if !pod.Present {
-		return c.FirstFloor < entry
-	}
-	made, err := strconv.Atoi(pod.Recorded)
-	return err != nil || made < entry
-}
-
 // PodRepository satisfies runtime.Runtime: the repository the pod k's process runs in was built
 // from, as that pod's own workspace fetch names it (fetchRepository, the `--repo` this runtime
 // wrote into the fetch container when it created the pod). A pod clones one repository into the
@@ -784,7 +689,8 @@ func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.Recorde
 	return decide(ctx, state)
 }
 
-// actState is what the API server holds now of act on the Sandbox named name (ReadAct).
+// actState is what the API server holds now of act on the Sandbox named name, read under the pod's
+// launch turn its caller holds: ReadAct's, and endIssuePod's for the hooks it runs (runtime.ActRead).
 func (r *Runtime) actState(ctx context.Context, name string, act runtime.RecordedAct) (runtime.ActState, error) {
 	s, err := r.readSandbox(ctx, name)
 	if err != nil {
@@ -868,6 +774,13 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	v := r.viewOf(name, s)
 	if podTaken(s, v.pod, podUID) {
 		return nil
+	}
+	// A pod the project release holds is not ended for its round: the release reads it and
+	// deletes it itself, and the resumes a replacement leads to would make the pod the release
+	// holds against. The refusal comes last, beside due, so a mark set while this waited for the
+	// pod's launch turn still holds.
+	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
+		return err
 	}
 	if err := due(ctx); err != nil {
 		return err

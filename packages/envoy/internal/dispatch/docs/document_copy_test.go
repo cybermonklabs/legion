@@ -86,11 +86,12 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 	live.Transact(func(txn *crdt.Transaction) {
 		liveFragment.InsertElement(txn, 0, crdt.NewYXmlElement("paragraph"))
 	})
-	if _, err := persist.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(live, nil)); err != nil {
-		t.Fatalf("store the server's paragraph: %v", err)
+	seed := crdt.EncodeStateAsUpdateV1(live, nil)
+	if _, err := persist.AppendUpdate(ctx, artifactID, seed); err != nil {
+		t.Fatalf("store the server's paragraph on %s: %v", artifactID, err)
 	}
 	browser := crdt.New(crdt.WithClientID(5))
-	if err := crdt.ApplyUpdateV1(browser, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
+	if err := crdt.ApplyUpdateV1(browser, seed, nil); err != nil {
 		t.Fatalf("open the document in the browser: %v", err)
 	}
 	browserFragment := browser.GetXmlFragment(fragmentName)
@@ -104,7 +105,7 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 			}
 		})
 		if _, err := persist.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(browser, before)); err != nil {
-			t.Fatalf("store the browser's paragraphs: %v", err)
+			t.Fatalf("store the browser's paragraphs on %s: %v", artifactID, err)
 		}
 	}
 	want, err := renderDocument(browser)
@@ -112,6 +113,8 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 		t.Fatalf("render the browser's document: %v", err)
 	}
 
+	// Each subtest decodes the full history. Run them serially on one document so
+	// setup decodes it once and the subtests do not hold decoded histories at once.
 	t.Run("reads with no room resident", func(t *testing.T) {
 		if service.srv.GetDoc(artifactID) != nil {
 			t.Fatal("the document's room is resident before the read")
@@ -256,12 +259,18 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 		}
 	})
 	t.Run("a transaction appends it", func(t *testing.T) {
+		t.Parallel()
+		// The append uses the same parent items, on a document the room subtest never opens.
+		transactionID := createIssueDocument(t, service.store, 2, "# First")
+		if _, err := persist.AppendUpdate(ctx, transactionID, seeded.Update); err != nil {
+			t.Fatalf("store the browser's starting document for the transaction: %v", err)
+		}
 		tx, err := service.store.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the append: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err := persist.AppendUpdateTx(ctx, tx, artifactID, update, true); err != nil {
+		if _, err := persist.AppendUpdateTx(ctx, tx, transactionID, update, true); err != nil {
 			t.Fatalf("append the browser's update in a transaction: %v", err)
 		}
 	})

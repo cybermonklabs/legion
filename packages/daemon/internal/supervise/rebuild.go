@@ -275,15 +275,16 @@ func (m *Machine) rereadWait() error {
 // owner. That is every timer (disarmAll, which gives up a paced wake's place through the wake's
 // placeTimer), the wake, a relaunch left waiting, the held suspension, a stale-plugin relaunch's
 // mark and the plugin intent, the send in flight and the prompts outstanding (forgetSend,
-// forgetOutstanding), and what the refused decision was to do outside the machine once its record
-// was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
-// send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
-// outcome of another generation or of another delivery than the rebuilt claim's pending one is
-// stale, and so is one of that delivery where the row holds its result (Delivery.Ran), which made
-// the outcome moot; one of that delivery at its generation with no result recorded is taken, and
-// it settles the confirmation the rebuild leaves in doubt as before a rebuild
-// (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a refusal
-// takes the confirmation back.
+// forgetOutstanding, which writes the hold-end line holdEndRebuild for a held prompt among them:
+// the refused decision may have added it before its write, refused), and what the refused
+// decision was to do outside the machine once its record was written (Machine.awaitingRecord):
+// the refused write acts on nothing. The outcomes of that send and of those prompts are then
+// fenced as a daemon start fences them (fenceOutcome): an outcome of another generation or of
+// another delivery than the rebuilt claim's pending one is stale, and so is one of that delivery
+// where the row holds its result (Delivery.Ran), which made the outcome moot; one of that delivery
+// at its generation with no result recorded is taken, and it settles the confirmation the rebuild
+// leaves in doubt as before a rebuild (Machine.restoredDoubt): an acknowledgement adds a prompt
+// whose result is awaited, and a refusal takes the confirmation back.
 //
 // The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
 // of and the record of a logged join stay in their fields: unlock gives them back against the claim
@@ -295,7 +296,7 @@ func (m *Machine) giveBackHeld() {
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.pluginRelaunch = nil, nil
 	m.forgetSend()
-	m.forgetOutstanding()
+	m.forgetOutstanding(holdEndRebuild)
 	m.awaitingRecord = afterRecord{}
 }
 
@@ -312,6 +313,11 @@ func (m *Machine) giveBackHeld() {
 //   - mu, idle, decidingMu, deciding: the lock the decision holds, and its waiters.
 //   - ctx, deps, log: the values NewMachine was given.
 //   - onDurableState: the daemon installs it after NewMachine (internal/daemon's supervisor.add).
+//   - wakeClass, wakePriority, keptPlace: the committed issue observation and a dropped
+//     launch's position; a refused claim write changes neither.
+//   - priorityMu, classPlaces: the lock of that observation, taken without mu, and the places it
+//     moves, among them a place the boot holds for the next launch (HoldWakePlace); a place the
+//     rebuild gave up waits no more, and the next observation or placement drops it.
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).

@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 
+import { installResizeObserver } from "../__tests__/scroll-box";
 import { TABLE_SHELL } from "../__tests__/table-shell";
+import { overflowing } from "../features/issue-page/words-scroll-fixtures";
+import { SCROLLER_LABELS } from "./scroller-labels";
 import {
   TableBody,
   TableCell,
@@ -24,14 +27,17 @@ const SHELL_CSS =
   ".sticky{position:sticky}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}" +
   ".py-1{padding-top:0.25rem;padding-bottom:0.25rem}" +
   ".py-0\\.5{padding-top:0.125rem;padding-bottom:0.125rem}" +
-  ".border{border-style:solid;border-width:1px}.rounded{border-radius:0.25rem}";
+  ".px-2{padding-left:0.5rem;padding-right:0.5rem}.first\\:pl-3:first-child{padding-left:0.75rem}" +
+  ".last\\:pr-3:last-child{padding-right:0.75rem}.h-11{height:2.75rem}.h-9{height:2.25rem}" +
+  ".border{border-style:solid;border-width:1px}.rounded{border-radius:0.25rem}" +
+  ".overflow-x-auto{overflow-x:auto}";
 
-function withStylesheet(body: () => void): void {
+async function withStylesheet(body: () => void | Promise<void>): Promise<void> {
   const style = document.createElement("style");
   style.textContent = SHELL_CSS;
   document.head.appendChild(style);
   try {
-    body();
+    await body();
   } finally {
     style.remove();
   }
@@ -139,8 +145,8 @@ test("a head cell carries the caller's own attributes through", () => {
   }
 });
 
-test("the head stays at the top of the box only when the caller asks for it", () => {
-  withStylesheet(() => {
+test("the head stays at the top of the box only when the caller asks for it", async () => {
+  await withStylesheet(() => {
     const loose = render(
       <TableShell label="Per day">
         <TableHead>
@@ -182,8 +188,8 @@ test("the head stays at the top of the box only when the caller asks for it", ()
   });
 });
 
-test("the compact density draws a shorter cell than the comfortable one", () => {
-  withStylesheet(() => {
+test("the compact density draws a shorter cell than the comfortable one", async () => {
+  await withStylesheet(() => {
     // happy-dom reports the computed length in pixels: 0.75rem and 0.25rem at the 16px root.
     for (const [size, padding] of [
       ["comfortable", "12px"],
@@ -211,8 +217,8 @@ test("the compact density draws a shorter cell than the comfortable one", () => 
   });
 });
 
-test("the tight density pads a cell half as much as the compact one, in a box with a rounded border", () => {
-  withStylesheet(() => {
+test("the tight density pads a cell half as much as the compact one, in a box with a rounded border", async () => {
+  await withStylesheet(() => {
     const view = render(
       <TableShell label="Per day" size="tight" stickyHead>
         <TableHead>
@@ -235,6 +241,46 @@ test("the tight density pads a cell half as much as the compact one, in a box wi
         "1px",
         "4px",
       ]);
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+// The snug density keeps a row to the 44 px of a control in it and the head to 36 px, with 8 px
+// of padding at each side of a cell and 12 px at the row's outer edges.
+test("the snug density sets a row at 44 px under a 36 px head, its cells 8 px a side and 12 px at the row's edges", () => {
+  withStylesheet(() => {
+    const view = render(
+      <TableShell label="Tokens" size="snug">
+        <TableHead>
+          <TableHeadCell>Name</TableHeadCell>
+          <TableHeadCell>Token</TableHeadCell>
+          <TableHeadCell>Expires</TableHeadCell>
+        </TableHead>
+        <TableBody>
+          <TableRow>
+            <TableCell>architect</TableCell>
+            <TableCell>dsp_AbCdEf12</TableCell>
+            <TableCell>28 Feb 2027</TableCell>
+          </TableRow>
+        </TableBody>
+      </TableShell>
+    );
+    try {
+      // happy-dom reports the computed length in pixels: 0.5rem, 0.75rem, 2.75rem and 2.25rem at
+      // the 16px root. A cell sets no padding above or below: the row's height is its line.
+      const sides = (name: string) => {
+        const cell = getComputedStyle(screen.getByRole("cell", { name }));
+        return [cell.paddingLeft, cell.paddingRight];
+      };
+      expect(sides("architect")).toEqual(["12px", "8px"]);
+      expect(sides("dsp_AbCdEf12")).toEqual(["8px", "8px"]);
+      expect(sides("28 Feb 2027")).toEqual(["8px", "12px"]);
+      const row = screen.getByRole("cell", { name: "architect" }).closest("tr");
+      expect(row === null ? "no row" : getComputedStyle(row).height).toBe("44px");
+      const head = getComputedStyle(screen.getByRole("columnheader", { name: "Token" }));
+      expect([head.height, head.paddingLeft, head.paddingRight]).toEqual(["36px", "8px", "8px"]);
     } finally {
       view.unmount();
     }
@@ -291,7 +337,7 @@ test("a box whose rows hold a control takes tabindex -1, and its controls keep t
 // of the Steps tables included: where the browser makes such a box a Tab stop, the reader scrolls
 // it by keys from there, and -1 would take that stop away.
 test("a box whose rows hold no control takes no tabindex at any density", () => {
-  for (const size of ["comfortable", "compact", "dense", "tight"] as const) {
+  for (const size of ["comfortable", "compact", "dense", "snug", "tight"] as const) {
     const view = render(
       <TableShell fadeTrailing={size === "dense"} label={`Days ${size}`} size={size}>
         <TableHead>
@@ -310,4 +356,46 @@ test("a box whose rows hold no control takes no tabindex at any density", () => 
       view.unmount();
     }
   }
+});
+
+// A table box that holds no control keeps the browser's default Tab stop and takes region +
+// SCROLLER_LABELS.table while it overflows; it drops both when it fits or when holdsControls turns
+// on (taking tabindex -1 instead).
+test("a box whose rows hold no control takes region and table label while overflowing, and drops them when it fits or holds controls", async () => {
+  await withStylesheet(async () => {
+    const sizes = installResizeObserver();
+    let restore = overflowing(TABLE_SHELL);
+    try {
+      const view = render(<Removable rows={[]} />);
+      try {
+        // The box is named in the microtask after the commit that draws it.
+        await act(async () => {});
+        expect(shell().hasAttribute("tabindex")).toBe(false);
+        expect(shell().getAttribute("role")).toBe("region");
+        expect(shell().getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+
+        // Content fits after a resize: label and role go back.
+        restore();
+        restore = () => {};
+        sizes.resize(shell());
+        expect(shell().getAttribute("role")).toBeNull();
+        expect(shell().getAttribute("aria-label")).toBeNull();
+
+        // Overflows again, then rows with controls arrive: tabindex -1 and unnamed.
+        restore = overflowing(TABLE_SHELL);
+        sizes.resize(shell());
+        expect(shell().getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+        view.rerender(<Removable rows={["CORE"]} />);
+        expect(shell().getAttribute("tabindex")).toBe("-1");
+        expect(shell().getAttribute("role")).toBeNull();
+        expect(shell().getAttribute("aria-label")).toBeNull();
+      } finally {
+        view.unmount();
+      }
+      expect(sizes.live()).toBe(0);
+    } finally {
+      restore();
+      sizes.restore();
+    }
+  });
 });

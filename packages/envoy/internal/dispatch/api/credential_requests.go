@@ -48,7 +48,7 @@ func noteActingAgent(r *http.Request, actor model.Actor) {
 		accesslog.Note(r.Context(), accesslog.KindSession, actor.Act.Session)
 		return
 	}
-	accesslog.Note(r.Context(), accesslog.KindToken, actor.ID)
+	accesslog.NoteToken(r.Context(), accesslog.KindToken, actor.ID, actor.Act.TokenID)
 }
 
 // requireAgentSecrets answers 404 FEATURE_OFF when this Dispatch has no broker configured

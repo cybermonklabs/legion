@@ -16,18 +16,18 @@ import (
 // The commands the daemon asks this shim for: the working copy's adoption, answered in a
 // goroutine of its own (answer), the context every such command runs on, which the shim ends at
 // its own end and waits out before Run returns (endCommands, drainCommands), and the start of
-// every command that runs in the role's workspace (openWorkspace). The workspace read is a
-// command of this kind too and lives in workspace_work.go, and so is the start of a next change's
-// working copy at its branch, in start_at_branch.go.
+// every command that runs in the role's workspace (openWorkspace, openWorkspaceAt). The workspace
+// read is a command of this kind too and lives in workspace_work.go, the unpushed-work read in
+// unpushed.go, and the start of a next change's working copy at its branch in start_at_branch.go.
 
-// answer runs one frame's answer — the adoption, the workspace read, the start at the branch — in
-// a goroutine of its own, so the connection's reader never waits on the git and jj it starts, and
-// counts it so that Run waits for it before it returns (drainCommands). Every one of them is
-// dispatched from fromDaemon, which the reader calls one frame at a time, so a command is counted
-// before the frame after it is read. Two counts are kept: commandRuns, which the drain waits on, and
-// commandsInFlight, which says whether there is anything to wait for at all. The second is
-// lowered first, so a count of 0 means every command has returned and nothing but the
-// goroutines' own last line is left.
+// answer runs one frame's answer — the adoption, the workspace reads, the start at the branch —
+// in a goroutine of its own, so the connection's reader never waits on the git and jj it starts,
+// and counts it so that Run waits for it before it returns
+// (drainCommands). Every one of them is dispatched from fromDaemon, which the reader calls one
+// frame at a time, so a command is counted before the frame after it is read. Two counts are kept:
+// commandRuns, which the drain waits on, and commandsInFlight, which says whether there is anything
+// to wait for at all. The second is lowered first, so a count of 0 means every command has returned
+// and nothing but the goroutines' own last line is left.
 func (s *shim) answer(command func()) {
 	s.commandsInFlight.Add(1)
 	s.commandRuns.Add(1)
@@ -114,13 +114,14 @@ func (s *shim) drainCommands() {
 	}
 }
 
-// openedWorkspace is what one request of the daemon's runs its commands with in the workspace
-// its role works in (openWorkspace): the workspace, the jj of PATH, and runIn, which runs one
-// command in the directory it is given with the request's environment and within its budget, with
-// stdin fed to it, and answers its trimmed standard output (workspace.RunCommand): the
-// workspace's, or the adoption's, in the working copy of a task beside the issue's (adoptionDir).
-// ctx is the request's command context, bounded by its budget, for work beside the commands runIn
-// runs (workspace.ProvisionTask of a task's working copy).
+// openedWorkspace is what one request of the daemon's runs its commands with in a workspace
+// (openWorkspaceAt): the workspace, the jj of PATH, and runIn, which runs one command in the
+// directory it is given with the request's environment and within its budget, with stdin fed to
+// it, and answers its trimmed standard output (workspace.RunCommand): the workspace's, or a task's
+// working copy beside the issue's, the adoption's (adoptionDir) or one a read records first
+// (workspace.SnapshotTaskWorkingCopies). ctx is the request's command context, bounded by its
+// budget, for work beside the commands runIn runs (workspace.ProvisionTask of a task's working
+// copy).
 type openedWorkspace struct {
 	dir   string
 	jj    string
@@ -128,31 +129,42 @@ type openedWorkspace struct {
 	ctx   context.Context
 }
 
-// openWorkspace is the one start of every request a shim answers in its role's workspace: the
+// openWorkspace is the start of each shim-hosted request that runs in the role's workspace: the
 // read (readWorkspaceWork), the adoption (runAdoption) and the start at the branch
-// (runStartAtBranch). The workspace is the one the shim's environment names in LEGION_WORKSPACE,
-// which the runtime sets on every role, and the jj is the one of PATH, which the pane's or pod's
-// own shell runs, since no runtime pins it on a pane or a pod. env is the environment the
-// request's commands run with: the shim's own (s.cfg.Env) for the read and the start, and for the
-// adoption that environment with the requested identity added (JJ_USER, JJ_EMAIL). The budget is a
-// bound on the shim's command context (s.commands) rather than a context of its own, so the shim's
-// own end ends the request's commands at once and a command that outlives the budget is still
-// reported as a timeout. The caller calls done once its commands have run. verb is what the caller
-// does to the workspace ("read", "adopt", "start"), which both refusals name: "no workspace to
-// <verb>" for a shim with no LEGION_WORKSPACE, and "no jj to <verb> the workspace with" for a PATH
-// with no jj.
+// (runStartAtBranch); readUnpushed opens the workspace through openWorkspaceAt directly. The
+// workspace is the one the shim's environment names in LEGION_WORKSPACE, which the runtime sets
+// on every role, and the jj is the one of PATH, which the pane's or pod's own shell runs, since
+// no runtime pins it on a pane or a pod. env is the environment the request's commands run with:
+// the shim's own (s.cfg.Env) for the read and the start, and for the adoption that environment
+// with the requested identity added (JJ_USER, JJ_EMAIL). The budget is a bound on the shim's
+// command context (s.commands) rather than a context of its own, so the shim's own end ends the
+// request's commands at once and a command that outlives the budget is still reported as a
+// timeout. The caller calls done once its commands have run. verb is what the caller does to the
+// workspace ("read", "adopt", "start"), which both refusals name: "no workspace to <verb>" for a
+// shim with no LEGION_WORKSPACE, and "no jj to <verb> the workspace with" for a PATH with no jj.
 func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (opened openedWorkspace, done context.CancelFunc, err error) {
 	dir := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE")
 	if dir == "" {
 		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: LEGION_WORKSPACE is not set; no workspace to %s", verb)
 	}
+	start := s.children.Starter()
+	return openWorkspaceAt(s.commands, start, dir, verb, env, budget)
+}
+
+// openWorkspaceAt opens the workspace at dir for one request's commands: with the jj of PATH,
+// which the pane's or pod's own shell runs, since no runtime pins it on a pane or a pod, the
+// environment env, each command started by start (a shim's guard, procgroup.NoReaper outside a
+// shim), and the budget as a bound on ctx rather than a context of its own, so the end of ctx ends
+// the request's commands at once and a command that outlives the budget is still reported as a
+// timeout. The caller calls done once its commands have run. A PATH with no jj is refused with "no
+// jj to <verb> the workspace with", verb being what the caller does to the workspace.
+func openWorkspaceAt(ctx context.Context, start procgroup.Starter, dir, verb string, env []string, budget time.Duration) (opened openedWorkspace, done context.CancelFunc, err error) {
 	jj, err := exec.LookPath("jj")
 	if err != nil {
 		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: jj is not on PATH (%s); no jj to %s the workspace with", os.Getenv("PATH"), verb)
 	}
-	ctx, cancel := context.WithTimeout(s.commands, budget)
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	started := time.Now()
-	start := s.children.Starter()
 	runIn := func(at string, stdin []byte, args ...string) (string, error) {
 		return workspace.RunCommand(ctx, start, budget, started, env, at, stdin, args)
 	}

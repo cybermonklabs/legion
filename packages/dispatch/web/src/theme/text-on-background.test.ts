@@ -611,8 +611,10 @@ type ClassValue =
 
 const UNKNOWN: ClassValue = { kind: "unknown" };
 const NOTHING: Alternative = { keys: new Map(), pieces: [] };
-/** More alternatives than this in one `className` is a resolution gone wrong, not a component. */
-const MOST_ALTERNATIVES = 4096;
+/** More alternatives than this in one `className` is a resolution gone wrong, not a component.
+ *  The widest className today, `TableCell`'s, reads 4,320 sets: five densities times its other
+ *  options. */
+const MOST_ALTERNATIVES = 8192;
 
 function classValue(pieces: readonly Piece[]): ClassValue {
   return { alternatives: [{ keys: new Map(), pieces }], kind: "alternatives" };

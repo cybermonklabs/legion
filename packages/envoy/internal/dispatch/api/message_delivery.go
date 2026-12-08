@@ -238,11 +238,8 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	defer tx.Rollback(ctx)
 	// Every attempt is opened, resumed and accepted under this lock, so what the checks below
-	// read cannot move before the update. It is FOR NO KEY UPDATE, which serialises it against
-	// the claim's, and not FOR UPDATE: the session's reply takes the attempt row first and then,
-	// through its insert's foreign key, this row FOR KEY SHARE, which FOR UPDATE would wait for
-	// while this transaction waits for the attempt row the reply holds.
-	if _, err := tx.Exec(ctx, `select 1 from messages where id = $1 for no key update`, message.ID); err != nil {
+	// read cannot move before the update.
+	if err := lockDeliveredMessage(ctx, tx, message.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -349,6 +346,25 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	s.publish(ctx, appended)
 	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body})
+}
+
+// lockDeliveredMessage takes message id's row in tx, the lock every attempt of the message is
+// opened, resumed and accepted under, a wait that lifts the session's default statement_timeout
+// and keeps any bound the transaction set of its own (store.ExecLockWait): a claim or an accept
+// ahead holds it through its whole transaction. It is FOR NO KEY UPDATE, which serialises it
+// against the claim's, and not FOR UPDATE: the session's reply takes the attempt row first and
+// then, through its insert's foreign key, this row FOR KEY SHARE, which FOR UPDATE would wait for
+// while this transaction waits for the attempt row the reply holds.
+func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from messages where id = $1 for no key update`, id)
+}
+
+// lockWithdrawnMessages takes the rows of the messages a stop withdraws, ids, in tx, in id order,
+// a wait that lifts only the session's default statement_timeout (store.ExecLockWait). It is FOR
+// NO KEY UPDATE, as lockDeliveredMessage's lock is, because a session reply can hold its attempt
+// and need KEY SHARE on the message through its FK.
+func lockWithdrawnMessages(ctx context.Context, tx pgx.Tx, ids []string) error {
+	return store.ExecLockWait(ctx, tx, `select id from messages where id = any($1::uuid[]) order by id for no key update`, ids)
 }
 
 // pendingMessageDelivery is the attempt one targeted send owns: committed as pending under
@@ -1123,6 +1139,9 @@ type messageReplyInput struct {
 	Attempt int          `json:"attempt" required:"true"`
 	Body    *string      `json:"body"`
 	Error   *string      `json:"error"`
+	// CommandOutcome is optional terminal metadata from the original session of an accepted
+	// direct command Send or Aside. A notice that the command is still running leaves it out.
+	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
 	// InReplyToBlock is the id of the block of message {id} the reply answers ("b2"), and Quote
 	// and Occurrence the words of that block the reply quotes, as createMessageInput's.
 	InReplyToBlock *string `json:"in_reply_to_block"`
@@ -1238,6 +1257,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
+		writeError(w, r, apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
+		return
+	}
 
 	if followUpErr != nil {
 		s.writeHandlerError(w, r, followUpErr)
@@ -1341,6 +1364,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
+	// Acceptance proves the message was the person's own direct message to this session.
+	// Unlike the reply itself, its command outcome cannot come from a replacement session.
+	if input.CommandOutcome != nil && (!model.IsCommandLine(message.Body) || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
+		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+		return
+	}
 	// Each outcome is a response, its status, and the event it appended, if any; they share one
 	// commit, publish and write.
 	var response any
@@ -1356,6 +1385,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		answer, err := s.loadMessage(r.Context(), tx, messageIssueKey(message), *attempt.ReplyID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
+			return
+		}
+		if input.CommandOutcome != nil && followUp && input.Body != nil &&
+			(answer.Author.Kind != "session" || answer.Author.ID != actor.ID) {
+			writeError(w, r, apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
 			return
 		}
 		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, wantsDisplayTrees(r))
@@ -1431,6 +1465,18 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
+	}
+	// Only a newly written reply or failed receipt can settle a command, never a duplicate.
+	// The attempt lock above serializes the first outcome with all other replies. now() is
+	// the transaction time used by both the reply and the receipt in the historical read.
+	if input.CommandOutcome != nil && len(events) != 0 {
+		if _, err := tx.Exec(r.Context(), `
+			update message_deliveries set command_outcome = $3, command_outcome_at = now()
+			where message_id = $1 and attempt = $2 and command_outcome is null
+		`, message.ID, input.Attempt, *input.CommandOutcome); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

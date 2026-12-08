@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -488,8 +487,8 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 // consumerConfigGeneration is the generation of the intakes' consumer configs
 // (deliveryConsumerConfig, jobConsumerConfig), stamped on each durable as its
 // consumerGenerationKey metadata. A take-over that finds a durable of a higher generation
-// recreates it with the deployed config rather than this build's (takeOverConfig), so while two
-// builds run, the older one never reverts what the newer one set.
+// creates it again, or keeps it, with the deployed config rather than this build's
+// (takeOverConfig), so while two builds run, the older one never reverts what the newer one set.
 const consumerConfigGeneration = 2
 
 // consumerGenerationKey is the consumer metadata key that holds the generation of its config. A
@@ -540,10 +539,10 @@ func consumerGenerationMetadata() map[string]string {
 //
 // That hand-back is this process's own answer to the durable, and it is made only while the
 // hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
-// has lapsed reaches the durable a take-over recreated under the same name, where it would move
-// the new holder's pending entry for that message and have it delivered a second time. Withheld,
-// the message is not lost: it stays outstanding, and the take-over's recreate at the durable's
-// ack floor hands it to the new holder once. Outside any stop, the hand-back is published;
+// has lapsed reaches the durable a take-over created again or kept under the same name, where it
+// would move the new holder's pending entry for that message and have it delivered a second time.
+// Withheld, the message is not lost: it stays outstanding, and the next take-over hands it to the
+// new holder once. Outside any stop, the hand-back is published;
 // on a reconnecting link between attempts it is refused at once, and while an
 // attempt holds nats.go's lock it waits until the attempt ends (intakeDelivery.handBackOwn).
 //
@@ -662,15 +661,17 @@ const headWriteRedeliverAfter = 10 * time.Second
 // bounds it: without one the window is held for ever. A database away for anything up to its
 // own case's span still gets the head row written.
 //
-// The count it is measured against is the consumer's, so a take-over starts it afresh: the
-// take-over deletes the durable and creates it again at its ack floor (takeOverConfig), and the
-// recreated consumer has delivered nothing, so an envelope it redelivers arrives at
-// NumDelivered 1 however many deliveries the holder before it spent. That is right for what
+// The count it is measured against is the consumer's. A take-over that creates the durable again
+// at its ack floor starts it afresh: the consumer it creates has delivered nothing, so an envelope
+// it redelivers arrives at NumDelivered 1 however many deliveries the holder before it spent. A
+// take-over that keeps the durable (takeOverStart) keeps its counts, and moving its delivery to the
+// new holder delivers each message it still owes once more. Starting afresh is right for what
 // this cap is for, which is the in-flight window of one consumer (intakeMaxAckPending): the
 // window the new holder must not have held for ever is its own. It does mean the hand-backs are
-// bounded per holder rather than for all time, so a head row nothing can write costs thirty
-// deliveries again after each take-over — at a take-over per rolling release, beside a cap
-// whose whole run is five minutes, that is a cost no reader of this slice can measure.
+// bounded per holder rather than for all time where the take-over creates the durable again, so a
+// head row nothing can write costs thirty deliveries again after each such take-over — at a
+// take-over per rolling release, beside a cap whose whole run is five minutes, that is a cost no
+// reader of this slice can measure.
 //
 // It is the default of the intake's own headWriteMaxDeliveries (intakeTuning), which a test
 // lowers on the intakes it builds: thirty deliveries of one envelope is minutes of wall clock no
@@ -899,12 +900,6 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, jobs, JobsComplete(jobs))
 }
 
-type commitMessagePayload struct {
-	Commit struct {
-		Message string `json:"message"`
-	} `json:"commit"`
-}
-
 // maxCommitPages bounds fetchCommitMessages' pagination: 500 commits is already an enormous pull
 // request, and a PR beyond that is not worth the API cost of chasing its full history.
 const maxCommitPages = 5
@@ -915,7 +910,7 @@ const maxCommitPages = 5
 // whose message GitHub does not cut. A page of 97 signed commits has measured 1,694,058 bytes, its
 // largest commit 202,339 bytes (a message cut to 65,536 characters and a payload of 127,720).
 // Sixteen MiB holds 100 commits of 167,772 bytes each, about ten times that page's mean commit.
-// A page is read whole and only its messages are decoded (commitMessagePayload).
+// A page is read whole and only its messages are decoded.
 const commitPageLimit = 16 << 20
 
 // fetchCommitMessages reads a pull request's commit messages, in commit order: what its session
@@ -936,32 +931,7 @@ func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp
 // failed one included, so a caller can count what a read cost (reconcileAttributionInputs' call
 // budget).
 func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, int, error) {
-	var messages []string
-	for page := 1; page <= maxCommitPages; page++ {
-		current, err := token()
-		if err != nil {
-			return messages, page - 1, fmt.Errorf("mint installation token for %s/%s PR #%d commits page %d: %w", owner, repo, number, page, err)
-		}
-		commitsPath := fmt.Sprintf("/repos/%s/%s/pulls/%d/commits?per_page=100&page=%d", url.PathEscape(owner), url.PathEscape(repo), number, page)
-		body, status, header, err := readGitHubPageWithin(ctx, waits, client, current, commitsPath, commitPageLimit)
-		if err != nil {
-			return messages, page, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
-		}
-		if err := githubapp.CheckResponse(status, header, body); err != nil {
-			return messages, page, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
-		}
-		var commits []commitMessagePayload
-		if err := json.Unmarshal(body, &commits); err != nil {
-			return messages, page, fmt.Errorf("decode commits of PR #%d page %d: %w", number, page, err)
-		}
-		for _, c := range commits {
-			messages = append(messages, c.Commit.Message)
-		}
-		if len(commits) < 100 {
-			return messages, page, nil
-		}
-	}
-	return messages, maxCommitPages, nil
+	return client.PullRequestCommitMessages(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 }
 
 // sessionTrailers is every `Omp-Session:` commit trailer across messages (LEGION-294's rule,

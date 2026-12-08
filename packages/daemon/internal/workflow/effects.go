@@ -518,22 +518,29 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 // prompt names it as the tester's result rather than its own (prompts/go/reviewer.md).
 const testerVerdictLabel = "Tester's verdict"
 
-// start starts what a move of issue into the phase it now stands in starts, from being the phase
-// the move left. Its callers are the transition, the return out of awaiting_children
-// (ReturnFromChildren), the start of each ready task at its first step (startReady), the start
-// again of a stopped task there (startAtFirstStep), the start of a retro held for children
-// (StartHeldRetro) and the hand-on of a freed agent (handOn), so a move into a phase starts the
-// same things whichever makes it: a held accepting whose pull request merged during the wait goes
-// back on today's path into accepting.
+// start is startWith with no mark of its caller's.
+func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+	return e.startWith(ctx, tx, s, role, begun, startMarks{})
+}
+
+// startWith starts what a move of issue into the phase it now stands in starts, from being the
+// phase the move left, with marks, its caller's beside the round's sentences every start of a step
+// carries (startMarks.roundNamed). Its callers are startMove, for the transition and the release of
+// a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
+// awaiting_children (ReturnFromChildren), the start of each ready task at its first step
+// (startReady), the start again of a stopped task there (startAtFirstStep) and the hand-on of a
+// freed agent (handOn), so a move into a phase starts the same things whichever makes it: a held
+// accepting whose pull request merged during the wait goes back on today's path into accepting.
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that
 // phase and with the entry it raises for that role (enter), which keeps work as the task the role
 // was given for that entry and answers the text the worker is sent: work with the daemon's
 // decorations of a send, the base-merge sentence of a testing task of a parent and the reviewer's
-// round sentences. Its start carries one mark, that what it sends, the task enter stored, holds
-// the round's sentences already (startMarks.roundNamed), and no other, a fresh session among
-// them: the operator's `legion claims retry --fresh-session` reaches a retry of a held phase
-// (restart) and never a transition's start.
+// round sentences. Its start carries the mark that what it sends, the task enter stored, holds
+// the round's sentences already (startMarks.roundNamed), and, from startMove alone, the mark of
+// the owner's sign-off; no other, a fresh session among them: the operator's
+// `legion claims retry --fresh-session` reaches a retry of a held phase (restart) and never a
+// transition's start.
 // begun says how the entry is raised, from the phase the move into that phase left
 // (record.WaitedStart.StepWaitFrom) and whether that move was a move back (StartMovedBack), each
 // the caller's, since the issue record already names the phase it moved into by the time a start
@@ -571,7 +578,8 @@ const testerVerdictLabel = "Tester's verdict"
 // after the wait, which the settle makes once the agent is free (handOnAgents), raises the entry
 // and tells the task this start would have, through this function again. A plan of one task never
 // waits: no other task holds its agent. A run with no plan rows names no agent, and passes no
-// agent's check.
+// agent's check. The start after the wait carries no mark of its caller's; the merge never waits
+// for its agent (Walk.stepAt holds no step of it), so the sign-off's mark is never lost there.
 //
 // The start names the person's re-admission that produced it (startMarks.readmission), which
 // resets each claim it reaches once: the one begun keeps
@@ -582,7 +590,7 @@ const testerVerdictLabel = "Tester's verdict"
 // for the first step's start of a generation a re-admission opened — the move out of admitted,
 // whose phase the wait keeps (record.WaitedStart.StepWaitFrom) — that re-admission
 // (record.Issue.Readmitted), read when the start is made. Every other start names none.
-func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
 	if role == "" {
 		return nil
 	}
@@ -613,7 +621,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 	if err != nil {
 		return err
 	}
-	marks := startMarks{roundNamed: true, readmission: begun.Readmission}
+	marks.roundNamed, marks.readmission = true, begun.Readmission
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
@@ -1104,15 +1112,18 @@ type startMarks struct {
 	roundNamed bool
 	// ruleResume says the start is the boot's start of a claim the daemon itself suspended, so the
 	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
-	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on the two starts it
-	// makes of such a claim, and no other start carries it: its resume by rule (booted) and the
-	// cutover's one-time repair of a merger the idle release suspended (cutoverMergerRepair), whose
-	// starts one builder makes (startSuspendedOwner). The mark names the door the start comes
-	// through — the boot's resume of a claim the daemon suspended, where the outbox finishes the
-	// row rather than retrying a claim that is spending its launch budget — and not the task's
-	// text. So each of the two carries it on the work of the entry its role's phases row names as
-	// well as on the phase's resume task (sendOwedEntry), and changing what the task says does not
-	// change whose budget is at risk.
+	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on the starts it makes
+	// of such a claim, and no other start carries it: its resume by rule (booted), the cutover's
+	// one-time repair of a merger the idle release suspended (cutoverMergerRepair), whose starts
+	// one builder makes (startSuspendedOwner), and its start of each claim the project release
+	// stopped (startReleaseStopped), which sends a claim behind its entry that entry's work here
+	// and writes its other starts — its phase's resume task to a phase owner level with its entry,
+	// no task to any other role — with the mark itself. The mark names the door the start
+	// comes through — the boot's resume of a claim the daemon suspended, where the outbox finishes
+	// the row rather than retrying a claim that is spending its launch budget — and not the task's
+	// text. So each of them carries it on the work of the entry its role's phases row names as
+	// well as on the phase's resume task or on no task (sendOwedEntry), and changing what the task
+	// says does not change whose budget is at risk.
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
@@ -1140,6 +1151,10 @@ type startMarks struct {
 	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
 	// operator's own request brings (restart).
 	reasserts bool
+	// afterSignOff marks the first move into merging after an owner sign-off (followsSignOff,
+	// record.SuperviseRequest.AfterSignOff). It belongs to that move, not to every start while
+	// the task stays in merging.
+	afterSignOff bool
 	// workers is the issue's phases rows where the caller read them in this fact (the ready of a
 	// claim, sendOwedEntry), from which the start reads the claim of the worker it names
 	// (scopeWorkerNamed), nil for a start that reads them itself.
@@ -1151,25 +1166,28 @@ type startMarks struct {
 // resume that hands the role no new work, which is the boot's resume, the cutover's repair and
 // the silence repair of a claim level with the entry its phases row names (startSuspendedOwner,
 // which booted and cutoverMergerRepair share, and repairSilence) — and each of which names its
-// own marks. It is the one place a start of a phase worker is built, so a reader
-// asking what such a row carries reads this request and no other, and a field added here
-// reaches every one of those starts. The agent of the step the start is a run of
+// own marks. Its request is built by startRequest, so a reader asking what such a row carries
+// reads that request, and a field added there reaches every one of those starts. Two starts of a
+// phase worker are built by startRequest and enqueued directly rather than through startOrOwe:
+// the ready of a worker level with its entry (below), and the boot's start of a phase owner level
+// with its entry that the project release stopped (resume.go's startStoppedClaim), each with its
+// phase's resume task and no slot mark, since neither puts a worker to work on a phase it was not
+// already at (the list StartOrOwe's comment gives). The agent of the step the start is a run of
 // (record.SuperviseRequest.Agent, plan.AgentID) is worked out by its builder (startRequest) from
 // s's walk, the walk of the task's run, at the place the issue stands in (stepAgent), so a start
 // of a phase worker is never built without it. It is
 // "" only where stepAgent names none: an issue whose key records no steps, a walk with
 // no plan rows, the merge, and a step of the key owner. The claim a named start reaches records
 // that agent as its session's, resuming its session where it holds that agent already and beginning
-// a session of its own where its session is another agent's (supervise.Claim.SessionAgent). It
-// goes through startOrOwe, so the worker comes back on
-// the one row that carries its new task, and that row waits for the issue's admission slot where
-// the phase it starts holds one: a transition's start into a phase that keeps a slot puts a
-// worker to work on the change, which is exactly what the cap counts. The issue carries the
-// phase the transition wrote on it, so the rule reads the phase the start is for. Whether the
-// start is news of its issue is marks.reasserts, handed on as the movement startOrOwe marks or
-// leaves unmarked. The start names the claim of the worker on role's step of s's task, the claim
-// role's row of that task names (scopeWorkerNamed, ScopeWorker), which the executor reaches where
-// it is not the role's own token.
+// a session of its own where its session is another agent's (supervise.Claim.SessionAgent).
+// started goes through startOrOwe, so the worker comes back on the one row that carries its new
+// task, and that row waits for the issue's admission slot where the phase it starts holds one: a
+// transition's start into a phase that keeps a slot puts a worker to work on the change, which is
+// exactly what the cap counts. The issue carries the phase the transition wrote on it, so the rule
+// reads the phase the start is for. Whether the start is news of its issue is marks.reasserts,
+// handed on as the movement startOrOwe marks or leaves unmarked. The start names the claim of the
+// worker on role's step of s's task, the claim role's row of that task names (scopeWorkerNamed,
+// ScopeWorker), which the executor reaches where it is not the role's own token.
 //
 // It is also the one rule of where a start of a phase worker begins its working copy
 // (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
@@ -1281,7 +1299,8 @@ func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string,
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession, Agent: stepAgent(s.walk, issue), Readmission: marks.readmission}
+		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s.walk, issue),
+		Readmission: marks.readmission}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks
@@ -1382,27 +1401,34 @@ const (
 // is the issue's place in the waiting line: an issue that already owes a start of that task and has
 // not had its slot keeps that place — what is written is a row of its own carrying that creation
 // time — and carries the later transition's task instead, so two transitions of one task before
-// the slot start its worker once. The superseded step never starts, which is right — the task has
-// left it, so its role never had work to do, while the role the later transition names has it. A
-// row that names no plan task, of a run with no plan rows or one the release before wrote, is
-// taken out by any start. Where there is no such row — the first start, or one the lane has
-// already leased because the slot came — the same statement writes the caller's own row, which
-// is what the daemon has always done for back-to-back transitions.
+// the slot start its worker once. The superseded step is given no work, which is right — the task
+// has left it, so its role never had work to do, while the role the later transition names has it.
+// The claim of a superseded step that the project release stopped is still started, with no task,
+// by a row the same statement writes in its place (record.ReleaseStoppedStart). A row that names no
+// plan task, of a run with no plan rows or one the release before wrote, is taken out by any start.
+// Where there is no row to take out — the first start, or one the lane has already leased because
+// the slot came — the same statement writes the caller's own row, which is what the daemon has
+// always done for back-to-back transitions.
 //
 // No other start of the daemon's comes through here, and none may: the tree architect's start
-// (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row
-// the cap counts is its root's, the production check's look (check.go), the pod wake (wake.go),
-// the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
-// beside a member's phase worker (admit's startMidPhaseMembers) and the phase's resume task a
-// ready worker level with the entry its phases row names is given (catch_up.go's
-// readyWorkerTask) are enqueued directly and stay claimable at once. None of the first five puts
-// a worker to work on a phase, so none of them is the cap's to hold, and a slot they waited for
-// might never be offered. The last is sent to a worker already at work on the phase it is in —
-// its agent has just reported ready — so in a phase that keeps a slot the issue holds the row the
-// cap counts already or gave it back to wait on another issue, a wait that stops none of its
-// work, and where the rule keeps no slot the issue needs none (record.KeepsSlot), so this one has
-// nothing to wait for in any case. The work of an entry that same ready worker stands below is
-// sent through SendOwedEntry, and that start comes through here with the rest.
+// (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row the
+// cap counts is its root's, the production check's look (check.go), the pod wake (wake.go), the
+// resume of a cancelled idle release (the daemon's outbox), the roles admission brings back beside
+// a member's phase worker (admit's startMidPhaseMembers), the boot's start of a claim the project
+// release stopped that is not behind its entry, with no task or a phase owner's resume task
+// (resume.go's startStoppedClaim), the start with no task that admission's repair writes for a
+// claim the project release stopped, in place of a held start whose phase alone, or whose
+// generation, the issue has left (admit's finishFencedStarts, record.ReleaseStoppedStart), and the
+// phase's resume task a ready worker level with the entry its phases row names is given
+// (catch_up.go's readyWorkerTask) are enqueued directly and stay claimable at once. None of the
+// first seven puts a worker to work on a phase it was not already at, so none of them is the cap's
+// to hold, and a slot they waited for might never be offered. The last is sent to a worker already
+// at work on the phase it is in — its agent has just reported ready — so in a phase that keeps a
+// slot the issue holds the row the cap counts already or gave it back to wait on another issue, a
+// wait that stops none of its work, and where the rule keeps no slot the issue needs none
+// (record.KeepsSlot), so this one has nothing to wait for in any case. The work of an entry that
+// same ready worker stands below, or a claim the project release stopped stands below, is sent
+// through sendOwedEntry, and that start comes through here with the rest.
 func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time) error {
 	recorded, err := store.Issue(ctx, tx, issue)
 	if err != nil {
@@ -1784,19 +1810,19 @@ const (
 // summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
-// this head is the one it merges once the checks the repository requires pass, with no new review.
+// this head restarts no phase and how it merges (record.MergedHeadApproval).
 // The merger's task is built at the one move into merging, retro's completion, or the pass of the
 // task's last step on the line of the retro beside the merge, at that line's release of a parent
 // held before its merge and its retro (StartHeldRetro), and at the retry of a held merging
 // (retryPhase); each reads the pull request in its own transaction, so pr says what the record
 // holds.
 //
-// The retro of an issue whose own pull request merged before its retro sends its findings as the
-// retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
-// already, so a requirement it finds unmet goes to the tree's root architect rather than back to
-// a step. A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge
-// of the issue and adds no such clause. A record key that makes no claim token, which only a test
-// writes, names no architect.
+// The retro of an open issue whose own pull request merged reports an unmet requirement as a defect
+// with report_defect, which starts the issue's next change (openMergedFindingsClause). A merge into
+// another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, which
+// stays in merging and never reaches a next change, so its retro sends an unmet requirement and
+// each other defect to the tree's root architect, as a retro after the close does (findingsClause).
+// A root architect's topic that cannot be built (rootArchitectTopic) is the task's error.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -1804,8 +1830,12 @@ const (
 // So the task a start of a phase keeps as the task its role was given (enter, restart) and the
 // task a held start keeps, this task built for the held phase (holdForChildren, retryPhase), carry
 // none of them.
-func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.PullRequest, reason string) string {
-	return taskReported(issue, at, startReport(issue, handoff, pr), reason)
+func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.PullRequest, reason string) (string, error) {
+	report, err := startReport(issue, handoff, pr)
+	if err != nil {
+		return "", err
+	}
+	return taskReported(issue, at, report, reason), nil
 }
 
 // taskReported is task with what it tells between where the work stands and its reason composed
@@ -1824,9 +1854,10 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 // (task): the report of the step before it that handoff is the row of (Handoff:, Handoff commit:,
 // the tester's verdict or the report of a step of the deployment's), then pr, the task's pull
 // request, with what a retro and a merge read of it, each sentence after a space. It reads issue's
-// key and phase and no standing, so the start of a step that waits for its agent keeps it as
-// written (Engine.start), and the start after the wait tells it in its place.
-func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullRequest) string {
+// key, phase, project and tree and no standing, so the start of a step that waits for its agent
+// keeps it as written (Engine.start), and the start after the wait tells it in its place. Its one
+// error is the root architect's topic a retro's findings name (rootArchitectTopic).
+func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullRequest) (string, error) {
 	var text string
 	if handoff.HandoffRecord != "" {
 		word := handoffWord(handoff.Role)
@@ -1852,15 +1883,20 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
 	}
 	if issue.Phase == phase.Retro && record.IssueMerged(pr) {
-		if topic, err := rootArchitectTopic(issue); err == nil {
-			text += findingsClause(topic)
+		text += openMergedFindingsClause
+	}
+	if issue.Phase == phase.Retro && record.MergedIntoIssueBranch(pr) {
+		topic, err := rootArchitectTopic(issue)
+		if err != nil {
+			return "", err
 		}
+		text += findingsClause(topic)
 	}
 	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
-		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",
-			pr.HeadSHA, pr.MergeForward.Base, pr.HeadSHA)
+		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
+			record.MergedHeadApproval("head "+pr.HeadSHA)
 	}
-	return text
+	return text, nil
 }
 
 // sentence is s ended as a sentence: s itself where it already ends with a full stop, a question
@@ -1959,7 +1995,8 @@ func resumeText(issue record.Issue, at Standing) string {
 // for a run with plan rows, its task and its step. It is the one place every resume the engine sends
 // is composed: the promotion's start of a mid-phase worker (StartPromotedWorker, through
 // resumeTaskOn), an owed entry sent with no task (sendOwedEntry), the boot's resume by rule, the
-// cutover's repair of a merger, the catch-up's resume and the silence repair.
+// boot's start of a phase owner the project release stopped (startStoppedClaim), the cutover's
+// repair of a merger, the catch-up's resume and the silence repair.
 //
 // It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
 // testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged
@@ -1972,7 +2009,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // (entryWork) composes it alone too (resumeText), which the return decorates once.
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
-// (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
+// (internal/admit's re-admission cases, internal/daemon's resume, move and repair cases), as
 // StartOrOwe is for the rows they queue, so that what those cases expect is the text production
 // composes. Production code outside this package adds no caller. It reads the issue's phases rows
 // itself where a step's reports need them (standingPart); a caller that has read them in this fact

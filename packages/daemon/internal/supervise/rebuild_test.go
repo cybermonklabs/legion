@@ -304,6 +304,11 @@ var rebuildFields = map[string]string{
 	"deps":                   "kept: the value NewMachine was given",
 	"log":                    "kept: the value NewMachine was given",
 	"onDurableState":         "kept: the daemon installs it after NewMachine",
+	"wakeClass":              "kept: the issue observation, independent of a claim write",
+	"wakePriority":           "kept: the issue observation, independent of a claim write",
+	"keptPlace":              "kept: the waiting launch position, independent of a claim write",
+	"priorityMu":             "kept: the lock of the issue observation, taken without mu",
+	"classPlaces":            "kept: the waiting places the issue observation moves, a boot-held place among them",
 	"view":                   "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":               "kept: true only inside a runtime call of the decision",
 	"turnsEnded":             "kept: a count the daemon reads across decisions",
@@ -345,6 +350,7 @@ var rebuildFields = map[string]string{
 	"helloDuringSend":        built,
 	"heldSend":               built,
 	"unsaved":                built,
+	"tentativeStored":        built,
 	"owedWrite":              built,
 	"rowState":               built,
 	"awaitingRecord":         built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
@@ -355,6 +361,8 @@ var rebuildFields = map[string]string{
 	"reviewRefused":          built,
 	"refusedEarlierRelease":  built,
 	"outstanding":            built,
+	"released":               built,
+	"heldReleased":           built,
 	"answeredBusy":           built,
 	"resulted":               built,
 	"ranTask":                built,
@@ -375,6 +383,7 @@ var rebuildFields = map[string]string{
 	"processGone":            built,
 	"goneDeath":              built,
 	"relaunch":               built + ", and set for a row that names a launch no process carries (D4)",
+	"launchCheckWaiting":     built,
 	"podRoundWaiting":        built,
 	"awaitsPod":              built,
 	"wake":                   built,
@@ -843,7 +852,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
 		}
-		probe := h.deps.WakePace.Pacer.Join(wakepace.Second)
+		probe := h.deps.WakePace.Pacer.Join(wakepace.Below, wakepace.Second, wakepace.Priority{})
 		defer probe.Leave()
 		if next := probe.Estimate(); !next.Equal(waiting.At) {
 			t.Fatalf("the next place in the pacing is due at %s, want the refresh wake's, %s: its place was not given up", next, waiting.At)

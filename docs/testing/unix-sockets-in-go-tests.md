@@ -10,7 +10,10 @@ With a long test name and a socket under it, or under a directory made from it (
   `testtmp.Dir(t, longest)` is a fresh directory of the test's own, removed when the test ends, where `longest` is the longest path the test puts inside it, written relative to the directory (`"g9/.s.PGSQL.5432"`);
   `testtmp.Socket(t, name)` is the path of a socket named `name` in such a directory.
   `Dir` makes the directory under `TMPDIR` and measures what `longest` would come to there;
-  only when that passes 107 bytes, or `TMPDIR` holds no directory at all, does it fall back to `/tmp`, and it says so with `t.Logf` when it does.
+  only when that passes 107 bytes, or `TMPDIR` holds no directory at all, does it fall back to `/tmp`, and it says so with `t.Log` when it does.
+  A once-per-binary socket directory that a `TestMain` owns, which no `*testing.T` outlives, comes from `testtmp.Place(longest)` instead, the placement `Dir` itself calls.
+  `Place` answers the directory and the line saying it fell back to `/tmp`, empty where it did not, and its caller logs that line and removes the directory.
+  The failover drill's broker server (`cmd/dispatch/proof_failover_test.go` in the envoy module) is that site.
   Each module's `internal/testtmp` keeps a test that fails a new `os.TempDir()`, or a new `os.MkdirTemp` whose first argument is a string literal naming a directory, anywhere in that module's tests.
   It reads no other shape: a directory named by a variable or a constant, or an `os.CreateTemp`, is left to review.
 
@@ -19,6 +22,7 @@ With a long test name and a socket under it, or under a directory made from it (
   a short directory would take the proof away.
   The once-per-binary directories a package's `TestMain` owns (the build directories of `internal/daemon`, `internal/stream` and `internal/runtime/tmux`, the jj configuration directory of `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon module;
   the sign-in secret directory of `internal/cipher/config`, the overlay directory of the exec rows' hooked `agent-secrets` build in `cmd/cipher` (`exec_wait_test.go`), the certificate directory of `infra/seed/main_test.go`, the counted build directory of `internal/dispatch/pmdoc/counted_work_test.go` and the untouched initdb data directory of `internal/cipher/store/storetest/main_test.go` in the envoy module) bind no socket, so they need no byte budget, and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a removal in that `TestMain`.
+  A once-per-binary directory that does bind a socket comes from `testtmp.Place`, as above.
 
 - A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test that must unset one calls the module's `fixtureenv.Unset`, which goes through `t.Setenv`, never a bare `os.Setenv` or `os.Unsetenv`.
   `t.Setenv` puts back what the process held when the test ends, and Go refuses it in a parallel test or under a parallel parent, while a parallel test runs only beside other parallel tests, so no test can read a value another test changed.

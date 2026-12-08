@@ -4105,7 +4105,7 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 		roleKeptSweepHoldAge:  met.NewGauge("test_role_kept_sweep_hold_age", "test"),
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAck,
+		keepPublish:           client.PublishStoredAckKeptFor,
 		// The handler refuses a config without its set of held-back agent messages, its kept-lane
 		// drain guards or its followed-topic wake memo, as main.go's always has all three; the
 		// harness's two handlers share these as main.go's do. The harness sets no agent wait, so
@@ -4226,8 +4226,8 @@ func (h listenerDeliveryHarness) registerConsumerTarget(t *testing.T, sessionID,
 
 // inlineForward is a role forward seam (listenerDeliveryHandlerConfig.forwardRole) whose publish
 // always succeeds and whose wait is forward: a test that stands in for the stream's answer.
-func inlineForward(forward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error) func(string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+func inlineForward(forward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error) roleForwardStart {
+	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
 		return func() (bus.StoredAck, error) { return bus.StoredAck{}, forward(subject, item, msgID, timeout) }, nil
 	}
 }
@@ -5234,12 +5234,6 @@ func setupTestNATS(t *testing.T) *bus.Client {
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const listenerTestParallelism = 8
-
-// listenerTestAccounts is how many accounts the package's shared NATS server declares when it
-// starts (TestMain, testmain_test.go). A run asks for about 600, one for each test and subtest that
-// calls testnats.URL; a server that starts with fewer declares more by a reload, which holds every
-// client of the server for up to 1.7 s while parallel tests run beside it (testnats.Accounts).
-const listenerTestAccounts = 1024
 
 // openInterestRegistryAlone opens the interest registry, as the listener opens it, on a connection
 // of its own to client's server, and waits for its cache. Its KV watchers read through that

@@ -220,12 +220,12 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   the read after GitHub reports the pull request out of the merge queue can apply the merge.
   A merge into a non-default branch that the daemon records as the head of another Legion
   issue's pull request in the same project and repository closes nothing and tells the
-  architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
-  any other branch moves an issue waiting on it in `merging` to `verifying`, where its close
-  waits for its checks and for the issues beneath it
+  architect above a child, or the root's own architect, `pr-merged-into-base`.
+  A merge into any other branch moves an issue waiting on it in `merging` to `verifying`, where
+  its close waits for its checks and for the issues beneath it
   ([the close](/legion/legion/concepts/#the-close)), and tells the architect `pr-merged` if the
-  issue is not yet waiting on the merge. A close without merging tells the architect
-  `pr-closed-unmerged`.
+  issue is not yet waiting on the merge.
+  A close without merging tells the architect `pr-closed-unmerged`.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** When GitHub shows the pull request open at a head the record does not
@@ -323,10 +323,11 @@ where it read the core counter before it failed, so the pass before them still r
 installation the list no longer holds is forgotten with them. A reading that fails in a counter's
 last minute still counts as that minute's reading, so a failing installation is read once there
 rather than pass after pass. An installation that a secondary limit holds, because GitHub
-answered one of the daemon's calls with that installation's token with one, is sent nothing until
-the end GitHub asked for (its `Retry-After`, else a minute, at most an hour), and its line carries
-the hold as its `error`; a primary limit holds no reading, since its refusal still names the spent
-counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
+answered one of the daemon's calls with that installation's token with one, is sent nothing for
+the full wait GitHub names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no
+requests remaining, else one minute.
+Its line carries the hold as its `error`. A primary limit holds no reading, since its refusal still
+names the spent counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
 GitHub's whole body, is cut at a whole character and ends with the length it was cut from. Each
 pass lists every App before it reads any installation, then reads the installations of every App
 in a counter's last minute first, the soonest reset first, then the rest. When the daemon holds an
@@ -981,6 +982,13 @@ What each part is for:
   finds no session to resume, so the claim starts a fresh agent without that conversation. A kept
   volume does not change this: a reset or a suspension of the issue deletes that volume. Name the
   store and its key, and have the database reachable from the pods, before the daemon boots.
+- **`state_token_file`** (optional) names the file of the read-only bearer Dispatch presents when it
+  reads this daemon's state whole. `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record`
+  answer only a credential of the daemon: the operator's bearer, a registered session's secret with
+  its claim in `Legion-Claim`, or this bearer, which opens no other route. Make it a long random
+  string of its own, never the operator's, and give Dispatch the same value for this project
+  (`DISPATCH_LEGION_STATE_TOKEN_DIR`). Without it no service reads the state. A file that cannot be
+  read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
@@ -1084,22 +1092,53 @@ What each part is for:
   Anthropic organization refuses the calls over its per-minute uncached-input cap. The rate is a
   ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
   interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
-  the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
-  that has an Envoy message waiting, which Envoy keeps for one hour, and the relaunch of a role
-  whose own process died; the second holds every other paced wake. At each turn the pacing lets
-  out the head of the first queue, except that while both hold wakes the turn after three
-  first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. A launch that
-  begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, with its
-  queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
-  `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
-  turns it waited (`turnsWaited`), the due moment it was given at its join (`dueAtJoin`), how much
-  later than that its work started (`laterThanDue`, read as the work starts rather than at the
-  pacing's let-out, and negative for a launch an operator ran before its turn), and the wakes that
-  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile. A `catch-up` names the
-  same fields, its work starting when the outbox publishes it. The line is a warning with
-  `lateForMessage` for a message wake let out more than 45 minutes after the message that marked
-  it. The arithmetic behind the defaults: 8
+  the default of 8.
+
+  Each paced wake has a class: `p0` when Dispatch resolves its issue to P0, directly or by inheritance, and `below` otherwise.
+  While both classes hold wakes, P0 takes three consecutive turns and the class below P0 takes the fourth.
+  A class that waits alone takes every turn.
+  A committed priority change moves each waiting wake to the same queue of its new class, including an architect's catch-up.
+
+  Each class has two queues.
+  The first holds wakes for roles with an Envoy message waiting, which Envoy keeps for one hour, relaunches after their own process died, and the merger’s start after an architect signs off an issue.
+  The second holds every other paced wake, including a later start of the merger in `merging` for a merge forward or a CI settlement.
+  Within each class, the first queue takes three consecutive turns and the second takes the fourth while both hold wakes.
+
+  The sign-off is recorded on the acceptance's step, and the task's first move into `merging` in that run takes it, so only that move's start of the merger is marked. The daemon stores the mark on the merger's claim, and it stands until the merger's session is ready or takes a turn, a later start of the merger runs, or the marked launch fails, its issue leaves the start or the claim retires, so a restart and a pause keep the merger in the first queue; the start a pause writes for the stopped launch keeps it only while the issue stands in `merging` on that start's work. A sign-off an earlier release made counts only where the store's records prove it outstanding; where they prove neither that nor its use, the merger's start gets no sign-off priority, though a waiting message or a charged death still puts it first, and the log names it at Warn (`workflow: the merger's start has no proved sign-off priority: ...`); each boot logs how many such sign-offs stand, zero included.
+
+  The bound for a first-queue wake below P0 is `4(k + 2 + floor(k/3))` turns.
+  Count from its latest entry into that class and queue: a join, rejoin, message mark or class change.
+  The bound holds only while the wake stays in that class and queue until release.
+  `k` counts first-queue wakes of its class released ahead during that interval, including returned kept places.
+  Repeated class changes before each turn have no bound.
+
+  The log's `joinedAt` and `turnsWaited` still refer to the original join.
+  The second queue below P0 receives at least one turn in sixteen while all four queues hold wakes.
+  No two wakes use one turn, so these rules change the order, not the rate.
+
+  A controller's or operator's suspension or stop keeps a waiting launch's queue and original place in the machine's memory.
+  Its next launch returns before later joins in that queue, using the current class if the issue's priority changed.
+  A charged-death relaunch keeps its first-queue place.
+  An operator's direct retry of a launch that still waits runs immediately.
+  A daemon restart restores the existing owed-work order instead of these memory-only places.
+
+  A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, with its class, its queue, the turns ahead of it, its due moment and both queues' lengths.
+  The line `supervise: wake ran` records `class`, `p0Waiting`, `belowWaiting` and `p0Run` from the turn, before its release.
+  It also records `queue` (`message` or `other`), `turnsWaited`, `joinedAt`, `letOutAt`, `resolvedPriority` and `prioritySeq`.
+  A wake of the first queue also names its `reason` (`sign-off`, `message` or `death`).
+  A launch that returns to its old place also records `keptPlace`.
+  For a wake that waited, it also names the due moment it was given at its join (`dueAtJoin`), how much later than that its work started (`laterThanDue`, read as the work starts rather than at the pacing's let-out, and negative for a launch an operator ran before its turn), and the wakes that went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile.
+  A `catch-up` names the same fields, its work starting when the outbox publishes it.
+  A delayed or retried catch-up keeps the metadata of its release, not the priority at publication.
+
+  A catch-up released by an older daemon has no such record.
+  Its line uses `legacyPacing: true` and preserves its stored release time and turns.
+  It omits class, queue, pre-turn counts, priority fields and `joinedAt`.
+  A missing turn count means zero, so a zero-turn copy written by the previous daemon logs no wait.
+  The line keeps `turnLate` when the stored turn delay plus the time until publication exceeds one pacing interval.
+  A message wake released more than 45 minutes after its message mark logs a warning with `lateForMessage`.
+
+  The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any
   minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
   organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
@@ -1982,10 +2021,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues
   (`wakes waiting: 2 —
   legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`). A waiting wake
-  holds a place and no moment of its own. A change to the queues or to the pace can move that
-  moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in
-  its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
-  moves it later.
+  holds a place and no moment of its own.
+  Its estimate applies the class share and each class's queue share to the places that wait at that read.
+  A join, departure, message mark, priority change or returned kept place can move the estimate earlier or later.
+  A controller's or operator's suspend/resume, stop/retry or fresh-session keeps the restarted launch ahead of later joins of its class and queue.
   Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
   ordinary read has no such line.
   It is what says whether a wave is still going out, and the latest `due` of its paced wakes is

@@ -24,6 +24,7 @@ import type {
   IssueChild,
   ReferenceTarget,
 } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
@@ -1442,7 +1443,7 @@ test("before the page's read answers, a chip names another issue's spec as a doc
     node({
       chips: [other, own].map((ref): NodeChip => ({ answered: false, gone: false, ref })),
       id: "plan-md#b-t1",
-      source: { id: "artifact-plan", issue: KEY, kind: "artifact" },
+      source: { document: "artifact-plan", id: "artifact-plan", issue: KEY, kind: "artifact" },
       text: words,
       tree: readingOf(words),
       type: "plan_task",
@@ -1953,8 +1954,8 @@ test("out of the tab order, a focused row's code block and table keep their tab 
   };
   try {
     expect(drawn(true)).toEqual([
-      { label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" },
-      { label: CONTROL_LABELS.scrolls_table, role: null, tabIndex: "0" },
+      { label: SCROLLER_LABELS.code, role: "region", tabIndex: "0" },
+      { label: SCROLLER_LABELS.table, role: null, tabIndex: "0" },
     ]);
     expect(drawn(false)).toEqual([
       { label: null, role: null, tabIndex: "-1" },

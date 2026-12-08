@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/migrationid"
 )
@@ -42,9 +43,19 @@ type Migration struct {
 	Replaces []Identity
 	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
 	// execution outside a transaction. Load and ExecNonTransactional check that the statement is a
-	// single idempotent, non-unique CREATE INDEX CONCURRENTLY; LoadBuilt reads the marker alone.
-	// Runners without that execution mode must refuse it before applying anything.
+	// single idempotent concurrent index statement, a non-unique CREATE INDEX CONCURRENTLY IF NOT
+	// EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS of one index (concurrentIndex); LoadBuilt
+	// reads the marker alone. Runners without that execution mode must refuse it before applying
+	// anything.
 	NonTransactional bool
+	// StatementTimeout is the statement bound the file declares on a line of its own before its
+	// first statement, -- pgmigrate:statement-timeout <Go duration>, read by Load and LoadBuilt
+	// (statementTimeoutDeclaration): Exec sets it for the migration's own statements alone, and
+	// ExecNonTransactional for the session of its build, in place of IndexBuildStatementTimeout.
+	// Zero where the file declares none: a transactional migration then runs under the
+	// statement_timeout its session starts with, which in Dispatch's database is the default its
+	// role has there (store.RoleStatementTimeout), and in the broker's none.
+	StatementTimeout time.Duration
 	// Census is the text of <version>_<name>.census.sql when the migration declares one: one
 	// select answering one integer, the number of existing rows the migration would refuse or
 	// rewrite, which a deployment reads with Census before it applies the migration. Empty when
@@ -68,9 +79,14 @@ type Migration struct {
 //     would apply the first, pass over the rest as already applied, and report success;
 //   - an entry is named any other way: a runner reading only *.up.sql would never see it, while
 //     whoever wrote it believes it runs;
-//   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one
-//     non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS statement (concurrentIndex), or the
-//     marker stands, as a comment of its own, on any other line (misplacedMarker);
+//   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one statement,
+//     a non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
+//     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
+//     own, on any other line (misplacedMarker);
+//   - a -- pgmigrate:statement-timeout declaration before the first statement is not written
+//     alone on its line with one Go duration, its duration is not a positive whole number of
+//     milliseconds Postgres takes as a statement_timeout, or the file declares two
+//     (statementTimeoutDeclaration);
 //   - a rollback script or a census has no forward migration of its name;
 //   - a census is not one select, holds a Unicode escape, or names pg_terminate_backend,
 //     pg_cancel_backend, pg_sleep, an advisory-lock function or a function that runs a query
@@ -177,6 +193,10 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			continue
 		}
 		migration.NonTransactional = nonTransactionalHeader(migration.SQL)
+		if migration.StatementTimeout, err = statementTimeoutDeclaration(name, migration.SQL); err != nil {
+			problems = append(problems, err)
+			continue
+		}
 		if migration.NonTransactional && parse {
 			if _, err := concurrentIndex(migration.SQL); err != nil {
 				problems = append(problems, fmt.Errorf("migration %s: %w", name, err))

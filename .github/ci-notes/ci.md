@@ -2917,8 +2917,8 @@ job's notices step.
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
 The checks whose subject is text: each module's `internal/textcheck` package, the Dispatch API's
-static source checks, which read the module's own source, and the two pure pins of
-`packages/daemon`'s supervise table. The job also runs each test whose data is the whole tree
+static source checks, which read the module's own source, and the four pure pins of
+`packages/daemon`'s supervise package. The job also runs each test whose data is the whole tree
 (`//:tree`) and that lint does not run itself, in a target apart from its package's other tests,
 so a change anywhere runs those tests and not the rest of their package. None of them opens a
 database or starts a container, so the job carries no service and no `bun install`, and the
@@ -3043,10 +3043,10 @@ bound and the auth service's storm, alone", on a runner nothing else loads.
 
 ## The real-process memory tests, and why they are a job of their own
 
-The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
-row starts a Dispatch server, drives it over HTTP and the document websocket and reads its
-resident memory from /proc, and together they run past go test's default ten-minute deadline,
-which took envoy-go red at 600 s (run 37116639565). They build only under the `memory` tag,
+The real-process memory tests (packages/envoy/cmd/dispatch, LEGION-481) start Dispatch processes,
+drive them over HTTP or the document websocket and measure resident memory from /proc or live
+heap from the collector's trace. The suite once took envoy-go red at go test's default ten-minute
+deadline (run 37116639565). The tests build only under the `memory` tag,
 which the step sets with `--config=memory`, so envoy-go's unit run leaves them out and this job runs them
 with a deadline of its own (`--test_timeout`). It runs only the tests the tag adds: the tagged
 build of the package's test target holds its untagged tests too, which envoy-go's unit has run

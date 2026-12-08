@@ -142,6 +142,13 @@ harness_test(
     ],
 )
 
+# The standalone version reader's response-shape test (a loopback fake Dispatch; no live service).
+harness_test(
+    name = "dispatch_export_test",
+    src = "dispatch-export.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the stack and broker-start test for
 # lib/check-stack.sh and lib/exec-env.sh, which judge-check.sh and proxy-chain-check.sh share, and
 # judge-check.sh's result (a stand-in broker; no stack). A case reads the policy loader's source.
@@ -448,6 +455,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "excerpt-writes.sh",
         "fixtures/pg-url.json",
         "lib/ca-policy.jq",
         "lib/legacy-subjects-gate-callout-publishers.json",
@@ -455,6 +463,7 @@ exports_files(
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/natscallout:__pkg__",
+        "//packages/envoy/internal/dispatch/processes:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
     ],
 )
@@ -532,6 +541,7 @@ harness_test(
         "packages/envoy",
         "./internal/testnats/hooktest/",
         "./cmd/listener/",
+        "./internal/dispatch/legion/",
     ],
     checkout = True,
     data = [
@@ -539,6 +549,7 @@ harness_test(
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
@@ -616,6 +627,7 @@ go_srcs(
     deps = [
         "//packages/daemon/internal/testnats:testnats_test",
         "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
 )

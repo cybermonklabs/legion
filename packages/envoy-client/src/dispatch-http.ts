@@ -142,7 +142,12 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
-import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
+import {
+  isAttachment,
+  mayHaveReachedServer,
+  outage,
+  retryAfterMs,
+} from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
@@ -152,6 +157,7 @@ import { rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import { LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
+import { rfc3339Millis } from "./rfc3339";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
 /** What names the Dispatch URL in a text where the URL does not parse (`urlForText`,
@@ -561,18 +567,6 @@ function isJson(response: Response): boolean {
     mediaType === "application/json" ||
     (mediaType.length > "+json".length && mediaType.endsWith("+json"))
   );
-}
-
-/**
- * Whether an answer's `Content-Disposition` names the disposition type `attachment`, with or
- * without parameters and letter case aside, as RFC 6266 reads it. Dispatch sets it on every
- * stored file version and on a document version read with `?download=true`
- * (`attachmentDisposition`, packages/envoy/internal/dispatch/api/artifact_files.go): stored
- * content, whatever its Content-Type says.
- */
-function isAttachment(response: Response): boolean {
-  const [type = ""] = (response.headers.get("content-disposition") ?? "").split(";");
-  return type.trim().toLowerCase() === "attachment";
 }
 
 /** Check decoded JSON keys and strings as well: an escape in the source can hide a credential
@@ -1799,15 +1793,18 @@ class AirlockOutcomeUnknownError extends Error {
 }
 
 /**
- * Dispatch's two answers of its check of a broker token that judged nothing, before any handler
- * ran (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go): `429
+ * Dispatch's answers of its check of a broker token that judged nothing, before any handler ran
+ * (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go): `429
  * BROKER_TOKEN_RATE_LIMITED`, the address's bucket of checks is spent and nothing was asked of
- * the broker, and `503 BROKER_UNAVAILABLE`, the broker answered nothing. A request answered so did
- * nothing, so a write answered so stored nothing, though one of them is a 5xx.
+ * the broker; `503 BROKER_UNAVAILABLE`, the broker answered nothing; and `503
+ * PROOF_STORE_UNAVAILABLE`, Dispatch's own DPoP proof store did not record the request's proof,
+ * failing or not answering within its bound. A request answered so did nothing, so a write
+ * answered so stored nothing, though two of them are 5xx.
  */
 const TOKEN_NOT_CHECKED: Readonly<Partial<Record<string, number>>> = {
   BROKER_TOKEN_RATE_LIMITED: 429,
   BROKER_UNAVAILABLE: 503,
+  PROOF_STORE_UNAVAILABLE: 503,
 };
 
 /** Whether status and code are one of {@link TOKEN_NOT_CHECKED}'s answers. */
@@ -1852,6 +1849,52 @@ export function writeOutcomeUnknown(error: unknown): boolean {
  */
 function keyNamedBack(response: Response): string {
   return (response.headers.get(IDEMPOTENCY_KEY_HEADER)?.trim() ?? "").replace(/^"(.*)"$/, "$1");
+}
+
+/**
+ * The header on each answer Dispatch gives a request made with a personal token: that token's
+ * `expires_at`, an RFC 3339 time in UTC, as the token lists answer it (`tokenExpiresHeader`,
+ * packages/envoy/internal/dispatch/api/agent_tokens.go), as GitHub's
+ * `GitHub-Authentication-Token-Expiration` names a token's. No answer to any other credential
+ * carries it.
+ */
+export const TOKEN_EXPIRES_HEADER = "Dispatch-Token-Expires";
+
+/** A personal token's expiry as an answer names it (`TOKEN_EXPIRES_HEADER`): the text Dispatch
+ *  wrote, and the instant it names, in epoch milliseconds. */
+export interface TokenExpiry {
+  readonly text: string;
+  readonly at: number;
+}
+
+/** The expiry `answer` names, or undefined where it carries no `TOKEN_EXPIRES_HEADER` or one
+ *  whose value is not an RFC 3339 time (`rfc3339Millis`). */
+export function tokenExpiryOf(answer: Response): TokenExpiry | undefined {
+  const text = answer.headers.get(TOKEN_EXPIRES_HEADER)?.trim() ?? "";
+  const at = rfc3339Millis(text);
+  return at === undefined ? undefined : { text, at };
+}
+
+/**
+ * `fetchImpl`, telling `told` the expiry each answer names (`tokenExpiryOf`) before it hands the
+ * answer on unchanged. A `DispatchClient` built on it reads every answer through it, since every
+ * request of the client goes through its fetch (`DispatchClient`'s `#fetch`): the `dispatch`
+ * command builds each client of a run on one such fetch, and warns of the run's personal token's
+ * expiry from it (`dispatch-cli.ts`).
+ */
+export function readingTokenExpiry(
+  fetchImpl: typeof fetch,
+  told: (expiry: TokenExpiry) => void
+): typeof fetch {
+  return Object.assign(
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+      const answer = await fetchImpl(input, init);
+      const expiry = tokenExpiryOf(answer);
+      if (expiry !== undefined) told(expiry);
+      return answer;
+    },
+    { preconnect: fetchImpl.preconnect }
+  );
 }
 
 /** What a `DispatchClient` is built with beside its URL, its credential and its fetch. */
@@ -2360,12 +2403,17 @@ export class DispatchClient {
    *  stays about that size plus one item. `signal` aborts the request beside the client's own
    *  deadline, so a caller with a shorter deadline of its own does not leave it running. At a
    *  cut the answer can omit `items` and `total` together and names both in `read.absent`.
+   *  `commandOutcomes` also includes failed accepted commands with a recorded outcome or recognized
+   *  stopped receipt. Without it, a failed accepted command is left out unless its message reached
+   *  the session another way.
+   *  This read stays on v1: older Dispatch ignores `command_outcomes` there but rejects it on v2.
    *  A server older than the route answers 404. */
   async sessionAnswers(
     sessionID: string,
     options: {
       readonly since?: string;
       readonly maxChars?: number;
+      readonly commandOutcomes?: boolean;
       readonly signal?: AbortSignal;
     } = {},
     read: AsOfRead = {}
@@ -2378,6 +2426,9 @@ export class DispatchClient {
       {
         ...(options.since === undefined ? {} : { since: options.since }),
         ...(options.maxChars === undefined ? {} : { max_chars: options.maxChars }),
+        ...(options.commandOutcomes === undefined
+          ? {}
+          : { command_outcomes: options.commandOutcomes }),
       },
       read,
       options.signal
@@ -2451,9 +2502,9 @@ export class DispatchClient {
 
   /** `GET /api/v1/inbox?assignee=<who>`: the open asks one person's Inbox lists, in the server's
    *  own order (the owning issue's priority, then whose turn it is, then the latest activity),
-   *  which no reader re-sorts. `me` is the caller, and keeps the rows waiting on them — the asks
-   *  handed to them, and the asks on the issues assigned to them that nobody has handed on —
-   *  which is what the Inbox page shows by default. The route reads the caller's own `person`
+   *  which no reader re-sorts. `me` is the caller, and keeps the rows waiting on them: asks
+   *  explicitly addressed to them and asks without an explicit recipient whose issue or project
+   *  assigns them. This is what the Inbox page shows by default. The route reads the caller's `person`
    *  scope and refuses a credential without it with 403 OAUTH_SCOPE_REQUIRED. */
   async inbox(assignee: string, read: AsOfRead = {}): Promise<InboxRow[]> {
     return this.#read(["api", "v1", "inbox"], { assignee }, read);
@@ -3153,6 +3204,10 @@ export class DispatchClient {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
   }
 
+  /** The live document's text (`#liveText`), or with `version` that version as Dispatch's JSON of
+   *  a document version, whose "" is a document's text. A version Dispatch serves as a stored
+   *  file's bytes, as it serves each version a document keeps from the file it was before a
+   *  Markdown upload made it one, is refused unread (`#response`): `fileVersion` reads it. */
   async docRead(id: string, version?: undefined, read?: AsOfRead): Promise<ArtifactText>;
   async docRead(id: string, version: number, read?: AsOfRead): Promise<ArtifactVersionText>;
   async docRead(
@@ -4087,7 +4142,7 @@ export class DispatchClient {
     for (const credential of credentials) {
       if (raw.includes(credential)) throw new DispatchCredentialEchoError(response.status);
     }
-    if (!isAttachment(response) && isJson(response)) {
+    if (!isAttachment(response.headers) && isJson(response)) {
       const text = new TextDecoder().decode(bytes);
       const json = parsedJson(response, text);
       if (json !== undefined) {
@@ -4894,9 +4949,22 @@ export class DispatchClient {
    * gone — `409 IDEMPOTENCY_KEY_COMMITTED`, or a replayed 2xx reading `IDEMPOTENCY_ANSWER_NOT_KEPT`
    * (`answerNotKept`) — is a `DispatchWriteLandedError`, neither a refusal nor a payload. A call
    * that writes nothing made nothing, so `#writingNothing` reads that replayed 2xx as no landing
-   * and asks again.
+   * and asks again. A 2xx whose `Content-Disposition` names an attachment (`isAttachment`) is a
+   * stored file's bytes, as Dispatch serves a file's version and each version a document keeps
+   * from the file it was, whatever their type: it is refused with a plain `Error` before its body
+   * is read, since a file saved as JSON can spell any answer, a document version holding "" among
+   * them. It is no gateway's page, so nothing asks it again; `fileVersion` reads such bytes, and
+   * `#routeAnswer` gives them back as they came.
    */
   async #response<T>(method: string, url: string, response: Response): Promise<T> {
+    if (response.ok && isAttachment(response.headers)) {
+      await response.body?.cancel();
+      throw new Error(
+        `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)} answered ` +
+          `${response.status} with a stored file's bytes (Content-Disposition: attachment), ` +
+          "not Dispatch's JSON, so none of it is read as the answer."
+      );
+    }
     const text = await response.text();
     return this.#payloadOf<T>(method, url, { response, text, json: parsedJson(response, text) });
   }

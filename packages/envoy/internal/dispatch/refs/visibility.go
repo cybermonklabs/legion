@@ -51,13 +51,13 @@ import (
 // session who the read acts for: a loader binds its kind's visibility predicate into its own
 // SQL, so a node reserved for another author is one the read never answers. Artifact ids are
 // uuids on the from side of an edge and ref_keys on the to side; byRefKey says which the ids
-// are.
+// are. scopes says which documents of the nodes' texts the read names (nodeScopes).
 //
 // The block, ask, comment and message loaders join issues, artifacts and artifact_versions by
 // lateral probes by key that each stop at their first row, so however many ids a read passes, the
 // planner cannot hash-join a sequential read of a whole table, as it did for a plain join to
 // issues from about 80 ids with 12,000 issues. Each of those loaders names its probes.
-type nodeLoader func(ctx context.Context, q Queryer, who model.Actor, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
+type nodeLoader func(ctx context.Context, q Queryer, who model.Actor, kind string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error
 
 // nodeKind is one node kind's entry in the registry below: the loader that reads the kind's
 // nodes, and the predicate that decides which of them the acting person may see
@@ -408,8 +408,10 @@ func VisibilityArg(who model.Actor) any {
 // A node of a standing kind - a lens, a finding, a risk, a constraint - that is stale (StaleSQL)
 // is no node the person may see either, as a gone one is none any read answers: the predicate of
 // each such kind holds the node to not stale, so no read of these kinds can answer one.
+//
+// It panics when rendered before init has filled the registry (registered).
 func VisibleKind(kind, address, param string) string {
-	entry, held := nodeRegistry[kind]
+	entry, held := registered(kind)
 	if !held {
 		return "false"
 	}
@@ -570,6 +572,23 @@ func (k NodeKinds) mayBeStanding() bool {
 	return k.any || slices.ContainsFunc(k.kinds, func(kind string) bool { return slices.Contains(standingKinds, kind) })
 }
 
+// registered is the registry's entry of kind and whether it holds one, the test VisibleKind and
+// VisibleKindRow make before they render. It panics while the registry is still empty, before
+// init has filled it (nodeRegistry): every kind would answer false then, and a statement a
+// variable of the package renders as it is initialized would keep those predicates for the life
+// of the process and answer a reader nothing, or null for every text's document. A statement that
+// binds a predicate is rendered at its first use instead (linksOutQuery), and a variable that
+// renders one at initialization fails every program and test that imports this package, at its
+// start.
+func registered(kind string) (nodeKind, bool) {
+	if nodeRegistry == nil {
+		panic("refs: a visibility predicate of " + kind + " was rendered before init filled nodeRegistry; " +
+			"render the statement at its first use (sync.OnceValue), as linksOutQuery is")
+	}
+	entry, held := nodeRegistry[kind]
+	return entry, held
+}
+
 // VisibleEnd is the predicate over an end of an edge, whose node kind is a column rather than a
 // literal: one read of `graph_nodes` keyed on that column and on the id beside it, with the
 // artifact's address rewrite (artifactStoreAddress) applied where the column says artifact, the
@@ -665,7 +684,7 @@ func VisibleGoneRow(alias, param string) string {
 // is there, and a read binds this only where it answers nothing for a node that has none. A stale
 // row of a standing kind is no row it admits, as VisibleKind holds one.
 func VisibleKindRow(kind, alias, param string) string {
-	entry, held := nodeRegistry[kind]
+	entry, held := registered(kind)
 	if !held {
 		return "false"
 	}
@@ -708,6 +727,36 @@ func visibleHeldRow(alias, authorIs string) string {
 func visibleWhere(kindExpr, address, authorIs string) string {
 	return `coalesce((select visible_node.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `
 		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
+}
+
+// visibilityEvidence is what the store holds that VisibleKind(kind, address, param) reads, for
+// every reader at once, as text: the row of `graph_nodes` that predicate reads, under the kind the
+// store keys kind by (StoredKindOf) - its visibility and its writer - with the newest seq of the
+// node's `visibility` tuple, null where the store holds no row, which the predicate reads as
+// visible. A read that keys a cached answer by it is told when any reader's answer to that
+// predicate may have moved, whoever the reader is. kind is an ask, an artifact, a comment or a
+// message (scope_evidence.go), none of them a standing kind, whose predicate also reads whether
+// its node is stale (notStaleOfLiteralKind), which this does not.
+//
+// The seq is what makes it durable. The writer is the row's first write's and never moves
+// (graphstore.Node: a later write moves every column but MadeAt and MadeBy), and every write that
+// moves a node's visibility appends a `visibility` tuple, under its event or under none
+// (graphstore.NoEvent, whose tuples no repeat key drops), so a node reserved and then given back
+// to its project holds the visibility it held before under a newer seq. The seq is read through
+// graph_tuples_values (store/migrations/20261109013400_graph_store.up.sql), one probe of the
+// node's own key, as graphstore.CurrentValue reads an attribute; nothing here reads the whole log.
+//
+// It opens with VisibilityMarker and reads the row's visibility once, as each predicate the
+// registry renders does, so a statement that carries it reads the store's tables only through
+// what this file rendered (TestNoReadAnswersANodeTheActingPersonMayNotSee).
+func visibilityEvidence(kind, address string) string {
+	return VisibilityMarker + kind + ` */(select row(visible_node.visibility, visible_node.made_by, (
+			select visible_tuple.seq from graph_tuples visible_tuple
+			where visible_tuple.from_kind = visible_node.kind and visible_tuple.from_id = visible_node.id
+			  and visible_tuple.kind = '` + graphstore.AttributeVisibility + `' and visible_tuple.to_kind = '` + graphstore.KindValue + `'
+			order by visible_tuple.seq desc
+			limit 1))::text
+		from graph_nodes visible_node where visible_node.kind = '` + StoredKindOf(kind) + `' and visible_node.id = ` + address + `)`
 }
 
 // authorIsOfRow is the comparison of the author of the `graph_nodes` row alias names with the

@@ -287,12 +287,16 @@ export function PhoneReadingView({
       {selectionShown && itemControlsHost !== null
         ? createPortal(itemControls, itemControlsHost)
         : null}
+      {/* Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+          Chromium and WebKit do not: -1 takes that stop away, while each control the menu holds
+          still takes the focus by Tab and is scrolled into view. */}
       <div
         className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""
         hidden={!menuOpen}
         id={menuId}
         ref={menuRef}
+        tabIndex={-1}
       />
       <div
         className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}

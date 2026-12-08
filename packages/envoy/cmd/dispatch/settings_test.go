@@ -21,12 +21,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,8 +70,18 @@ func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
 		if seen[removed.Name] {
 			t.Errorf("%s is both a settings row and a removed setting", removed.Name)
 		}
+		seen[removed.Name] = true
 		if !name.MatchString(removed.Name) || removed.Replacement == "" {
 			t.Errorf("removed setting %+v, want a variable name and what replaced it", removed)
+		}
+	}
+	for _, retired := range retiredSettings {
+		if seen[retired.Name] {
+			t.Errorf("%s is retired and already listed in the settings table or removed settings", retired.Name)
+		}
+		seen[retired.Name] = true
+		if !name.MatchString(retired.Name) || retired.Replacement == "" {
+			t.Errorf("retired setting %+v, want a variable name and what replaced it", retired)
 		}
 	}
 }
@@ -447,7 +459,9 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // carrying signedIn's cookie is that person's. built.People is a store with no database unless the
 // case's requests record people (dev sign-in, a pool sign-in, header identity). A case that gives no
 // document service (built.Docs) gets one over the router's store, event broker, identity and
-// server URL, which is shut down once t ends.
+// server URL, which is shut down once t ends. The identity and the router share one identity
+// cache, as main's do: built.IdentityCache where the case gives one on a clock it moves
+// (signInRouterOn), and otherwise one on the real clock, as main builds it.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	built.SigningKey = testSigningKey
@@ -455,7 +469,10 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
 	}
 	built.Sessions = currentSessions{}
-	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
+	if built.IdentityCache == nil {
+		built.IdentityCache = identity.NewCache(clock.Real())
+	}
+	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {
@@ -538,11 +555,20 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 // event log's head GET /auth/whoami answers.
 func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
 	t.Helper()
+	return signInRouterOn(t, boot, people, nil)
+}
+
+// signInRouterOn is signInRouter whose identity and router keep their entries in cache, a case's
+// own on a clock it moves, so a case that dates a confirmation back by SQL can also move the cache
+// past the entry the confirmation's last read kept (identity.IdentityCacheTTL): what the hour that
+// dating stands for would do. A nil cache is one on the real clock, as main builds it.
+func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cache *identity.Cache) http.Handler {
+	t.Helper()
 	flow := signInFlow(boot)
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t)})
+	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t), IdentityCache: cache})
 }
 
 // startSignIn answers GET /auth/start from handler: the redirect to the pool's authorization
@@ -679,14 +705,20 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	// Not parallel: its cases replace the process's default logger (logtest.SetDefault) and set
 	// environment variables for the whole process (t.Setenv).
 	cases := maps.Clone(settingReaderCases)
-	for _, row := range settings() {
-		test, ok := cases[row.Name]
+	runCase := func(name string) {
+		test, ok := cases[name]
 		if !ok {
-			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", row.Name)
-			continue
+			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", name)
+			return
 		}
-		t.Run(row.Name, test)
-		delete(cases, row.Name)
+		t.Run(name, test)
+		delete(cases, name)
+	}
+	for _, row := range settings() {
+		runCase(row.Name)
+	}
+	for _, retired := range retiredSettings {
+		runCase(retired.Name)
 	}
 	for name := range cases {
 		t.Errorf("a case for %s, which the settings table does not list", name)

@@ -13,13 +13,12 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
 | `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
 
-The listener creates the `ENVOY_NOTIFICATIONS` stream and its key-value buckets itself when it
-starts, so it needs only a NATS server with JetStream to reach. It creates them at the deployment's
-replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1), and raises one it finds with fewer
-copies, at start and every 30 seconds after. The copies stay at that count only when every Envoy
-program of the deployment carries the same value, so a clustered deployment sets it in every
-listener and in the Dispatch server: JetStream's stream update has no compare-and-swap, and a
-start with a lower or unset value can put the old copies back until the next pass raises them.
+The shared listener creates the `ENVOY_NOTIFICATIONS` stream and its key-value buckets when it starts.
+It creates them at the deployment's replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1).
+It raises the count when it finds fewer copies, at start and every 30 seconds after.
+Give every shared listener the same count.
+JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
+Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
 More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
 `gcp:NatsHub` deploy, refuses it, and the listener's start then stops with an error naming
 `ENVOY_NATS_REPLICAS`.
@@ -387,10 +386,17 @@ stands for the path it is declared at. The pod runs under the ServiceAccount
 dropped, and with `priorityClassName` it names the class. Its one container, `listener`, runs
 `<l>.image` at `<l>.cpu` and `<l>.memory` (`500m` and `1Gi`
 by default). With a seed, the NATS seed is mounted read-only at `/var/run/secrets/envoy/nats-seed`,
-from the consumer's Secret by reference. With `<l>.natsAudience` the pod mounts no Secret: its one
-volume, `nats-token`, projects one token of `<n>-listener` for `<l>.natsAudience`, with
+from the consumer's Secret by reference, with `defaultMode: 0440`, and the pod's `fsGroup` is 999,
+the group the listener runs as: the kubelet gives the Secret's file to root and to group 999, so
+the file is root's with mode `0440`, the listener reads it through its group, others cannot, and
+nobody can write it. That is the mount a seed reader that checks the file's mode accepts for a
+non-root reader of a root-owned file: readable by its group, closed to group write and to others.
+The pod then also runs `seed-stat`, an init container that prints the file's type, owner, group
+and mode before the listener starts ([What a mounted seed shows](#what-a-mounted-seed-shows)).
+With `<l>.natsAudience` the pod mounts no Secret and runs no `seed-stat`: its one volume,
+`nats-token`, projects one token of `<n>-listener` for `<l>.natsAudience`, with
 `expirationSeconds: 3600`, read-only at `/var/run/secrets/envoy/nats-token`, and the kubelet
-rewrites it before it lapses (below).
+rewrites it before it lapses (below), and its pod sets no `fsGroup`.
 
 A listener that requires a credential, one declared as `listener` or given `clientNamespaces`, must
 run `legion-envoy-v30.32.0` or later. That release is the first whose listener reads
@@ -882,7 +888,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Private services access range and connection | Cloud SQL receives a private IP on the component's VPC. | Not built |
 | Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. With `rbacSecurityGroup`, it names that security group for Google Groups for RBAC. | Built |
 | Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. | Not built |
-| Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, and with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token). | Not built |
+| Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token, and with `legionStateTokens` a fourth, `<hostname>-legion-state-tokens`, for the Legion state intake's read-only bearers). | Not built |
 | Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
 | ServiceAccount `<hostname>-tailnet`, Role and RoleBinding `<hostname>-tailnet-tls` | The front door's pods run as an account of their own, which the Role lets `get` and `patch` the one Secret `<hostname>-tailnet-tls` and nothing else (no `create`, since the component creates it, and no `update`, since the pods send merge patches), so neither the app nor the listener, nor the account `serviceAccountSubject` names, can write the certificate. With `tailnetIdentity` the ServiceAccount carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. The pod does not automount the account's token: only `cert-publish`, which calls the API server, mounts it, so the tailnet-facing `tailscale` and `advertiser` containers hold no credential for the Secret. The RoleBinding names the Role by an output that waits on the Role's ID, so a preview that creates the Role leaves the name unknown and pulumi-kubernetes sends no server-side dry run of the binding, which an account without the `bind` verb would see refused as "not found" while the Role does not exist. | Not built |
 | Secret `<hostname>-tailnet-auth-key` (only with `tailnetAuthKey`) | The front door's Tailscale auth key, under `TS_AUTHKEY`. | Not built |
@@ -1007,11 +1013,11 @@ refusal is a `core.InputError` naming `existingCluster`, after the prefix
 - The Secret Manager add-on off, while a pod mounts a Secret Manager secret through the add-on's
   CSI driver: `existingCluster: cluster <name> in <location> has the Secret Manager add-on off:
   every pod mounts the NATS seed through it`. With `natsAudience` no pod mounts the seed, and only
-  the app's pod mounts a secret through the add-on: `azureEmbedKeySecret` when it is set, and
-  `chatTokenSecret` when it is set. The message then ends `has the Secret Manager add-on off: the
-  app's pod mounts <inputs> through it`, where `<inputs>` is each of the two that is set, joined
-  by `and`. With `natsAudience` and neither of the two, the lookup takes a cluster with the add-on
-  off.
+  the app's pod mounts a secret through the add-on: `azureEmbedKeySecret` when it is set,
+  `chatTokenSecret` when it is set, and `legionStateTokens` when it names any. The message then ends
+  `has the Secret Manager add-on off: the app's pod mounts <inputs> through it`, where `<inputs>` is
+  each of the three that is set, joined by `and`. With `natsAudience` and none of the three, the
+  lookup takes a cluster with the add-on off.
 - No NetworkPolicy enforcement, which is neither Dataplane V2 (`datapathProvider`
   `ADVANCED_DATAPATH`) nor network policy on: `existingCluster: cluster <name> in <location>
   enforces no NetworkPolicy: its datapathProvider is "<provider>", not ADVANCED_DATAPATH, and its
@@ -1670,6 +1676,71 @@ It refuses a `preStopSeconds` below 1, or one whose sum with 30 overflows, namin
 The listener's and the front door's pods keep their own, and `clusterOnly` refuses both inputs, as it refuses every input that configures Dispatch.
 With both unset the app pod renders as it did before they existed.
 
+`connectionBudget`, unset by default, renders the server's connection budget, `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on the app's `envoy-dispatch` container ("Running more than one process" in `packages/envoy/cmd/dispatch/README.md`), and checks at preview that every Dispatch process fits the database instance.
+Its fields:
+
+- `maxConnections`, at least 1: the instance's `max_connections`.
+
+- `otherDatabases`, 0 or more: the connections the instance keeps for its databases other than Dispatch's.
+
+- `roles`: each Dispatch role's budget, at least 1, the most connections all the role's processes may hold together.
+  `server`, the app Deployment's pods, is required, and is the `DISPATCH_CONNECTION_BUDGET` the app renders.
+  A role the component runs no Deployment for counts in the instance's check alone and renders nothing.
+
+- `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch, the census Job and a file backfill Job.
+
+`DISPATCH_CONNECTION_PROCESSES` is the most app pods that hold connections at one time under the update rule the app Deployment renders with ([The pods](#the-pods)).
+Rolled, above one replica, that is the `replicas` new pods, the `maxSurge` pods above them, and as many old pods as the replicas still in their grace period.
+Recreated, at one replica or under `replaceUnderHold`, it is the `replicas` pods alone.
+The component refuses two accounts, each refusal naming every term, its count and its connections:
+`connectionBudget.roles` when those pods, at `dispatchConnectionsPerPod` connections each (`store.ConnectionsPerProcess`, which `TestDispatchConnectionsPerPodIsTheServers` holds it to), pass `roles.server`, naming the least `roles.server` that fits;
+and `connectionBudget` when every role's budget and every other process's count times its connections pass the instance's budget, `maxConnections` less `otherDatabases` less the 3 connections PostgreSQL reserves for a superuser.
+It refuses a field out of its range, a `roles` with no `server`, and an empty role name, naming the field.
+Unset, neither variable renders and nothing is checked, and `clusterOnly` refuses it, as it refuses every input that configures Dispatch.
+
+Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
+the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
+The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`, 620 in this build: raise it with that constant.
+The other Dispatch processes in this baseline are the migration runner's lock watch (1), `census` (1), `versions` (1) and the operator's read login (2), which are 5 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
+Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 64 (`store.sharedPoolSize`), one detached migration connection and one lock watch total at most 66, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
+
+The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
+Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
+Use one conservative bound for each command's modes: 79 connections, the sum of shared 64, rooms 4, room-appends 8, compaction 2 and one dedicated room-sync sender.
+Reserve the sender even when a run sends no room notification.
+The migration phase ends before the document service starts; that phase's shared pool, one detached migration connection and one lock watch total at most 66, within the same 79 bound.
+The dry run's one census connection closes before the shared pool opens, so it adds no connection to that bound.
+The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
+For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 79 }`; keep the same bound when using `--dry-run`.
+`keyword-versions-restore` opens only the shared pool and the migration-phase connections, so declare it with `connections: 66`.
+It starts no document service or permanent listener.
+`lens-kind-add` and `premortem-convert` open only the shared pool and migrate nothing, so declare each with `connections: 64`, though each holds one connection for its one transaction.
+These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
+
+The instance's budget is 800 less 165 less 3, 632.
+With no backfill Job or restore/conversion operator declared the account holds 620 + 5 = 625 of it, and the component accepts:
+
+```yaml
+connectionBudget:
+  maxConnections: 800
+  otherDatabases: 165
+  roles:
+    server: 620
+  otherProcesses:
+    - { kind: migration-lock-watch, count: 1, connections: 1 }
+    - { kind: census, count: 1, connections: 1 }
+    - { kind: versions, count: 1, connections: 1 }
+    - { kind: dispatch-read, count: 1, connections: 2 }
+```
+
+With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 66 }` or `- { kind: backfill-graph-store, count: 1, connections: 66 }` takes the account to 691, 59 above the budget, and with both to 757, 125 above it; the preview refuses each such account, naming each kind with its count and connections, the total and the budget.
+The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which leaves a budget of 604 and puts even the 625 above it.
+So the deployment either raises the instance's `max_connections` to cover the account, 821 for 625 beside 193 and 3, 887 with one of the two Jobs and 953 with both;
+or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, since the load stack held at most 44 of the `requests` pool's 64 open and 12 of the `leases` pool's 32 (33 in this build);
+or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
+
+The app pods then render `DISPATCH_CONNECTION_BUDGET=620` and `DISPATCH_CONNECTION_PROCESSES=5`.
+
 `natsInCluster`, `false` by default, has the app's `envoy-dispatch` and the listener's
 `envoy-listener` dial `natsUrl` themselves, at an address their own cluster resolves, rather than
 through the front door's SOCKS5 proxy. Neither container then carries `ENVOY_NATS_SOCKS5_PROXY`,
@@ -1688,20 +1759,17 @@ it in `clientNamespaces`): otherwise `envoy-listener` exits on its failed first 
 rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
-`natsReplicas` and `streamMaxBytes` are the two JetStream settings both NATS clients carry:
-`ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on the app's `envoy-dispatch` and the
-listener's `envoy-listener` alike, since every Envoy program of one deployment reads them alike.
-`natsReplicas` is the number of copies JetStream keeps of every stream and bucket. It is not
-`replicas`, the app Deployment's pod count above: more than one copy needs a clustered NATS hub,
-which no number of app pods gives. `streamMaxBytes` is the stream's byte limit, and a deployed
-limit is never lowered, so programs carrying different limits leave the largest. Each is refused
-by name before the component registers a resource: `natsReplicas` below 1 or above 5, the most
-copies NATS keeps, and `streamMaxBytes` below 1. Set no more copies than the hub has servers
-(`gcp:ClusteredNatsHub` runs three): JetStream refuses a stream with more copies than that, and
-`envoy-listener` then exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
-Each unset renders nothing, and the binaries then keep one copy and set no byte limit, a deployed
-stream keeping the one it has. Both are independent of `natsInCluster`: a hub outside
-this cluster can be clustered too.
+`natsReplicas` renders `ENVOY_NATS_REPLICAS` on both the app's `envoy-dispatch` and the listener's `envoy-listener`.
+It is the number of copies JetStream keeps of the listener's streams and buckets and of Dispatch's webhook redelivery bucket.
+It is not `replicas`, the app Deployment's pod count: more than one copy needs a clustered NATS hub.
+Set no more copies than the hub has servers (`gcp:ClusteredNatsHub` runs three).
+JetStream refuses a stream with more copies than that, so `envoy-listener` exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
+
+`streamMaxBytes` renders `ENVOY_STREAM_MAX_BYTES` on the dispatch-listener alone because Dispatch's server no longer owns the notification stream.
+The listener never lowers a deployed limit, so listeners with different limits leave the largest.
+Before registering any resources, the component refuses `natsReplicas` outside 1 to 5 and `streamMaxBytes` below 1.
+An unset input renders no environment variable: the replica count defaults to one copy, and the listener sets no byte limit, leaving a deployed stream's limit unchanged.
+Both inputs are independent of `natsInCluster`.
 
 `senderMessagesPerMinute` and `senderMessageBurst` are the listener's sender limit
 ([The listener's sender limit](#the-listeners-sender-limit)): `ENVOY_SENDER_MESSAGES_PER_MINUTE`
@@ -2071,10 +2139,28 @@ value is the bearer token every call presents, read at run time as the Azure key
 SecretProviderClass `<hostname>-chat-token` and its own CSI volume, mounted read-only at
 `/var/run/secrets/chat-token`, whose file `token` `DISPATCH_CHAT_TOKEN_FILE` names, under a grant
 of its own (`<hostname>-chat-token-accessor`) the app Deployment waits for. Dispatch re-reads that
-file on every call, so a new token version needs no restart. The two endpoints, the Azure chat
+file on every call, but the CSI driver writes it when a pod starts and the component's cluster
+turns on no Secret Manager rotation, so a new token version reaches Dispatch only when its pods
+restart: after a rotation, roll the Dispatch app Deployment. The two endpoints, the Azure chat
 deployment and the token's secret path are Pulumi inputs and may be another resource's outputs.
 With neither endpoint nothing of this group renders: Dispatch then configures no model, and its
 server starts and says so.
+
+`legionStateTokens` lists the read-only bearers Dispatch's Legion state intake presents when it
+reads a project's Legion daemon whole (`GET /legion/v1/state?view=observed`), which a daemon
+answers only for a credential of its own: one entry per project whose daemon Dispatch reads, the
+project's key (`project`, a Dispatch project key named once) and the Secret Manager secret's
+resource path (`secret`) whose value is the bearer that daemon's `state_token_file` holds. Every
+entry is mounted through the one SecretProviderClass `<hostname>-legion-state-tokens` and its CSI
+volume, read-only at `/var/run/secrets/legion-state-tokens`, as the file named by its project key,
+the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, each under a grant of its own
+(`<hostname>-legion-state-token-<key>-accessor`, the key in lower case) the app Deployment waits
+for. The CSI driver writes the files when a pod starts, and the component's cluster turns on no
+Secret Manager rotation, so a new token version reaches Dispatch only when its pods restart: after
+a rotation, restart the project's daemon, which reads `state_token_file` at boot, and then roll the
+Dispatch app Deployment. Between the two restarts, Dispatch's whole reads of that daemon answer 403.
+The component refuses a key that is no Dispatch project key, a key named twice and an entry with
+no secret. Unset, nothing of it renders, and the intake's reads present no credential.
 
 Every image must be pinned by SHA-256 digest. Verify an `envoyImage` digest from
 `ghcr.io/cybermonklabs/legion/envoy` before pinning it, with the `gh attestation verify` command
@@ -2293,10 +2379,10 @@ the listener dial `natsUrl` in their own cluster, and the front door serves the 
 alone.
 
 The app pod runs `envoy-dispatch` with the Cloud SQL Auth Proxy native sidecar, which listens only
-on `127.0.0.1:5432` with `--private-ip`. The listener pod runs `envoy-listener` alone, bound to
-`0.0.0.0:9020` rather than to loopback, so its API demands a bearer. It verifies the app's own
-projected service-account token: `ENVOY_OIDC_ISSUER` is the cluster's issuer (the
-`serviceAccountIssuer` output), `ENVOY_OIDC_AUDIENCE` the listener's own URL,
+on `127.0.0.1:5432` with `--private-ip`. The listener pod runs `envoy-listener` as its one
+container, bound to `0.0.0.0:9020` rather than to loopback, so its API demands a bearer. It
+verifies the app's own projected service-account token: `ENVOY_OIDC_ISSUER` is the cluster's
+issuer (the `serviceAccountIssuer` output), `ENVOY_OIDC_AUDIENCE` the listener's own URL,
 `http://<hostname>-listener.<namespace>.svc.cluster.local:9020`, and `ENVOY_OIDC_ACCOUNTS` and
 `ENVOY_DISPATCH_PRINCIPAL` both `system:serviceaccount:<namespace>:<hostname>`, so that branch
 admits the app's account alone, and a send's role mark (the role a message for a `role:` route is
@@ -2315,10 +2401,19 @@ the delivery records. The listener runs as machine `<hostname>`, so the hub's us
 sets `dispatchMachineId` to the component's `hostname`, or, with `natsAudience`, the broker's two
 `dispatch/<hostname>/*` entries name it ([Inputs](#inputs-1)). Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
-outside Pulumi state. With `natsAudience` each mounts in its place the projected token of its own
+outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
+the component sets only the fields the add-on's documentation names: the volume's driver,
+`readOnly` and SecretProviderClass, and the class's `resourceName` and `path`. It sets no mode, file
+permission or group for the seed, since the managed add-on documents none, and the kubelet applies
+no `fsGroup` of its own to a read-only CSI volume (Kubernetes v1.36.5,
+`pkg/volume/csi/csi_mounter.go`, `supportsFSGroup`), so the file's owner, group and mode are
+whatever the managed driver gives, which nothing here measures. With the seed each pod runs
+`seed-stat` first, the app's before the proxy, which prints those attributes before
+`envoy-dispatch` or `envoy-listener` starts ([What a mounted seed shows](#what-a-mounted-seed-shows)).
+With `natsAudience` each mounts in its place the projected token of its own
 pod's ServiceAccount for that audience, `expirationSeconds: 3600`, rewritten by the kubelet before
 it lapses, read-only at `/var/run/secrets/envoy/nats-token`, which `NATS_SERVICE_TOKEN_FILE` names,
-and there is no seed. With
+and there is no seed and no `seed-stat`. With
 `agentSecretsUrl` set, the `envoy-dispatch` container alone also mounts its projected
 ServiceAccount token, read-only, at `/var/run/secrets/dispatch/agent-secrets-account-token`; with
 `azureEmbedKeySecret`, the Azure key at `/var/run/secrets/azure-embed/key`; with the keyless
@@ -2535,8 +2630,10 @@ Before an image update, run two of its subcommands against the database, neither
 `envoy-dispatch versions`, which says what its next boot would do with each recorded version and
 exits 1 where a version would be refused or has no file in that image. Each reaches the database
 as the app does, so run it in a one-off pod built from the app's own pod template: its account,
-its one init container (the Cloud SQL Auth Proxy sidecar), and `DATABASE_URL` as the app's
-container reads it. Run it with a login that may create pods in `<namespace>`, `IMG` the image by
+its Cloud SQL Auth Proxy sidecar, the init container `cloud-sql-proxy`, and `DATABASE_URL` as the
+app's container reads it. The one-off pod mounts none of the app's volumes, so it takes that init
+container alone and not the seeded app's `seed-stat`, which mounts the seed. Run it with a login
+that may create pods in `<namespace>`, `IMG` the image by
 its digest, and `RUN` either subcommand. The pod gets a name of its own (`generateName`), so a pod
 an earlier run left is never read as this one; nothing runs after a failed create; and once the
 pod exists, its logs and its exit code are printed and it is deleted:
@@ -2549,7 +2646,7 @@ P=$(kubectl -n <namespace> get deployment <hostname> -o json | jq --arg img "$IM
      metadata: {generateName: ("dispatch-" + $run + "-"), namespace: .metadata.namespace},
      spec: {serviceAccountName: $app.serviceAccountName, restartPolicy: "Never",
        activeDeadlineSeconds: 600, securityContext: $app.securityContext,
-       initContainers: $app.initContainers,
+       initContainers: [$app.initContainers[] | select(.name == "cloud-sql-proxy")],
        containers: [$app.containers[] | select(.name == "envoy-dispatch")
          | {name: $run, image: $img, command: ["/usr/local/bin/envoy-dispatch", $run],
             securityContext, env: [.env[] | select(.name == "DATABASE_URL")]}]}}' |
@@ -4409,6 +4506,67 @@ Viewer (`roles/secretmanager.viewer`) holds `check`'s permissions, `verify` also
 Manager Secret Accessor (`roles/secretmanager.secretAccessor`), and `generate` needs both and Secret
 Manager Secret Version Adder (`roles/secretmanager.secretVersionAdder`).
 
+### What a mounted seed shows
+
+Every pod of this module that mounts an nkey user seed as a file runs `seed-stat` first: the
+session listener of `gcp:ClusteredNatsHub` with a seed, and the app and the listener of
+`gcp:Dispatch` without `natsAudience`. A pod in the token mode mounts no seed and runs none.
+`seed-stat` is an init container that runs once, to its end, before the pod's other containers,
+the app's Cloud SQL Auth Proxy sidecar included. It takes from the container that reads the seed
+(`listener`, `envoy-dispatch` or `envoy-listener`) its image, by the digest the component deploys,
+its `resources` and its `securityContext` where it has one, so it runs as that reader's uid and
+groups and adds no image of its own. It mounts the seed's volume alone, read-only, where the
+reader mounts it, and sets nothing else: no environment, no probe and no `restartPolicy`. As the
+hub listener's pod renders it:
+
+```yaml
+initContainers:
+  - name: seed-stat
+    image: <the reader's image, by its digest>
+    command:
+      - /bin/sh
+      - -c
+      - |-
+        printf 'seed-stat reader uid=%s groups=%s\n' "$(id -u)" "$(id -G)"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' "$path" 2>/dev/null || printf 'seed-stat path=%s stat=failed\n' "$path"; done; exit 0
+      - seed-stat
+      - /var/run/secrets/envoy/nats-seed
+    resources: <the reader's resources>
+    securityContext: <the reader's securityContext; the Dispatch readers have none>
+    volumeMounts:
+      - name: nats-seed
+        mountPath: /var/run/secrets/envoy
+        readOnly: true
+```
+
+The command replaces the image's entrypoint. `/bin/sh` runs the one line with `seed-stat` as `$0`
+and each seed path as an argument after it, so a pod that mounts more seed files names each one
+there. The line reads no file's content, sets no shell option, and ends in `exit 0` whatever `stat`
+answers, so the container always succeeds and never holds its pod. It needs `sh`, `stat` and `id`,
+which the envoy image's last stage, `debian:bookworm-slim`, holds. It prints one line for itself and
+one for each path, the file read through the Secret volume's symlink to its target (`stat -L`):
+
+```text
+seed-stat reader uid=<uid> groups=<gid> <gid> …
+seed-stat path=<path> type=<file type> uid=<uid> gid=<gid> mode=<octal mode>
+seed-stat path=<path> stat=failed
+```
+
+The type is GNU `stat`'s `%F`, such as `regular file`, and can hold a space; the mode is `%a`,
+octal with no leading zero, such as `440`. The last form is a path it could not stat. Read the
+lines with `kubectl -n <namespace> logs <pod> -c seed-stat`, or in Cloud Logging under the
+container name `seed-stat`.
+
+`seed-stat` reports and decides nothing: the reader's own check of the file decides whether it
+starts. On the hub listener's Secret route, Kubernetes' source (v1.36.5,
+`pkg/volume/secret/secret.go` and `pkg/volume/volume_linux.go`, `changeFilePermission`) gives the
+file to root and to the pod's `fsGroup`, 999, and adds read for owner and group to its mode, which
+`defaultMode: 0440` already holds, so the seed's line should read
+`type=regular file uid=0 gid=999 mode=440` for a reader of uid 999 in group 999: a root-owned seed
+its non-root reader reads through its group, closed to group write and to others, the mount a reader
+that holds such a file to the mask `0027` accepts. This module renders that mount and does not
+measure it. On Dispatch's CSI route the component sets no mode, file permission or group
+([The pods](#the-pods)), and the line is the only record of what the managed driver gives.
+
 ## NATS authorization
 
 `core.Authorization` is a NATS server's nkey authorization: the users it knows by public key, what
@@ -5233,18 +5391,18 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 
-Six grants have no static set, since no hub renders a user for them: the auth service alone
-answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread`,
-`stepdown`, `ossv-find` and `ossv-find-consumers`. The first two are each listed once, as
-`operator/-/*=<account>` and `probe/-/*=<account>`, `jsread` once for each account the
-deployment's Legion pods run under, as `jsread/-/*=<account>`, `stepdown` once for each account
-the operator's step-down command runs under, as `stepdown/-/*=<account>`, and `ossv-find` and
-`ossv-find-consumers` each for the one account of the OSS Verify find-index runner and of the Job
-that makes its consumer, as `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>`.
-A client asks for a `stepdown` entry with the CONNECT user
-`stepdown` (`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every
-other kind with the user `service`, so one account may be named in a `stepdown` entry and in one
-entry of another kind, the user `service` reaching the other (below).
+The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
+`ossv-find-consumers` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; none of those
+entries configures a static user. List `operator` and `probe` at most once each, as
+`operator/-/*=<account>` and `probe/-/*=<account>`. List `jsread/-/*=<account>` for each account
+the deployment's Legion pods run under, and `stepdown/-/*=<account>` for each account the
+operator's step-down command runs under. List `ossv-find/-/*=<account>` and
+`ossv-find-consumers/-/*=<account>` each for the one account of the OSS Verify find-index runner
+and of the Job that makes its consumer. List at most one `proof-frontier` entry for the dedicated
+Kubernetes workload below. A client asks for a `stepdown` entry with the CONNECT user `stepdown`
+(`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every other kind
+with the user `service`. The user selects one entry when an account has both a `stepdown` entry
+and one entry of another kind.
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
 hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
@@ -5324,6 +5482,27 @@ the grant cannot be held to projects: a `jsread` entry takes no machine id and `
 broker refuses one with a machine id or with `-` at its start, naming the entry. No project may be
 private while `BROKER_NATS_SERVICES` lists a `jsread` entry. This repository's auth service holds
 no privacy rule for any kind; the rule is the deployment repository's (dispatch://INFRA-6425, R7).
+
+The `proof-frontier` service can read Dispatch issue events for the start page. List at most one
+`proof-frontier/-/EXAMPLE,SECOND=system:serviceaccount:<namespace>:<name>` entry in
+`BROKER_NATS_SERVICES`. The first `-` means no machine ID. List 1–16 distinct uppercase project
+keys. The scope cannot be `*`, `-`, or empty.
+
+The grant allows consumer info, pull, and acknowledgement only for `proof-frontier-dispatch-<PROJECT>`
+on `ENVOY_NOTIFICATIONS`. Before adding the entry, verify that every listed durable exists on
+that stream, uses explicit acknowledgements, and has exactly the filter
+`notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its name.
+The broker authorizes by durable name. It does not create consumers or check their filters.
+
+Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
+non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`
+(`natsgrant.ProofFrontierInbox`). The grant subscribes only to `_INBOX_proof_frontier.>` and
+does not allow direct publishes to notification topics.
+
+Use the grant only on a patched NATS hub. A broker built before this grant does not know the
+`proof-frontier` kind and refuses to start while `BROKER_NATS_SERVICES` lists an entry of it,
+naming the entry. So add the entry only once a broker with this grant is running, and remove it
+before rolling back to a broker without it.
 
 `natsgrant.StepDown()` is the leader step-down service's grant, a copy, entry for entry, of the
 lists of the static user `envoy-stepdown` the deployment repository renders today. It publishes
@@ -5799,8 +5978,8 @@ stream an older listener created with the role lanes on it is migrated by the li
 (`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
 consumers, reads and updates every one, and purges the role lanes. The set grants none of those
 calls, so on such a stream, as on a hub given a backup of one, the server refuses the migration.
-Dispatch's start-up attempts the same migration (`bus.ConnectOwningStream`, which `envoy-dispatch`
-calls too), and its grant adds none of those calls, so the server refuses it the same way.
+Dispatch's server connects with `bus.Connect` and does not attempt the stream migration.
+It does not set the stream's byte limit; `streamMaxBytes` applies only to the dispatch-listener.
 
 ## Changing the module
 

@@ -21,13 +21,19 @@ import type { Server } from "bun";
 
 export const script = join(import.meta.dir, "..", "multi-repo-acceptance.sh");
 
-/** The scratch root every fixture below draws from, and the bearer file under it. */
+/** The scratch root every fixture below draws from, and the bearer files under it: Dispatch's and
+ * the daemon's. */
 export let dir = "";
 export let tokenFile = "";
+export let daemonTokenFile = "";
+
+/** The bearer the daemon stubs admit on their state route, as the daemon's stateReader admits its
+ * operator's and its read-only bearer alone (daemon API contract entry 20261130025255). */
+export const daemonBearer = "daemon-bearer";
 
 /**
  * Reserves the calling test file's scratch root, registers the hooks that make and remove it, and
- * writes the bearer file under it before that file's first test.
+ * writes the bearer files under it before that file's first test.
  *
  * Each test file that imports this module calls it once, at its own module scope, before any
  * fixture reads `dir`. `temporaryDirectory` registers its hooks where it is called, and Bun
@@ -35,15 +41,17 @@ export let tokenFile = "";
  * call in this module's body would register them in that one file's scope, and every later file
  * would read a `dir` that file's `afterAll` had already removed.
  *
- * The root is made, and the token written, in a `beforeAll`, so a `bun test -t <pattern>` that
+ * The root is made, and the tokens written, in a `beforeAll`, so a `bun test -t <pattern>` that
  * selects no row of the calling file makes neither: `dir` holds its path from the call, and
  * nothing is there until the hook has run.
  */
 export function useScratchDirectory(): void {
   dir = temporaryDirectory("multi-repo-acceptance-test");
   tokenFile = join(dir, "dispatch-token");
+  daemonTokenFile = join(dir, "daemon-token");
   beforeAll(() => {
     writeFileSync(tokenFile, "dispatch-bearer\n");
+    writeFileSync(daemonTokenFile, `${daemonBearer}\n`);
   });
 }
 
@@ -273,6 +281,7 @@ export const fullInputs = (daemonUrl: string, dispatchUrl: string): Record<strin
   LEGION_E2E_REPO_X: "other/outside",
   LEGION_E2E_REPO_O: "zeta/tools",
   LEGION_E2E_DAEMON_URL: daemonUrl,
+  LEGION_E2E_DAEMON_TOKEN_FILE: daemonTokenFile,
   DISPATCH_URL: dispatchUrl,
   DISPATCH_TOKEN_FILE: tokenFile,
 });
@@ -312,6 +321,15 @@ export const stateBody = makeStateBody();
 // own health check is exercised against a body that carries more than `status`.
 const healthBody = { project: "legion", status: "ok" };
 
+/** The daemon's answer to a state read: body to one that presents daemonBearer, and the daemon's
+ * 403 refusal to any other, as its stateReader answers. */
+function stateAnswer(req: Request, body: string): Response {
+  if (req.headers.get("authorization") !== `Bearer ${daemonBearer}`) {
+    return Response.json({ error: "Invalid state read credential" }, { status: 403 });
+  }
+  return new Response(body, { headers: { "content-type": "application/json" } });
+}
+
 export function daemonStub(body: string = stateBody): Server<undefined> {
   return servers.track(
     Bun.serve({
@@ -319,9 +337,7 @@ export function daemonStub(body: string = stateBody): Server<undefined> {
       fetch(req) {
         const url = new URL(req.url);
         if (url.pathname === "/healthz") return Response.json(healthBody);
-        if (url.pathname === "/legion/v1/state") {
-          return new Response(body, { headers: { "content-type": "application/json" } });
-        }
+        if (url.pathname === "/legion/v1/state") return stateAnswer(req, body);
         return new Response("not found", { status: 404 });
       },
     })
@@ -343,9 +359,7 @@ export function mutableDaemonStub(initial: string): {
       fetch(req) {
         const url = new URL(req.url);
         if (url.pathname === "/healthz") return Response.json(healthBody);
-        if (url.pathname === "/legion/v1/state") {
-          return new Response(body, { headers: { "content-type": "application/json" } });
-        }
+        if (url.pathname === "/legion/v1/state") return stateAnswer(req, body);
         return new Response("not found", { status: 404 });
       },
     })

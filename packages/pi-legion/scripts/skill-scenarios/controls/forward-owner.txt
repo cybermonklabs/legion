@@ -1,0 +1,2 @@
+# ctl-owner: remove the architect's answer to a reported defect with no move back.
+unpatch controls/patches/forward-owner.patch

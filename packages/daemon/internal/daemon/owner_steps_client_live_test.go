@@ -240,6 +240,15 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the older tester's claim records plugin contract %d after the restart, want %d", got, l.oldContract)
 		}
 		l.note("%s's tester registered, and its claim's plugin_contract set to %d before a restart: the daemon holds contract %d for it", older, l.oldContract, l.oldContract)
+		// The release before presents no credential on its state read, which this daemon refuses
+		// (contract entry 20261130025255): a plugin of that release is relaunched onto this one's. The
+		// driver lays the claim's own credential on the reads below, so that release's schemas
+		// still read what this daemon serves its contract.
+		bare := l.client(l.oldTree, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project, "bare": true}, nil)
+		if err := refused(bare, http.StatusForbidden, ""); err != nil {
+			t.Fatalf("the older client's state read with no credential: %v", err)
+		}
+		l.note("contract %d client state() with no credential: %s", l.oldContract, bare)
 		state := l.client(l.oldTree, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
 		if !state.OK {
 			t.Fatalf("the older client's state read of %s, which stands on plan rows in testing, %s", older, state)

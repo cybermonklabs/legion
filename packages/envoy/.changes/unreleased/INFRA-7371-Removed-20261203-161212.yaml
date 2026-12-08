@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Dispatch's server no longer reads `ENVOY_STREAM_MAX_BYTES` and warns at startup if it is set. The Envoy listener still reads the setting and applies the notification stream's byte limit.
+  Dispatch still reads `ENVOY_NATS_REPLICAS` for its webhook redelivery bucket.
+time: 2026-12-03T16:12:12Z
+custom:
+  Issue: INFRA-7371

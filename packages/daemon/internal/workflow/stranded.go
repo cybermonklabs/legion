@@ -153,6 +153,14 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // takes it again. A released claim nothing has woken is not stranded: it waits for a delivery, as
 // a released pod is meant to.
 //
+// A claim the project release stopped (supervise.Claim.ProjectReleased) is left out of both cases
+// too: until the daemon's next boot the release holds every start, and that boot starts every
+// such claim of an issue in the workflow whose tree runs (booted), except a claim the boot leaves
+// to its stopped task's restart (LeftToTaskRestart). The claims of those issues are the only
+// claims this report reads. A claim the boot leaves to its task gets its work when the task,
+// started again, reaches the step it stood stopped at. So the report leaves each such claim to
+// that boot or to its task.
+//
 // Candidates' queued starts and their claims are read through RoleRuns in bounded batches: a
 // fleet of hundreds of suspended claims makes a few snapshot queries, never one pair per claim.
 // steps are the design-gate steps the deployment gates, which say whether a root's tree runs.
@@ -223,6 +231,16 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		// wake for it has run out of StrandedReleaseWake with no turn, and then whatever its role,
 		// since the pod the wake was taken for never came back.
 		if c.Released() && !woken[releasedRole{issue: c.Issue, role: string(c.Role)}] {
+			continue
+		}
+		// A claim the project release stopped is no claim nothing will wake: the daemon's next
+		// boot starts it whatever its role (booted), except a claim the boot leaves to its stopped
+		// task's restart (LeftToTaskRestart), and the release holds every start of this process
+		// until then, so no move the report could name would bring it back sooner. A claim the
+		// boot leaves to its task gets its work when the task, started again, reaches the step it
+		// stood stopped at, and no other start of its role acts while the task's stop holds the
+		// issue (StoppedStepRole).
+		if c.ProjectReleased() {
 			continue
 		}
 		// current is the phase the start that would wake the claim names; the architect's names

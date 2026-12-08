@@ -95,9 +95,36 @@ var ErrNoAnswer = errors.New("no answer on the worker stream within the request'
 // received it. It is the one no-answer of a send that says a prompt frame went out: an adoption,
 // an identity mint or a protocol negotiation that times out comes before the prompt is written,
 // and carries ErrNoAnswer or the context's error alone. Oh My Pi can hold a prompt it was handed
-// and answer it only later — it parks a prompt that reaches it while a handoff runs until the
-// handoff ends — so the prompt this names may still run.
+// and answer it only later — it parks a prompt that reaches it while a run the agent started
+// itself goes on, or while a handoff runs, until that run or the handoff ends — so the prompt this
+// names may still run, and the supervisor keeps it as the task's held prompt (supervise's refused).
 var ErrPromptUnanswered = errors.New("the prompt was written and no answer came within its wait")
+
+// PromptRequestError is a written prompt whose wait ran out (Err, which is ErrPromptUnanswered),
+// carrying the request id the prompt went under (RequestID), as the stream's Prompt returns it. Oh
+// My Pi's answer names a prompt by that id alone, so the supervisor keeps it on its held prompt
+// (supervise's refused): a late refusal that names it (supervise.StreamLateRefusal's RequestID) is
+// matched to that prompt, and never to a later send of the task under the same delivery id.
+type PromptRequestError struct {
+	RequestID string
+	Err       error
+}
+
+// Error is Err's text: the request id is for the supervisor's match, not for the log.
+func (e *PromptRequestError) Error() string { return e.Err.Error() }
+
+// Unwrap is Err, so errors.Is(err, ErrPromptUnanswered) holds of a PromptRequestError.
+func (e *PromptRequestError) Unwrap() error { return e.Err }
+
+// PromptRequestID is the request id of the written prompt whose wait ran out that err names (the
+// PromptRequestError in err's chain), or "" when err carries none.
+func PromptRequestID(err error) string {
+	var held *PromptRequestError
+	if errors.As(err, &held) {
+		return held.RequestID
+	}
+	return ""
+}
 
 // RefusalReason is the words the agent refused with — Oh My Pi's `error` beside its
 // `success: false` — read from the error in err's chain that carries them, or "" when none does.
@@ -114,6 +141,14 @@ func RefusalReason(err error) string {
 // read its projected token, or it was built before the request and Oh My Pi refused the frame as
 // an unknown command. Asking the same shim again changes neither.
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
+
+// UnpushedReadTimeout is how long the agent's side is given to read the issue's unpushed work
+// for a project release (Conn.ReadUnpushed): jj reads, one of which snapshots the working copy;
+// nothing is packed or pushed. It is the runtimes' budget for the request, not a setting. It is
+// five minutes: the release's read runs in no sweep but inside the
+// release's own bound, and a read that runs out of time is a read the shim refused, for which
+// the release asks the pod's roles rather than taking the pod as one with nothing unpushed.
+const UnpushedReadTimeout = 5 * time.Minute
 
 // CompactTimeout is how long Oh My Pi is given to shorten a session: the operation's own bound,
 // not worker_rpc_timeout_seconds, because the handoff that shortens it is a model call over the
@@ -184,6 +219,12 @@ type Conn interface {
 	// My Pi as an unknown command; both are refusals that carry their words (RefusalReason), and
 	// neither is an answer of no work. A shim built before the merged heads ignores them.
 	WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (WorkspaceWork, error)
+	// ReadUnpushed has the agent's side read whether the workspace every role of read.Issue shares
+	// holds the issue's unpushed work, for a project release about to delete the pod with its
+	// disk. It runs no git and sends no commit. A shim that could not read the workspace, and
+	// one too old to know the read, are each a refusal carrying its words (RefusalReason), never
+	// an answer that nothing is unpushed; every other error is transport.
+	ReadUnpushed(ctx context.Context, read UnpushedRead, timeout time.Duration) (UnpushedWork, error)
 	// AgentSecretsEnrollment hands the agent's shim the secrets broker's enrollment id for its
 	// process, which the shim keeps beside the key it generated.
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
@@ -211,6 +252,25 @@ type Conns interface {
 // ConnState is the agent's answer to `get_state`, reduced to the one field the daemon acts on.
 type ConnState struct {
 	IsStreaming bool
+}
+
+// UnpushedRead is what a read of the unpushed work of the workspace every role of an issue shares
+// tells the agent's side (Conn.ReadUnpushed), and from which the shim tells the issue's own work
+// from another's: the issue, whether the record holds its pull request merged, and the session
+// names its claims hold that a commit's `Omp-Session` trailer can carry, sorted, each once.
+type UnpushedRead struct {
+	Issue    string
+	Merged   bool
+	Sessions []string
+}
+
+// UnpushedWork is the agent's side's read of the issue's unpushed work in the workspace every
+// role of the issue shares (Conn.ReadUnpushed). Commits is how many commits of the issue's work no
+// remote branch or tag holds (the shim's unpushedRevset); WorkingCopyChanged is whether the working
+// copy of the role that read it holds a change. Nothing of the work itself is in it.
+type UnpushedWork struct {
+	Commits            int
+	WorkingCopyChanged bool
 }
 
 // LaunchTotals is one read of a launch's model totals: the generation of the launch whose

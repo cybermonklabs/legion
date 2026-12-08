@@ -343,7 +343,7 @@ func (r *admissionIssuesLive) grant() string {
 func (r *admissionIssuesLive) quoted(what string) api.State {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d %s, want 200", status, body)
 	}

@@ -170,6 +170,15 @@ appended as one JSONL line as it lands, and a pass started again skips every uni
 so an outage an hour in costs the hour and not the pass. INFRA-172's first pass lost 689 requests
 to an outage and was discarded.
 
+The census never decodes as JSON a version the route answers as an attachment (a stored file's
+bytes), whatever the bytes spell: it records the version with no text and `"served":"file"`. A
+version read as JSON records `"served":"markdown"`, and a version whose read failed records
+neither, with its error and no text. A version unit with a text and no `served` may hold a stored
+file's bytes as its text, which nothing in the text tells apart. The next run that fetches reads
+each such unit again and keeps every other unit, an empty version and a failed read among them.
+No run reads the texts of a corpus that still holds one (`--no-fetch`, the classing after a
+fetch, `--check-no-stored-text`): it stops and names how many there are.
+
 Both readings come from the readers themselves, through the pmdoc differential's harnesses
 (`packages/envoy/internal/dispatch/pmdoc/gen/differential.ts` and that package's
 `TestDifferentialDump`): a document version is held to the editing engine in `DisplayVersion`, and
@@ -231,9 +240,13 @@ reaches both Dispatch's database and the transcript store.
 
 Use one window for both steps. That run chooses `TO`. Both times are UTC, in the form
 `2026-10-01T00:00:00Z`. Each psql run is one read-only transaction, so a mistake cannot write, and
-`-q` keeps psql's `SET` line out of the CSV. The subcommand's runs are each one read-only
-transaction too, on the database `DATABASE_URL` names, and its output is psql's byte for byte;
-example-org/deployment's runner uses the psql form.
+`-q` keeps psql's `SET` line out of the CSV. Each script opens with
+`set local statement_timeout = 0`, which holds only inside that one transaction
+(`--single-transaction`), and `-q` keeps its `SET` tag out of the output too. The subcommand's runs
+are each one read-only transaction too, on the database `DATABASE_URL` names, and its output is
+psql's byte for byte. A psql runner, example-org/deployment's runner included, must pass `-q`, as
+the commands below do: without it, each script's `set local statement_timeout = 0` writes a
+leading `SET` line into the output.
 
 ```bash
 FROM=2026-10-01T00:00:00Z

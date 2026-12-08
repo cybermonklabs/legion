@@ -57,6 +57,9 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	replyArgs := func(extra ...any) []any {
 		return append([]any{"alice", "", nil}, extra...)
 	}
+	// A Reply page binds its reader's credential last, for each row's scopes
+	// (myRepliesPageRestFor); nil is a reader who proves no author, whose credential binds null.
+	var reader any
 	agentArgs := func(extra ...any) []any {
 		return append([]any{"alice", "alice", nil}, extra...)
 	}
@@ -71,16 +74,16 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		noSortOn string
 	}{
 		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread", "user_threads", ""},
-		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread", "user_threads", ""},
-		{"one issue's unread set", myRepliesPageQuery, append([]any{"alice", "TEST-1", nil}, &oneIssuesPage), "user_threads_unread", "user_threads", ""},
+		{"every unread row", myRepliesPageQuery, replyArgs(everyRow, reader), "user_threads_unread", "user_threads", ""},
+		{"one issue's unread set", myRepliesPageQuery, append([]any{"alice", "TEST-1", nil}, &oneIssuesPage, reader), "user_threads_unread", "user_threads", ""},
 		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "user_threads", ""},
-		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "user_threads", ""},
+		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow, reader), "user_threads_inbox", "user_threads", ""},
 		// The Dismissed view has no count: its total is the page it answers on /api/v1
 		// (listMyReplies) and null on /api/v2 (listMyThreadsV2).
-		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed", "user_threads", ""},
+		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage, reader), "user_threads_dismissed", "user_threads", ""},
 		{
 			"a page under state=dismissed from its cursor", myRepliesDismissedFromQuery,
-			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed", "user_threads", "",
+			replyArgs(&dismissedPage, cursorAt, cursorThread, reader), "user_threads_dismissed", "user_threads", "",
 		},
 		// The Inbox's own states read the person's dismissal marks as one set rather than asking
 		// the table about one root at a time, so what answers them is the login index, not the

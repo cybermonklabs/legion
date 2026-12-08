@@ -716,6 +716,25 @@ test("arrow keys move aria-activedescendant and Enter navigates to the active hr
   }
 });
 
+// The list of hits scrolls once they run past 60% of the screen, its options are out of the tab
+// order, and Firefox makes a box that scrolls a Tab stop of its own: the list is a listbox with a
+// name, and the one the search box says it controls.
+test("the list of hits is a listbox named for what it lists, the one the search box controls", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "astrolabe");
+    const list = screen.getByRole("listbox", { name: "Search results" });
+    expect(input).toHaveAttribute("aria-controls", list.id);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 // A key that is part of an input method's composition is the composition's, and its default
 // stays the browser's: the arrows move no highlight, Enter opens no row, and Backspace on the
 // empty box widens no chip. The bar is opened over an issue page, where the plain Backspace on

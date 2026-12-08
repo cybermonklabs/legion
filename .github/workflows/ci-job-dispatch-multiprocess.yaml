@@ -45,7 +45,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -61,6 +61,10 @@ jobs:
       BAZEL_TARGETS: >-
         //packages/envoy/cmd/dispatch:dispatch_test
         //.github/ci/jobs:dispatch-multiprocess_steps
+      # The same service for the broker rig the credential revocation row runs its broker token
+      # against (ciphertest.NewRig, credential_revoke_multiprocess_test.go and auth_series_multiprocess_test.go), which skips without
+      # BROKER_TEST_DATABASE_URL: a row that skipped would pass with its broker token never tried.
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -386,58 +386,65 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 	// The corpus is written before the projection's migrations, so the bulk inserts below fire no
 	// trigger, and FillPriorityMembers then fills it as it fills a deployment's rows.
 	seedPriorityProject(t, database, "PROD")
-
-	// 17,646 issues in 1,524 trees, whose roots are PROD-1 and PROD-2978..4500. PROD-2..2977 make
-	// PROD-1's tree of 2,977 issues, three children to a parent and 7 links deep, and
-	// PROD-4501..17646 are children of the other roots until the update below deepens them.
-	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-		select 'PROD-' || n,
-		       'PROD',
-		       n,
-		       'Prod issue ' || n,
-		       case
-		         when n = 1 then null
-		         when n <= 2977 then 'PROD-' || ((n - 2) / 3 + 1)
-		         when n <= 4500 then null
-		         else 'PROD-' || (2978 + (n - 4501) % 1523)
-		       end,
-		       '{"kind":"user","id":"alice"}',
-		       lpad(n::text, 8, '0')
-		from generate_series(1, 17646) n
-	`); err != nil {
-		t.Fatalf("seed 17646 issues: %v", err)
-	}
-	// Deepen the other trees with a single update: each issue above PROD-6000 moves under the issue
-	// 1,500 below it, so the deepest issue is 9 links below its root, a tree of 10 levels.
-	if _, err := database.Pool.Exec(ctx, `
-		update issues
-		set parent_key = 'PROD-' || (number - 1500)
-		where project_key = 'PROD' and number > 6000
-	`); err != nil {
-		t.Fatalf("deepen corpus trees: %v", err)
-	}
-
-	// 14 priorities and 899 asserted advances relations, dealt to p-01..p-14 in turn: the first on
-	// PROD-1, the rest on PROD-2979..3876, each the root of a tree of 10 issues. p-01 takes 65 of
-	// them, PROD-1 and 64 others, so it holds 2,977 + 640 = 3,617 issues.
+	// The 14 priorities, p-01..p-14, that the 899 advances relations below are dealt to.
 	for i := 1; i <= 14; i++ {
 		createPriorityNode(t, database, fmt.Sprintf("p-%02d", i))
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'issue',
-		       case when n = 1 then 'PROD-1' else 'PROD-' || (2977 + n) end,
-		       'advances',
-		       'priority',
-		       'p-' || lpad((((n - 1) % 14) + 1)::text, 2, '0'),
-		       now(),
-		       '{"kind":"user","id":"alice"}',
-		       0,
-		       true
-		from generate_series(1, 899) n
-	`); err != nil {
-		t.Fatalf("seed 899 advances tuples: %v", err)
+
+	// Writes the 17,646 issues, their deepening and the 899 tuples with statement_timeout off; the
+	// migrations and FillPriorityMembers under test keep the role's default.
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		// 17,646 issues in 1,524 trees, whose roots are PROD-1 and PROD-2978..4500. PROD-2..2977
+		// make PROD-1's tree of 2,977 issues, three children to a parent and 7 links deep, and
+		// PROD-4501..17646 are children of the other roots until the update below deepens them.
+		if _, err := tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+			select 'PROD-' || n,
+			       'PROD',
+			       n,
+			       'Prod issue ' || n,
+			       case
+			         when n = 1 then null
+			         when n <= 2977 then 'PROD-' || ((n - 2) / 3 + 1)
+			         when n <= 4500 then null
+			         else 'PROD-' || (2978 + (n - 4501) % 1523)
+			       end,
+			       '{"kind":"user","id":"alice"}',
+			       lpad(n::text, 8, '0')
+			from generate_series(1, 17646) n
+		`); err != nil {
+			return fmt.Errorf("seed 17646 issues: %w", err)
+		}
+		// Deepen the other trees with a single update: each issue above PROD-6000 moves under the
+		// issue 1,500 below it, so the deepest issue is 9 links below its root, a tree of 10 levels.
+		if _, err := tx.Exec(ctx, `
+			update issues
+			set parent_key = 'PROD-' || (number - 1500)
+			where project_key = 'PROD' and number > 6000
+		`); err != nil {
+			return fmt.Errorf("deepen corpus trees: %w", err)
+		}
+		// 899 asserted advances relations, dealt to p-01..p-14 in turn: the first on PROD-1, the
+		// rest on PROD-2979..3876, each the root of a tree of 10 issues. p-01 takes 65 of them,
+		// PROD-1 and 64 others, so it holds 2,977 + 640 = 3,617 issues.
+		if _, err := tx.Exec(ctx, `
+			insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select 'issue',
+			       case when n = 1 then 'PROD-1' else 'PROD-' || (2977 + n) end,
+			       'advances',
+			       'priority',
+			       'p-' || lpad((((n - 1) % 14) + 1)::text, 2, '0'),
+			       now(),
+			       '{"kind":"user","id":"alice"}',
+			       0,
+			       true
+			from generate_series(1, 899) n
+		`); err != nil {
+			return fmt.Errorf("seed 899 advances tuples: %w", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := database.Migrate(ctx); err != nil {

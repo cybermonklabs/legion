@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 )
 
 // IssueComment is a comment on a GitHub issue or pull request.
@@ -66,26 +68,26 @@ func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo 
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
-	target := c.base + issueCommentsPath(owner, repo, number) + "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339)) + "&per_page=100"
-	scope, authorization := c.TokenScope(token), "Bearer "+token
+	path := issueCommentsPath(owner, repo, number) + "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339))
+	options := restOptions{scope: c.TokenScope(token)}
 	var comments []IssueComment
-	for target != "" {
-		body, status, header, err := c.do(ctx, scope, http.MethodGet, target, authorization)
+	err := c.walkPages(path, pageWalk{perPage: 100}, func(target string, _ int) (*github.Response, bool, error) {
+		body, status, _, response, err := c.readListPage(ctx, token, target, options, nil)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
-			return nil, err
+		if err := checkStatus(status, body); err != nil {
+			return nil, false, err
 		}
 		var page []IssueComment
 		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("decode issue comments: %w", ShownErr(err))
+			return nil, false, fmt.Errorf("decode issue comments: %w", ShownErr(err))
 		}
 		comments = append(comments, page...)
-		target, err = nextLink(header.Get("Link"), c.base)
-		if err != nil {
-			return nil, err
-		}
+		return response, false, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return comments, nil
 }
@@ -104,4 +106,23 @@ func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string
 			State string `json:"state"`
 		}{"closed"})
 	return err
+}
+
+// writeRepositoryJSON sends payload as JSON to path with method under the token's installation
+// scope. It returns the body for the expected status and an error otherwise.
+func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
+	}
+	target := c.base + path
+	body, status, _, _, err := c.readRESTResponse(ctx, method, target, token,
+		restOptions{scope: c.TokenScope(token)}, encoded)
+	if err != nil {
+		return nil, err
+	}
+	if status != want {
+		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{Status: status, Body: string(body)})
+	}
+	return body, nil
 }

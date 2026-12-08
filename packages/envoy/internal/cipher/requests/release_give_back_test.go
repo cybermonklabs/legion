@@ -102,7 +102,7 @@ func newGiveBackFixtureOf(t *testing.T, rules proxyrules.Rules, file string) *gi
 	app := secrets.GitHubApp{Base: service.URL()}
 	f.Machine = &requests.Machine{
 		Store:      st,
-		Policy:     policytest.ProfiledCurrent(t, local, file),
+		Policy:     policytest.BoundProfiled(t, local, st, file),
 		Secrets:    local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   checkAudience,

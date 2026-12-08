@@ -145,7 +145,8 @@ type searchRecordsQuery struct {
 	// the decoder, so one that is no position is the log's own refusal, naming the field.
 	After  *string `query:"after"`
 	Before *string `query:"before"`
-	// CallerKind keeps one kind of caller, as the request's access-log line names it.
+	// CallerKind filters the stored caller kind. A broker-token search keeps its writer even where
+	// its access line names the proved session.
 	CallerKind string `query:"caller_kind" enum:"user,session,token,service,broker-token,shared-token,anonymous"`
 	// ClientPrefix keeps the records whose client starts with it, compared as written.
 	ClientPrefix string `query:"client_prefix"`

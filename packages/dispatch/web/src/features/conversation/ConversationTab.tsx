@@ -17,6 +17,8 @@ import type {
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
+import { ScrollingText } from "../../components/ScrollingText";
+import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -213,6 +215,7 @@ function replyTargetFor(
     excerptTree: message.body_tree,
     id: message.id,
     parentKind: "message",
+    questionDocument: message.question_document,
     to: buildIssuePath({ id: message.id, key: issueKey, kind: "message" }),
     ...(thread === undefined ? {} : { thread }),
   };
@@ -266,7 +269,7 @@ function ConversationReply({
         <PostBody
           deleted={postDeletion(reply)}
           markdown={reply.body}
-          source={textSourceOf("message", reply.id, issueKey)}
+          source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
           surface="conversation-reply"
           tree={reply.body_tree}
         />
@@ -299,7 +302,7 @@ function ConversationReply({
         edited: parent?.edited_at,
         excerpt: parent?.body ?? "",
         excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey),
+        source: textSourceOf("message", parent?.id, issueKey, parent?.question_document),
         to:
           reply.in_reply_to === null
             ? undefined
@@ -410,7 +413,7 @@ function MessageTurn({
           <PostBody
             deleted={postDeletion(item.root)}
             markdown={item.root.body}
-            source={textSourceOf("message", item.root.id, issueKey)}
+            source={textSourceOf("message", item.root.id, issueKey, item.root.question_document)}
             surface="conversation-message"
             tree={item.root.body_tree}
           />
@@ -501,7 +504,9 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
             ) : shape === "json" ? (
               // The session's data, as the JSON it is: the reading list's
               // `conversation-handoff-data`.
-              <pre className={handoffPre}>{text}</pre>
+              <ScrollingText className={handoffPre} name={HANDOFF_DATA_TEXT_LABEL}>
+                {text}
+              </ScrollingText>
             ) : (
               <span className="break-words whitespace-pre-wrap">
                 {/* A number, a boolean or null, as its JSON text: the reading list's
@@ -605,6 +610,7 @@ function commentReplyTarget(
     id: comment.id,
     mentions,
     parentKind: "comment",
+    questionDocument: comment.question_document,
     to: buildIssuePath({ id: comment.id, key: issueKey, kind: "comment" }),
   };
 }
@@ -965,6 +971,7 @@ function TargetedMessageTurn({
       answeredBy={item.answer?.author}
       body={
         <>
+          {/* jscpd:ignore-start: kept on purpose: this head and body repeat MessageTurn's on a reading surface of their own, and surface-lists.test.ts needs each PostBody mount to name its surface itself, so no shared component may draw both */}
           <p className={`flex flex-wrap items-center gap-x-2 text-sm ${textSecondaryOnSurface}`}>
             <AgentName actor={asker} className="font-semibold" inline />
             <span>
@@ -977,10 +984,11 @@ function TargetedMessageTurn({
           <PostBody
             deleted={postDeletion(item.root)}
             markdown={item.root.body}
-            source={textSourceOf("message", item.root.id, issueKey)}
+            source={textSourceOf("message", item.root.id, issueKey, item.root.question_document)}
             surface="conversation-targeted-message"
             tree={item.root.body_tree}
           />
+          {/* jscpd:ignore-end */}
         </>
       }
       canAside={capabilities?.includes("aside") !== false}
@@ -1674,7 +1682,11 @@ export function ConversationTab({
             </button>
           </header>
           {phoneThread === undefined ? null : (
-            <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32">
+            // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+            // Chromium and WebKit do not: -1 takes that stop away. The thread's card holds its
+            // controls from its head to its foot, the Tab stops that bring each part into view,
+            // and the arrow keys scroll the list from any of them.
+            <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32" tabIndex={-1}>
               <CommentTurn
                 actionFailure={
                   commentActions.actionFailure?.id === phoneThread.root.id

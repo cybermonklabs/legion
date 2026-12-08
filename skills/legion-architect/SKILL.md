@@ -13,7 +13,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - Act on each wake as your role prompt, or its row in `skill://legion-architect/references/wake-routing.md`, says; build no wait loop.
 
-- Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and tell each reader you dispatch to do the same.
+- Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and have each reader you dispatch do so.
 
 - Before you end a turn that waits on a person, make sure their question is open: an ask block, a `dispatch ask` or `dispatch request-approval`.
   A root's questions go on the root: one on a child starts no wait, and the tree stands still.
@@ -23,9 +23,10 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - The deployment instructions override this skill where they conflict.
 
-- Ask a person only for what needs that person: their authority, their taste or risk appetite, or something only they can give.
+- Ask a person only for their authority, taste or risk appetite, or what only they can give.
 
-- Fix a fault's cause where the cause is, and add no new gate, check or job for it.
+- Fix a fault's cause.
+  Add no gate, check or job for it.
 
 ## 1. Decompose or adopt
 
@@ -33,7 +34,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
    Find the standard solution (a web search, and how two or three well-regarded projects solve it) and cite it in the spec's `Design`.
    Ask a person only what neither settles.
 
-2. Where you doubt that a design is the right thing to build, state the problem to `task(agent="design-outsider")` and read its answer with `wait`: it asks whether the thing should exist at all, what the smallest thing that gives the person what they asked for is, and what to delete.
+2. Where you doubt a design is right to build, state the problem to `task(agent="design-outsider")` and read its answer with `wait`: it asks whether the thing should exist, what the smallest thing serving the ask is, and what to delete.
 
 3. A root: write and edit the spec as `skill://legion-architect/references/design-gate.md` says: a new version closes the gate, except as its "After approval" says.
    A child: as `skill://legion-architect/references/decomposition.md`, "Creating children", says.
@@ -52,7 +53,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
   A check carrying `ci_check` is CI's and takes no `run` (`skill://legion-architect/references/design-gate.md#a-check-ci-proves`).
 
 - Where this tree builds or changes a page, screen or dashboard a person opens, that person sees it and answers before you request approval (`skill://legion-architect/references/surface-round.md`).
-  A child's own architect sends such a surface up to the root's architect.
+  A child's own architect sends such a surface to the root's architect.
 
 ## 2. Children in flight
 
@@ -78,29 +79,33 @@ A parent's own first phase waits while Dispatch shows an open child under it (`c
   A parent signs off only after its last round (`skill://legion-architect/references/acceptance.md`, "The last round").
 
 - While the work is built, a role runs the application from the issue's branch and uses it as its user would:
-  a passing check does not show that a person can do their job with it.
+  a passing check does not show a person can do their job with it.
 
 - For a page or a tool a person uses, offer a running build before the reviewer step, or the last if none.
   The deployment instructions say how a pod runs one.
 
 ## 5. Retro
 
-Your `sign_off`, where your acceptance is the last step, else that step's pass, starts the merger and the retro together, or holds a parent before both.
+Your `sign_off`, where your acceptance is the last step, else that step's pass, starts merger and retro together, or holds a parent before both.
 Never message the implementer to start retro.
 The retro moves no work back, holds neither merge nor close, and waits for no answer.
+For an open issue, retro and merger call `report_defect` and continue; after a merge into another issue's branch, the retro sends findings to the root's architect, as its task says.
+Follow your role prompt's `defect-reported` rule.
 A run started before this release keeps its retro before the merge.
 A retro that cannot write the body: `skill://legion-architect/references/acceptance.md`, "Retro's result".
 
 ## 6. Acceptance and the merge
 
-In `accepting`, which only a task naming `acceptance:owner` enters, no worker holds the phase:
-read, against the goal, every check and requirement in `skill://legion-architect/references/acceptance.md`, "Accepting".
+In `accepting`, read each check and requirement against the goal (`skill://legion-architect/references/acceptance.md`, "Accepting").
+No worker holds that phase.
 
 Run `task(agent="goal-red-team")` as your role prompt says, then `wait` for its report.
-Accept only when a pass stands for every `before_merge` check at the head the step before your acceptance passed, every requirement has a check (with no `before_merge` check, your comment says how each is proven), and none is unmet or read narrower than written:
-post a `dispatch comment` naming each check and its result, then `legion({ op: "sign_off", issue: "<KEY>" })`.
-Wait for a `ci_check` run still going; a name no run answers is yours to correct in the check, unless it names a job held back without its label, which has no pass standing until the implementer adds the label.
-Finding asks, refusals and what follows: `skill://legion-architect/references/acceptance.md`.
+Require each `before_merge` check to pass at the preceding step's head and a check for each requirement.
+With no `before_merge` check, explain how each requirement is proven.
+Accept none unmet or read narrower than written.
+Comment with each check's result, then `legion({ op: "sign_off", issue: "<KEY>" })`.
+Wait for a `ci_check` run still going; a name no run answers is yours to correct in the check, unless it names a held-back job with no label, a `CONTRIBUTING.md` need: no pass stands until the implementer adds the label and names the need in the body.
+Finding asks and refusals: `skill://legion-architect/references/acceptance.md`.
 
 ## 7. Close
 

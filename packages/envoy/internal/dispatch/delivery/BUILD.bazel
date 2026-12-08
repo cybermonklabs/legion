@@ -24,6 +24,7 @@ go_library(
         "groups.go",
         "held_durable.go",
         "held_durable_export.go",
+        "held_durable_takeover.go",
         "intake.go",
         "intake_delivery.go",
         "intake_tuning.go",
@@ -152,6 +153,7 @@ go_test(
         "intake_head_write_test.go",
         "intake_hold_test.go",
         "intake_keyed_test.go",
+        "intake_lapse_timer_test.go",
         "intake_lost_durable_test.go",
         "intake_push_test.go",
         "intake_reconnect_test.go",
@@ -159,6 +161,9 @@ go_test(
         "intake_settings_first_read_test.go",
         "intake_stop_context_test.go",
         "intake_stop_handshake_test.go",
+        "intake_takeover_cutoff_test.go",
+        "intake_takeover_lost_test.go",
+        "intake_takeover_replay_test.go",
         "intake_takeover_resume_test.go",
         "intake_takeover_test.go",
         "intake_test.go",
@@ -169,6 +174,7 @@ go_test(
         "jobs_test.go",
         "keyed_test.go",
         "linear_history_test.go",
+        "lock_waits_test.go",
         "measure_rows_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
@@ -220,12 +226,6 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:README.md",  # keep
-        # GitHub's captured compare answers, which the deploy attribution tests serve.
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-diverged.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-identical.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],
@@ -242,7 +242,6 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/mergewindow",
@@ -265,6 +264,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",

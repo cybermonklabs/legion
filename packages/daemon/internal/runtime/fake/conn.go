@@ -69,13 +69,17 @@ type Conn struct {
 	compactsHeld int
 	workReads    []WorkspaceWorkRead
 	work         *runtime.WorkspaceWork
-	enrollments  []string
-	podToken     string
-	tokenReads   int
-	shutdowns    int
-	state        runtime.ConnState
-	unresulted   string
-	failures     map[string]error
+	// unpushedReads is each read for unpushed work asked (UnpushedReads), and unpushed the reading
+	// SetUnpushedWork gave, nil while none was given.
+	unpushedReads []runtime.UnpushedRead
+	unpushed      *runtime.UnpushedWork
+	enrollments   []string
+	podToken      string
+	tokenReads    int
+	shutdowns     int
+	state         runtime.ConnState
+	unresulted    string
+	failures      map[string]error
 }
 
 // NewConn is a connection that accepts everything and reports no turn in flight.
@@ -253,6 +257,32 @@ func (r compactRefusal) RefusalReason() string { return r.reason }
 // FailCompact makes every later Compact return err: the transport failing under the frame, or
 // the wait for Oh My Pi's answer running out.
 func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
+
+// ReadUnpushed answers the daemon's read of the agent's workspace for unpushed work: the reading
+// SetUnpushedWork gave it, recorded with the read asked. With none given it refuses (the release's
+// own reads run on the idle rig's role processes), so a release that asked sees the request
+// refused rather than a workspace with nothing unpushed.
+func (c *Conn) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, _ time.Duration) (runtime.UnpushedWork, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unpushedReads = append(c.unpushedReads, read)
+	if c.unpushed == nil {
+		return runtime.UnpushedWork{}, errors.New("fake: the agent's side reads no workspace for unpushed work")
+	}
+	return *c.unpushed, nil
+}
+
+func (c *Conn) SetUnpushedWork(w runtime.UnpushedWork) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unpushed = &w
+}
+
+func (c *Conn) UnpushedReads() []runtime.UnpushedRead {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.unpushedReads)
+}
 
 // WorkspaceWork answers the daemon asking the agent's side whether its workspace holds work origin
 // does not hold: the reading SetWorkspaceWork gave it, recorded with the issue asked about and the

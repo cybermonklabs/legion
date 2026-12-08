@@ -1,8 +1,9 @@
 /** @stack real
  * The Inbox page on a phone (`PhoneInboxBar`, `PhoneReadingView`): how much of the screen the
  * list and an opened item give to their words, what holds still, and how the page's one bar and
- * an item's one strip reach every control by touch and by key. Each row runs at a phone's whole
- * screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`).
+ * an item's one strip reach every control by touch and by key. Each row but the last runs at a
+ * phone's whole screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`); the
+ * last is a `@firefox` row that sets a short phone's screen itself.
  */
 import { CONTROL } from "../web/src/components/control-names";
 import {
@@ -27,6 +28,7 @@ import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -762,6 +764,42 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
     await expect(previous).toBeEnabled();
     await previous.click();
     await expect(view).toHaveAttribute("data-inbox-reading-row", order[order.length - 2] ?? "");
+  } finally {
+    await alice.close();
+  }
+});
+
+/** A short phone window: a phone 360 px wide held sideways, 640 by 360, with its page zoomed to
+ *  200%, leaves 320 by 180 CSS px. There a question's head controls wrap to four lines, taller
+ *  than More's panel, which stands under the strip bounded at the reading view's height less
+ *  3rem. */
+const SHORT_PHONE_SCREEN = { height: 180, width: 320 };
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. On a phone an opened item's head controls stand in More's panel over
+// the item, which scrolls once they run past it on a short screen.
+// SLOW(>=2s): two questions and a thread seeded, one item opened with More at a short phone's
+// window and every Tab stop of the page walked.
+test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice);
+    await page.setViewportSize(SHORT_PHONE_SCREEN);
+    await selectRow(page, seed.shortId);
+    const controls = await headControls(page);
+    const menu = readingView(page).locator("[data-inbox-more-menu]");
+    await expect(menu, "More's panel is not drawn").toBeVisible();
+    await expect(
+      controls.getByRole("link", { exact: true, name: "Open page" }),
+      "More's panel does not hold the question's controls"
+    ).toHaveCount(1);
+    await expectRunsPast(menu, "More's panel at 320 by 180", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "phone Inbox More at 320 by 180": stops });
   } finally {
     await alice.close();
   }

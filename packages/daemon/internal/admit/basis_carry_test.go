@@ -276,9 +276,12 @@ func (s carryState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []
 // builds from the store.
 func childServedSpec(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep) api.GatedStepView {
 	t.Helper()
-	handler := api.NewServer("127.0.0.1", 8437, api.Options{Steps: steps, State: carryState{steps: steps}, StateTransactions: pool}).Handler
+	const operator = "operator-bearer-for-admit-tests"
+	handler := api.NewServer("127.0.0.1", 8437, api.Options{Steps: steps, State: carryState{steps: steps}, StateTransactions: pool, OperatorToken: operator}).Handler
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
+	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+operator)
+	handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("state = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}

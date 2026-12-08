@@ -214,7 +214,11 @@ const RereadAcceptedReason = "the reread was taken; this broker says what it ser
 // end a request, and the "broker: reread secret failed" line must report only the broker's own
 // failures to whoever reads its ERROR lines. A reread that passed the request bound
 // (context.DeadlineExceeded) waited on a store too slow to answer, which is such a failure: 500
-// INTERNAL and that line. The peers are told on the 200, and after a reread whose request ended
+// INTERNAL and that line. A reread that cannot use the committed policy head, after the one
+// catch-up load it may run (policy.ErrPolicyStale: the head moved again under that load, or this
+// process's profile generation, file or configuration cannot reach it), is 503 POLICY_STALE, and
+// one run after a 202 logs it at WARN as a deferred reread, never as "broker: reread secret
+// failed". The peers are told on the 200, and after a reread whose request ended
 // during its value read alone (policy.ErrValueUnchecked), which has already put the tags it read
 // in force here, whichever way its request ended, and after a reread of a word's name whose own
 // read failed once the reread of the word's App had merged (policy.ErrWordNameUnread), whose 500
@@ -251,6 +255,8 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the reread finished; send it again")
+		return
+	case writePolicyStale(w, "reread secret", err):
 		return
 	case err != nil:
 		writeInternal(w, "reread secret", err)
@@ -324,7 +330,11 @@ func (s *server) rereadAfterAnswer(ctx context.Context, name string) {
 			slog.Error("broker: reread panicked", "name", name, "error", err, "stack", stack)
 		}()
 		if _, err := s.refreshAndTell(ctx, name, func() { notifying = true }); err != nil {
-			slog.Error("broker: reread secret failed", "name", name, "error", err)
+			if errors.Is(err, policy.ErrPolicyStale) {
+				slog.Warn("broker: reread secret deferred until the policy catches up", "name", name, "error", err)
+			} else {
+				slog.Error("broker: reread secret failed", "name", name, "error", err)
+			}
 		}
 	}()
 }
