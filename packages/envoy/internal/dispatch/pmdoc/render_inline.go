@@ -419,7 +419,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			if containsMark(next, "link") {
 				label = r.labelBrackets
 			}
-			r.writeInlineText(n, index, &position, prefix, escapeContext{
+			// The next text keeps a code span open only under the very marks this one is under.
+			spanEnds := index+1 == len(nodes) || nodes[index+1].Type != "text" || len(following) != len(next) || sharedMarks(next, following) != len(next)
+			r.writeInlineText(n, index, spanEnds, &position, prefix, escapeContext{
 				footnoteLabels: r.footnoteLabels,
 				tableCell:      escapePipes,
 				schemeColons:   spelling.schemeColons && !hasLink || bareURL,
@@ -581,13 +583,13 @@ func inlineCodeFence(nodes []*Node, index int) (string, bool) {
 
 // inlineCodePadding reports whether a code span's text is written with a space inside each
 // backtick fence: text that begins or ends with a backtick, and text the parser would take a
-// space or a line ending off each end of (codeSpanPadded), a CR alone or before a line feed being a
-// line ending, as both readers and the browser editor's writer count it.
+// space or a line ending off each end of (codeSpanPadded), a CR being a line ending, as both
+// readers and the browser editor's writer count it.
 func inlineCodePadding(value string) bool {
 	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") {
 		return true
 	}
-	return codeSpanPadded(LineFeeds(value))
+	return codeSpanPadded(value)
 }
 
 // takesCodeLineIndent reports whether the containers around a code span would take columns off the
@@ -595,10 +597,16 @@ func inlineCodePadding(value string) bool {
 // their prefix, as it is everywhere else: outermost first, each list item and footnote definition
 // takes its own columns while that whitespace reaches them, until a quote, which the line does not
 // continue, so the rest of the line is the paragraph's, whitespace and all. Where one would, the
-// line is written behind the prefix, which the containers take instead.
-func (r *renderer) takesCodeLineIndent(rest string) bool {
+// line is written behind the prefix, which the containers take instead. padded reports whether the
+// span's closing padding space follows rest, the end of the span's text: where rest holds only
+// spaces and tabs, that space stands in the line's whitespace too, one more column the containers
+// would take.
+func (r *renderer) takesCodeLineIndent(rest string, padded bool) bool {
 	whitespace := len(rest) - len(strings.TrimLeft(rest, " \t"))
 	columns, taken, from := columnOf([]byte(rest[:whitespace])), 0, 0
+	if padded && whitespace == len(rest) {
+		columns++
+	}
 	for _, container := range r.scopes {
 		width := len(container.prefix) - from
 		from = len(container.prefix)
@@ -647,7 +655,9 @@ func (r *renderer) writeText(value string) {
 	r.b.WriteString(value)
 }
 
-func (r *renderer) writeInlineText(node *Node, index int, position *inlinePosition, prefix string, context escapeContext) {
+// writeInlineText writes node, the run's node index; spanEnds reports whether a code span's text
+// ends with node's, the next node being none written in the same span.
+func (r *renderer) writeInlineText(node *Node, index int, spanEnds bool, position *inlinePosition, prefix string, context escapeContext) {
 	if HasMark(node, "inlineCode") {
 		// A code span's text is written as it is; a line feed in it still ends a line. Outside a
 		// table cell each of its line endings is recorded where it is written (codeBreak), so the
@@ -674,7 +684,7 @@ func (r *renderer) writeInlineText(node *Node, index int, position *inlinePositi
 			r.writeText(value[lineEnd : lineEnd+1])
 			value = value[lineEnd+1:]
 			form := 0
-			if r.takesCodeLineIndent(value) || codeLineOpensHTML(value) {
+			if r.takesCodeLineIndent(value, spanEnds && r.inlineCodePadded) || codeLineOpensHTML(value) {
 				r.writeSyntax(prefix)
 				form = len(prefix)
 			}

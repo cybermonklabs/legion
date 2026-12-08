@@ -156,6 +156,7 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, prefix string) []*No
 	joins := make([]bool, len(breaks))
 	joined := false
 	var line, following, above []byte
+	followingLast := false
 	blankNode, blank := -1, false
 	for index := len(breaks) - 1; index >= 0; index-- {
 		at := breaks[index]
@@ -169,19 +170,29 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, prefix string) []*No
 		if next := bytes.IndexByte(written[at.end():], '\n'); next >= 0 {
 			stop = at.end() + next
 		}
+		last := stop == len(written)
 		runsOn := index+1 < len(breaks) && breaks[index+1].at <= stop
 		if runsOn {
 			stop = breaks[index+1].at
 		}
 		line = append(line[:0], written[at.end():stop]...)
-		if runsOn && joins[index+1] {
+		switch {
+		case runsOn && joins[index+1]:
 			line = append(append(line, ' '), following...)
+			last = followingLast
+		case runsOn:
+			last = false
+			if breaks[index+1].width == 2 {
+				// Go's reader reads a CRLF's CR as its line's last character.
+				line = append(line, '\r')
+			}
 		}
 		var text int
 		above, text = r.codeLineAbove(above[:0], breaks, index, from, prefix)
-		joins[index] = probe.changes(above, text, written[at.at+at.width:at.end()], line)
+		joins[index] = probe.changes(above, text, written[at.at+at.width:at.end()], line, last)
 		joined = joined || joins[index]
 		following = clippedCodeLine(following[:0], line)
+		followingLast = last
 	}
 	if !joined {
 		return nil
@@ -190,17 +201,18 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, prefix string) []*No
 }
 
 // codeLineAbove appends to dst the line written above the line after breaks[index], up to that
-// line ending, and answers where in it its text starts, past the prefix written before it: from
-// the line ending before it, a CR alone being one, or else from the start of its markdown line. The
-// paragraph's first line, which opens with the markers of the containers it opens, is read with
-// the prefix of their later lines in their place, as a later line of the paragraph is
-// (paragraphProbeHead).
+// line ending, a CRLF's CR included, as Go's reader reads it, and answers where in it its text
+// starts, past the prefix written before it: from the line ending before it, a CR alone being one,
+// or else from the start of its markdown line. The paragraph's first line, which opens with the
+// markers of the containers it opens, is read with the prefix of their later lines in their place,
+// as a later line of the paragraph is (paragraphProbeHead).
 func (r *renderer) codeLineAbove(dst []byte, breaks []codeBreak, index, from int, prefix string) ([]byte, int) {
 	written := r.b.Bytes()
 	at := breaks[index].at
+	end := at + breaks[index].width - 1
 	start := markdownLineStart(written, at)
 	if index > 0 && breaks[index-1].at >= start {
-		return append(dst, written[breaks[index-1].at+breaks[index-1].width:at]...), 0
+		return append(dst, written[breaks[index-1].at+breaks[index-1].width:end]...), 0
 	}
 	text := len(prefix)
 	if index > 0 && breaks[index-1].at+breaks[index-1].width == start {
@@ -210,7 +222,7 @@ func (r *renderer) codeLineAbove(dst []byte, breaks []codeBreak, index, from int
 		dst = append(dst, prefix...)
 		start = from
 	}
-	return append(dst, written[start:at]...), text
+	return append(dst, written[start:end]...), text
 }
 
 // clippedCodeLine appends line to dst as a probe reads it after the line ending before it is
@@ -329,39 +341,68 @@ func probeBlockKinds(source []byte) []ast.NodeKind {
 	return kinds
 }
 
-// changes reports whether line, written after above behind form, changes the paragraph. A line
-// whose text opens with an ASCII letter, after its spaces and tabs, opens no block and is no
-// directive, setext underline or delimiter row, so it is not read. A line above that leaves the
-// paragraph itself, whose text starts at text, stands on a line of its own only where the line
-// ending before it is written as one, and then makes every line after it leave the paragraph too:
-// the line is read after it with a backslash opening its text, so that it is the paragraph's text
-// as it is where the line ending before it is written as a space.
-func (p *codeLineProbe) changes(above []byte, text int, form, line []byte) bool {
+// changes reports whether line, written after above behind form, changes the paragraph; last
+// reports whether it is the paragraph's last line, no other line following it. A line whose text
+// opens with an ASCII letter, after its spaces and tabs, opens no block and is no directive, setext
+// underline or delimiter row, so it is not read. A line or a line above that ends with a CRLF's CR
+// is read twice: as Go's reader reads it, the CR its last character, which keeps `+` or `=` before
+// a CRLF from opening a list item or underlining a heading and a typed block's opening from
+// reading as one; and as the browser editor's reader reads it, the CRLF a line ending as a line
+// feed is. It changes the paragraph where either reading says so.
+func (p *codeLineProbe) changes(above []byte, text int, form, line []byte, last bool) bool {
 	if content := bytes.TrimLeft(line, " \t"); len(content) > 0 && isASCIILetter(content[0]) {
 		return false
 	}
 	if p.closesTyped && closesTypedBlock(string(form)+string(line), p.prefix) {
 		return true
 	}
-	p.body = append(append(append(append(p.body[:0], above...), '\n'), form...), line...)
-	if p.continues(p.body, 2, line) {
+	if p.readChanges(above, text, form, line, last) {
+		return true
+	}
+	aboveLF, lineLF := bytes.TrimSuffix(above, []byte{'\r'}), bytes.TrimSuffix(line, []byte{'\r'})
+	if len(aboveLF) == len(above) && len(lineLF) == len(line) {
 		return false
 	}
-	if p.continues(above, 1, above[text:]) {
+	return p.readChanges(aboveLF, min(text, len(aboveLF)), form, lineLF, last)
+}
+
+// readChanges is changes of one reading of the two lines. A line above that leaves the paragraph
+// itself, whose text starts at text, stands on a line of its own only where the line ending before
+// it is written as one, and then makes every line after it leave the paragraph too: the line is
+// read after it with a backslash opening its text, so that it is the paragraph's text as it is
+// where the line ending before it is written as a space.
+func (p *codeLineProbe) readChanges(above []byte, text int, form, line []byte, last bool) bool {
+	p.body = append(append(append(append(p.body[:0], above...), '\n'), form...), line...)
+	if p.continues(p.body, 2, line, last) {
+		return false
+	}
+	if p.continues(above, 1, above[text:], false) {
 		return true
 	}
 	p.body = append(append(append(p.body[:0], above[:text]...), '\\'), above[text:]...)
 	p.body = append(append(append(p.body, '\n'), form...), line...)
-	return !p.continues(p.body, 2, line)
+	return !p.continues(p.body, 2, line, last)
 }
 
+// codeLineFiller is a line read after a probe's line that another line follows, which continues
+// any paragraph and changes nothing: goldmark takes the spaces, tabs and CR off the end of a
+// paragraph's last line before Go's reader refuses what it holds (paragraphDirectiveReason), so a
+// line read last would be read without what the line after it leaves on it.
+const codeLineFiller = "x"
+
 // continues reports whether lines, the count of them in body, read after the head as later lines of
-// its paragraph, the last of them as last reads: Go's reader, which refuses what the browser
-// editor's reader reads otherwise (refuseBlocks), reads the same blocks as the head alone, and the
-// paragraph's last line as last. It takes the spaces and tabs off each end of a paragraph's last
-// line, so the two are compared without them.
-func (p *codeLineProbe) continues(body []byte, lines int, last []byte) bool {
+// its paragraph, the last of them as line reads, then the filler where last is false: Go's reader,
+// which refuses what the browser editor's reader reads otherwise (refuseBlocks), reads the same
+// blocks as the head alone, and line as the paragraph's line, the filler as the paragraph's last.
+// It takes the spaces and tabs off each end of a paragraph's line, so the two are compared without
+// them, and without the CR of a CRLF that ends the line.
+func (p *codeLineProbe) continues(body []byte, lines int, line []byte, last bool) bool {
 	probe := append(append(append(p.source[:0], p.head...), '\n'), body...)
+	after := 0
+	if !last {
+		probe = append(append(probe, '\n'), codeLineFiller...)
+		after = 1
+	}
 	p.source = probe
 	root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
 	if err != nil || refuseBlocks(root, probe, fromStart.line) != nil {
@@ -383,11 +424,18 @@ func (p *codeLineProbe) continues(body []byte, lines int, last []byte) bool {
 		}
 		return ast.WalkContinue, nil
 	})
-	if count != len(p.kinds) || paragraph == nil || paragraph.Lines().Len() < lines+1 {
+	if count != len(p.kinds) || paragraph == nil || paragraph.Lines().Len() < lines+1+after {
 		return false
 	}
-	segment := paragraph.Lines().At(paragraph.Lines().Len() - 1)
-	return bytes.Equal(bytes.Trim(segment.Value(probe), " \t\n"), bytes.Trim(last, " \t"))
+	total := paragraph.Lines().Len()
+	if after > 0 {
+		filler := paragraph.Lines().At(total - 1)
+		if !bytes.Equal(bytes.Trim(filler.Value(probe), " \t\r\n"), []byte(codeLineFiller)) {
+			return false
+		}
+	}
+	segment := paragraph.Lines().At(total - 1 - after)
+	return bytes.Equal(bytes.Trim(segment.Value(probe), " \t\r\n"), bytes.Trim(line, " \t\r"))
 }
 
 // writtenTree is the tree the render wrote: the document it was given as asWritten gives it, with

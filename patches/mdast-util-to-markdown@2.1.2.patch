@@ -1,5 +1,5 @@
 diff --git a/lib/handle/inline-code.js b/lib/handle/inline-code.js
-index f2e99d5106908e80831febb6493327942ca416cd..3c5c571101898b244df5496c0da80f223b612e3e 100644
+index f2e99d5106908e80831febb6493327942ca416cd..4871fc7e96e591e2413ab4ba4318d17dbe310adf 100644
 --- a/lib/handle/inline-code.js
 +++ b/lib/handle/inline-code.js
 @@ -39,6 +39,22 @@ export function inlineCode(node, _, state) {
@@ -25,7 +25,7 @@ index f2e99d5106908e80831febb6493327942ca416cd..3c5c571101898b244df5496c0da80f22
    while (++index < state.unsafe.length) {
      const pattern = state.unsafe[index]
      const expression = state.compilePattern(pattern)
-@@ -74,3 +90,150 @@ export function inlineCode(node, _, state) {
+@@ -74,3 +90,157 @@ export function inlineCode(node, _, state) {
  function inlineCodePeek() {
    return '`'
  }
@@ -47,9 +47,9 @@ index f2e99d5106908e80831febb6493327942ca416cd..3c5c571101898b244df5496c0da80f22
 + * after it and the first character after that: of the line ending after it,
 + * or of the closing fence.
 + * A line ending no pattern matches at is made a space too where the line
-+ * after it, as written, opens a directive Go's reader refuses there
-+ * (`refusesDirective`), outside a quote, whose marker keeps the line text to
-+ * that reader.
++ * after it, as written, opens a directive Go's reader refuses
++ * (`refusesDirective`), in every container: the line is read with a CRLF's
++ * CR as its last character, as that reader reads it.
 + *
 + * @param {string} value
 + * @param {State} state
@@ -68,7 +68,6 @@ index f2e99d5106908e80831febb6493327942ca416cd..3c5c571101898b244df5496c0da80f22
 +    }
 +  }
 +
-+  const quoted = state.stack.includes('blockquote')
 +  /** @type {Array<string>} */
 +  const parts = []
 +  let end = value.length
@@ -104,7 +103,14 @@ index f2e99d5106908e80831febb6493327942ca416cd..3c5c571101898b244df5496c0da80f22
 +          : '')
 +    const text = value.slice(position + 1, following)
 +    const after =
-+      following === value.length ? '`' : followingJoined ? ' ' : ''
++      following === value.length
++        ? '`'
++        : followingJoined
++          ? ' '
++          : value.charCodeAt(following) === 13 /* `\r` */ &&
++              value.charCodeAt(following + 1) === 10 /* `\n` */
++            ? '\r'
++            : ''
 +    const trimmed = text.trimStart()
 +    const lead =
 +      trimmed.length >= 3
@@ -126,7 +132,7 @@ index f2e99d5106908e80831febb6493327942ca416cd..3c5c571101898b244df5496c0da80f22
 +      joined = atBreaks[index].test(line)
 +    }
 +
-+    if (!joined && !quoted) {
++    if (!joined) {
 +      joined = refusesDirective(lead, brace, whole)
 +    }
 +
@@ -151,13 +157,13 @@ index f2e99d5106908e80831febb6493327942ca416cd..3c5c571101898b244df5496c0da80f22
 + * legion: whether Go's reader refuses a paragraph's later line that, after
 + * the whitespace `trimStart` takes off, opens with `lead`, its first three
 + * characters: a leaf directive (`::` and a name's character), a line of three
-+ * colons or more that is neither `:::` alone nor a typed block's opening, or a
-+ * text directive (`:` and a name's character) on a line holding a `{`
-+ * (`brace`). `whole` is the line, which a line of three colons is read as
++ * colons or more that is neither `:::` alone nor, after whitespace other than
++ * spaces and tabs, a typed block's opening, or a text directive (`:` and a
++ * name's character) on a line holding a `{` (`brace`). `whole` is the line,
++ * which a line of three colons is read as: a typed block's opening after
++ * spaces and tabs alone is refused as a block a paragraph holds
 + * (`paragraphDirectiveReason` and `unsupportedDirectiveReason` in
-+ * packages/envoy/internal/dispatch/pmdoc/directive.go). A typed block's
-+ * opening after spaces and tabs alone is refused too, and the `atBreak` scan
-+ * joins that line before this is asked.
++ * packages/envoy/internal/dispatch/pmdoc/directive.go).
 + *
 + * @param {string} lead
 + * @param {boolean} brace
@@ -166,6 +172,7 @@ index f2e99d5106908e80831febb6493327942ca416cd..3c5c571101898b244df5496c0da80f22
 + */
 +function refusesDirective(lead, brace, whole) {
 +  if (lead === ':::') {
++    if (/^[\t ]*:::[A-Za-z\d_-]+\{[^\u2028\u2029]*\}$/.test(whole)) return true
 +    const read = whole.trimStart()
 +    return (
 +      read !== ':::' &&

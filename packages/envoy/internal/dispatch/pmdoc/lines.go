@@ -774,13 +774,15 @@ func (p codeSpanParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Co
 // multilineCodeSpanText is the text of a code span that runs over more than one line, as the
 // browser editor's parser reads it: each later line from just after the containers' prefix, where
 // goldmark's paragraph trimmed the whitespace before it - a line holding only whitespace before
-// the closer included, for which goldmark keeps no text at all - and then one space or line ending
-// taken from each end when both ends hold one and something else stands between, after the whole
-// span is put together. The columns left of a tab a container's marker took part of are written as
-// spaces, but that parser reads them as text, not spaces: they stand between the ends, and where
-// they end the span nothing is taken off. ok is false for a span read as no text, or as one text
-// that its closer follows on the same line, whose codeSpanParser reading stands: a span on one
-// line, but for one in a table cell that `\|` splits, which goldmark reads as more than one text.
+// the closer included, for which goldmark keeps no text at all - and then one space or line
+// ending, a CRLF being one, taken from each end when both ends hold one and something else stands
+// between, after the whole span is put together. The columns left of a tab a container's marker
+// took part of are written as spaces, but that parser reads them as text, not spaces: they stand
+// between the ends, and where they end the span nothing is taken off. A tab a container took no
+// part of is written as it is (untrimmedIndent). ok is false for a span read as no text, or as one
+// text that its closer follows on the same line, whose codeSpanParser reading stands: a span on
+// one line, but for one in a table cell that `\|` splits, which goldmark reads as more than one
+// text.
 func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok bool) {
 	return multilineCodeSpanTextPieces(span, source, nil)
 }
@@ -849,16 +851,17 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 	}
 	text = content.String()
 	if !endsSplit && (codeSpanPadded(text) || split && len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1])) {
-		text = text[1 : len(text)-1]
+		head, tail := codePaddingWidths(text)
+		text = text[head : len(text)-tail]
 		if pieces != nil {
-			*pieces = piecesWithin(*pieces, 1, len(text)+1)
+			*pieces = piecesWithin(*pieces, head, len(text)+head)
 		}
 	}
 	return text, true
 }
 
-// codeSpanPadded reports whether a code span's text is one the parser takes a character off each
-// end of: both ends a space or a line feed, and something else between.
+// codeSpanPadded reports whether a code span's text is one the parser takes a space or a line
+// ending off each end of: both ends a space, a line feed or a CR, and something else between.
 func codeSpanPadded[T string | []byte](text T) bool {
 	if len(text) < 2 || !isCodePadding(text[0]) || !isCodePadding(text[len(text)-1]) {
 		return false
@@ -871,12 +874,34 @@ func codeSpanPadded[T string | []byte](text T) bool {
 	return false
 }
 
-// isCodePadding reports whether char is a space or a line feed, what a code span sheds at each end.
-func isCodePadding(char byte) bool { return char == ' ' || char == '\n' }
+// codePaddingWidths is how many bytes the space or line ending a padded code span's text sheds
+// takes at each end: two for a CRLF, one otherwise.
+func codePaddingWidths(text string) (head, tail int) {
+	head, tail = 1, 1
+	if strings.HasPrefix(text, "\r\n") {
+		head = 2
+	}
+	if strings.HasSuffix(text, "\r\n") {
+		tail = 2
+	}
+	if head+tail > len(text) {
+		return 1, 1
+	}
+	return head, tail
+}
+
+// isCodePadding reports whether char is a space or a line ending, a line feed or a CR, what a code
+// span sheds at each end.
+func isCodePadding(char byte) bool { return char == ' ' || char == '\n' || char == '\r' }
 
 // untrimmedIndent is the whitespace goldmark's paragraph trimmed from the line whose text now
 // starts at start: what lies between the containers' prefix and it (lineRecordingParagraph), as
-// the columns left of a tab a container's marker took part of, and the whitespace after them.
+// the columns left of a tab a container's marker took part of, and the whitespace after them. A
+// block parser that reads a line's indentation holding a tab takes it as padding before it looks
+// at the line (expandTabIndentation), and leaves it so where it opens nothing: the line goldmark's
+// paragraph records then starts past that indentation, with as much padding as the indentation
+// spans. That indentation is whitespace no container took part of, which the browser editor's
+// parser reads as it is, so it is answered as written, tabs and all.
 func untrimmedIndent(node ast.Node, start int, source []byte) (columns int, whitespace string) {
 	root := node
 	for root.Parent() != nil {
@@ -887,6 +912,18 @@ func untrimmedIndent(node ast.Node, start int, source []byte) (columns int, whit
 	line, ok := recorded[start]
 	if !ok {
 		return 0, ""
+	}
+	if line.Padding > 0 {
+		from := lineStart(source, line.Start)
+		for at := line.Start - 1; at >= from && (source[at] == ' ' || source[at] == '\t'); at-- {
+			width, _ := util.IndentWidth(source[at:line.Start], columnOf(source[from:at]))
+			if width == line.Padding {
+				return 0, string(source[at:start])
+			}
+			if width > line.Padding {
+				break
+			}
+		}
 	}
 	return line.Padding, string(source[line.Start:start])
 }

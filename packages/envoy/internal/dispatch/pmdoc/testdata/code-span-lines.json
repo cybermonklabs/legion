@@ -99,7 +99,8 @@
       "name": "a text directive",
       "value": "b\n:x{a}",
       "writes": [
-        { "place": "at the top level", "by": "both", "markdown": "a `b :x{a}`\n", "code": "b :x{a}" }
+        { "place": "at the top level", "by": "both", "markdown": "a `b :x{a}`\n", "code": "b :x{a}" },
+        { "place": "in a quote", "by": "both", "markdown": "> a `b :x{a}`\n", "code": "b :x{a}" }
       ]
     },
     {
@@ -107,6 +108,20 @@
       "value": "b\n\u00a0::x",
       "writes": [
         { "place": "at the top level", "by": "both", "markdown": "a `b \u00a0::x`\n", "code": "b \u00a0::x" }
+      ]
+    },
+    {
+      "name": "a typed block's opening after a no-break space",
+      "value": "b\n\u00a0:::requirement{#r}\n  |",
+      "writes": [
+        { "place": "at the top level", "by": "both", "markdown": "a `b\n\u00a0:::requirement{#r}\n  |`\n", "code": "b\n\u00a0:::requirement{#r}\n  |" }
+      ]
+    },
+    {
+      "name": "a typed block's opening after a no-break space before a CRLF",
+      "value": "b\r\n\u00a0:::requirement{#r}\r\n  |",
+      "writes": [
+        { "place": "at the top level", "by": "both", "markdown": "a `b \u00a0:::requirement{#r}\r\n  |`\n", "code": "b \u00a0:::requirement{#r}\r\n  |" }
       ]
     },
     {
@@ -121,6 +136,16 @@
       "value": "a\r\n#\n# c",
       "writes": [
         { "place": "in a quote", "by": "both", "markdown": "> a `a # # c`\n", "code": "a # # c" }
+      ]
+    },
+    {
+      "name": "a list item's marker alone before a CRLF",
+      "value": "b\n+\r\nc",
+      "writes": [
+        { "place": "in a quote", "by": "go", "markdown": "> a `b +\r\nc`\n", "code": "b +\r\nc" },
+        { "place": "in a quote", "by": "browser", "markdown": "> a `b +\r\n> c`\n", "code": "b +\r\nc" },
+        { "place": "in an ordered list item", "by": "go", "markdown": "1. a `b +\r\nc`\n", "code": "b +\r\nc" },
+        { "place": "in an ordered list item", "by": "browser", "markdown": "1. a `b +\r\n   c`\n", "code": "b +\r\nc" }
       ]
     },
     {
@@ -281,6 +306,59 @@
         { "place": "at the top level", "by": "browser", "markdown": "a `  \t  `\n", "code": " \t ", "again": true },
         { "place": "in a quote", "by": "go", "markdown": "> a `  \t\r\n `\n", "code": " \t\r\n", "again": true },
         { "place": "in a quote", "by": "browser", "markdown": "> a `  \t  `\n", "code": " \t ", "again": true }
+      ]
+    },
+    {
+      "name": "a space and a CRLF",
+      "value": " \r\n",
+      "writes": [
+        { "place": "at the top level", "by": "go", "markdown": "a ` \r\n`\n", "code": " \r\n" },
+        { "place": "at the top level", "by": "browser", "markdown": "a `  `\n", "code": "  " }
+      ]
+    },
+    {
+      "name": "a carriage return between spaces",
+      "value": " \r ",
+      "writes": [
+        { "place": "at the top level", "by": "go", "markdown": "a ` \r `\n", "code": " \r " },
+        { "place": "at the top level", "by": "browser", "markdown": "a `   `\n", "code": "   " }
+      ]
+    },
+    {
+      "name": "a tab after a list item's columns",
+      "value": "\n\t```",
+      "writes": [
+        { "place": "in an ordered list item", "by": "go", "markdown": "1. a ```` \n   \t``` ````\n", "code": "\n\t```" },
+        { "place": "in an ordered list item", "by": "browser", "markdown": "1. a `  \t``` `\n", "code": " \t```" }
+      ]
+    },
+    {
+      "name": "a last line of spaces the closing padding reaches the container's columns with",
+      "value": "\na\n  ",
+      "writes": [
+        { "place": "in an ordered list item", "by": "go", "markdown": "1. a ` \na\n      `\n", "code": "\na\n  " },
+        { "place": "in a footnote definition", "by": "go", "markdown": "x[^1]\n\n[^1]: a ` \na\n   `\n", "code": "\na\n  " }
+      ]
+    },
+    {
+      "name": "a last line of spaces after a CRLF the closing padding reaches the container's columns with",
+      "value": "\na\r\n  ",
+      "writes": [
+        { "place": "in an ordered list item", "by": "go", "markdown": "1. a ` \na\r\n      `\n", "code": "\na\r\n  " }
+      ]
+    },
+    {
+      "name": "three last-line spaces the closing padding reaches a footnote's columns with",
+      "value": "\na\n   ",
+      "writes": [
+        { "place": "in a footnote definition", "by": "go", "markdown": "x[^1]\n\n[^1]: a ` \na\n        `\n", "code": "\na\n   " }
+      ]
+    },
+    {
+      "name": "a last line of spaces the closing padding reaches a footnote's columns with",
+      "value": "  \t\n   ",
+      "writes": [
+        { "place": "in a footnote definition", "by": "go", "markdown": "x[^1]\n\n[^1]: a `   \t\n        `\n", "code": "  \t\n   " }
       ]
     },
     {
