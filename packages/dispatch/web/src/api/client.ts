@@ -1784,19 +1784,23 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/comments?order=activity`: one page of the issue's comment threads,
    *  the newest last activity first, from `query.before` when it names the last page's position;
    *  `artifact`, `limit`, `before`, `author` and `person` (`in` alone) as the route takes them.
-   *  A build from before the page answers the bare list, and the read rejects
+   *  A build from before the page answers the bare list, every comment of the issue, whatever the
+   *  query asked. A caller that reads every thread, with no filter, gives `whole`, and the read
+   *  answers the page `whole` makes of that list; for any other caller the read rejects
    *  (`threadPageNotOffered`). */
   async listCommentThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {}
+    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
+    whole?: (comments: CommentWithTrees[]) => CommentThreadPage
   ): Promise<CommentThreadPage> {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
       { ...query, order: "activity" }
     );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
-    return answer;
+    if (!Array.isArray(answer)) return answer;
+    if (whole === undefined) throw threadPageNotOffered();
+    return whole(answer);
   }
 
   createComment(

@@ -56,7 +56,8 @@ export function queryRetry(failureCount: number, error: unknown): boolean {
 
 /** A page read of an issue's thread lists is retried as every read is (`queryRetry`), but an
  *  older build's bare list (`isOlderBuild`), which `queryRetry` would read twice more as a `404`:
- *  the Threads view's reads and the Conversation's (`conversation/conversation-comments.ts`). */
+ *  only the Threads view's reads reject that list. The Conversation's read takes it as its one
+ *  page (`conversation/conversation-comments.ts`), so it never reaches `isOlderBuild` here. */
 export function pageRetry(failureCount: number, error: unknown): boolean {
   return !isOlderBuild(error) && queryRetry(failureCount, error);
 }

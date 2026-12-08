@@ -144,6 +144,7 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
     await expect(cards).toHaveCount(101);
     expect(await typedInto?.evaluate((node) => node.isConnected)).toBe(true);
     await expect(field).toBeFocused();
+    await expect(field).toHaveValue("Do not move this reply while I type and keep typing");
   } finally {
     release.resolve();
     await context.close();

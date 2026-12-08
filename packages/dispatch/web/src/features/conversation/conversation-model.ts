@@ -153,9 +153,13 @@ function askConversation(ask: IssueAskThreadRow): Conversation {
   };
 }
 
-/** One card per root comment, including a root nobody has replied to. A comment under an ask
- *  belongs to that ask's card, which renders the exchange itself. */
-function commentConversations(comments: readonly CommentWithTrees[]): Conversation[] {
+/** The comment threads among `comments`, in the order `comments` first names each: one per root
+ *  comment, including a root nobody has replied to, with every comment whose chain of `reply_to`
+ *  leads to it, oldest first, and the newest of their creation times (`at`). A comment under an
+ *  ask is in no thread, and neither is a chain that reaches no root. */
+export function commentThreads(
+  comments: readonly CommentWithTrees[]
+): { at: string; replies: CommentWithTrees[]; root: CommentWithTrees }[] {
   const byId = new Map(comments.map((comment) => [comment.id, comment]));
   const threads = new Map<string, { replies: CommentWithTrees[]; root: CommentWithTrees }>();
   for (const comment of comments) {
@@ -181,15 +185,21 @@ function commentConversations(comments: readonly CommentWithTrees[]): Conversati
     for (const reply of replies) {
       at = newest(at, reply.created_at);
     }
-    return {
-      at,
-      closed: isClosedComment(root),
-      id: conversationItemId("comment", root.id),
-      kind: "comment" as const,
-      replies,
-      root,
-    };
+    return { at, replies, root };
   });
+}
+
+/** One card per comment thread (`commentThreads`). A comment under an ask belongs to that ask's
+ *  card, which renders the exchange itself. */
+function commentConversations(comments: readonly CommentWithTrees[]): Conversation[] {
+  return commentThreads(comments).map(({ at, replies, root }) => ({
+    at,
+    closed: isClosedComment(root),
+    id: conversationItemId("comment", root.id),
+    kind: "comment" as const,
+    replies,
+    root,
+  }));
 }
 
 /** One card per root message, targeted or not: a targeted root keeps its delivery card, with

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,17 +31,20 @@ var joins = []string{`\`, "&&", "||", "|", "if", "while", "until", "!"}
 
 // storeStepFindings answers what the shard job's file-store steps break of their rule: each runs
 // one-collection.sh whole, as a statement of its own at the top of its script, so a failed prepare
-// or check ends the step, and each step has a timeout-minutes, so a store that stops answering ends
-// it by its own name. workflow is dispatch-browser.yaml, wait the script the wait step runs and
-// script one-collection.sh. It reads lines, not shell: a line test is all these few lines need.
+// or check ends the step, and each step has a timeout-minutes of whole minutes above 0, so a store
+// that stops answering ends it by its own name, under a bound a reader sees. workflow is
+// dispatch-browser.yaml, wait the script the wait step runs and script one-collection.sh. It reads
+// lines, not shell: a line test is all these few lines need.
 func storeStepFindings(workflow, wait, script string) []string {
 	var findings []string
+	// timeout-minutes is read as text, as GitHub reads it: another step of the workflow may bound
+	// itself by an expression, which only the two steps checked here may not.
 	var parsed struct {
 		Jobs map[string]struct {
 			Steps []struct {
 				Name    string `yaml:"name"`
 				Run     string `yaml:"run"`
-				Timeout int    `yaml:"timeout-minutes"`
+				Timeout string `yaml:"timeout-minutes"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
@@ -57,8 +61,10 @@ func storeStepFindings(workflow, wait, script string) []string {
 			if run := strings.TrimSpace(step.Run); run != want.run {
 				findings = append(findings, fmt.Sprintf("step %q runs %q, not %q", want.name, run, want.run))
 			}
-			if step.Timeout <= 0 {
+			if step.Timeout == "" {
 				findings = append(findings, fmt.Sprintf("step %q has no timeout-minutes, so a store that stops answering holds it to the job's", want.name))
+			} else if minutes, err := strconv.Atoi(step.Timeout); err != nil || minutes <= 0 {
+				findings = append(findings, fmt.Sprintf("step %q has timeout-minutes %q, not a whole number of minutes above 0", want.name, step.Timeout))
 			}
 		}
 		if found != 1 {
@@ -144,6 +150,8 @@ func TestTheStoreStepsRunTheRuleWholeUnderTheirBounds(t *testing.T) {
 		{"a second prepare line", "wait", prepareLine + "\n", prepareLine + "\n" + prepareLine + "\n", "2 times, not once"},
 		{"the wait step without timeout-minutes", "workflow", waitTimeout, "        run: " + waitScriptPath + "\n", "has no timeout-minutes"},
 		{"the check step without timeout-minutes", "workflow", checkTimeout, "        run: " + checkLine + "\n", "has no timeout-minutes"},
+		{"the wait step's timeout-minutes an expression", "workflow", waitTimeout, "        timeout-minutes: ${{ matrix.shard == 1 && 4 || 3 }}\n        run: " + waitScriptPath + "\n", "not a whole number of minutes above 0"},
+		{"the check step's timeout-minutes 0", "workflow", checkTimeout, "        timeout-minutes: 0\n        run: " + checkLine + "\n", "not a whole number of minutes above 0"},
 		{"set +e after set -eu in the wait script", "wait", "set -eu\n", "set -eu\nset +e\n", "after set -eu"},
 		{"set +u after set -eu in one-collection.sh", "script", "set -eu\n", "set -eu\nset +u\n", "after set -eu"},
 		{"a port wait of 90 s", "wait", "$(date +%s) + 120 ))", "$(date +%s) + 90 ))", "portDeadline's 120 s"},
