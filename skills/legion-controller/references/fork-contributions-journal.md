@@ -24,7 +24,9 @@ The journal of each unit:
 
 4. Read with your own `gh`: `LEGION_GH_JOURNAL_UNIT=<id> gh api …`.
 
-5. Write: `agent-secrets GITHUB_WRITE --target <repo> -- sh -c '… printf "Authorization: Bearer %s" "$token" | legion gh-journal curl --unit <id> -- -sS -H @- -X <method> [--json @<body file>] https://api.github.com/<route>'`, `$token` read as `agent-secrets --help` says.
+5. Write with `GITHUB_WRITE`, narrowed to `<repo>`.
+   Read `skill://agent-secrets` and use the run form that `agent-secrets --help` gives.
+   Inside that grant, pass the credential header on standard input to `legion gh-journal curl --unit <id> -- -sS -H @- -X <method> [--json @<body file>] https://api.github.com/<route>`.
 
 6. `legion gh-journal close --unit <id>`, then publish.
 
