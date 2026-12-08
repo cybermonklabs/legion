@@ -210,6 +210,49 @@ export async function chooseViewField(
   await expect(choices).toHaveCount(0);
 }
 
+/** Selects the retained Inbox/Dismissed list through the page's Dismissed toggle, or the
+ *  drawer's Dismissed check item in its existing More menu, outside View. */
+export async function chooseShow(
+  page: Page,
+  label: "Inbox" | "Dismissed",
+  within: Locator | Page = page
+): Promise<void> {
+  const wantDismissed = label === "Dismissed";
+  const back = within.getByRole("button", { exact: true, name: "Back to the Inbox list" });
+  if ((await back.count()) > 0) await back.click();
+  if (within !== page) {
+    const more = control(controlRow(within), CONTROL.moreMenu);
+    if ((await expandedState("the drawer's More", more)) === "shut") await more.click();
+    const dismissed = page
+      .getByRole("menu", { exact: true, name: "More" })
+      .getByRole("menuitemcheckbox", { exact: true, name: "Dismissed" });
+    await expect(dismissed).toHaveCount(1);
+    if ((await dismissed.getAttribute("aria-checked")) !== String(wantDismissed)) {
+      await dismissed.click();
+      await expect(dismissed).toHaveAttribute("aria-checked", String(wantDismissed));
+    }
+    await shutMore(within);
+    return;
+  }
+  const phoneOptionsTrigger = within.getByRole("button", { name: /^Inbox options/ });
+  const phone = within === page && (await phoneOptionsTrigger.count()) > 0;
+  if (phone) await phoneOptionsTrigger.click();
+  const sheet = page.getByRole("dialog", { name: "Inbox options" });
+  const host = phone ? sheet : within;
+  const dismissed = host.locator("[data-dismissed-control]");
+  await expect(dismissed).toHaveCount(1);
+  if ((await dismissed.getAttribute("aria-pressed")) === String(wantDismissed)) {
+    if (phone) {
+      await page.keyboard.press("Escape");
+      await expect(sheet).toHaveCount(0);
+    }
+  } else {
+    await dismissed.click();
+    if (phone) await expect(sheet).toHaveCount(0);
+    else await expect(dismissed).toHaveAttribute("aria-pressed", String(wantDismissed));
+  }
+}
+
 /** A Board strip picker or the List table's header filter, by the name it carries. */
 export function filterPicker(page: Page, picker: "Claimed by" | "Labels" | "Status"): Locator {
   return page

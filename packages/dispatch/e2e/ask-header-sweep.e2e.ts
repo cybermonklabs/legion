@@ -276,15 +276,13 @@ test("the Inbox card's header holds its layout from 216 px to its widest, whoeve
       const card = await askCard(page, ask.id);
       await holdsCard(card, `the Inbox card, ${state}`);
     }
-    // In Done the answered ask opens as its card, whose record's Change answer opens its change
-    // form (the panels design, 6.5).
-    await page.goto("/?show=done");
-    await selectRow(page, answered.id);
-    const card = page.locator(`[data-answer-card="${answered.id}"]`);
-    await card
-      .locator(`[data-answer-row="${answered.id}"][data-done-entry="answer"]`)
+    // Change answer remains on the existing Answered by you page.
+    await page.goto("/answers");
+    await page
+      .locator(`[data-answer-row="${answered.id}"]`)
       .getByRole("button", { name: "Change answer" })
       .click();
+    const card = page.locator(`[data-answer-card="${answered.id}"]`);
     await expect(card.getByRole("button", { name: "Save answer" })).toBeVisible();
     await holdsCard(card, "the Inbox card, answered, while the answer changes");
   } finally {

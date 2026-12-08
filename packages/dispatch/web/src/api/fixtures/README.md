@@ -12,7 +12,8 @@ The Inbox rows are open questions; the Replies rows are comment threads a sessio
 
 The responses without the header are the first counted reads of `TestInboxCarriesTheIssueStatus` (`packages/envoy/internal/dispatch/api/inbox_test.go`) and `TestMyRepliesCarryTheIssueStatus` (`replies_test.go`).
 Temporary instrumentation captured each response and made another read of the same route with the header, against the same test database.
-The capture used this change's API code over `2d3dfbfbd20ea7a8149a98ad4cc36e7c6b540648` and a real Postgres.
+The capture used the API source at `8339a5215e29fb895622f60cc9fa63ce78e95767` against a real Postgres.
+That snapshot is the resolved forward-merge source over main at `605c67fb7612b3a945ad2430da92443a65069e6e`.
 The instrumentation is not part of the repository.
 Each header response carries the Inbox's `question_tree`, or Replies' `subject_tree` and `reply.first_line_tree`.
 The test checks these fields and refuses any tree member in a response without the header, so one recording cannot stand in for the other.

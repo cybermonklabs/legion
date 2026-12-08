@@ -988,7 +988,9 @@ export function ControlRow<TData = unknown>({
                 </FieldGroup>
               )}
               {display === undefined ? null : (
-                <DisplayFields rule={trigger !== undefined} sections={display.sections} />
+                <div className="flex flex-col" data-view-fields="">
+                  <DisplayFields rule={trigger !== undefined} sections={display.sections} />
+                </div>
               )}
               {endControls === null ? null : (
                 <div className="mt-1 px-3 py-1">

@@ -203,6 +203,7 @@ export function SidebarFold({
         aria-controls={groupsId}
         aria-expanded={open}
         className={`ds-control -ml-2 inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${textSecondaryOnSurface} ${dsGhostHoverOnHead} ${focusVisibleRing}`}
+        data-dd-action-name="Issue details"
         onClick={() => onOpenChange(!open)}
         type="button"
       >

@@ -1,8 +1,9 @@
-import type { FocusEvent, ReactNode } from "react";
+import { type FocusEvent, type ReactNode, useContext } from "react";
 
 import { focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
 import { closestMatching } from "../shell/roving";
 import type { AskOrdinal } from "./ask-name";
+import { WindowSlotContext } from "./dismissed-window";
 import { type InboxListRow, rowId } from "./list-row";
 import type { InboxSection } from "./sections";
 
@@ -55,7 +56,7 @@ export interface InboxRowProps {
 export interface ShortRowProps {
   /** The reader's pick of this row: beside the reading column it selects the row, and below
    *  the split width it opens the row's reading view in place of the list. */
-  onSelect: (id: string) => void;
+  onSelect: (id: string, event?: Event) => void;
   /** Whether this is the row the reading column is showing. */
   selected: boolean;
 }
@@ -76,13 +77,14 @@ export function InboxRowShell({
   group: string;
   onRelease: (() => void) | undefined;
   /** Selects this row, which is what the reading column shows; a short row alone has one. */
-  onSelect: ((id: string) => void) | undefined;
+  onSelect: ((id: string, event?: Event) => void) | undefined;
   row: InboxListRow;
   section: InboxSection;
   /** Whether this is the row the reading column is showing. */
   selected: boolean;
 }): ReactNode {
   const id = rowId(row);
+  const slot = useContext(WindowSlotContext);
   const releaseOnFocusOut =
     onRelease === undefined
       ? undefined
@@ -96,9 +98,13 @@ export function InboxRowShell({
        biome-ignore lint/a11y/useKeyWithClickEvents: explained just above. */
     <li
       aria-current={selected ? "true" : undefined}
+      aria-posinset={slot === undefined ? undefined : slot.index + 1}
+      aria-setsize={slot?.count}
       className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
         selected ? surfaceMutedBg : ""
       }`}
+      data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
+      data-index={slot?.index}
       data-inbox-group={groupKey}
       data-inbox-row={id}
       data-inbox-section={section}
@@ -115,10 +121,11 @@ export function InboxRowShell({
               if (answered !== null && !answered.matches(ROW_TOGGLE_SELECTOR)) {
                 return;
               }
-              onSelect(id);
+              onSelect(id, event.nativeEvent);
             }
       }
       onPointerLeave={onRelease}
+      ref={slot?.measure}
       tabIndex={-1}
     >
       {children}

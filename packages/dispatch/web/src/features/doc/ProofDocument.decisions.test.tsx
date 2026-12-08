@@ -156,8 +156,6 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The block hosts the shared ask card for its indexed row: it names the asker and reads
-    // the thread the Inbox card would.
     const hosted = await block.findByRole("article", { name: "Urgency: High" });
     const asker = within(hosted).getByRole("link", { name: "Architect for CORE-1" });
     expect(asker.getAttribute("href")).toBe("/agents/01a086ad/live");
@@ -251,9 +249,9 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The ask is asked of nobody, so the card's turn reads "Waiting on a person" over its
-    // "Asked of nobody" control (the design's Part 2, 9.2 row 9).
-    expect((await block.findByTestId("turn-ask-1")).textContent).toBe("Waiting on a person");
+    // A question waiting on the reader has no separate own-turn label.
+    await block.findByRole("radio", { name: "Ship Release it" });
+    expect(block.queryByTestId("turn-ask-1")).toBeNull();
     await user.click(block.getByLabelText("Your answer"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));

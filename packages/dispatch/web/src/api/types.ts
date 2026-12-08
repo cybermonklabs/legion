@@ -8,6 +8,7 @@ export type {
   Anchor,
   AnchorInput,
   AnswerAskInput,
+  ApprovalGateLine,
   ApproverGrantResp,
   ApproverGrantsResponse,
   ArchitectureComponentRead,
@@ -49,6 +50,7 @@ export type {
   AskRead,
   AskResolution,
   AskResolutionWithTrees,
+  AskRewriteAnswer,
   AskSnooze,
   AskThread,
   AskTurn,
@@ -99,6 +101,9 @@ export type {
   DecisionKeep,
   DecisionLink,
   DecisionResponse,
+  DefineInput,
+  Definition,
+  DefinitionAgent,
   DeliveryCapability,
   DeliveryColorFacet,
   DeliveryComponent,
@@ -175,6 +180,7 @@ export type {
   InboxListState,
   InboxReadRequest,
   InboxReadResponse,
+  InboxRow,
   Issue,
   IssueAskRow,
   IssueAskThreadRow,
@@ -233,6 +239,7 @@ export type {
   MyAnswersResponse,
   MyRepliesResponse,
   MyReplyAgentRow,
+  MyReplyRow,
   MyReplyThreadRow,
   NewIssueSettings,
   OpenAskOwner,
@@ -281,6 +288,8 @@ export type {
   Suggestions,
   TargetCandidate,
   TextAsk,
+  TextRewrite,
+  TextWording,
   TmuxPlace,
   UpdateIssueInput,
   UserAgentState,
@@ -293,36 +302,7 @@ export type {
   WriteSuggestion,
 } from "@legion/contracts";
 
-import type {
-  ArtifactApproval,
-  InboxRow as ContractInboxRow,
-  MyReplyRow as ContractMyReplyRow,
-  IssueCollaboratorAgent,
-  IssueCollaboratorLegion,
-} from "@legion/contracts";
-
-/** One step of an issue's approval gate, as cybermonklabs/legion#6927 (dispatch://LINUX-2422)
- *  sends it on an Inbox row: the step the project gates (absent where the project gates its
- *  primary document alone), the document the issue holds for it, and that document's approval;
- *  both null for a step whose document the issue does not hold yet. */
-export interface ApprovalGateLine {
-  readonly approval: ArtifactApproval | null;
-  readonly artifact_id: string | null;
-  readonly step?: string;
-}
-
-/** What #6927 adds to a row of the Inbox read and of the replies read: the gate of the row's
- *  issue, step by step. No read of this branch sends it yet, and a row on no issue never carries
- *  it, so a row reads its absence as "no mark" (`RowApprovalMark`). */
-interface ApprovalGated {
-  readonly approval_gate?: readonly ApprovalGateLine[];
-}
-
-/** An open ask as the Inbox read lists it, with the gate #6927 adds (`ApprovalGated`). */
-export type InboxRow = ContractInboxRow & ApprovalGated;
-
-/** A thread of the replies read, with the gate #6927 adds (`ApprovalGated`). */
-export type MyReplyRow = ContractMyReplyRow & ApprovalGated;
+import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 
 /** A collaborator session the Legion registry knows: its `legion` entry is never null. Both
  *  readers that keep such sessions apart from the rest - the Collaborators tab's Legion sections

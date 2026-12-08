@@ -1662,20 +1662,89 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
   }
 });
 
-// The page's reads of what references the issue and of the projects, whose gated steps a
-// top-level issue's approvals name and whose default repository the Repository row suggests, are
-// each read again by the events that change them (`api/event-refresh.ts`), so a window focus
-// past the app's 30 s staleness reads neither again. The reader's state keeps the app's
-// defaults, so its second read shows the focus was handled.
-test("a window focus past 30 s reads neither Referenced by nor the projects again", async () => {
+// References now belongs to the page footer, not to the removed Details section. Closing its
+// disclosure unmounts the enabled list reader; reopening restores the list from its cache.
+test("closing the footer's Referenced by list stops its read, and Details does not own its disclosure", async () => {
   const user = userEvent.setup();
-  const { getIssue, getMyState, restore } = stubIssueApi();
+  const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
+  const { queryClient, redraw, unmount } = renderDetails(referencedByAtTheFoot, OPEN_DRAWER);
+  const listReaders = () =>
+    (
+      queryClient.getQueryCache().find({ exact: true, queryKey: ["references", "to", reference] })
+        ?.observers ?? []
+    ).filter((observer) => observer.options.enabled !== false).length;
+  try {
+    const toggle = await screen.findByRole("button", { name: referencedByControlName(undefined) });
+    await user.click(toggle);
+    const list = await screen.findByRole("region", { name: "Referenced by" });
+    expect(listReaders()).toBe(1);
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(list).not.toBeInTheDocument();
+    expect(listReaders()).toBe(0);
+    await user.click(toggle);
+    const reopened = await screen.findByRole("region", { name: "Referenced by" });
+    expect(listReaders()).toBe(1);
+    redraw({ ...OPEN_DRAWER, open: false });
+    expect(screen.getByRole("region", { name: "Referenced by" })).toBe(reopened);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    redraw(OPEN_DRAWER);
+    expect(screen.getByRole("region", { name: "Referenced by" })).toBe(reopened);
+    expect(listReaders()).toBe(1);
+    unmount();
+    expect(listReaders()).toBe(0);
+  } finally {
+    unmount();
+    getReferences.mockRestore();
+    restore();
+  }
+});
+
+// The Parent, Blocked by and Blocks rows draw each issue they name from that issue's own read
+// (`IssueParentDetails`, `IssueKeyList`), which events keep fresh, and take Blocks' keys from the
+// issue's read; the footer's Referenced by list and the projects the Repository row reads are kept
+// fresh by events too. So a window focus past the app's 30 s staleness reads none of them again,
+// and the rows send no read of the references or of the titles beside the issues' own. The
+// reader's state keeps the app's defaults, so its second read shows the focus was handled.
+test("in the sidebar and footer, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
+  const user = userEvent.setup();
+  const { getIssue, getMyState, restore } = stubIssueApi();
+  const parentTitle = "Plan the release";
+  const blockerTitle = "Fix the release build";
+  const waiterTitle = "Wire the release";
+  getIssue.mockImplementation(async (key) => {
+    if (key === "CORE-7") return { ...issue, key, title: parentTitle };
+    if (key === "CORE-3") return { ...issue, key, title: blockerTitle };
+    if (key === "CORE-12") return { ...issue, key, title: waiterTitle };
+    return {
+      ...issue,
+      blocked_by: ["CORE-3"],
+      blocks: ["CORE-12"],
+      parent: "CORE-7",
+      referenced_by_count: 3,
+    };
+  });
+  const issueReads = (key: string) => getIssue.mock.calls.filter(([read]) => read === key).length;
+  const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
+  const waiter = buildDispatchReference({ key: "CORE-12", kind: "issue" });
+  const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
+  const titleReads = (address: string) =>
+    titles.mock.calls.filter(([refs]) => refs.includes(address)).length;
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  });
+  const blocksReads = () =>
+    getReferences.mock.calls.filter(
+      ([to, options]) => to === reference && options?.kind === "blocked_by"
+    ).length;
   // The Referenced by list's read, which names no kind of reference (`referencesQuery`).
   const listReads = () =>
     getReferences.mock.calls.filter(([to, options]) => to === reference && options === undefined)
@@ -1688,17 +1757,43 @@ test("a window focus past 30 s reads neither Referenced by nor the projects agai
       await screen.findByRole("button", { name: referencedByControlName(undefined) })
     );
     await waitFor(() => {
+      expect(
+        detailsRow(PROPERTY_LABELS.parent).querySelector('[data-sidebar-issue="CORE-7"]')
+      ).toHaveTextContent(parentTitle);
+      expect(blockerLink("CORE-3")).toHaveTextContent(blockerTitle);
+      expect(
+        detailsRow(PROPERTY_LABELS.blocks).querySelector('[data-sidebar-issue="CORE-12"]')
+      ).toHaveTextContent(waiterTitle);
+      expect(issueReads("CORE-7")).toBe(1);
+      expect(issueReads("CORE-3")).toBe(1);
+      expect(issueReads("CORE-12")).toBe(1);
       expect(listReads()).toBe(1);
       expect(api.listProjects).toHaveBeenCalledTimes(1);
       // The live Legion query waits on /ws/live, which this setup never opens: reads alone settle.
       expect(client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
     });
+    expect(titleReads(blocker), "Blocked by read its issue's title apart from the issue").toBe(0);
+    expect(blocksReads(), "Blocks read what waits on the issue apart from the issue").toBe(0);
+    expect(titleReads(waiter), "Blocks read its issue's title apart from the issue").toBe(0);
     await focusPastStaleness(client);
     await waitFor(() => expect(getMyState).toHaveBeenCalledTimes(2));
+    expect(issueReads("CORE-7"), "a window focus read the parent, and its title, again").toBe(1);
+    expect(
+      issueReads("CORE-3"),
+      "a window focus read the issue this one waits on, and its title, again"
+    ).toBe(1);
+    expect(
+      issueReads("CORE-12"),
+      "a window focus read the issue that waits on this one, and its title, again"
+    ).toBe(1);
+    expect(titleReads(blocker), "a window focus read Blocked by's title apart").toBe(0);
+    expect(blocksReads(), "a window focus read what waits on the issue apart").toBe(0);
+    expect(titleReads(waiter), "a window focus read Blocks' title apart").toBe(0);
     expect(listReads(), "a window focus read what references the issue again").toBe(1);
     expect(api.listProjects, "a window focus read the projects again").toHaveBeenCalledTimes(1);
   } finally {
     unmount();
+    titles.mockRestore();
     getReferences.mockRestore();
     restore();
     restoreWindowFocus();
@@ -4703,3 +4798,47 @@ test.each(TAKEN_AWAY)(
     }
   }
 );
+// A stale prior approval is no request, so it moves no approval control: the sidebar's Review
+// group draws the gate's steps from the issue read, and the spec's step keeps its actions.
+test("a stale approval moves no approval control", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "alice", kind: "user" as const },
+    carries_version: null,
+    latest_version: 3,
+    state: "stale",
+    version: 2,
+  };
+  getIssue.mockResolvedValue({
+    ...issue,
+    approval_gate: [
+      { approval: null, artifact_id: null, step: "criteria" },
+      { approval, artifact_id: specArtifact.id, step: "spec" },
+    ],
+    artifacts: [{ ...specArtifact, approval }],
+  });
+  const { queryClient, unmount } = renderDetails();
+  const actions = () =>
+    within(screen.getByTestId("issue-review")).queryAllByRole("button", {
+      name: /^(Approve|Request changes)\b/,
+    });
+  try {
+    // The issue's read draws the sidebar, whose Review group reads the gate and the spec's
+    // approval from that read and draws its steps once what stands above it has landed; every
+    // other read the sidebar started then settles.
+    const steps = await screen.findByTestId("issue-approval-steps");
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(
+      Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
+        step.getAttribute("data-approval-step")
+      )
+    ).toEqual(["spec", "criteria"]);
+    expect(within(steps).getByText("Not requested")).not.toBeNull();
+    expect(api.listProjects).toHaveBeenCalledTimes(1);
+    expect(actions().length, "the stale approval moved Review's controls").toBeGreaterThan(0);
+  } finally {
+    unmount();
+    restore();
+  }
+});

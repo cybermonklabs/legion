@@ -23,18 +23,6 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
   /** A read of a document of the request, or of one of its versions, that failed: the panel
    *  keeps what it drew and says this over it, with Retry (the plan's states with timing). */
   read_failed: "Could not open that version of the document.",
-  /** A request a newer version moved back to the agent (the design's Part 2, 9.6 row 5): the
-   *  chip, the versions it last asked for, and what the version written since means for the
-   *  reader. */
-  moved: Object.freeze({
-    chip: "Back with the agent",
-    /** Before the documents and versions the request last asked for. */
-    last_requested: "Last requested:",
-    /** Before the document and version written since: "Latest: verification.md v18, …". */
-    latest: "Latest:",
-    nothing_waits: "Nothing waits on you until it asks again.",
-    written_after: ", written after this request, awaits a new request from the agent.",
-  } as const),
 } as const);
 
 /** Each colour the request's state draws inside `NoTooltips`, the new issue page's: a
@@ -48,15 +36,11 @@ const ON_PAGE = {
   quiet: pageQuietText,
 } as const;
 
-/** One document an approval request covers, at the version the request names, whether it
- *  stands approved at that version, and the latest version it has: each undefined while its
- *  read is out. */
+/** One document the request covers, with its approval at that version once the read answers. */
 export interface RequestDocument {
   readonly approved: boolean | undefined;
+  readonly failed: boolean;
   readonly document: AskApprovalDocument;
-  /** The document's latest version, which is past the one requested once the agent has written
-   *  another since the request (the design's Part 2, 9.6 row 5). */
-  readonly latest: number | undefined;
 }
 
 /** What the request's state reads of the row it is drawn for: the Inbox's row, or the issue's
@@ -67,7 +51,6 @@ export interface ApprovalStateAsk {
   /** Whether the request is still open: a settled one has no answer of the card's to make, so
    *  the chip carries its own Approve and Request changes (the design's 9.5). */
   readonly state?: string;
-  readonly waiting_on?: string | null;
 }
 
 /**
@@ -92,21 +75,15 @@ export function useRequestDocuments(
     })),
   });
   return documents.map((document, index) => {
-    const read = reads[index]?.data;
+    const result = reads[index];
+    const read = result?.data;
     return {
       approved:
         read === undefined
           ? undefined
           : read.approval?.state === "approved" && read.approval.version === document.version,
+      failed: result?.isError === true,
       document,
-      // The highest version number, read without sorting a copy of the versions.
-      latest:
-        read === undefined
-          ? undefined
-          : (read.versions ?? []).reduce<number | undefined>(
-              (top, version) => (top === undefined || version.number > top ? version.number : top),
-              undefined
-            ),
     };
   });
 }
@@ -201,14 +178,7 @@ export function ApprovalState({
   if (approval === undefined) {
     return null;
   }
-  // A request a version written since moved back to the agent: it waits on nobody here, so the
-  // state says which versions it last asked for and which version came after them, in place of
-  // the chip that would read "Awaiting approval" (the design's Part 2, 9.6 row 5).
-  const since = documents.filter(
-    ({ document, latest }) => latest !== undefined && latest > document.version
-  );
-  const moved = ask.waiting_on === "agent" && since.length > 0;
-  const named = (document: AskApprovalDocument, version: number) => `${document.name} v${version}`;
+  // A later version does not remove the existing request's approval controls.
   // The two colours a document's version and state draw in, on `main`'s surface and the page's.
   const quiet = tooltips ? textMutedOnCanvas : ON_PAGE.quiet;
   // The chip carries the two actions only on an open request whose every document has been
@@ -226,53 +196,42 @@ export function ApprovalState({
   // itself rather than the card's foot. Item 17's rule holds everywhere else: a settled
   // request draws no live answer.
   const stale = artifact?.approval?.state === "stale";
-  const showActions = stale || (ask.state === "open" && readWhole && !awaitsReview(documents));
-  // The state stands once (the design's Part 2, 9.6 row 2; step 9's review, fix 21, the
-  // architect's ruling of 2026-12-03): the chip says the request's own state, and the line
-  // beneath names each document and the version the request covers, with a state of its own
-  // only where that state is not the chip's - "spec.md v2" alone under "Awaiting approval",
-  // "verification.md v1 · Approved" beside it. The chip speaks for the request's first
-  // document, which is the one the state it draws is read from.
-  const chipState = moved ? "moved" : artifact?.approval?.state;
+  const waiting = awaitsReview(documents);
+  const showChip = documents.length <= 1 || (readWhole && !waiting);
+  const showActions = stale || (ask.state === "open" && readWhole && !waiting);
+  // One overall state: a partial request names what waits, an unknown request claims no
+  // approval, and only a fully approved request borrows the lead document's chip.
+  // The document list keeps each known fact, including an approved Spec while Verification waits.
+  const chipState = showChip ? artifact?.approval?.state : undefined;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-approval-state="">
-      {moved ? (
-        <span className={`${approvalPillClassName("awaiting", "compact")} whitespace-nowrap`}>
-          {APPROVAL_REQUEST_WORDS.moved.chip}
-        </span>
-      ) : artifact === undefined ? null : (
-        // The one approval control draws its own words, not the page's, so it is marked as a
-        // hosted control, as the Dashboard's stale approval marks it
-        // (`dashboard/WaitingList.tsx`'s `StaleItem`, R21); `contents` keeps the chip this
-        // line's item. It says the state alone: the line under it names every document the
-        // request covers and its version, so a pill that named them too said them twice and,
-        // at 390 px, wrapped its words past its one control height (step 9's review, fix 21).
-        <div className="contents" {...page?.authorText}>
-          <ApprovalChip
-            artifact={artifact}
-            onReviewed={onReviewed}
-            onReviewFailed={onReviewFailed}
-            onReviewSent={onReviewSent}
-            scope={false}
-            showActions={showActions}
-            variant="header"
-          />
-        </div>
-      )}
-      {moved ? (
-        <p className={`basis-full text-xs ${quiet}`} data-approval-moved="">
-          {`${APPROVAL_REQUEST_WORDS.moved.last_requested} ${documents
-            .map(({ document }) => named(document, document.version))
-            .join(" and ")}`}
-          <br />
-          {`${APPROVAL_REQUEST_WORDS.moved.latest} ${since
-            .map(({ document, latest }) => named(document, latest ?? document.version))
-            .join(" and ")}${APPROVAL_REQUEST_WORDS.moved.written_after} ${
-            APPROVAL_REQUEST_WORDS.moved.nothing_waits
-          }`}
-        </p>
-      ) : null}
+      <div className="contents" data-request-state="">
+        {artifact === undefined ? null : !showChip ? (
+          waiting ? (
+            <RequestAwaits documents={documents} />
+          ) : null
+        ) : (
+          // The one approval control draws its own words, not the page's, so it is marked as a
+          // hosted control, as the Dashboard's stale approval marks it
+          // (`dashboard/WaitingList.tsx`'s `StaleItem`, R21); `contents` keeps the chip this
+          // line's item. It says the state alone: the line under it names every document the
+          // request covers and its version, so a pill that named them too said them twice and,
+          // at 390 px, wrapped its words past its one control height (step 9's review, fix 21).
+          <div className="contents" {...page?.authorText}>
+            <ApprovalChip
+              artifact={artifact}
+              onReviewed={onReviewed}
+              onReviewFailed={onReviewFailed}
+              onReviewSent={onReviewSent}
+              scope={false}
+              showActions={showActions}
+              variant="header"
+            />
+          </div>
+        )}
+      </div>
       <ul
+        hidden={artifact === undefined}
         aria-label={APPROVAL_REQUEST_WORDS.documents}
         className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
       >

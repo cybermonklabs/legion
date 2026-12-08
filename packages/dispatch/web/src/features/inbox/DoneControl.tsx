@@ -68,13 +68,62 @@ export function DoneControl({
   return (
     <button
       aria-pressed={done}
-      className={`bar-control self-center ${barButton(size, done ? "pressed" : "quiet")}`}
+      className={`ds-control bar-control self-center ${barButton(size, done ? "pressed" : "quiet")}`}
       data-done-control=""
       onClick={onPress}
       type="button"
     >
       {TRAY_GLYPH}
       {DONE_WORDS.name}
+    </button>
+  );
+}
+
+/**
+ * **Dismissed**, the control that opens main's windowed Dismissed thread list (`?show=dismissed`)
+ * on the Inbox's header line beside **Answered by you** and **Done**, and at the lead of the
+ * phone's options sheet (`Inbox.tsx`'s `doneControl` and `phone.lead`).
+ */
+export function DismissedControl({
+  dismissed,
+  onPress,
+  size = "comfortable",
+  variant = "bar",
+}: {
+  /** Whether the Dismissed view is showing. */
+  dismissed: boolean;
+  onPress: () => void;
+  size?: ControlSize;
+  /** The bar's button, or the row of the phone's sheet. */
+  variant?: "bar" | "sheet";
+}): ReactNode {
+  if (variant === "sheet") {
+    return (
+      <button
+        aria-pressed={dismissed}
+        className={`${FIELD_CHOICE} ${textSecondaryOnCanvas} ${dismissed ? surfaceMutedBg : ""}`}
+        data-dismissed-control=""
+        data-field-row=""
+        onClick={onPress}
+        type="button"
+      >
+        <span aria-hidden="true" />
+        <span className="truncate font-medium">Dismissed</span>
+        <span aria-hidden="true" className={dismissed ? linkText : undefined}>
+          {dismissed ? "✓" : "›"}
+        </span>
+      </button>
+    );
+  }
+  return (
+    <button
+      aria-pressed={dismissed}
+      className={`ds-control bar-control self-center whitespace-nowrap ${barButton(size, dismissed ? "pressed" : "quiet")}`}
+      data-dismissed-control=""
+      onClick={onPress}
+      type="button"
+    >
+      Dismissed
     </button>
   );
 }

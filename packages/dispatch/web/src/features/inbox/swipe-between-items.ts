@@ -38,8 +38,8 @@ import { type RefObject, useEffect, useRef } from "react";
  *  and Next press (`PhoneReadingView`'s `ReadingViewSteps`), and undefined where the open item
  *  has no item that side. */
 export interface SwipeSteps {
-  readonly next: (() => void) | undefined;
-  readonly previous: (() => void) | undefined;
+  readonly next: ((event: Event) => void) | undefined;
+  readonly previous: ((event: Event) => void) | undefined;
 }
 
 /** How far across the screen a finger travels before it is a swipe and not a tap that slipped:
@@ -161,7 +161,7 @@ export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): (
       if (event.cancelable) event.preventDefault();
     }
   };
-  const onEnd = () => {
+  const onEnd = (event: TouchEvent) => {
     const from = landed;
     const to = moved;
     forget();
@@ -169,7 +169,7 @@ export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): (
     const step = swipeStep(to.across - from.across, to.down - from.down);
     if (step === undefined) return;
     const go = step === "next" ? steps().next : steps().previous;
-    go?.();
+    go?.(event);
   };
   item.addEventListener("touchstart", onStart, LISTENER);
   item.addEventListener("touchmove", onMove, MOVE_LISTENER);

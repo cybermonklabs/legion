@@ -11,7 +11,7 @@
 
 import { createContext, type ReactNode, useContext } from "react";
 
-import type { Actor, ApprovalGateLine, AskUrgency } from "../../api/types";
+import type { Actor, ApprovalGateLine, ArtifactApproval, AskUrgency } from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { UrgencyWord } from "../../components/UrgencyWord";
 import {
@@ -27,6 +27,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
 import { isDesignGateStep, STEP_LABELS } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
 import { PriorityBars, UrgentSquare } from "../issue/PriorityControl";
@@ -148,9 +149,13 @@ function approvalWords(line: ApprovalGateLine): {
   const version = approval.version ?? approval.latest_version;
   switch (approval.state) {
     case "approved":
-      return { changed: false, state: "approved", words: `Approved v${version}` };
+      return { changed: false, state: "approved", words: gateLineWords(approval, false) };
     case "stale":
-      return { changed: true, state: "stale", words: `Approved v${version}` };
+      return {
+        changed: true,
+        state: "stale",
+        words: `${approval.kind === "plan_review" ? "Approved by plan review" : "Approved"} v${version}`,
+      };
     case "awaiting":
       return { changed: false, state: "awaiting", words: "Awaiting approval" };
     case "changes_requested":
@@ -286,4 +291,15 @@ export function RowPriorityTag({
       {tag}
     </span>
   );
+}
+
+/** A missing document and a draft both mean nobody has requested approval. */
+export function gateLineWords(approval: ArtifactApproval | null, showScope = true): string {
+  return approval === null || approval.state === "draft"
+    ? APPROVAL_NOT_REQUESTED_LABEL
+    : approvalLabel(approval, showScope);
+}
+
+export function gateLineState(state: ArtifactApproval["state"]): string {
+  return state === "draft" ? "not_requested" : state;
 }

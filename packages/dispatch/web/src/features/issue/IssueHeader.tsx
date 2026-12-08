@@ -587,6 +587,7 @@ export function IssueHeader({
                   isClosed ? "" : `cursor-text ${borderStrongHover}`
                 }`}
                 id={titleId}
+                {...{ elementtiming: "issue-page-content" }}
                 onClick={isClosed ? undefined : () => setEditingTitle(true)}
               >
                 {drafts.title}

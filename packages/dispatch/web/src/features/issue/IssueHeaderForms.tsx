@@ -5,12 +5,23 @@ import { issueQuery } from "../../api/queries";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
+import {
+  focusBorder,
+  pageFailedText,
+  pageHairBorder,
+  pagePaperBg,
+  surfaceMutedHoverBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
 import {
   borderTransparent,
   dangerText,
   focusVisibleRing,
   inputClasses,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonText,
@@ -19,6 +30,7 @@ import {
 } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { IssueKeyLine } from "./BlockedByControl";
 import { closesOnEscape } from "./closes-on-escape";
 import type { IssueDrafts } from "./useIssueDrafts";
@@ -30,9 +42,29 @@ export const routeHint =
   "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim.";
 export const routeHintId = "issue-route-hint";
 
-const saveButton = `min-h-11 rounded px-2 py-1 text-sm font-medium disabled:cursor-not-allowed md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonDisabledText}`;
-const cancelButton = `min-h-11 rounded border px-2 py-1 text-sm font-medium md:min-h-8 ${borderTransparent} ${textMutedHoverToSecondary}`;
-const fieldBox = `w-full rounded px-2 py-1 text-sm outline-none md:w-64 ${inputClasses(true)}`;
+const saveButtonBox =
+  "min-h-11 rounded px-2 py-1 text-sm font-medium disabled:cursor-not-allowed md:min-h-8";
+const cancelButtonBox = "min-h-11 rounded border px-2 py-1 text-sm font-medium md:min-h-8";
+const fieldBoxLayout = "w-full rounded px-2 py-1 text-sm outline-none md:w-64";
+const saveButton = `${saveButtonBox} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonDisabledText}`;
+const cancelButton = `${cancelButtonBox} ${borderTransparent} ${textMutedHoverToSecondary}`;
+const fieldBox = `${fieldBoxLayout} ${inputClasses(true)}`;
+
+/** Inside `NoTooltips`, the editors use the page's box, quiet actions and failed red. Each
+ *  text/ground pair is registered in `CONTRAST_CHECKS`, including Save's refused state. */
+const ON_PAGE = {
+  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
+  cancel: `${pageQuietText} not-refused:hover:text-page-muted`,
+  failure: pageFailedText,
+  save: `${pageLineBorder} ${pagePaperBg} ${pageMutedText} not-refused:hover:text-page-ink refused:text-page-quiet`,
+} as const;
+
+const pageSaveButton = `${saveButtonBox} ${ON_PAGE.save}`;
+/** The page's Cancel is its quiet words alone, with no border: a transparent one would put a raw
+ *  colour (`borderTransparent`) among the page's. */
+const pageCancelButtonBox = "min-h-11 rounded px-2 py-1 text-sm font-medium md:min-h-8";
+const pageCancelButton = `${pageCancelButtonBox} ${ON_PAGE.cancel}`;
+const pageFieldBox = `${fieldBoxLayout} ${ON_PAGE.box}`;
 
 interface HeaderFormProps {
   drafts: IssueDrafts;
@@ -125,7 +157,7 @@ export function IssueRouteForm({
         // the old one did not"); on today's page it keeps `main`'s name.
         aria-label={page?.PROPERTY_LABELS.route ?? "Message route"}
         aria-describedby={`${routeHintId} issue-route-help`}
-        className={fieldBox}
+        className={page === null ? fieldBox : pageFieldBox}
         disabled={isClosed}
         id="issue-route"
         onChange={(event) => drafts.writeRoute(event.target.value)}
@@ -136,18 +168,26 @@ export function IssueRouteForm({
       {/* Save and Cancel are one group: the form wraps it whole onto the next line. */}
       <span className="inline-flex shrink-0 items-center gap-2">
         <button
-          className={saveButton}
+          className={page === null ? saveButton : pageSaveButton}
           disabled={isClosed || !drafts.routeIsValid || saving}
           type="submit"
         >
           Save route
         </button>
-        <button className={cancelButton} onClick={onCancel} type="button">
+        <button
+          className={page === null ? cancelButton : pageCancelButton}
+          onClick={onCancel}
+          type="button"
+        >
           Cancel
         </button>
       </span>
       <span
-        className={drafts.routeIsValid ? "sr-only" : `text-sm ${dangerText}`}
+        className={
+          drafts.routeIsValid
+            ? "sr-only"
+            : `text-sm ${page === null ? dangerText : ON_PAGE.failure}`
+        }
         id="issue-route-help"
       >
         A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{`{16,}`}.
@@ -169,6 +209,7 @@ export function IssueParentForm({
   ref,
   saving,
 }: HeaderFormProps & { project: string }): ReactNode {
+  const page = usePageWords();
   const input = useFocusOnOpen();
   const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -188,7 +229,7 @@ export function IssueParentForm({
       </label>
       <input
         aria-describedby="issue-parent-help"
-        className={fieldBox}
+        className={page === null ? fieldBox : pageFieldBox}
         disabled={isClosed}
         id="issue-parent"
         onChange={(event) => drafts.writeParent(event.target.value)}
@@ -197,10 +238,18 @@ export function IssueParentForm({
         value={drafts.parent}
       />
       <span className="inline-flex shrink-0 items-center gap-2">
-        <button className={saveButton} disabled={isClosed || saving} type="submit">
+        <button
+          className={page === null ? saveButton : pageSaveButton}
+          disabled={isClosed || saving}
+          type="submit"
+        >
           Save parent
         </button>
-        <button className={cancelButton} onClick={onCancel} type="button">
+        <button
+          className={page === null ? cancelButton : pageCancelButton}
+          onClick={onCancel}
+          type="button"
+        >
           Cancel
         </button>
       </span>
@@ -319,7 +368,8 @@ export function IssueRouteDetails({
  * from the parent's own issue read: the row drew a bare key, which says neither where the
  * parent stands nor what it is about (`issue-481-today-1440x900.png`; the triage's item 38;
  * the design's Part 5, 21.2 rule 5, and Part 2, 11.2). While that read is out the unit is the
- * key alone, as a blocker's line is.
+ * key alone, as a blocker's line is. Events keep successful reads fresh (`EVENT_FRESH`); a window
+ * focus retries the read only while it is in error.
  */
 export function IssueParentDetails({
   editing,
@@ -328,7 +378,7 @@ export function IssueParentDetails({
   project,
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
-  const read = useQuery({ ...issueQuery(parent ?? ""), enabled: parent !== null });
+  const read = useQuery({ ...issueQuery(parent ?? ""), ...EVENT_FRESH, enabled: parent !== null });
   const handOff = useSavedEditorHandOff(onEditingChange);
   if (editing) {
     return (

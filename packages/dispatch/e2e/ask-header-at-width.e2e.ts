@@ -281,7 +281,9 @@ const ledger: FakeSession = {
 };
 
 /** Two anchored asks on one issue's spec: the short-titled planner's, waiting on the reader, and
- *  the long-titled session's, whose turn the reader's question handed back to it. */
+ *  the long-titled session's, whose turn the reader's question handed back to it. Each carries the
+ *  name its row's messages call it by, and the words of its turn line: none on the reader's own
+ *  turn, since the card says whose turn it is only where the turn is not the reader's. */
 async function seedTurns() {
   await setLiveSessions([shortPlanner, ledger]);
   await createProject({ key: "CORE", name: "Core" });
@@ -313,19 +315,32 @@ async function seedTurns() {
   return {
     issue,
     turns: [
-      { ask: yours, asker: shortPlanner, turn: "Waiting on you" },
-      { ask: theirs, asker: ledger, turn: `Waiting on ${ledger.title}` },
+      { ask: yours, asker: shortPlanner, name: "the reader's turn", turn: null },
+      {
+        ask: theirs,
+        asker: ledger,
+        name: `${ledger.title}'s turn`,
+        turn: `Waiting on ${ledger.title}`,
+      },
     ],
   };
 }
 
-/** An ask card's byline at the width its host draws it, read as every sweep reads it: the width
- *  of its ask body, the one condition that picks its layout (`CARD_BYLINE`: the line above the
- *  question's words at every width, its time in its long form, its parts wrapping under
- *  `ASK_BODY_WIDE`), the viewport's width, which does not pick it and which a row reads
- *  only to say which reader it stands for, and whether the asker's name is drawn whole. The
- *  copy control is no part of this line: it stands in the card's head, inside its "⋯" menu
- *  (the design's Part 2, 9.2 rows 2 and 4), and the row reads it there. */
+/** The reader's own turn has no line; another person's or agent's turn stays explicit. */
+async function expectTurnLine(
+  card: Locator,
+  { ask, name, turn }: { ask: { id: string }; name: string; turn: string | null }
+): Promise<void> {
+  await expect(card.locator("[data-ask-byline]").first()).toBeVisible();
+  const line = card.getByTestId(`turn-${ask.id}`);
+  if (turn === null) {
+    await expect(line, `${name}: no own-turn label`).toHaveCount(0);
+  } else {
+    await expect(line, `${name}: the card's turn line`).toContainText(turn);
+  }
+}
+
+/** Reads the framed byline at its actual host width; copies belong to the head's menu. */
 async function cardLine(card: Locator) {
   const viewport = card.page().viewportSize();
   if (viewport === null) throw new Error("the page has no viewport");
@@ -359,15 +374,13 @@ test("the Inbox card's copy control is in its head's menu and its byline stands 
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    for (const { ask, turn } of turns) {
+    for (const entry of turns) {
+      const { ask, name } = entry;
       const card = await askCard(page, ask.id);
-      await expect(card.getByTestId(`turn-${ask.id}`)).toContainText(turn);
+      await expectTurnLine(card, entry);
       const line = await cardLine(card);
-      expect(line.failures, `${turn}: the Inbox card's byline at its own width`).toEqual([]);
-      // The reading pane at 1280 px draws an ask body under `ASK_BODY_WIDE`, the byline above
-      // the question's words; the copy control stands in the head's "⋯" menu at every width
-      // the sweeps read (`ask-header-sweep.e2e.ts`).
-      await copyControlInMenu(card, `${turn}: the copy control is in the head's menu`);
+      expect(line.failures, `${name}: the Inbox card's byline at its own width`).toEqual([]);
+      await copyControlInMenu(card, `${name}: the copy control is in the head's menu`);
     }
   } finally {
     await alice.close();
@@ -383,19 +396,19 @@ test("the margin card's copy control is in its head's menu and its byline stands
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Spec" }).click();
-    for (const { ask, turn } of turns) {
+    for (const entry of turns) {
+      const { ask, name } = entry;
       const card = marginCard(page, ask.id);
-      await expect(card.getByTestId(`turn-${ask.id}`)).toContainText(turn);
+      await expectTurnLine(card, entry);
       const line = await cardLine(card);
-      expect(line.failures, `${turn}: the margin card's byline at its own width`).toEqual([]);
-      // The margin: an ask body under `ASK_BODY_WIDE`, the byline above the question's words.
+      expect(line.failures, `${name}: the margin card's byline at its own width`).toEqual([]);
       // The viewport check does not pick that layout; it says this row reads the margin as a
       // desktop reader does, at `md` or wider.
-      expect(line.viewport, `${turn}: the viewport is md or wider`).toBeGreaterThanOrEqual(768);
-      expect(line.body, `${turn}: the margin card's body is under 32rem`).toBeLessThan(
+      expect(line.viewport, `${name}: the viewport is md or wider`).toBeGreaterThanOrEqual(768);
+      expect(line.body, `${name}: the margin card's body is under 32rem`).toBeLessThan(
         ASK_BODY_WIDE
       );
-      await copyControlInMenu(card, `${turn}: the copy control is in the head's menu`);
+      await copyControlInMenu(card, `${name}: the copy control is in the head's menu`);
     }
   } finally {
     await alice.close();
@@ -424,41 +437,35 @@ test("on a phone the Inbox card's copy control is in its head's menu, the asker'
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    for (const { ask, asker: author, turn } of turns) {
+    for (const entry of turns) {
+      const { ask, asker: author, name } = entry;
       const card = await askCard(page, ask.id);
-      await expect(card.getByTestId(`turn-${ask.id}`)).toContainText(turn);
+      await expectTurnLine(card, entry);
       const line = await cardLine(card);
-      expect(line.failures, `${turn}: the phone card's byline at its own width`).toEqual([]);
-      // A phone: the byline above the question's words, on one line at the body's width. The
-      // viewport check does not pick that layout; it says this row reads the card as a phone
-      // does. The byline draws no kind and switches at no width but 32rem, and the card fills
-      // the phone's width, its body 12 px inside its frame on each side as its head is
-      // (`AskCard`'s `max-md:px-3`; the design's Part 5, 21.2 rule 1): 364 px at 390 px. The
-      // row holds it to that width, the card's frame less its two 12 px content edges read from
-      // the page, so a body narrowed inside its card fails here.
-      expect(line.viewport, `${turn}: the viewport is under md`).toBeLessThan(768);
+      expect(line.failures, `${name}: the phone card's byline at its own width`).toEqual([]);
+      expect(line.viewport, `${name}: the viewport is under md`).toBeLessThan(768);
       const { body, designed } = await cardBodyWidths(card, CARD_INSET.phone);
       expect(
         Math.abs(body - designed),
-        `${turn}: the phone card's body is ${body} px, where its frame less its two 12 px content edges is ${designed} px`
+        `${name}: the phone card's body is ${body} px, its designed content width ${designed} px`
       ).toBeLessThanOrEqual(1);
-      await copyControlInMenu(card, `${turn}: the copy control is in the head's menu`);
+      await copyControlInMenu(card, `${name}: the copy control is in the head's menu`);
       await expect(card.locator("[data-ask-byline] [data-one-line-name]")).toContainText(
         author.title
       );
       // A name that fits its line is drawn whole. The agent's own title does not fit a phone's
       // line beside the time, so it is cut there, and its tooltip holds it whole.
       if (author === ledger) continue;
-      expect(line.askerWhole, `${turn}: the asker's name is not cut short`).toBe(true);
+      expect(line.askerWhole, `${name}: the asker's name is not cut short`).toBe(true);
     }
     // The answer box draws two of its lines, its placeholder's two at a phone's width: the touch
     // floor's 44 px (`web/src/styles.css`) is one line, which cut the placeholder mid-line.
-    for (const { ask, turn } of turns) {
+    for (const { ask, name } of turns) {
       const box = await textBox((await askCard(page, ask.id)).locator("[data-ask-answer]"));
-      expect(box.line, `${turn}: the answer box has no line height in px`).toBeGreaterThan(0);
+      expect(box.line, `${name}: the answer box has no line height in px`).toBeGreaterThan(0);
       expect(
         box.content,
-        `${turn}: the answer box is under two of its lines tall`
+        `${name}: the answer box is under two of its lines tall`
       ).toBeGreaterThanOrEqual(2 * box.line - 0.5);
     }
   } finally {

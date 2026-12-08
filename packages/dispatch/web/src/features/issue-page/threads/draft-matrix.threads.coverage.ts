@@ -82,10 +82,7 @@ export const coverage: readonly CoverageEntry[] = [
     another("foot")
   ),
   ...answers("OpenedRecord | CommentBox | address prop | parentKind={record.kind}", oneKind),
-  ...answers(
-    'OpenedRecord | CommentBox | address prop | sendKey={["threads-reply", record.id, "foot"]}',
-    another("foot")
-  ),
+  ...answers("OpenedRecord | CommentBox | address prop | sendKey={footKey}", another("foot")),
 
   ...answers(
     'OpenedRecord | CommentEditBox | early return | if (record.kind === "ask") return …',

@@ -14,8 +14,8 @@ import { formatAskAge } from "./ask-age";
 import { type InboxRowProps, InboxRowShell, type ShortRowProps } from "./InboxRowShell";
 import {
   type AnsweredAsk,
+  rowApprovalGate,
   rowAuthor,
-  rowGate,
   rowId,
   rowLastActivityAt,
   rowPriority,
@@ -123,7 +123,7 @@ function PhoneRowFrame({
         </div>
         <div className="flex h-4 min-w-0 items-center gap-2 pl-6 text-xs" data-inbox-row-line="two">
           {handled === undefined ? (
-            <RowApprovalMark gate={rowGate(row)} />
+            <RowApprovalMark gate={rowApprovalGate(row)} />
           ) : (
             <span className="shrink-0 whitespace-nowrap" data-inbox-row-handled="">
               {handled}

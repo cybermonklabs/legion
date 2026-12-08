@@ -1,10 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type MutationKey, useQuery } from "@tanstack/react-query";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { useSending } from "../../../hooks/useSending";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
@@ -16,6 +24,7 @@ import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
+import { quoteInto } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { useIssueRowAsk } from "../AskRowCard";
 import { authorText, pageChrome } from "../page-structure";
@@ -193,6 +202,21 @@ export function OpenedRecord({
   const cardRead = useIssueRowAsk(issue.key, record.kind === "ask" ? record.root.id : undefined);
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
+  // Quote reply (`threads/quote-reply.ts`): an entry's words and a settled ask's
+  // record quote into the box at the record's foot, while no reply of it is out; an open ask's
+  // entries quote into the ask body's answer box, the record's one box at rest, as its question
+  // and options do.
+  const footKey = useMemo<MutationKey>(
+    () =>
+      record.kind === "message"
+        ? ["threads-message", record.id, "foot"]
+        : ["threads-reply", record.id, "foot"],
+    [record.id, record.kind]
+  );
+  const { sending: footSending } = useSending(footKey);
+  const quoteEntry = footSending
+    ? undefined
+    : (blocks: readonly string[]) => quoteInto(footKey, blocks);
 
   /** The box a reply control opens under `post`, at one depth more than it. */
   const replyBox = (post: Post, depth: number): ReactNode => (
@@ -257,6 +281,7 @@ export function OpenedRecord({
         kind={record.kind === "message" ? "message" : "comment"}
         {...(newest.id === post.id ? { markRef } : {})}
         {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}
+        onQuote={quoteEntry}
         onReply={() => setOpen({ id: post.id, kind: "reply" })}
         post={post}
       />
@@ -270,7 +295,7 @@ export function OpenedRecord({
         address={{ inReplyTo: record.root.id, thread: messageTarget }}
         issueKey={issue.key}
         label={CONTROL_LABELS.reply}
-        sendKey={["threads-message", record.id, "foot"]}
+        sendKey={footKey}
       />
     ) : record.kind === "ask" ? null : (
       <div {...authorText}>
@@ -279,7 +304,7 @@ export function OpenedRecord({
           issueKey={issue.key}
           parent={record.root}
           parentKind={record.kind}
-          sendKey={["threads-reply", record.id, "foot"]}
+          sendKey={footKey}
         />
       </div>
     );

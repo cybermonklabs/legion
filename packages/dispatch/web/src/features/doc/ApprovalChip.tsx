@@ -100,11 +100,11 @@ export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
 }
 
-/** The chip's words. `scope` draws the documents an open request covers beside "Awaiting
- *  approval"; a host that names them itself under the chip leaves them out, so the pill keeps
- *  one line of its one control height (`inbox/ApprovalRequestReview.tsx`; step 9's review,
- *  fix 21). */
-function approvalLabel(approval: ArtifactApproval, scope: boolean): string {
+export const APPROVAL_NOT_REQUESTED_LABEL = "Not requested";
+
+/** The chip's words, also used by the Inbox. A host that names the request's documents
+ *  itself leaves out their scope so the chip keeps one control line. */
+export function approvalLabel(approval: ArtifactApproval, showScope = true): string {
   // A plan is approved by its plan review, never by a person, and its chip says so.
   const approved = approval.kind === "plan_review" ? "Approved by plan review" : "Approved";
   const version = approvalVersion(approval);
@@ -112,7 +112,7 @@ function approvalLabel(approval: ArtifactApproval, scope: boolean): string {
     case "draft":
       return "Draft";
     case "awaiting":
-      return `Awaiting approval${scope ? approvalScope(approval) : ""}`;
+      return `Awaiting approval${showScope ? approvalScope(approval) : ""}`;
     case "approved":
       return `${approved} v${version}`;
     case "stale":

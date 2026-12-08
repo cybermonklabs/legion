@@ -22,6 +22,7 @@ import type { Artifact } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { INBOX_ROW_TYPES } from "../inbox/list-row";
+import { artifactSlugPattern } from "./artifact-slug";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
 import {
   artifactRoute,
@@ -102,12 +103,9 @@ export type InboxSort = (typeof INBOX_SORTS)[number];
 export const INBOX_GROUP_BYS = [...INBOX_DIMENSIONS, "waiting-on", "none"] as const;
 export type InboxGroupBy = (typeof INBOX_GROUP_BYS)[number];
 
-/** Which of the reader's two lists is shown: their Inbox - every undismissed row, read or not -
- *  or Done, every thread they dismissed out of it and every ask they answered or replied to (the
- *  panels design, 6), which the Inbox's **Done** control opens. `inbox` is the default and is
- *  left out of the address, where the other is `?show=done`; an older `?show=dismissed` and
- *  `/answers` both open Done (`inbox-route.ts`, `app.tsx`). */
-export const INBOX_SHOWS = ["inbox", "done"] as const;
+/** The Inbox, main's windowed Dismissed list, and the existing local Done prototype.
+ *  Dismissed and Done keep distinct addresses until the replacement handled view is merged. */
+export const INBOX_SHOWS = ["inbox", "dismissed", "done"] as const;
 export type InboxShow = (typeof INBOX_SHOWS)[number];
 
 /** The value every filter uses for a row the field says nothing about: an issue with no
@@ -134,8 +132,6 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
 
 const issueKeyOnlyPattern = new RegExp(`^${issueKeyPattern}$`);
 const projectKeyOnlyPattern = new RegExp(`^${projectKeyPattern}$`);
-/** The slug Dispatch gives a document, the one a reference can name. */
-const artifactSlugPattern = "[a-z0-9]+(?:-[a-z0-9]+)*";
 const artifactSlugOnlyPattern = new RegExp(`^${artifactSlugPattern}$`);
 const issueArtifactReferencePattern = new RegExp(
   `^artifact/(${artifactSlugPattern})(?:@v([1-9]\\d*))?$`
@@ -640,18 +636,18 @@ export function pictureReference(attrs: {
   return { caption: alt === "" ? (named?.slug ?? "") : alt, named, route, source };
 }
 
-/** Draws a pending picture's caption without loading an image. */
 export function pendingPictureSpec(attrs: {
   readonly alt?: unknown;
   readonly src?: unknown;
 }): DOMOutputSpec | undefined {
   if (!isPendingPictureAddress(String(attrs.src ?? ""))) return;
-  const alt = String(attrs.alt ?? "");
-  const caption = alt.trim() === "" ? "picture" : alt;
+  const alt = String(attrs.alt ?? "").trim();
+  const caption = alt === "" ? "picture" : alt;
+  const name = `Uploading ${caption}`;
   return [
     "span",
-    { "data-dispatch-pending-picture": "", role: "img", "aria-label": `Uploading ${caption}` },
-    caption,
+    { "data-dispatch-pending-picture": "", role: "img", "aria-label": name },
+    `${name}…`,
   ];
 }
 

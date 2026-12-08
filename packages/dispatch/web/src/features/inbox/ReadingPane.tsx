@@ -9,7 +9,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { artifactQueryOptions, whoAmIQuery } from "../../api/queries";
@@ -26,7 +25,10 @@ import { QueryError } from "../../components/QueryError";
 import { activeTabIndicatorBorder, activeTabIndicatorText } from "../../theme/classes";
 import { borderDefault, borderTransparent, textMutedOnSurface } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import type { AskAnswered } from "../ask-body/ask-writes";
+import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
+import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -43,10 +45,11 @@ import { AskCard, type AskCardHead } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
 import { DoneAskPane, DoneContext } from "./DonePane";
-import { type InboxListRow, rowId } from "./list-row";
+import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
+import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import { DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { HeadReviewsContext, openPagePath, ReadingPaneHead } from "./ReadingPaneHead";
+import { ApprovalLines, HeadReviewsContext, openPagePath } from "./ReadingPaneHead";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
 
@@ -71,7 +74,8 @@ function subjectOf(ask: InboxRow): PaneSubject {
 
 export interface ReadingPaneProps {
   /** The reader's own answer landed; the list selects the next row. */
-  onAnswered: (askId: string) => void;
+  onAnswered: AskAnswered;
+  openTiming?: InboxOpenTiming | undefined;
   /** The selected row: an open ask, or a thread of the reader's own. */
   row: InboxListRow;
   viewer: string | undefined;
@@ -80,7 +84,7 @@ export interface ReadingPaneProps {
 /** What every flow's head is given; each adds the controls that are its own. */
 interface PaneFlowProps {
   ask: InboxRow;
-  onAnswered: (askId: string) => void;
+  onAnswered: AskAnswered;
   viewer: string | undefined;
 }
 
@@ -118,6 +122,7 @@ function QuestionCard({
   return (
     <AskCard
       ask={ask}
+      approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
       head={head ?? { issueLine: true }}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
@@ -627,7 +632,9 @@ function ApprovalDocument({
               ?.created_at
           }
           highlight={undefined}
+          definePlace={documentPlace(drawn.artifact)}
           issueKey={drawn.artifact.issue_key}
+          keyScope="inbox"
           owner={
             drawn.artifact.issue_key === null
               ? { project: drawn.artifact.project, slug: drawn.artifact.slug }
@@ -762,22 +769,47 @@ function ApprovalBody({
     scrollElementToTop(block, column);
   }, [askId]);
 
+  const gate = rowApprovalGate({ ask, kind: "ask" });
+  const reviewDocument =
+    artifact?.approval !== undefined &&
+    artifact.approval.state !== "draft" &&
+    gate?.some((line) => line.artifact_id === artifact.id)
+      ? artifact.id
+      : undefined;
+  const review = (
+    <ApprovalState
+      artifact={artifact}
+      ask={ask}
+      onReviewFailed={() => reviews?.failed(ask.id)}
+      onReviewed={() => onAnswered(ask.id)}
+      onReviewSent={() => reviews?.sent(ask.id)}
+    />
+  );
+  // A gate line is one document's fact, not a multi-document request's overall state.
+  // Keep that document's Reviews chip while the single overall state names another document.
+  const separateGateReview =
+    reviewDocument !== undefined &&
+    requestDocuments.length > 1 &&
+    requestDocuments.some(({ approved }) => approved !== true);
+  const gateReview =
+    separateGateReview && artifact !== undefined ? (
+      <ApprovalChip artifact={artifact} scope={false} showActions={false} variant="header" />
+    ) : (
+      review
+    );
   return (
-    <PaneFrame
-      content={content}
-      head={<ReadingPaneHead artifact={artifact} ask={ask} key={ask.id} />}
-      scroller={scroller}
-    >
+    <PaneFrame content={content} head={null} scroller={scroller}>
       <AskCard
-        approvalAwaits={drawnFor === ask.id && awaitsReview(requestDocuments)}
+        approvalAwaits={
+          drawnFor === ask.id &&
+          (awaitsReview(requestDocuments) ||
+            requestDocuments.some(({ approved, failed }) => approved === undefined && failed))
+        }
         approvalState={
-          <ApprovalState
-            artifact={artifact}
-            ask={ask}
-            onReviewFailed={() => reviews?.failed(ask.id)}
-            onReviewed={() => onAnswered(ask.id)}
-            onReviewSent={() => reviews?.sent(ask.id)}
-          />
+          <>
+            <ApprovalLines gate={gate} review={gateReview} reviewDocument={reviewDocument} />
+            {reviewDocument === undefined || separateGateReview ? review : null}
+          </>
         }
         ask={ask}
         documentPanel={
@@ -823,6 +855,7 @@ function DecisionBody(flow: PaneFlowProps & { artifactId: string; blockId: strin
       around={(document, at) => (
         <AskCard
           ask={ask}
+          approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
           documentPanel={
             <>
               {/* The way back to the block the question was written as, in the document's own
@@ -849,7 +882,6 @@ function DecisionBody(flow: PaneFlowProps & { artifactId: string; blockId: strin
       artifactId={artifactId}
       blockId={blockId}
       fallback={<QuestionCard ask={ask} head={columnHead(flow)} onAnswered={onAnswered} />}
-      head={(document) => <ReadingPaneHead artifact={document.artifact} ask={ask} key={ask.id} />}
       hostedBlockId={blockId}
       issueKey={ask.issue_key}
       item={ask.id}
@@ -873,7 +905,8 @@ function DecisionBody(flow: PaneFlowProps & { artifactId: string; blockId: strin
  * own. The head holds no write: the Inbox holds each snooze and each Assign to me, by ask, and
  * the head shows its own ask's (`useAskSnoozeWrites`, `AskAssignWritesProvider`).
  */
-export function ReadingPane({ onAnswered, row, viewer }: ReadingPaneProps): ReactNode {
+export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
+  useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
   // In Done an ask the reader answered or replied to opens as its card with their record of it
   // (the panels design, 6.5): an ask whose thread is not dismissed, and a dismissed ask's thread
   // that carries a record.
@@ -896,7 +929,11 @@ export function ReadingPane({ onAnswered, row, viewer }: ReadingPaneProps): Reac
         />
       );
     }
-    return <ThreadPane thread={row.thread} />;
+    return (
+      <InboxOpenContext value={openTiming}>
+        <ThreadPane thread={row.thread} />
+      </InboxOpenContext>
+    );
   }
   const ask = row.ask;
   const subject = subjectOf(ask);

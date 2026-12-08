@@ -1,7 +1,8 @@
 /** INFRA-6758 Verification v73, c-panels and c-nothing-lost; panels design v5.
  * The census is independent of the product's option arrays. Its source is the inventory
  * of main at 650c28c40 and f00c7526d (panels design, section 3, F1–F18, V1–V6, D1–D17,
- * A1–A19). Dismissed and Answered by you now share Done; no narrowing or action disappears.
+ * A1–A19). Dismissed and Answered by you remain reachable alongside local Done; no narrowing or
+ * action disappears.
  * No row is @pr. The iphone project reads the rows at 390 px with touch.
  * @stack real Move to Inbox and Change answer are written and read back, and Done merges the
  * server's cursor-paged dismissals with its offset-paged answers */
@@ -21,7 +22,7 @@ import {
   patchIssue,
 } from "./api";
 import { seedDismissedThreads } from "./dismissed-seed";
-import { chooseViewField, openViewField, viewFieldRow } from "./filters";
+import { chooseShow, chooseViewField, openViewField, viewFieldRow } from "./filters";
 import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
   assigneeOptions,
@@ -427,14 +428,15 @@ test("c-nothing-lost: the census reaches every Filter narrowing and every View c
   await shutPanel(page, view);
 });
 
-/** D4–D7a, D9–D12 and A3, A11–A13, A15. The same actions are reached on the page and in
- * its drawer, with the two reads crossing their real page boundaries. */
+/** D4–D7a, D9–D12 and A3, A11–A13, A15. Dismissed's row, pane and drawer keep their actions;
+ * Answered by you and local Done each open Change answer, and Done keeps its bulk actions and
+ * both reads' pagination across their real page boundaries. */
 test("c-nothing-lost: the census reaches Done's row, pane, drawer, keyboard, selection, open, copy, change and both Show more actions @phone", async ({
   page,
 }) => {
   const seed = await seedPanels("ACT");
   await page.goto("/?show=dismissed");
-  await expect(page).toHaveURL(/show=done/);
+  await expect(page).toHaveURL(/show=dismissed/);
   await expect(inboxRow(page, seed.thread)).toBeVisible();
   if (hasReadingPane(page)) {
     const row = inboxRow(page, seed.thread);
@@ -506,7 +508,7 @@ test("c-nothing-lost: the census reaches Done's row, pane, drawer, keyboard, sel
   await dismissInbox({ dismiss_through: new Date().toISOString(), issue: seed.threadIssue });
   await page.goto(`/issues/${seed.threadIssue}`);
   await peekTrigger(page).click();
-  await showDone(page, true, drawer(page));
+  await chooseShow(page, "Dismissed", drawer(page));
   await openDrawerRow(page, seed.thread);
   const drawnThread = drawer(page).locator(`[data-inbox-row="${seed.thread}"]`);
   await expect(
@@ -525,9 +527,23 @@ test("c-nothing-lost: the census reaches Done's row, pane, drawer, keyboard, sel
   await drawnThread.getByRole("button", { name: /^Move to Inbox:/ }).click();
   await expect(drawnThread).toHaveCount(0);
   await page.goto("/answers");
+  await expect(page).toHaveURL(/\/answers$/);
+  await expect(page.getByRole("heading", { exact: true, name: "Answered by you" })).toBeVisible();
+  await page
+    .locator(`[data-answer-row="${seed.answered}"]`)
+    .getByRole("button", { exact: true, name: "Change answer" })
+    .click();
+  const card = page.locator(`[data-answer-card="${seed.answered}"]`);
+  await expect(
+    card.getByRole("button", { exact: true, name: "Save answer" }),
+    "census Answered by you Change answer form"
+  ).toBeVisible();
+  await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+  await page.getByRole("link", { exact: true, name: "← Inbox" }).click();
+  // Local Done keeps its own Change answer form and its way back to the Inbox.
+  await showDone(page, true);
   await expect(page).toHaveURL(/show=done/);
   await selectRow(page, seed.answered);
-  const card = page.locator(`[data-answer-card="${seed.answered}"]`);
   await card
     .locator("[data-done-record]")
     .getByRole("button", { exact: true, name: "Change answer" })

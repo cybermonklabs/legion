@@ -19,6 +19,7 @@ import {
 } from "../web/src/components/control-names";
 import { control, controlRow, openFilterPanel, shutDisplayMenu } from "./filters";
 import { nextFrames } from "./frames";
+import { openDrawerRow } from "./inbox-drawer";
 import { stubbed } from "./stub/stub-test";
 import {
   closeControlPanel,
@@ -152,12 +153,16 @@ async function expectOneHeaderLine(
   ).toBeLessThanOrEqual(line.room);
 }
 
-/** The page's header line: its `h1`, the search box, and Done, which stands where the link to
- *  the answers page stood (the panels design, 6.2; `DoneControl`). */
-const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'button "Done"'] as const;
+/** The page's header line: its `h1`, the search box, Answered by you, Dismissed and Done. */
+const PAGE_HEADER_LINE = [
+  'h1 "Inbox"',
+  "search box",
+  'link "Answered by you"',
+  'button "Dismissed"',
+  'button "Done"',
+] as const;
 
-/** The drawer's header line: its title, the search box, Done, and its close button. The drawer
- *  draws Done in its line (the panels design, 6.2; `DoneControl`). */
+/** The drawer's header line: its title, the search box, Done and its close button. */
 const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'button "Done"', 'button "Close"'] as const;
 
 /** The height each size draws a control at from `md` up and at 1280 px and over, where
@@ -176,6 +181,58 @@ const BAR_PADDING: Record<ControlSize, string> = {
   compact: "4px 8px 4px 8px",
   toolbar: "4px 8px 4px 8px",
 };
+
+/** The census of R1 read against itself on a drawn page: two shared panel triggers at the same
+ *  place between `top` and the top of the list's first row, one inside the open question's card
+ *  the Inbox's reading column draws (`[data-ask-card]`) and one outside it. Each is moved by as
+ *  much as its own box misses that place, whatever box it is laid out in, and both are read to
+ *  stand between the two lines before the census is. Answers what `straysBetween` then names of
+ *  the two. */
+async function probedStrays(surface: Surface, top: number): Promise<string[]> {
+  const bottom = await topOf(surface.firstRow);
+  const card = surface.root.locator("[data-ask-card]").first();
+  await expect(card, "the Inbox draws no open question's card to probe").toBeVisible();
+  const at: [number, number] = [
+    Math.floor((top + bottom) / 2),
+    Math.round(await surface.firstRow.evaluate((node) => node.getBoundingClientRect().left)) + 8,
+  ];
+  const place = (host: Locator, name: string) =>
+    host.evaluate(
+      (node, [label, y, x]) => {
+        const probe = document.createElement("button");
+        probe.dataset.control = "panel-trigger";
+        probe.dataset.strayProbe = "";
+        probe.setAttribute("aria-label", label);
+        probe.style.cssText = `position:fixed;top:${y}px;left:${x}px;width:24px;height:8px`;
+        node.append(probe);
+        const box = probe.getBoundingClientRect();
+        probe.style.top = `${y + (y - box.top)}px`;
+        probe.style.left = `${x + (x - box.left)}px`;
+      },
+      [name, ...at] as [string, number, number]
+    );
+  try {
+    await place(card, "probe inside the card");
+    await place(surface.root, "probe outside the card");
+    const placed = await surface.root.evaluate((node) =>
+      [...node.querySelectorAll("[data-stray-probe]")].map((probe) => {
+        const box = probe.getBoundingClientRect();
+        return { name: probe.getAttribute("aria-label") ?? "", top: box.top };
+      })
+    );
+    expect(
+      placed.filter((probe) => probe.top < top || probe.top >= bottom),
+      `the probes stand between ${top}px and ${bottom}px`
+    ).toEqual([]);
+    expect(placed, "both probes are drawn").toHaveLength(2);
+    const named = await straysBetween(surface.root, top, bottom);
+    return named.filter((stray) => stray.includes("probe "));
+  } finally {
+    await surface.root.evaluate((node) => {
+      for (const probe of node.querySelectorAll("[data-stray-probe]")) probe.remove();
+    });
+  }
+}
 
 /** Preserve the settled-layout diagnostics in k-one-row without scheduling a second row. */
 async function expectSingleControlRow(
@@ -212,17 +269,23 @@ async function expectSingleControlRow(
           `${where}: the header line holds no search box`
         ).toHaveCount(1);
       }
-      const strays = await straysBetween(
-        surface.root,
-        headed
-          ? await line.evaluate((node) => node.getBoundingClientRect().bottom)
-          : await topOf(surface.head),
-        await topOf(surface.firstRow)
-      );
+      const top = headed
+        ? await line.evaluate((node) => node.getBoundingClientRect().bottom)
+        : await topOf(surface.head);
+      const strays = await straysBetween(surface.root, top, await topOf(surface.firstRow));
       expect(
         strays,
         `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row${headed ? " and the header line" : ""}`
       ).toEqual([]);
+      // The census's own control: a panel trigger inside the open question's card the reading
+      // column draws is no stray, and the same trigger at the same place outside the card is one.
+      if (name === "Inbox" && !phone) {
+        const probed = await probedStrays(surface, top);
+        expect(
+          probed.map((stray) => stray.replace(/ at -?\d+px$/, "")),
+          `${where}: the census named ${probed.join("; ") || "no probe"}`
+        ).toEqual(['panel-trigger "probe outside the card"']);
+      }
       // At the phone's own width the bar must not widen the page.
       if (phone) await assertPageFits(page);
     }
@@ -312,6 +375,15 @@ test("each page draws every shared control its design gives it, and no other @pr
     const surface = await openSurface(page, name, scene, {
       searchTerm: SURFACE_SEARCH_TERM,
     });
+    if (name === "Inbox drawer") {
+      // Only the drawer's open row draws its question's card and split button. The seed's asks
+      // are newer than its thread, so its second row is another ask; keep the first row closed
+      // for `surface.select`, since an open card draws no mark checkbox.
+      const question = surface.root.locator("[data-inbox-row]").nth(1);
+      const id = await question.getAttribute("data-inbox-row");
+      if (id === null) throw new Error("the drawer's second question has no row id");
+      await openDrawerRow(page, id);
+    }
     // An issue's Artifacts tab draws its two actions as `bar-action`s where its bar is 640 px wide
     // or wider and as items of **More** below (R8), so the one of the two its bar's width does not
     // give it is not looked for. The Inbox's bar below 640 px, the drawer's at every window this
@@ -347,7 +419,7 @@ test("each page draws every shared control its design gives it, and no other @pr
       ).toBeVisible();
       await page.keyboard.press("Escape");
     }
-    // Every control the page draws as it opens, read before anything is pressed, so a page
+    // Every control the opened surface draws, before any narrowing or selection, so a page
     // pointed at a copy of a control is named here rather than found missing by the act that
     // would have driven it. The chip and the selection bar are not among them: a chip is drawn
     // only under a narrowing and a selection bar only under a selection.

@@ -1,0 +1,216 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "launcher",
+    srcs = [
+        "claude.go",
+        "gitlocks.go",
+        "gitpack.go",
+        "launcher.go",
+        "layout.go",
+        "leakcheck.go",
+        "memoryguard.go",
+        "metadata.go",
+        "packrefs.go",
+        "process.go",
+        "process_linux.go",
+        "roleinit.go",
+        "roleinit_linux.go",
+        "roleinit_other.go",
+        "sessionpeer.go",
+        "testpg.go",
+        "volumedelete.go",
+        "volumedir.go",
+        "volumedir_linux.go",
+        "volumedir_other.go",
+        "volumeguard.go",
+        "volumepaths.go",
+        "volumereport.go",
+        "volumetrim.go",
+        "volumeusage.go",
+        "volumewalk.go",
+        "workspaceread.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/launcher",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/memoryguard",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/volumestat",
+        "//packages/daemon/internal/workspace",
+        "//packages/envoy/tlstimeout",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google/externalaccount",
+        "@org_golang_x_sys//unix",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/podsafety",
+            "//packages/envoy/programfile",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/podsafety",
+            "//packages/envoy/programfile",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "launcher_test",
+    timeout = "eternal",  # keep
+    srcs = [
+        "childstarts_test.go",
+        "claude_test.go",
+        "credential_wait_test.go",
+        "daemonend_stray_test.go",
+        "daemonend_test.go",
+        "drain_running_held_test.go",
+        "gitlocks_jj_test.go",
+        "gitlocks_test.go",
+        "gitpack_test.go",
+        "launcher_test.go",
+        "leak_check_test.go",
+        "main_test.go",
+        "memoryguard_agent_test.go",
+        "memoryguard_linux_test.go",
+        "memoryguard_live_test.go",
+        "memoryguard_live_verdict_test.go",
+        "memoryguard_reaping_test.go",
+        "memoryguard_test.go",
+        "metadata_test.go",
+        "metadata_tls_timeout_test.go",
+        "namespace_test.go",
+        "packrefs_test.go",
+        "process_linux_test.go",
+        "processrig_orphan_test.go",
+        "reaporphans_test.go",
+        "roleinit_fork_test.go",
+        "roleinit_group_test.go",
+        "roleinit_microvm_helpers_test.go",
+        "roleinit_microvm_stop_test.go",
+        "roleinit_microvm_test.go",
+        "roleinit_mounts_test.go",
+        "roleinit_review_runner_test.go",
+        "roleinit_review_test.go",
+        "roleinit_temporaries_linux_test.go",
+        "roleinit_test.go",
+        "rolenamespace_test.go",
+        "session_shutdown_test.go",
+        "session_store_test.go",
+        "sessionpeer_linux_test.go",
+        "sessionpeer_test.go",
+        "testpg_disk_doc_test.go",
+        "testpg_disk_test.go",
+        "testpg_reset_line_test.go",
+        "testpg_test.go",
+        "volumedelete_deleter_test.go",
+        "volumedelete_reply_test.go",
+        "volumedelete_shipped_test.go",
+        "volumedelete_test.go",
+        "volumedeletecover_test.go",
+        "volumeguard_test.go",
+        "volumepaths_test.go",
+        "volumetrim_test.go",
+        "volumetrimbounds_test.go",
+        "volumetrimlifecycle_test.go",
+        "volumetrimrefused_test.go",
+        "volumetrimrows_test.go",
+        "volumeusage_test.go",
+        "volumewalk_test.go",
+        "workspace_all_heads_test.go",
+        "workspaceread_answer_test.go",
+        "workspaceread_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon:docker/legion-testpg",  # keep
+        "//packages/daemon/internal/leakguard:all_files",  # keep
+    ],
+    embed = [":launcher"],
+    # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
+    # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
+    # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
+    # the socket's own; the runner's HOME is short (and outside the sandbox, which this target
+    # runs without, it is writable).
+    env_inherit = ["HOME"],  # keep
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/memoryguard",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shim",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/startwalk",
+        "//packages/daemon/internal/testdoc",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/workspace",
+        "//packages/envoy/testexec",
+        "//packages/envoy/tlstimeout",
+        "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sys//unix",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/claim",
+            "//packages/daemon/internal/execfile",
+            "//packages/daemon/internal/lookpath",
+            "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/runtime/shellprefix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/claim",
+            "//packages/daemon/internal/execfile",
+            "//packages/daemon/internal/lookpath",
+            "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/runtime/shellprefix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# The one test the race build cannot run (//go:build !race), for daemon-go's plain legs.
+# keep
+go_test_part(
+    name = "launcher_norace_test",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testpg_disk_doc_extract.txt",
+    ],
+    visibility = [
+        "//packages/daemon/internal/textcheck:__pkg__",
+    ],
+)

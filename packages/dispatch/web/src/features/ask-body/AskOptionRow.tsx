@@ -24,7 +24,7 @@ import type { AskPalette, AskTextRenderer } from "./ask-text";
  *  read the words 41 px in). What a row is - under the pointer, chosen - its fill says, which
  *  runs from that edge to the card's other one; a picked row is its mark and its words at full
  *  strength (22.4 fault 7, rule 8's "Use fewer borders"). */
-const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg py-2 text-sm";
+const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg py-3 text-sm leading-5";
 
 /** The shape of a recorded option (`AskRecordRow`): no box and no fill, the ✓ alone marking
  *  what was chosen, so a settled ask reads as one body (CR-3 of

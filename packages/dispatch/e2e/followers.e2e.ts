@@ -11,6 +11,7 @@ import {
   getIssueEvents,
   listAskFollowers,
 } from "./api";
+import { openAskRecipients } from "./ask-card";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -53,10 +54,14 @@ test("the ask card lists every session that wrote to the ask and a human can unf
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const followers = card.getByRole("region", { name: "Recipients" });
+    // Reaches is a disclosure on the framed card, closed before the reader opens it.
+    await expect(card.getByRole("button", { name: /^Reaches/ })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    await expect(card.getByRole("list", { name: "Followers" })).toHaveCount(0);
+    const followers = await openAskRecipients(card);
     await expect(followers).toContainText("Reaches 2");
-    // The routing list is folded at rest; the count names it, and the chips are inside.
-    await followers.getByRole("button", { name: /^Reaches/ }).click();
     await expect(followers.getByText("Asker (e2e)", { exact: true })).toBeVisible();
     await expect(followers.getByText("Replier (e2e)", { exact: true })).toBeVisible();
     await expect(followers.getByRole("img", { exact: true, name: "Running" })).toHaveCount(2);
@@ -134,9 +139,8 @@ test("the ask card lists the issue's subscribers and removing one cuts the issue
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     await expect(
       recipients.getByRole("list", { name: "Followers" }).locator(`[title='${asker.id}']`)
     ).toHaveCount(1);

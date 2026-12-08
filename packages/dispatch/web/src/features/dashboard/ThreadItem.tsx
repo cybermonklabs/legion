@@ -19,6 +19,7 @@ import type {
   MessageWithTrees,
   MyReplyRow,
 } from "../../api/types";
+import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { newestAttempt } from "../agents/exchange-delivery";
 import { AskAvatar } from "../ask-body/ask-agent";
@@ -40,6 +41,8 @@ import { postDeletion } from "../refs/post-marks";
 import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
+import { quoteInto } from "../threads/quote-reply";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites } from "../threads/thread-layout";
 
 /**
@@ -230,6 +233,9 @@ function ReplyThread({
 }): ReactNode {
   const queryClient = useQueryClient();
   const { agents, reach } = useReachedAgents();
+  // Quote reply (`threads/quote-reply.ts`): the thread's words go into its reply
+  // box, while the root takes a reply and none of the box's is out.
+  const { sending } = useSending(replySendKey(root.id));
   const entry = (post: CommentWithTrees | MessageWithTrees) => (
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
@@ -243,12 +249,18 @@ function ReplyThread({
     // the mark of a value, as the margin's own cards do (`IssueMargin.tsx`); each entry's line
     // and the link mark the page's own words inside it (`EntryView`, `ThreadLink`).
     <div className="space-y-3" {...authorText}>
-      {/* 16 px between replies, the room the design gives rows of one kind, where 8 px read as
-          one block of text (the design's Part 5, 21.2 rule 2; the triage's item 45). */}
-      <ol className="space-y-4">
-        {entry(root)}
-        {replies.map(entry)}
-      </ol>
+      <QuotableText
+        onQuote={
+          postDeletion(root) !== null || sending
+            ? undefined
+            : (blocks) => quoteInto(replySendKey(root.id), blocks)
+        }
+      >
+        <ol className="space-y-4">
+          {entry(root)}
+          {replies.map(entry)}
+        </ol>
+      </QuotableText>
       {postDeletion(root) !== null ? (
         <KeptReplyToDeleted
           actor={root.author}

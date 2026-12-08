@@ -85,7 +85,7 @@ export async function openFilterFields(
 export async function openViewFields(page: Page, within: Locator | Page = page): Promise<Locator> {
   if (!onPhonePage(page, within)) return openDisplayMenu(page, "View", within);
   await showPhoneOptions(page);
-  return phoneOptions(page);
+  return phoneOptions(page).locator("[data-view-fields]");
 }
 
 /**

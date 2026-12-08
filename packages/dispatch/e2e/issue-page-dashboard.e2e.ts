@@ -47,10 +47,10 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import {
+  ASK_APPROVAL_WORDS,
   ASK_DECLINE_WORDS,
   ASK_FORM_WORDS,
   ASK_KIND_WORDS,
-  ASK_LINE_WORDS,
 } from "../web/src/features/ask-body/ask-body-words";
 import {
   DECISION_ACT_WORDS,
@@ -1035,12 +1035,8 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   await phase(browser, seeded, async (page, seed) => {
     const waiting = waitingOf(issuePage(page));
     const roles = SEEDED_LEGION.roles.filter((role) => role.state !== "retired");
-    // Dashboard's own words, and the words of the ask card, the decision card and a thread item
-    // that the first five items draw between them: two threads, the stale approval and the
-    // approval request, whose card names its kind in its head (`ASK_KIND_WORDS`, the design's
-    // Part 2, 9.2 row 1), and a decision. The card answers an approval request with the
-    // request's own two options and no Answer, and it hands a question on with "Asked of", so
-    // both of those words stand with the questions, below the first five.
+    // The first five draw two threads, a stale review, a framed approval request and a decision.
+    // The request keeps dedicated approval actions and its note's plain Reply.
     const labels = [
       DASHBOARD_WORDS.parts.phase,
       DASHBOARD_WORDS.parts.waiting,
@@ -1052,6 +1048,7 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       DASHBOARD_WORDS.thread_link,
       PRESET_NAMES.verification,
       ASK_KIND_WORDS.approval,
+      ASK_APPROVAL_WORDS.reply,
       DECISION_STATE_WORDS.waiting_review,
       DECISION_ACT_WORDS.keep,
     ];
@@ -1077,21 +1074,19 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
         chrome: [...labels, DASHBOARD_WORDS.next_five, ...authorLine.chrome],
       });
 
-      // Every item: the questions below the first five add the urgency word, an option, the
-      // kind's word, which the card's head draws on every card, Answer, which sends a
-      // question's answer, and "Waiting on", the line that says whose turn a question is. That
-      // line reads "Asked of" only where it names an agent a question was handed on to
-      // (`ask-body/AskHandOn.tsx`); every open question of this seed waits on the reader, a
-      // person, so it says "Waiting on" and names them beside it.
+      // The remaining shared question cards add their kind, urgency and explicit sends.
+      // Every seeded question waits on this reader, so none draws an own-turn label.
       await nextFive(waiting).click();
       await expectItemsDrawn(waiting, seed.items, `every item ${at}`);
+      await expect(waiting.locator('[data-testid^="turn-"]')).toHaveCount(0);
       await expectMarked(page, seed, `every item ${at}`, {
         author: [...values, seed.asks.byOption.option, ...authorLine.author],
         chrome: [
           ...labels,
           ASK_KIND_WORDS.question,
           URGENCY_LABELS.high,
-          ASK_LINE_WORDS.waiting_on,
+          ASK_DECLINE_WORDS.decline,
+          ASK_FORM_WORDS.ask_back,
           ASK_FORM_WORDS.answer,
           ...authorLine.chrome,
         ],
@@ -1147,7 +1142,8 @@ function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
 // On the new page at 1440 px, with every item drawn,
 // Dashboard uses only page colours. First check that the controls are present:
 // the decision's heading, author, dot, time, state, statement link and actions; the ask's
-// options, descriptions and Decline action. On the old runtime these draw off the palette.
+// options, descriptions and its split button - Answer, and the chevron whose menu holds Decline
+// to answer. On the old runtime these draw off the palette.
 // SLOW(>=2s): the whole Dashboard seed, then one load of the bare address, one press of the
 // control under the first five, and in each scheme a read polled until its colours settle.
 test("Dashboard draws only the page's colours, in light and in dark", async ({ browser }) => {
@@ -1178,7 +1174,8 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
         ask.getByRole("radio", { exact: true, name: `${label} ${description}` }),
         ask.getByText(description, { exact: true }).first(),
       ]),
-      ask.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }),
+      ask.locator("[data-ask-action]"),
+      ask.getByRole("button", { exact: true, name: "More actions" }),
     ]) {
       await expect(drawn).toBeVisible();
     }

@@ -12,6 +12,7 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   answerAsk,
   createAsk,
@@ -24,6 +25,7 @@ import {
   listMyAnswers,
   mintAgentToken,
 } from "./api";
+import { pressMenuItem } from "./ask-card";
 import {
   ASK_TODAY,
   type AskTodayDecision,
@@ -35,8 +37,9 @@ import {
   seedAskToday,
   writeDecision,
 } from "./dashboard-seed";
-import { literal } from "./dashboard-support";
-import { documentEditor } from "./editor";
+import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
+import { documentEditor, setSheet } from "./editor";
+import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
@@ -49,7 +52,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
-import { replyRowId } from "./inbox-threads";
+import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { issuePagePhone, viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
@@ -367,26 +370,21 @@ async function expectRow(
   expect(sameLine, "the time opens a line of its own").toBe(true);
 }
 
-/** The words of an open ask take the body's whole column - the box beside the bullet's gutter,
- *  or the body itself in the card, which draws no bullet (CR-4 of
- *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be: its byline's avatar is
- *  the first line's mark and the words start at the card's own content edge) - their left and
- *  right edges within 2 px of its own; and "Asked of", where `askedOf` says the ask has it,
- *  stands under the words. */
-async function expectWholeColumn(body: Locator, question: string, askedOf: boolean): Promise<void> {
+/** The words fill their actual column, with no obsolete inline hand-on control. */
+async function expectWholeColumn(body: Locator, question: string): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   await expect(words).toBeVisible();
-  // The words are drawn, waited for above, and the column and Asked of are drawn with them.
+  // The words are drawn, waited for above, and the column is drawn with them.
   const place = await words.evaluate((node) => {
     const root = node.closest("[data-ask-body]");
     const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling ?? root;
-    const handOn = root?.querySelector("[data-ask-hand-on]");
+    const hasHandOn = root?.querySelector("[data-ask-hand-on]") != null;
     const own = node.getBoundingClientRect();
     const box = column?.getBoundingClientRect();
     return {
       column: box === undefined ? null : { left: box.left, right: box.right },
-      handOnTop: handOn?.getBoundingClientRect().top ?? null,
-      words: { bottom: own.bottom, left: own.left, right: own.right },
+      hasHandOn,
+      words: { left: own.left, right: own.right },
     };
   });
   if (place.column === null) throw new Error("the ask body draws no column beside its bullet");
@@ -398,14 +396,7 @@ async function expectWholeColumn(body: Locator, question: string, askedOf: boole
     Math.abs(place.words.right - place.column.right),
     "the words do not reach the column's right edge"
   ).toBeLessThanOrEqual(2);
-  if (!askedOf) {
-    expect(place.handOnTop, "a settled ask draws Asked of").toBeNull();
-    return;
-  }
-  if (place.handOnTop === null) throw new Error("the open ask draws no Asked of");
-  expect(place.handOnTop, "Asked of does not stand under the words").toBeGreaterThanOrEqual(
-    place.words.bottom - 1
-  );
+  expect(place.hasHandOn, "the ask body draws an inline Asked of control").toBe(false);
 }
 
 async function expectOrdered(parts: readonly Locator[]): Promise<void> {
@@ -470,6 +461,7 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         ...(surface.changing ? [] : [button(body, "Decline to answer")]),
         button(body, surface.changing ? "Cancel" : "Ask back"),
         button(body, surface.changing ? "Save answer" : "Answer"),
+        ...(surface.changing ? [] : [button(body, "More actions")]),
       ]);
 
       if (surface.multiple) {
@@ -497,6 +489,8 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
  *  hers: the first line names her and whom she acted for (`askAsCarol`). */
 const LONG_QUESTION =
   "Which of the three orders should the next batch take, now that the list changes several times an hour and a reader on a phone sees the newest items first?";
+
+const THREAD_QUESTION = "Which orders work for the next batch?";
 
 /** carol's open ask on the seeded issue, written with a personal token she minted through her
  *  agent's session, so its author is a person acting through a session. It waits on the issue's
@@ -559,6 +553,45 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
+    // Dashboard only lists unread replies. Open it before either Inbox thread card can mark
+    // the reply read.
+    name: "Dashboard's reply-thread item",
+    ownRecord: true,
+    async open(page, seed) {
+      if (hasReadingPane(page)) await wide(page);
+      // Hold read marks while Dashboard pages to this unread reply.
+      await holdReadMarks(page);
+      await page.goto(presetPath(seed.key, "dashboard"));
+      const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
+      const count = countOf(waiting);
+      await expect(count).toHaveText(/^\d+$/);
+      // The count is drawn, waited for above, and the seed writes nothing more after it.
+      const total = Number(await count.innerText());
+      for (let drawn = 5; drawn < total; drawn += 5) await nextFive(waiting).click();
+      return {
+        asker: seed.plannerName,
+        card: waiting.getByTestId(`dashboard-item-thread-${seed.records.thread}`),
+        question: THREAD_QUESTION,
+      };
+    },
+  },
+  {
+    name: "the Inbox drawer's reply-thread card",
+    ownRecord: true,
+    async open(page, seed) {
+      if (hasReadingPane(page)) await wide(page);
+      await page.goto("/agents");
+      await peekTrigger(page).click();
+      await openDrawerRow(page, replyRowId(seed.records.thread));
+      const row = drawer(page).locator(inboxRow(page, replyRowId(seed.records.thread)));
+      return {
+        asker: seed.plannerName,
+        card: ask(row.locator("[data-inbox-thread-card]"), seed.records.thread),
+        question: THREAD_QUESTION,
+      };
+    },
+  },
+  {
     name: "the Inbox's reply-thread card",
     ownRecord: true,
     async open(page, seed) {
@@ -568,7 +601,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
       return {
         asker: seed.plannerName,
         card: ask(inboxPane(page).locator('[data-inbox-thread-body="ask"]'), seed.records.thread),
-        question: "Which orders work for the next batch?",
+        question: THREAD_QUESTION,
       };
     },
   },
@@ -637,7 +670,7 @@ test("the first line stands above the question on every surface @phone", async (
       } else {
         await expectRow(body, shown.question, shown.asker);
       }
-      await expectWholeColumn(body, shown.question, true);
+      await expectWholeColumn(body, shown.question);
     });
   }
 });
@@ -759,7 +792,7 @@ test("the first line of an answered ask stands above it in change mode @phone", 
   const body = card.locator(BODY);
   await expect(body).toHaveCount(1);
   await expectRow(body, "Which batch should run first?", data.plannerName);
-  await expectWholeColumn(body, "Which batch should run first?", false);
+  await expectWholeColumn(body, "Which batch should run first?");
 });
 
 // SLOW(>=2s): seed the real records and read the untouched answer field on each surface.
@@ -973,6 +1006,7 @@ test("the reading pane draws its approval in the card and the block draws the bo
     ask(drawer(page), data.asks.approval.id).locator("[data-ask-card-head] [data-ask-kind]")
   ).toContainText("Approval request");
   await expect(approval.getByText(/^Approved at version /)).toBeVisible();
+  await expect(approval.getByText("Approval requested", { exact: true })).toHaveCount(0);
   await expect(button(approval, "Show diff")).toBeVisible();
 });
 
@@ -1447,8 +1481,10 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
 });
 
 /** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, and the one read R21 adds. In particular a document read here must be for the
- *  document actually drawn, never another document on a surface that shows only a decision card. */
+ *  already use, the one read R21 adds and the two a decision block's card adds (its question
+ *  read where its card is drawn outside its block, and the picture it holds). In
+ *  particular a document read here must be for the document actually drawn, never another
+ *  document on a surface that shows only a decision card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
@@ -1516,6 +1552,10 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
+    // A decision block's card drawn outside its block - a row of the drawer, a turn of the
+    // Conversation, the Decisions tab - reads the block's question with its writer's marks from
+    // the block's document (`useBlockQuestion`), and draws the picture that question holds.
+    if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
     if (sent.pathname === `${api}/me/replies`) {
       return (
         sent.searchParams.get("kind") === "reply,agent" ||
@@ -1803,8 +1843,8 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await wide(page);
   await page.goto("/agents");
   await peekTrigger(page).click();
-  await drawer(page).locator("[data-inbox-filter]").click();
-  await button(drawer(page), "Filter by assignee").click();
+  const filter = await openFilterPanel(page, drawer(page));
+  await button(filter, "Filter by assignee").click();
   await page.getByRole("button", { name: "Clear assignee" }).click();
   for (const [part, id] of open) {
     // One row of the drawer is open at a time, as its card (the design's Part 2, 9.1).
@@ -1823,8 +1863,14 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await showQuestionChoice(shaped);
   await button(shaped, "Ask back instead").waitFor({ state: "visible" });
   await capture("Conversation/questionShaped/choice", shaped);
+  // Today's card opens Decline to answer from its split button's menu; the
+  // legacy build the inventory is also recorded on draws a button of that name.
   const decline = turn(page, seeded.byOption);
-  await button(decline, "Decline to answer").click();
+  const declineButton = button(decline, "Decline to answer");
+  // The card was captured whole above, so its controls are drawn: one read names the build.
+  const legacyDecline = (await declineButton.count()) > 0;
+  if (legacyDecline) await declineButton.click();
+  else await pressMenuItem(decline, "decline");
   const dialog = page.getByRole("dialog", { name: "Decline to answer" });
   await capture("Conversation/byOption/decline", dialog);
   await button(dialog, "Cancel").click();
@@ -1885,6 +1931,23 @@ const OLD_DECLINE =
 const NEW_DECLINE =
   "The question closes with no answer, and the agent that asked decides without one";
 
+/** What a legacy inventory reads on an open ask's card that today's card leaves, on purpose, to
+ *  its split button's menu, to the picker that menu opens and to the popover the asker's name
+ *  opens - none of which the inventory opens - or no longer draws: Decline to
+ *  answer and Ask back, the hand-on control and its "Asked of", the Reaches list's region, the
+ *  approval request's mark, and the turn line's "Waiting on" "you", which names no turn of the
+ *  reader's own now. The Reaches toggle's own name counts its sessions (`/^Reaches \d/`). */
+const R7_DROPPED: Readonly<Record<string, true>> = {
+  "Approval requested": true,
+  "Ask back": true,
+  "Asked of": true,
+  "Decline to answer": true,
+  "Hand this question to": true,
+  Recipients: true,
+  "Waiting on": true,
+  you: true,
+};
+
 function compareInventory(before: Inventory, after: Inventory): void {
   const losses: string[] = [];
   for (const [part, old] of Object.entries(before.records)) {
@@ -1908,8 +1971,11 @@ function compareInventory(before: Inventory, after: Inventory): void {
       now.sharedAskBody ||
       (part === "Conversation/byOption/decline" &&
         after.records["Conversation/byOption"]?.sharedAskBody === true);
+    // The decline dialog's record keeps its own Decline to answer: only a card leaves those parts out.
+    const card = part !== "Conversation/byOption/decline";
     const dropped = (name: string) =>
       name === DISCLOSURE ||
+      (card && (Object.hasOwn(R7_DROPPED, name) || /^Reaches \d/.test(name))) ||
       (isDecisionTab &&
         (name === "Shaped in the spec:" || /^Block [^ ]+$/.test(name) || name === "Send"));
     for (const { name, role } of old.controls) {

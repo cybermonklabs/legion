@@ -86,8 +86,9 @@ lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it wi
 build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
-out of that same set, and dispatch-memory and dispatch-multiprocess, whose ceiling step and tests
-read its modules and objects), go-browser-binaries (the binaries job of
+out of that same set, the two jobs of .github/workflows/ci-job-dispatch-memory.yaml and
+dispatch-multiprocess, whose tests and ceiling steps (dispatch-memory-cistore has none) read its
+modules and objects), go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
 lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
 os/user build other files without cgo, so they and every package above them have other keys, and
@@ -389,13 +390,14 @@ choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different 
 the build cache. The fill now runs `go test -count=1 -run '^$'`, which builds and starts each
 binary as envoy-go's go test does, to the last cached action, and runs no test, since `^$`
 matches none. Every TestMain of the module opens a database, a NATS server or a build only when
-a test asks for one (storetest under Main or Run, testdb, testnats and cmdtest are lazy), but for
-storetest.MainEager, which makes its templates in TestMain only where DISPATCH_TEST_DATABASE_URL
-is set (the fill sets none) and never under -test.list; a template it cannot make fails each test
-that asks for it, not the binary. So each binary starts and exits; the fill has no Postgres, so a
-TestMain that always opened one at its start would fail the fill and say so. The natslive build
-covers the five packages envoy-go's natslive step tests, not internal/testnats alone. -count=1
-keeps the fill from saving test results, as every reader passes it too.
+a test asks for one (testdb, testnats and cmdtest are lazy), but for storetest's: under Main or
+Run it finds or makes Open's template in TestMain, and under MainEager or RunEager its filled
+templates too, only where DISPATCH_TEST_DATABASE_URL is set (the fill sets none) and never under
+-test.list; a template it cannot make fails each test that asks for it, not the binary. So each
+binary starts and exits; the fill has no Postgres, so a TestMain that always opened one at its
+start would fail the fill and say so. The natslive build covers the five packages envoy-go's
+natslive step tests, not internal/testnats alone. -count=1 keeps the fill from saving test
+results, as every reader passes it too.
 
 Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
 runs 45722872667 before and 45722872215 after; the unit step under `go test -debug-actiongraph`):
@@ -547,8 +549,11 @@ Go version (restore-keys). It saves only on a miss of the exact key in a push, s
 workflow_dispatch run: a run of any other event (pull_request, pull_request_target, merge_group,
 issue_comment, workflow_run and the rest) may hold another person's code, so it restores the entry
 and never saves it. The workflow's push to main is where the entry lands in the scope every later
-run reads. check-ci-filters.sh's cache-family rule reads the workflow's own actions/cache steps and
-not a composite action's, so it holds nothing of these two families; the "Caches" paragraph of
+run reads. check-ci-filters.sh's cache-family rule reads each restore of a composite action once
+for every step that uses the action, with the inputs that step gives it or the action's defaults
+for them, and holds its key and paths to a fill workflow's save of its family. No fill workflow
+saves either of these families: each action's own save writes its family, so of these two the
+rule holds only that a save writes each. The "Caches" paragraph of
 .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs is the record
 of their restores and saves.
 
@@ -568,13 +573,47 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the airlock-lean job restores,
-whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
+Five entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
+whose key is the content of the Lean toolchain the model names rather than a Go version, the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
-the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
-ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
-(.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores). Two more went with the
-jobs that read them.
+the script that builds it, which the dispatch-builds job fills, and lint's two Bazel caches, which
+the bazel job fills (.github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores). The changes
+job's two entries are ci-caches-changes.yaml's, which runs once per commit rather than one run at a
+time (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores). Two more went with
+the jobs that read them.
+
+## The Bazel caches lint restores
+
+Two Bazel caches, which .github/actions/setup-bazel restores in ci.yaml's lint job for its Gazelle
+check (.github/ci-notes/ci-job-lint.md#the-gazelle-check-of-a-pull-requests-go-packages), the one
+Bazel step of ci.yaml's run. The bazel job fills both on every push to main, on ubuntu-24.04-arm,
+lint's runner:
+
+- `bazel-repository-<os>-<arch>-<commit>`: Bazel's repository cache, the downloads Bazel keeps by
+  their sha256, the Go SDK the root go.work names among them, at /tmp/legion-bazel/repository-cache.
+- `bazel-disk-<os>-<arch>-[lint]-<commit>`: lint's disk cache, the actions and outputs of
+  Gazelle's build, at /tmp/legion-bazel/disk-cache. The job id stands in brackets, so that a
+  prefix ending in one job's id never takes the newest entry of a job whose id starts with it.
+
+The bazel job alone saves them, under the commit; no pull request or merge group saves either,
+since setup-bazel restores and never saves. lint restores each under the key without the commit,
+with that key followed by `-` as restore-keys, so it takes the newest fill of main. The fill restores
+them first through the same action, builds //:gazelle with `--config=ci`, the configuration lint's `bazel run` reads,
+so the actions it caches are the ones lint looks up, and keeps only what that build read or wrote:
+Bazel touches each disk cache file it reads and the file of each repository cache entry it reads,
+so each file older than a stamp the fill takes after its restores is one this head's build does
+not read, and is deleted before the save. refill-superseded then deletes the entries the new ones
+replaced (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
+Bazel 8.9.0 keeps the repository contents cache off unless `--repo_contents_cache` is given, since that option's default is empty ([RepositoryOptions.java](https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java#L53-L67)); this setup gives no such option, so the prune sees only the download cache's `content_addressable/` entries.
+
+The path is /tmp/legion-bazel, one fixed path outside the runner's work directory: the runner
+gives a container job's steps $RUNNER_TEMP as /__w/_temp, and actions/cache hashes the path into the
+entry's version, so a path under it would never be restored by a container job.
+
+A miss costs lint's Gazelle check the build of Gazelle from source: 195 s from an empty cache,
+where a warm one takes 6 to 11 s. A repository cache miss downloads again what the entry held. A
+fill that fails saves nothing, so lint keeps main's last good entries. A pull request that changes
+no `.go` file restores neither entry.
 
 ## The two entries that went with the jobs that read them
 
@@ -623,8 +662,8 @@ in that run, its builds 98 s of it.
 ## What the refill-superseded job deletes, and why it is a job of its own
 
 The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race,
-go-envoy-darwin-vet and go-browser-binaries that the fills replaced, deleted once each fill has
-saved its new one. Each fill saves a new entry, over a
+go-envoy-darwin-vet and go-browser-binaries, and lint's two Bazel caches, that the fills replaced,
+deleted once each fill has saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used
 entries, which can be another family's live one. For each family and architecture this keeps one
@@ -639,10 +678,11 @@ no such entry and stays. None is deleted unless the new key is among this ref's 
 that did not land leaves the old entries in place.
 
 A job of its own, so the token that may delete caches is in no job that builds code. Its legs, and
-those of envoy-infra-superseded, dispatch-builds-superseded and ci-caches-changes.yaml's
-superseded job, run .github/scripts/cache-superseded.sh, which took the three step bodies out of
-ci-caches.yaml when that file came near its 64,000 bytes (a file at that size moves its bodies to
-.github/scripts). A cache key is text any build that saves on this ref chose, so the
+those of envoy-infra-superseded, dispatch-builds-superseded, ci-caches-changes.yaml's superseded
+job and codeql.yaml's gomod-superseded, run .github/scripts/cache-superseded.sh, which took the
+three step bodies out of ci-caches.yaml when that file came near its 64,000 bytes (a file at that
+size moves its bodies to .github/scripts).
+A cache key is text any build that saves on this ref chose, so the
 script never splits or prints one raw: the list stays JSON, jq selects the numeric ids to delete,
 and each id is checked to be a number before `gh cache delete` gets it. One leg per family and
 architecture, each keeping the key that fill's leg saved, under the output name the fill gives it;
@@ -744,13 +784,39 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-The elan home ci.yaml's airlock-lean job restores, the Lean toolchain that job's `lake build` needs.
-The elan job runs no setup-go and fills no Go family: the key is the runner's architecture, since
-elan and the toolchain are binaries of it, and the content of the lean-toolchain the model names,
-since that file is what decides which toolchain elan installs, so the entry is refreshed when the
-model moves to another Lean and at no other time. install-elan puts elan under $RUNNER_TEMP/elan and
+Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml, which ci.yaml's
+formal-models calls, and ci-results.yaml's job formal-models, where a program check names a Lean
+model. Both restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
+toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
+another Lean toolchain, add its key to both restores and to the elan job.
+The key includes the runner's architecture because elan and the toolchain are its binaries.
+The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner airlock-lean runs on.
+The elan job runs on ubuntu-24.04-arm, the runner both readers use at both depths.
+
+## The two fuzz corpus families
+
+Two jobs keep the Go fuzz corpus of the models, each in a family of its own.
+
+ci-job-formal-models.yaml's legs, which ci.yaml's formal-models calls, restore
+`formal-models-fuzz-<os>-<arch>-<model>:`. The select job publishes each fuzz model's prefix: the
+runner's OS and architecture and the model ID, with a colon ending the ID, so `airlock:` cannot
+match `airlock-v2:`. Each leg appends its own run ID and attempt to the prefix, so a failed-only
+rerun that reuses the select job's output still saves under the new attempt's key. Legs at both
+depths restore the newest corpus under that prefix. Only a `deep` leg on `refs/heads/main` saves,
+using the restore step's `cache-primary-key`, and the one deep run of main these legs have is a
+deep dispatch of ci.yaml on main
+(.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth). A branch's deep
+dispatch restores but leaves no entry.
+
+ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
+depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
+and a branch's deep call saves to that branch's cache scope, which main does not read
+(.github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input).
+
+Nothing prunes either family. GitHub evicts an entry no run has read for 7 days, and a restore
+reads only the newest entry of a prefix, so a family holds about a week of entries for each ref
+that saves.
 
 ## The two entries the changes job restores
 

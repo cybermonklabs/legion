@@ -99,11 +99,15 @@ test("on the phone layout a row holds, in order, its checkbox, who wrote, its st
   const urgent = inboxIssue("ask-urgent", "CORE-1", "Ship the lease handover now?", {
     approval_gate: [
       {
-        approval: { latest_version: 2, state: "approved", version: 2 },
+        approval: { carries_version: 2, latest_version: 2, state: "approved", version: 2 },
         artifact_id: "a-1",
         step: "spec",
       },
-      { approval: { latest_version: 1, state: "awaiting" }, artifact_id: "a-2", step: "criteria" },
+      {
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+        artifact_id: "a-2",
+        step: "criteria",
+      },
     ],
     issue: { assignee: "alice", key: "CORE-1", status: "in_progress", title: "CORE-1 title" },
     priority: 1,

@@ -1,6 +1,8 @@
 /** @stack real opens the margin ask composer on the live document */
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
+import { openAskRecipients } from "./ask-card";
+import { askCard } from "./inbox-pane";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -70,10 +72,12 @@ test("an untitled session reads the same on the Agents page, the ask card, its f
     await expect(page.getByRole("heading", { level: 2, name: label })).toBeVisible();
 
     await page.goto("/");
-    const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    const card = await askCard(page, ask.id);
+    await expect(
+      card.locator("[data-ask-byline]").getByText("An agent", { exact: true })
+    ).toHaveCount(1);
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     // The card's byline and follower chip both name an untitled session "An agent", with its
     // full id as the tooltip and its own live destination. The Agents page keeps its short-id
     // label.

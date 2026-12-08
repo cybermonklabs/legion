@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo } from "react";
 
+import { INBOX_PATH } from "../../app-route-paths";
 import {
   addressPath,
   choiceParam,
@@ -49,11 +50,9 @@ export interface InboxRoute {
    *  array is the cleared filter, every question; a value is a person's lowercase email or the
    *  literal `unassigned`. */
   assignees?: readonly string[];
-  /** `?show=done`, the Inbox's **Done**: what the reader has dismissed out of their Inbox and
-   *  every ask they answered or replied to, newest handled first (the panels design, 6). Absent
-   *  is the Inbox itself, every undismissed row, read or not. An older `?show=dismissed` reads as
-   *  Done, and is written back as `?show=done`. */
-  show?: "done";
+  /** Dismissed is the windowed thread list; Done is the existing local handled-items view.
+   *  Neither address redirects to the other. Absent is the Inbox itself. */
+  show?: "dismissed" | "done";
   sort?: InboxSort;
   group?: InboxGroupBy;
   /** The chosen values of each filter field, one comma list per field in the address. A field
@@ -61,14 +60,10 @@ export interface InboxRoute {
   filters?: Partial<Record<InboxFilterField, readonly string[]>>;
 }
 
-/** An agent narrowing or Done leaves no section switch. */
+/** An agent narrowing or a handled view leaves no section switch. */
 function allowsSection(route: InboxRoute): boolean {
-  return route.agent === undefined && route.show !== "done";
+  return route.agent === undefined && route.show === undefined;
 }
-
-/** The word `?show=` carried before Done held the Dismissed view: an old link or bookmark of
- *  that view, which opens Done (the panels design, 6.2). */
-const SHOW_DISMISSED = "dismissed";
 
 /** `?agent=`, `?item=`, `?q=`, and each filter field's comma list as written. */
 const TEXT = textParam();
@@ -151,7 +146,7 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   if (assignees.length > 0 || everyone) {
     route.assignees = assignees;
   }
-  const show = params.get("show") === SHOW_DISMISSED ? "done" : SHOW.read(params, "show");
+  const show = SHOW.read(params, "show");
   if (show !== "inbox") {
     route.show = show;
   }
@@ -203,7 +198,7 @@ export function buildInboxPath(route: InboxRoute = {}): string {
   for (const field of INBOX_FILTER_FIELDS) {
     TEXT.write(query, field, (route.filters?.[field] ?? []).join(","));
   }
-  return addressPath("/", query);
+  return addressPath(INBOX_PATH, query);
 }
 
 /**
@@ -235,10 +230,8 @@ export function useInboxRoute(): readonly [
     [go]
   );
   // An address `useInboxRoute` writes otherwise than it reads: a section beside an agent
-  // narrowing or Done, or Done under its older word.
-  const stale =
-    pathname === "/" &&
-    ((!allowsSection(route) && params.has("section")) || params.get("show") === SHOW_DISMISSED);
+  // narrowing or a handled-items view.
+  const stale = pathname === "/" && !allowsSection(route) && params.has("section");
   useEffect(() => {
     if (stale) go(buildInboxPath(route), { state });
   }, [go, route, stale, state]);

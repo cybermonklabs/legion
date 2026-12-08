@@ -1,0 +1,573 @@
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
+    "TestExecLearnsOfAGrantAfterAFullHold",
+    "TestExecLearnsOfTheGrantWithinASecond",
+    "TestIdentity",
+]
+
+# The store-form rows whose passes the envoy-go-skips job counts on each backend (backend-count.sh).
+# keep
+BACKEND_COUNT = [
+    "TestEverySecretFormNamesTheSourceItUses",
+    "TestNoSecretFormAsksTheBrokerForACredential",
+    "TestTheChainSkipsAbsenceAndStopsOnABrokenSource",
+    "TestUseCommandOutsideASessionReachesTheMachineSource",
+]
+
+go_library(
+    name = "cipher_lib",
+    srcs = [
+        "airlock.go",
+        "answer_words.go",
+        "chain.go",
+        "children.go",
+        "client.go",
+        "client_settings.go",
+        "client_transport.go",
+        "config.go",
+        "config_owner_other.go",
+        "config_owner_unix.go",
+        "enroll.go",
+        "files.go",
+        "grant.go",
+        "identity.go",
+        "identity_version_linux.go",
+        "identity_version_other.go",
+        "launcher_linux.go",
+        "launcher_other.go",
+        "login.go",
+        "machine.go",
+        "machinecache.go",
+        "machinecache_lock_other.go",
+        "machinecache_lock_unix.go",
+        "main.go",
+        "pod.go",
+        "pod_lock_other.go",
+        "pod_lock_unix.go",
+        "proofsource.go",
+        "proxy_trust.go",
+        "proxy_trust_read_other.go",
+        "proxy_trust_read_unix.go",
+        "register.go",
+        "removed_github_flags.go",
+        "result_grant.go",
+        "secret.go",
+        "secret_core_linux.go",
+        "secret_core_other.go",
+        "secret_core_unix.go",
+        "secret_create.go",
+        "secret_prompt_darwin.go",
+        "secret_prompt_linux.go",
+        "secret_prompt_other.go",
+        "secret_prompt_unix.go",
+        "secret_raise_other.go",
+        "secret_raise_unix_other.go",
+        "secret_retag.go",
+        "secret_signal_darwin.go",
+        "secret_signal_linux.go",
+        "secret_tags.go",
+        "sign.go",
+        "signin_renewer.go",
+        "signin_renewer_other.go",
+        "signin_renewer_unix.go",
+        "source.go",
+        "ttl.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/cipher",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/cipher/helper",
+        "//packages/envoy/internal/cipher/leasetime",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/proxyrules",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/backends",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fileowner",
+        "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/internal/procgroup",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
+        "//packages/envoy/internal/serverwait",
+        "//packages/envoy/internal/shellword",
+        "//packages/envoy/internal/tlsalert",
+        "//packages/envoy/tlstimeout",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_x_term//:term",
+    ] + select({
+        "@rules_go//go/platform:aix_ppc64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_386": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_arm": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:darwin_386": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:darwin_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:darwin_arm": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:darwin_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:dragonfly_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:freebsd_386": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:freebsd_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:freebsd_arm": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:freebsd_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:illumos_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:ios_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:ios_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_386": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_arm": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips64le": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mipsle": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_ppc64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_ppc64le": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_riscv64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_s390x": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:netbsd_386": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:netbsd_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:netbsd_arm": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:netbsd_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:openbsd_386": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:openbsd_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:openbsd_arm": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:openbsd_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:solaris_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_binary(
+    name = "cipher",
+    embed = [":cipher_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "cipher_test",
+    timeout = "long",  # keep
+    srcs = [
+        "airlock_git_test.go",
+        "airlock_redact_linux_test.go",
+        "airlock_run_test.go",
+        "airlock_test.go",
+        "airlock_vars_test.go",
+        "answer_decoders_test.go",
+        "answer_fields_line_test.go",
+        "answer_id_test.go",
+        "broker_values_line_test.go",
+        "brokerbase_test.go",
+        "brokercall_linux_test.go",
+        "chain_signin_renewal_test.go",
+        "chain_test.go",
+        "children_linux_test.go",
+        "cli_printed_test.go",
+        "client_tls_timeout_test.go",
+        "client_transport_test.go",
+        "config_test.go",
+        "config_unix_test.go",
+        "devstore_test.go",
+        "enroll_draining_test.go",
+        "exec_wait_retry_test.go",
+        "exec_wait_test.go",
+        "grant_test.go",
+        "hostmode_linux_test.go",
+        "hostmode_test.go",
+        "identity_harness_test.go",
+        "identity_version_test.go",
+        "keydir_printed_test.go",
+        "login_printed_test.go",
+        "login_test.go",
+        "machine_linux_test.go",
+        "machine_login_slow_broker_linux_test.go",
+        "machine_registrations_linux_test.go",
+        "machine_test.go",
+        "machinecache_test.go",
+        "main_test.go",
+        "memory_rig_test.go",
+        "modules_test.go",
+        "nocredential_linux_test.go",
+        "out_printed_test.go",
+        "pod_broker_test.go",
+        "pod_concurrent_e2e_test.go",
+        "pod_enroll_test.go",
+        "pod_projects_test.go",
+        "pod_redact_test.go",
+        "pod_renew_command_test.go",
+        "pod_test.go",
+        "pod_token_test.go",
+        "proofkinds_test.go",
+        "proxy_trust_command_test.go",
+        "proxy_trust_fifo_linux_test.go",
+        "proxy_trust_fifo_test.go",
+        "proxy_trust_grant_reuse_test.go",
+        "proxy_trust_key_test.go",
+        "proxy_trust_read_unix_test.go",
+        "proxy_trust_store_vars_test.go",
+        "proxy_trust_test.go",
+        "reason_projects_linux_test.go",
+        "redact_core_test.go",
+        "refusal_line_test.go",
+        "register_draining_test.go",
+        "release_command_test.go",
+        "relogin_linux_test.go",
+        "relogin_refused_linux_test.go",
+        "removed_github_flags_test.go",
+        "renew_outage_test.go",
+        "renew_test.go",
+        "request_detail_test.go",
+        "resolver_test.go",
+        "result_grant_test.go",
+        "result_grant_tls_timeout_test.go",
+        "secret_aws_printed_test.go",
+        "secret_broker_calls_test.go",
+        "secret_create_signal_linux_test.go",
+        "secret_create_test.go",
+        "secret_e2e_test.go",
+        "secret_gcp_create_test.go",
+        "secret_gcp_deleted_retag_test.go",
+        "secret_gcp_linux_test.go",
+        "secret_gcp_order_test.go",
+        "secret_gcp_printed_test.go",
+        "secret_gcp_proxy_test.go",
+        "secret_gcp_test.go",
+        "secret_guard_rewrite_test.go",
+        "secret_job_harness_linux_test.go",
+        "secret_job_linux_test.go",
+        "secret_judge_test.go",
+        "secret_kind_test.go",
+        "secret_kinds_guard_test.go",
+        "secret_moto_test.go",
+        "secret_project_channels_test.go",
+        "secret_project_guard_test.go",
+        "secret_project_test.go",
+        "secret_prompt_clock_linux_test.go",
+        "secret_prompt_other_test.go",
+        "secret_prompt_reader_test.go",
+        "secret_proxy_tags_test.go",
+        "secret_race_test.go",
+        "secret_reread_command_test.go",
+        "secret_reread_test.go",
+        "secret_signin_reread_test.go",
+        "secret_tag_store_limit_test.go",
+        "secret_test.go",
+        "secret_tty_linux_test.go",
+        "secret_type_test.go",
+        "secret_value_refused_test.go",
+        "session_key_test.go",
+        "session_projects_linux_test.go",
+        "session_projects_test.go",
+        "signin_renewer_linux_test.go",
+        "signin_renewer_unix_test.go",
+        "slowbroker_linux_test.go",
+        "source_test.go",
+        "store_printed_test.go",
+        "store_read_words_test.go",
+        "store_registry_test.go",
+        "store_rig_test.go",
+        "store_unreached_test.go",
+        "store_words_recorded_test.go",
+        "tag_printed_test.go",
+        "target_linux_test.go",
+        "target_test.go",
+        "test_stores_test.go",
+        "testmain_test.go",
+        "ttl_test.go",
+        "urlcredential_test.go",
+        "version_test.go",
+        "waits_test.go",
+        "writer_options_test.go",
+    ],
+    # The alone and backend-count rows are cipher_alone_test's and cipher_backend_count_test's.
+    args = [
+        "-test.skip",
+        anchored(ALONE + BACKEND_COUNT),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
+        ":commands_go_srcs",  # keep
+        "//packages/contracts:fixtures/short-thumbprint.json",  # keep
+        "//packages/envoy/internal/cipher/api:all_files",  # keep
+    ],
+    embed = [":cipher_lib"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/cipher/answer",
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/helper",
+        "//packages/envoy/internal/cipher/leasetime",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/proxy",
+        "//packages/envoy/internal/cipher/proxyrules",
+        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/aws",
+        "//packages/envoy/internal/cipher/secretstore/aws/awstest",
+        "//packages/envoy/internal/cipher/secretstore/backends",
+        "//packages/envoy/internal/cipher/secretstore/gcp",
+        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/settingsfields",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dpopproof/dpopprooftest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/shellword",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/tlsalert/tlsalerttest",
+        "//packages/envoy/testexec",
+        "//packages/envoy/tlstimeout",
+        "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2//aws/retry",
+        "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
+        "@com_github_aws_aws_sdk_go_v2_credentials//:credentials",
+        "@com_github_aws_aws_sdk_go_v2_credentials//ssocreds",
+        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
+        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//types",
+        "@com_github_aws_aws_sdk_go_v2_service_sso//:sso",
+        "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
+        "@com_github_aws_smithy_go//:smithy-go",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_googleapis_gax_go_v2//:gax-go",
+        "@com_google_cloud_go_secretmanager//apiv1",
+        "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
+        "@org_golang_google_api//option",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//balancer",
+        "@org_golang_google_grpc//balancer/base",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//credentials",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//resolver",
+        "@org_golang_google_grpc//resolver/manual",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//types/known/timestamppb",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google",
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/cipher/store/storetest",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/cipher/enroll",
+            "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
+            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+            "@com_github_jackc_pgx_v5//:pgx",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/cipher/store/storetest",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/cipher/store/storetest",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/cipher/store/storetest",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/cipher/store/storetest",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/cipher/store/storetest",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/cipher/enroll",
+            "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
+            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+            "@com_github_jackc_pgx_v5//:pgx",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/cipher/store/storetest",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/cipher/store/storetest",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/cipher/store/storetest",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        "@rules_go//go/platform:android_amd64": [
+            "//packages/envoy/internal/testpg/testdb",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_arm64": [
+            "//packages/envoy/internal/testpg/testdb",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:darwin_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:darwin_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:ios_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:ios_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_amd64": [
+            "//packages/envoy/internal/testpg/testdb",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_arm64": [
+            "//packages/envoy/internal/testpg/testdb",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# keep
+go_test_part(
+    name = "cipher_alone_test",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "cipher_backend_count_test",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(BACKEND_COUNT),
+    ],
+)
+
+# The commands the tests build with the host go (this package and cmd/cipherd, through
+# cmdtest.BuildCommand / requireModules), as their sources (bazel/go:srcs.bzl): no test runs a
+# binary Bazel built, so a run of cipher_test or of a part of it compiles none of them.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        ":cipher",
+        "//packages/envoy/cmd/cipherd",
+    ],
+)

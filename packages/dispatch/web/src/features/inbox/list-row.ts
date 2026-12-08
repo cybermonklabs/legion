@@ -108,11 +108,14 @@ export function rowAuthor(row: InboxListRow): Actor | null {
   return row.kind === "thread" ? row.thread.reply.author : null;
 }
 
-/** The gate of the row's issue, as the row's read carries it (`RowApprovalMark`); the answers
- *  read carries none. */
-export function rowGate(row: InboxListRow): readonly ApprovalGateLine[] | undefined {
-  if (row.kind === "ask") return row.ask.approval_gate;
-  return row.kind === "thread" ? row.thread.approval_gate : undefined;
+/** The server-computed gate belongs only to an issue, never to a project document or agent. */
+export function rowApprovalGate(row: InboxListRow): readonly ApprovalGateLine[] | undefined {
+  if (row.kind === "ask") {
+    return row.ask.issue_key === null ? undefined : row.ask.approval_gate;
+  }
+  if (row.kind === "answered") return undefined;
+  const thread = row.thread;
+  return thread.kind === "agent" || thread.issue === undefined ? undefined : thread.approval_gate;
 }
 
 /** Which project the row belongs to, or null for a row that belongs to none: the thread's own

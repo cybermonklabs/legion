@@ -97,13 +97,15 @@ test("on a phone the ask card's ⋯ opens the asker's copy handles, and the aske
   expect(widths.scroll).toBe(widths.client);
 
   await more.tap();
+  const handles = card.locator("[data-ask-more-menu]");
   await expect(
-    card.getByRole("button", { name: `Copy session ID ${runId}`, exact: true })
+    handles.getByRole("button", { name: `Copy session ID ${runId}`, exact: true })
   ).toBeVisible();
   // The open menu stands over the card under "⋯"; Escape shuts it, as a reader shuts it, so the
   // name's press reaches the name.
   await page.keyboard.press("Escape");
   await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(handles).toBeHidden();
   await live.tap();
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
