@@ -61,7 +61,7 @@ func TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted
 
 // signalHeld runs the first step of seed 29's sequence of the read rule, A committing s0 11 and
 // publishing it, with the stream's signal of that message to the intake's durable held
-// (testnats.ConsumerSignal), and returns once the publish is acknowledged and the signal held. It
+// (stream.signal), and returns once the publish is acknowledged and the signal held. It
 // answers the model, the stream sequence the stream acknowledged the message at, and finish.
 //
 // nats-server acknowledges a publish before it signals the stream's consumers of the message, and
@@ -77,11 +77,12 @@ func TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted
 // a paused durable would go back to waiting. The step then settles as the seeds' steps do: the
 // message is applied, the cursor is at 11 with INFRA-1's phase s0's at 11, and checkIdleCursor
 // passes. signalHeld installs the process's hook, so a test that calls it is not parallel, and it
-// skips the test where the linked nats-server has no ConsumerSignal.
+// skips the test where the linked nats-server has no stream.signal.
 func signalHeld(t *testing.T) (m *readRuleModel, stored uint64, finish func()) {
 	t.Helper()
-	if ok, why := testnats.ConsumerSignal.Exists(); !ok {
-		t.Skipf("nats-server %s has no %s: %s", natsserver.VERSION, testnats.ConsumerSignal, why)
+	const streamSignal = testnats.Point("stream.signal")
+	if ok, why := streamSignal.Exists(); !ok {
+		t.Skipf("nats-server %s has no %s: %s", natsserver.VERSION, streamSignal, why)
 	}
 	m = newReadRuleModel(t, readRuleRow{seed: 29, steps: 1})
 	m.settle()
@@ -99,7 +100,7 @@ func signalHeld(t *testing.T) (m *readRuleModel, stored uint64, finish func()) {
 	// Only these tests hook the server in the package's forced-order run, one at a time, and only
 	// the running one's account holds streams then, so the stream's name and the message's subject
 	// pick its signal out.
-	signal := hooks.Hold(testnats.ConsumerSignal, testnats.Stream(bus.Stream), testnats.Subject(contracts.LegionStateSubject("infra")))
+	signal := hooks.Hold(streamSignal, testnats.Stream(bus.Stream), testnats.Subject(contracts.LegionStateSubject("infra")))
 
 	d, s := m.setting, m.setting.store
 	events := m.commit(s, 1)

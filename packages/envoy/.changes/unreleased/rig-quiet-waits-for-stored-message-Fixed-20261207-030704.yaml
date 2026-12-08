@@ -9,9 +9,9 @@ body: |-
   answered quiet, and a hold test failed with the messages past the cap not yet counted. The rig
   now records the stream sequence of each publish's acknowledgement: quiet wants the durable's ack
   floor there, or its delivery there while a hand-back is parked, and judgedOrWaiting wants its
-  delivery there. The hooked nats-server of `scripts/forced-order.sh` gains the hold point
-  `consumer.signal`, before a stream signals its consumers of a stored message, and two forced-order
-  tests hold it there to show both waits.
+  delivery there. Two forced-order tests reuse the hooked nats-server's existing `stream.signal`
+  hold point in `scripts/forced-order.sh`, before a stream signals its consumers of a stored
+  message, to show both waits.
 time: 2026-12-07T03:07:04Z
 custom:
     Issue: rig-quiet-waits-for-stored-message

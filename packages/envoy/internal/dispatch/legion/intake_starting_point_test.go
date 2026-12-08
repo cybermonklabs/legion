@@ -17,7 +17,7 @@ import (
 
 // TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler: each whole read is logged with its
 // reason and the daemon.stateSeq it read (wholeReadLine), and cmd/dispatch logs through a text
-// handler (main.go's slog.NewTextHandler), not the JSON handler the other tests here install. The
+// handler (startup_preflight.go's slog.NewTextHandler), not the JSON handler the other tests here install. The
 // line a person reads in Dispatch's log names the sequence as a number.
 func TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault) to read the
