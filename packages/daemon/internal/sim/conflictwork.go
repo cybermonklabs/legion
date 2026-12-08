@@ -50,15 +50,21 @@ func recordedRules(w window.Window, registry *Registry) map[string]slotRule {
 // part that holds at, and the rule of the window's one part where no part holds it, so that a
 // moment the run reaches outside every part still reads the rule its record was written under.
 func (r *run) recordedAt(at time.Time) (slotRule, bool) {
+	return recordedRuleAt(r.w, r.recorded, at)
+}
+
+// recordedRuleAt shares the part selection between a run's work shaping and a record's
+// demand reading, including the single-known-part fallback outside the parts.
+func recordedRuleAt(w window.Window, rules map[string]slotRule, at time.Time) (slotRule, bool) {
 	var only slotRule
 	found := 0
-	for _, part := range r.w.Parts {
-		rule, held := r.recorded[part.Rule]
+	for _, part := range w.Parts {
+		rule, held := rules[part.Rule]
+		if !at.Before(part.From) && (part.To.IsZero() || at.Before(part.To)) {
+			return rule, held
+		}
 		if !held {
 			continue
-		}
-		if !at.Before(part.From) && (part.To.IsZero() || at.Before(part.To)) {
-			return rule, true
 		}
 		only, found = rule, found+1
 	}

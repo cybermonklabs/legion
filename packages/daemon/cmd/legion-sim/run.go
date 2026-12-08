@@ -74,11 +74,16 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			if err != nil {
 				return usageError{err}
 			}
+			output := struct {
+				sim.Report
+				RecordedR3 sim.DemandDiagnostic `json:"recordedR3"`
+			}{Report: report, RecordedR3: sim.RecordedDemandDiagnostics(w)}
 			if asJSON {
 				encoder := json.NewEncoder(stdout)
 				encoder.SetIndent("", "  ")
-				return encoder.Encode(report)
+				return encoder.Encode(output)
 			}
+			printDemandDiagnostic(stdout, "record", output.RecordedR3)
 			printRun(stdout, report)
 			return nil
 		},

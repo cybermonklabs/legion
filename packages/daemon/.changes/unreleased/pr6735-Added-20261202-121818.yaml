@@ -35,6 +35,10 @@ body: |-
     boot's reconcile line marks, or failing it the readiness line. A child its parent's work files
     before the record created it keeps the priority, rank and parent it was created with until
     that moment.
+    Slot-demand measurements exclude work only where its actual rule and known phase, binding,
+    ready mark or stopped tree prove an exemption, while released link waiters still count.
+    Recorded binding and owed-start state remain unknown and conservatively counted; score,
+    run and forecast expose the affected issue-hours as R3 metadata, apart from R4 measures.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

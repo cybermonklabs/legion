@@ -22,7 +22,7 @@ const (
 	measuresFrom    = "**`done`**: the issues that reach"
 	measuresTo      = "given apart from the slots (assumption 11)."
 	assumptionsFrom = "**1.** A work segment takes the length"
-	assumptionsTo   = "against the facts the window records at those moments."
+	assumptionsTo   = "including its phase, binding and ready state."
 )
 
 // measureFacts is what the page says about each measure of R4 (MeasureGroups) beside naming it:

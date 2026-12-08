@@ -243,7 +243,7 @@
           "waitOnlyForSlot.max": 0,
           "waitOnlyForSlot.hours": 0,
           "slotHours.inTurn": 1,
-          "waitingPods.hours": 0.09638888888888889,
+          "waitingPods.hours": 0,
           "queue[acme/repo-1].toMerge.medianMinutes": 10.391666666666667,
           "queue[acme/repo-1].toMerge.p90Minutes": 10.391666666666667
         }
@@ -264,7 +264,7 @@
           "waitOnlyForSlot.max": 0,
           "waitOnlyForSlot.hours": 0,
           "slotHours.inTurn": 1,
-          "waitingPods.hours": 0.17319444444444443,
+          "waitingPods.hours": 0,
           "queue[acme/repo-1].toMerge.medianMinutes": 10.391666666666667,
           "queue[acme/repo-1].toMerge.p90Minutes": 10.391666666666667
         }

@@ -39,6 +39,17 @@ func (r Result) Write(w io.Writer) error {
 	out.line("The forecast also ran the window with its recorded lengths and outcomes, which the last value of each row gives.")
 	out.line("A row where that run is near the record and the forecast is not points at the models; a row where both are far from the record points at the rule.")
 	out.line("")
+	out.line("## R3: conservative recorded slot demand")
+	out.line("")
+	out.line("Unknown recorded binding state affects %s issue-hours in this window.", sim.Number(r.RecordedR3.UnknownBindingIssueHours))
+	if r.RecordedR3.FirstDay != nil {
+		out.line("It affects %s issue-hours in the first day.", sim.Number(r.RecordedR3.FirstDay.UnknownBindingIssueHours))
+	}
+	if r.RecordedR3.Warning != "" {
+		out.line("%s", r.RecordedR3.Warning)
+	}
+	out.line("This is assumption-exposure metadata, not an R4 measurement.")
+	out.line("")
 
 	out.line("## The fit")
 	out.line("")

@@ -233,6 +233,7 @@ func (r *run) recordStand(iss *issueRun) {
 		PastReview: pastReview(iss.standsAt()),
 		Pod:        inTurn || r.now.Before(iss.podUntil),
 	}
+	stand.Demand = r.slotDemand(iss)
 	if stand.Holds || waitsForSlot(stand) {
 		stand.Place = r.placeOf(iss, stand)
 	}

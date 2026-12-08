@@ -80,6 +80,9 @@ type Stand struct {
 	InFlight bool
 	InTurn   bool
 	Waiting  bool
+	// Demand distinguishes a proven slot requirement or exemption from unavailable state.
+	// Unknown demand is counted conservatively, not read as an exemption (assumptions 33, 34).
+	Demand SlotDemand
 	// Holds says the issue holds one of the cap's slots and Blocked that a wait stands over it:
 	// a hold, a design gate, an unfinished blocked_by link, an open child or an unanswered ask.
 	Holds   bool
@@ -179,9 +182,10 @@ func recordTimeline(w window.Window) Timeline {
 		Issues: make(map[string]*Course, len(w.Issues)),
 		Queues: make(map[string]*QueueCourse, len(w.Repositories)),
 	}
+	recorded := recordedRules(w, Rules)
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 		in := w.Issues[key]
-		course := recordCourse(w, in, tl.End)
+		course := recordCourse(w, in, tl.End, recorded)
 		if len(in.Timeline.Segments) == 0 {
 			tl.NeverStarted++
 		}
@@ -200,7 +204,7 @@ func recordTimeline(w window.Window) Timeline {
 
 // recordCourse is one issue's course as its record shows it: flights and slots each
 // keep their own boundaries, including a slot held after the issue leaves the workflow.
-func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
+func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map[string]slotRule) *Course {
 	course := &Course{Todo: arrivalOf(in)}
 	flights := recordedFlight(in, end)
 	course.Loops = recordLoops(in, end)
@@ -218,6 +222,13 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 
 	stood := phaseCourse(in)
 	var moments []time.Time
+	for _, part := range w.Parts {
+		moments = append(moments, part.From)
+		if !part.To.IsZero() {
+			moments = append(moments, part.To)
+		}
+	}
+	moments = append(moments, in.Timeline.Ready...)
 	for _, flight := range flights {
 		moments = append(moments, flight.From, flight.To)
 	}
@@ -270,6 +281,7 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 		stand.InTurn = stand.InTurn && stand.InFlight
 		stand.Waiting = stand.InFlight && !stand.InTurn
 		stand.PastReview = stand.PastReview && stand.InFlight
+		stand.Demand = recordedDemand(w, recorded, in, stood, at)
 		if stand.Holds || waitsForSlot(stand) {
 			stand.Place = recordPlace(w, in, at, stand)
 		}

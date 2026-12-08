@@ -565,7 +565,8 @@ A merging that ends while its pull request still waits in the queue, as one does
 A pull request that merges before its issue reaches merging keeps the binding too, until the issue starts its merging, where the daemon takes that merge.
 A window records no plan change and no stop of a task, so the run ends no binding for either (assumption 33).
 Under `main` the pass of a task's last step starts the merge with the retro beside it, so the run moves a recorded retro off the path to the merge.
-Each recorded release keeps no slot past the review and runs its retro on the path to the merge.
+The two later recorded releases keep no slot past the review; `legion-v19.57.3` keeps slots through accepting and retro and releases in merging at the merger's ready mark.
+Every recorded release runs its retro on the path to the merge.
 
 Under every rule, an open child holds an admitted parent's first worker phase while its tree's design gate stands open.
 The parent's tree is the tree named by its recorded entry.
@@ -690,6 +691,22 @@ A run prints, before its measures:
 Then it prints each measure, by the name this page gives it, with its mean over the seeds, its 95% interval — the 2.5th to the 97.5th percentile of the seeds' own values — and the standard error of that mean.
 `--json` writes the same output as one JSON object, with the scorecard of each seed beside the summary.
 
+### R3: conservative recorded slot demand
+
+An issue without a worker in a turn is not necessarily waiting for admission.
+A run excludes it from slot demand only when its exact rule, phase, simulated binding, ready state or stopped tree proves that no slot is required.
+A link wait that released a slot still counts in priority-taken pairs and waiting-pod hours; only `waitOnlyForSlot` excludes blocked work.
+A record applies only exemptions its rule and recorded facts prove.
+Under a binding rule it has no binding or owed-start state, so it conservatively counts slotless waiting work past review instead of inventing an absent binding (assumption 33).
+An opaque caller's rule or an unknown recorded rule stays conservative too (assumption 34).
+
+`score` labels the affected issue-hours as R3 metadata, and `score --json` gives `r3.unknownBindingIssueHours` over the scorecard's span and `firstDay.r3.unknownBindingIssueHours` over its first day.
+The hours come from the same clipped timeline stints as the measures.
+`run` gives the record's exposure as `recordedR3`, with its first day under `recordedR3.firstDay`; `forecast` gives it in a separate R3 section.
+Each command warns when the exposure is nonzero: slot demand, priority-taken pairs and waiting-pod hours can run high.
+This diagnostic is not an R4 measurement and adds no measure name or forecast row.
+It is zero for w1, w2 and w3 because none of their rules binds slots to an approval, not because they all release at review.
+
 ## What each measure means
 
 These are the measures of the spec's R4, each over the window, in a run's output and in a window's own scorecard.
@@ -726,6 +743,8 @@ These are the measures of the spec's R4, each over the window, in a run's output
 
 - **`priorityTaken`**: the share of pairs of a holder and an issue that waits for a slot in which the holder ranks below the waiting issue, as an average over time, in the line's own order under the run's priority rule.
   A window recorded before the line banded by priority is read in both orders, `priorityTaken.rank` beside `priorityTaken.priorityFirst`.
+  Slotless waiting work enters the pairs unless its rule and known state prove that no slot is required.
+  This includes genuine bound work past review and a link-blocked issue whose slot was released for its wait, but not proven slot-exempt work.
   An issue whose slot was released for a wait is returned work from that release.
   This applies while its first segment continues.
   A release for another reason sets no such return mark.
@@ -983,7 +1002,19 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 - **33.** Under a rule that binds a slot past the review, the binding of an issue's slot to the approval of its head ends only at a fact the window records: the merge, a leave, a pull request of another number and a new generation; and a parent is held before its merge and its retro only for a child of it that stood open when its last step passed.
   Evidence: The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld).
   A window records none of the three.
+  A window recorded under a binding rule also holds no binding or owed-start state: its slotless waiting work past review is conservatively counted as waiting for a slot, not assumed unbound.
   If it is wrong, every measure: An issue whose binding the daemon would have ended, or whose hold the run does not see, keeps its slot past its review in the run, which holds back the work behind it and disfavours a rule that keeps a slot past the review.
   If it is wrong, `pastReview`: The issues past their review that hold a slot are overstated, and those that hold none understated, by each such issue.
   If it is wrong, `slotHours`: Slot-hours are overstated by the time each such issue keeps its slot past its review.
+  If it is wrong, `priorityTaken`: Unknown recorded binding state can overstate slot demand and priority-taken pairs by counting work that needed no slot.
+  If it is wrong, `waitingPods`: Unknown recorded binding state can overstate waiting-pod hours; `r3.unknownBindingIssueHours` gives the affected issue-hours over the scorecard's span, with its first day apart.
+  This exposure is zero for w1, w2 and w3 because their rules bind no slot to an approval, not because they all release at review.
   The reading that would test it: Read the daemon's own lines of each binding it ended and each parent it held before its retro, over a window collected while the daemon binds a slot past the review, against the facts the window records at those moments.
+
+- **34.** An opaque caller's admission rule, or an unknown recorded rule, leaves every slotless waiting issue conservatively counted as waiting for a slot.
+  Evidence: A caller's `AdmissionRule` exposes its decisions but not the phase, binding and ready-mark conditions that prove a slot exemption; an unregistered recorded rule exposes none of them.
+  If it is wrong, every measure: This changes no work or slot ownership; it changes only the reading of demand where the rule cannot prove an exemption.
+  If it is wrong, `priorityTaken`: Slot demand and priority-taken pairs can run high by including work whose rule requires no slot.
+  If it is wrong, `waitingPods`: Waiting-pod hours can run high by including the pods of such work.
+  The reading that would test it: Compare each slotless waiting stint with the caller's own slot requirement, including its phase, binding and ready state.
+

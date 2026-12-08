@@ -36,7 +36,11 @@ A run keeps exhausted unfinished work in flight.
 Only a recorded close or park ends a stage.
 That end comes after the work and the queue stays of the stage end, and after the recorded time from the last of them to the close.
 `slotHours.inTurn` is the hours a slot is held while a worker of its issue is in a turn, and `slotHours.noTurn` the hours it is held while none is.
-`waitOnlyForSlot` counts a started issue not past its review that runs no turn, holds no slot and waits on nothing else, `startedWithoutSlot` every started issue before its review that holds no slot, and `waitingPods.hours` the pod-hours of a started issue that runs no turn and holds no slot, a wait on another issue included.
+`waitOnlyForSlot` counts a started issue not past its review that runs no turn, holds no slot, waits on nothing else and is not proven slot-exempt.
+`startedWithoutSlot` still counts every started issue before its review that holds no slot.
+`waitingPods.hours` counts the pod-hours of slotless waiting work only where its rule does not prove an exemption; a wait on another issue alone is not an exemption.
+Under `main`, merging work with no simulated approval binding needs no slot.
+The record does not hold binding or owed-start state, so a slotless past-review waiter recorded under `main` remains conservatively counted, with its unknown-binding issue-hours given as R3 metadata (assumption 33).
 In a run an issue in flight has a pod while a worker of it is in a turn and for the ten minutes of the idle release after its last turn ends, so a wait for a slot counts pod-hours only for its first ten minutes after a turn (assumption 11).
 These ten minutes are the default idle period of `runtime.kubernetes.idle_release` at every recorded release, and no window records another.
 Before the run released an idle pod, a run gave every issue in flight a pod to its done, and the values of `waitingPods.hours` that changed with it say below what they were.
@@ -225,14 +229,16 @@ ACME-1 stands past its review without a slot for 3.5 hours, and ACME-2 for half 
 That is 4.012083333333333 hours, with an average of 1.0030208333333333 and a maximum of 2.
 After their work ends at 11:00, both wait without a turn or a slot until ACME-2 merges at 11:00:43.5; ACME-1 then waits alone to 14:00.
 Both remain in merging, past their review, so reading (a) counts those stretches apart: `waitOnlyForSlot` has an average, a maximum and total hours of 0.
-Each merger's turn ends at 11:00, so each pod stands to 11:10: ACME-2 waits with its pod for its 43.5 seconds and ACME-1 for ten minutes, so `waitingPods.hours` stays at 643.5/3600 = 0.17875; it was 3.0120833333333334 while a run gave every issue in flight a pod.
+Neither issue has an approving-review binding in the simulated `main` run, so neither requires a slot in merging: `waitingPods.hours` changes from 643.5/3600 = 0.17875 to 0.
+The excluded pod-bearing stints are ACME-1 from 11:00 to 11:10 and ACME-2 from 11:00 to 11:00:43.5.
 Under `github-queue+build=1+merge=1` the queue builds one group at a time: 20 gets no group while 10's runs, and when 10 fails at 10:50:10 there is no group of 20 to take back, so the queue builds its first group ten seconds later, at 10:50:20, and no group is built again.
 That group ends at 11:00:20 and 20 merges at 11:00:33.5, a stay of 15 minutes and 33.5 seconds, so the median of the two merges is 15.279166666666667 and the 90th percentile 15.558333333333334.
 ACME-2 is done ten seconds earlier.
 ACME-1 stays unfinished.
 The hours in flight are 4 + 1 + 33.5/3600 = 5.009305555555556.
 The hours past review without a slot are 3.5 + 0.5 + 33.5/3600 = 4.009305555555556.
-The hours of waiting without a slot are 3 + 33.5/3600 = 3.0093055555555557, of which ACME-2's 33.5 seconds and ACME-1's first ten minutes stand with a pod, so `waitingPods.hours` stays at 633.5/3600 = 0.17597222222222222; it was 3.0093055555555557 while a run gave every issue in flight a pod.
+With one build slot the excluded pod-bearing stints are ACME-1 from 11:00 to 11:10 and ACME-2 from 11:00 to 11:00:33.5.
+Both remain unbound in merging, so `waitingPods.hours` changes from 633.5/3600 = 0.17597222222222222 to 0.
 ACME-1's slotless stretch from 11:00 to 14:00 and ACME-2's from 11:00 to 11:00:33.5 remain in merging, so reading (a) counts them apart and `waitOnlyForSlot` is 0 in all three numbers.
 Each average is the hours divided by four.
 The terminal-state repair changed these run values.
@@ -331,14 +337,17 @@ Each issue's merging work ends at 10:50 and each waits for its pull request, so 
 Their hours in flight are 50 minutes 23.5 seconds and 55 minutes 23.5 seconds, so `inFlight.hours` is 1.7630555555555554; both stand in flight throughout, so the maximum is 2.
 Each holds a slot in a turn for its half hour of implementing, so `slotHours.inTurn` is 1, and each stands past its review with no slot from 10:30 to its done, 0.7630555555555556 hours in all.
 Each runs no turn and holds no slot from 10:50 to its done, still in merging and past its review, so reading (a) counts those stretches apart and `waitOnlyForSlot` is 0 in all three numbers.
-Both retain their pods until done, so `waitingPods.hours` stays at 0.09638888888888889.
+Neither issue has a simulated approval binding, so both are slot-exempt in merging.
+The pod-bearing stints from 10:50 to 10:50:23.5 and to 10:55:23.5 contribute no admission demand, changing `waitingPods.hours` from (23.5 + 323.5)/3600 = 0.09638888888888889 to 0.
 Under `merge-window+build=2` the window asks git's verdict before it lets a pull request in: at 10:45, 10 stands in the queue, which makes it ready, and it ranks above 20, so 20 is held out.
 20 enters when 10 merges, at 10:50:23.5, its group runs from 10:50:33.5 to 11:00:33.5 and it merges at 11:00:47, so ACME-2 is done then.
 Its stay is again ten minutes and 23.5 seconds, measured from the entry the window delayed, so the queue's medians do not move; what moves is ACME-2's time in flight, 1 hour 47 seconds, which takes `inFlight.hours` to 1.8529166666666668.
 ACME-1's slotless stretch from 10:50 to 10:50:23.5 and ACME-2's from 10:50 to 11:00:47 remain in merging, so reading (a) counts them apart and all three `waitOnlyForSlot` numbers stay at 0.
-ACME-2's pod stands only to 11:00, ten minutes after its merger's turn ends, so `waitingPods.hours` stays at ACME-1's 23.5 seconds and ACME-2's ten minutes, 623.5/3600 = 0.17319444444444443; it was 0.18625 while a run gave every issue in flight a pod.
+With the merge window, ACME-2's pod stands only to 11:00, ten minutes after its merger's turn ends.
+ACME-1's 23.5 seconds and ACME-2's ten minutes are still unbound merging work, so `waitingPods.hours` changes from 623.5/3600 = 0.17319444444444443 to 0.
 The record shows each stay as ten minutes and each issue done when its own pull request merged, so its hours in flight are 1.75.
 ACME-2's five minutes without a turn from 10:50 to 10:55 are in merging, so reading (a) counts them apart and the record's three `waitOnlyForSlot` numbers are 0; `waitingPods.hours` stays at 5/60 = 0.08333333333333333.
+The record's 5/60 waiting-pod hours stay unchanged: it names `main` but records no binding or owed-start state, so the five-minute stint is conservatively counted and exposed under R3.
 
 ## conflict-no-path-in-common
 
@@ -353,7 +362,8 @@ Three issues reach done: ACME-1 at 10:50:23.5, ACME-2 at 10:55:23.5 and ACME-3 a
 The hours in flight are 50 minutes 23.5 seconds, 55 minutes 23.5 seconds and 40 minutes, so `inFlight.hours` is 2.4297222222222224 and the average is 0.6074305555555556; all three stand in flight from 10:00 to 10:40, so the maximum is 3.
 ACME-1 and ACME-2 each hold a slot in a turn for their half hour of implementing and ACME-3 for its forty minutes, so `slotHours.inTurn` is 1.6666666666666665.
 ACME-1 and ACME-2 each stand past their review with no slot from 10:30 to their done, 0.7630555555555556 hours in all.
-Their slotless stretches with no turn from 10:50 to 10:50:23.5 and 10:55:23.5 remain in merging, so reading (a) counts them apart and `waitOnlyForSlot` is 0 in all three numbers; `waitingPods.hours` stays at 0.09638888888888889.
+Their slotless stretches with no turn from 10:50 to 10:50:23.5 and 10:55:23.5 remain in merging, so reading (a) counts them apart and `waitOnlyForSlot` is 0 in all three numbers.
+Neither has a simulated approval binding, so both are slot-exempt and `waitingPods.hours` changes from (23.5 + 323.5)/3600 = 0.09638888888888889 to 0 under both merge rules.
 ACME-3's slot comes back at 10:40, before either of the others begins to wait, so no pair of a holder and a waiter ever stands and `priorityTaken` is 0 in every order.
 ACME-3's conflict round runs from the move at 10:20 to its return into testing at 10:30, so `loops[conflict]` is one round of 0.16666666666666666 hours.
 The record shows each stay as ten minutes and each issue done when its own pull request merged: 2.4166666666666665 hours in flight with a maximum of 3, the same slot-hours in a turn, and 0.75 hours past the review with no slot.
@@ -377,7 +387,9 @@ Each stay is ten minutes and 23.5 seconds, so the merges' median and 90th percen
 The hours in flight are 1 hour 20 minutes 23.5 seconds and 1 hour 30 minutes 47 seconds, so `inFlight.hours` is 2.8529166666666668 and both stand in flight throughout, a maximum of 2.
 Each holds a slot in a turn for its half hour of implementing, so `slotHours.inTurn` is 1, and each stands past its review with no slot from 10:30 to its done, 1.8529166666666668 hours in all.
 ACME-1 runs no turn from 11:20 to 11:20:23.5 and ACME-2 from 10:50 to 11:30:47, each still in merging past its review, so reading (a) counts those stretches apart and `waitOnlyForSlot` is 0 in all three numbers.
-ACME-1 waits with its pod for its 23.5 seconds, and ACME-2's pod stands only to 11:00, ten minutes after its merger's turn ends, so `waitingPods.hours` stays at 623.5/3600 = 0.17319444444444443; it was 0.68625 while a run gave every issue in flight a pod.
+Neither issue has a simulated approving-review binding: a person's head approval makes a pull request ready for the merge window, not bound by a reviewer-completed segment.
+The pod-bearing stints, ACME-1 from 11:20 to 11:20:23.5 and ACME-2 from 10:50 to 11:00, are both unbound merging work.
+Thus `waitingPods.hours` changes from (23.5 + 600)/3600 = 0.17319444444444443 to 0.
 Both issues are P1 and reached the line at 10:00, so `urgent.P1.issues` is 2 and their times to done, 80.39166666666667 and 90.78333333333333 minutes, give a median of 85.5875 and a 90th percentile of 90.78333333333333.
 In the record ACME-1 is in flight from 10:00 to 11:20 and ACME-2 from 10:30 to 11:25, so its hours in flight are 2.25 with a maximum of 2; each holds a slot in a turn for its half hour of implementing, so its slot-hours in a turn are 1.
 ACME-1 stands past its review with no slot from 10:30 to 11:20 and ACME-2 from 11:00 to 11:25, 1.25 hours in all, and ACME-2 runs no turn and holds no slot for the five minutes from 11:20 to its leave, all of it with a pod.
@@ -527,12 +539,11 @@ Slots are held in a turn for half an hour by each of ACME-1 and ACME-2, half an 
 ACME-1 and ACME-2 stand past their review with no slot from 10:30 to their dones, 1.8529166666666668 hours in all.
 Their slotless stretches without turns, ACME-1's from 11:20 to 11:20:23.5 and ACME-2's from 10:50 to 11:30:47, remain in merging past the review.
 Reading (a) counts those stretches apart, so `waitOnlyForSlot` is 0 in all three numbers.
-ACME-1 waits with its pod for its 23.5 seconds, and ACME-2's pod stands only to 11:00, ten minutes after its merger's turn ends at 10:50, so `waitingPods.hours` stays at 623.5/3600 = 0.17319444444444443; it was 0.68625 while a run gave every issue in flight a pod.
-Through every one of those stretches ACME-4 holds the one slot.
-All three issues' work came back: ACME-4's implementing ended at 10:30, before ACME-2's merging ended at 10:50 and ACME-1's at 11:20.
-Board rank alone and the recorded releases' order both place returned work oldest first, so the holder stands above both waiters and `priorityTaken` and `priorityTaken.rank` stay at 0.
-Both values were 0.16993055555555556 when the run discarded the holder's last work end and placed only the waiters as returned; holders and waiters now use the same placement rule as the record.
-In today's banded order the P1 and P2 waiters stand above the holder with no priority throughout those stretches, so `priorityTaken.priorityFirst` stays at 2447 seconds over four hours, 0.16993055555555556.
+Neither merger has a simulated approval binding.
+ACME-1's 23.5 pod-bearing seconds and ACME-2's ten pod-bearing minutes are therefore slot-exempt, changing `waitingPods.hours` from 623.5/3600 = 0.17319444444444443 to 0.
+ACME-4 holds its slot through both slotless merging stretches, but neither merger demands a slot.
+Thus no holder/waiter pair stands: `priorityTaken` and `priorityTaken.rank` stay 0, and `priorityTaken.priorityFirst` changes from 2447/(4*3600) = 0.16993055555555556 to 0.
+The excluded union runs from ACME-2's turn ending at 10:50 through its done at 11:30:47; ACME-1's 11:20 to 11:20:23.5 is inside it, so the pair-share integral removes 2447 seconds once, not twice.
 The first starts waited 0, 0, 0 and 75 minutes and ACME-4's second start waited the 150 minutes to 13:00, so the 90th percentiles are 75 and 150.
 The one P1 issue was done 90.78333333333333 minutes after it reached the line, and the two stays in the queue are ten minutes and 23.5 seconds each.
 The record shows each pull request entering and merging at its recorded time: six hours in flight with a maximum of three, 2.25 slot-hours in a turn and 2.5 with none, 1.25 hours past the review with no slot, a P1 issue done 55 minutes after it reached the line, and stays of ten minutes each.

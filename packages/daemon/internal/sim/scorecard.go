@@ -144,6 +144,8 @@ type QueueMeasure struct {
 type Scorecard struct {
 	// Source is "run" or "record".
 	Source string `json:"source"`
+	// R3 is assumption-exposure metadata, not a measure of R4 (MeasuresOf).
+	R3 DemandDiagnostic `json:"r3"`
 	// From and To are the span the measures are read over.
 	From time.Time `json:"from"`
 	To   time.Time `json:"to"`

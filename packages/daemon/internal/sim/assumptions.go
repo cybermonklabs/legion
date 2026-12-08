@@ -28,7 +28,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
-	// order, and 19 to 33 the ones the simulator adds of its own.
+	// order, and 19 to 34 the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -48,7 +48,7 @@ type Assumption struct {
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
-// the spec's Design in its order, then the fifteen the simulator adds of its own. A run names
+// the spec's Design in its order, then the sixteen the simulator adds of its own. A run names
 // the ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
@@ -395,15 +395,28 @@ var Assumptions = []Assumption{
 	{
 		Number:   33,
 		Text:     "Under a rule that binds a slot past the review, the binding of an issue's slot to the approval of its head ends only at a fact the window records: the merge, a leave, a pull request of another number and a new generation; and a parent is held before its merge and its retro only for a child of it that stood open when its last step passed.",
-		Evidence: "The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld). A window records none of the three.",
+		Evidence: "The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld). A window records none of the three. A window recorded under a binding rule also holds no binding or owed-start state: its slotless waiting work past review is conservatively counted as waiting for a slot, not assumed unbound.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "An issue whose binding the daemon would have ended, or whose hold the run does not see, keeps its slot past its review in the run, which holds back the work behind it and disfavours a rule that keeps a slot past the review."},
 			{Measure: "pastReview", Moves: "The issues past their review that hold a slot are overstated, and those that hold none understated, by each such issue."},
 			{Measure: "slotHours", Moves: "Slot-hours are overstated by the time each such issue keeps its slot past its review."},
+			{Measure: "priorityTaken", Moves: "Unknown recorded binding state can overstate slot demand and priority-taken pairs by counting work that needed no slot."},
+			{Measure: "waitingPods", Moves: "Unknown recorded binding state can overstate waiting-pod hours; r3.unknownBindingIssueHours gives the affected issue-hours over the scorecard's span, with its first day apart. This exposure is zero for w1, w2 and w3 because their rules bind no slot to an approval, not because they all release at review."},
 		},
 		Reading: "Read the daemon's own lines of each binding it ended and each parent it held before its retro, over a window collected while the daemon binds a slot past the review, against the facts the window records at those moments.",
 		applies: hasApproval,
 		binds:   true,
+	},
+	{
+		Number:   34,
+		Text:     "An opaque caller's admission rule, or an unknown recorded rule, leaves every slotless waiting issue conservatively counted as waiting for a slot.",
+		Evidence: "A caller's AdmissionRule exposes its decisions but not the phase, binding and ready-mark conditions that prove a slot exemption; an unregistered recorded rule exposes none of them.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "This changes no work or slot ownership; it changes only the reading of demand where the rule cannot prove an exemption."},
+			{Measure: "priorityTaken", Moves: "Slot demand and priority-taken pairs can run high by including work whose rule requires no slot."},
+			{Measure: "waitingPods", Moves: "Waiting-pod hours can run high by including the pods of such work."},
+		},
+		Reading: "Compare each slotless waiting stint with the caller's own slot requirement, including its phase, binding and ready state.",
 	},
 }
 
@@ -476,9 +489,13 @@ func ClassifiedRemovals(w window.Window) int {
 // that binds a slot past the review for a run under one that does not, binds being false.
 func AssumptionsOf(w window.Window, drawn, binds bool) []int {
 	numbers := make([]int, 0, len(Assumptions))
+	recordedBinds := false
+	for _, rule := range recordedRules(w, Rules) {
+		recordedBinds = recordedBinds || rule.bindsPastReview
+	}
 	for _, assumption := range Assumptions {
-		if (assumption.applies != nil && !assumption.applies(w)) || (assumption.drawn && !drawn) ||
-			(assumption.binds && !binds) {
+		if (assumption.applies != nil && !assumption.applies(w) && !(assumption.binds && recordedBinds)) ||
+			(assumption.drawn && !drawn) || (assumption.binds && !binds && !recordedBinds) {
 			continue
 		}
 		numbers = append(numbers, assumption.Number)

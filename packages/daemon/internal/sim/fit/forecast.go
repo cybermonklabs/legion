@@ -123,6 +123,8 @@ type Result struct {
 	// each queue's settings it ran under.
 	Rules    []sim.RuleUsed          `json:"rules"`
 	Settings []sim.QueueSettingsUsed `json:"queueSettings,omitempty"`
+	// RecordedR3 is assumption-exposure metadata, not an extra row of R4.
+	RecordedR3 sim.DemandDiagnostic `json:"recordedR3"`
 	// Rows is every measure of R4 the window's record gives, and so none it cannot give
 	// (sim.Scorecard.WaitingPodHours); Largest the five with the largest relative errors,
 	// Signals each signal's rates, Conflicts the conflicts by phase and Agreement the
@@ -190,6 +192,7 @@ func Forecast(opts Options) (Result, error) {
 		Unanswered:    forecast.Conflicts.Unanswered,
 		Distributions: forecast.Distributions,
 	}
+	out.RecordedR3 = card.DemandDiagnostics()
 	out.Rows = rowsOf(card, forecast, recorded)
 	out.Largest = largestOf(out.Rows, opts)
 	out.Signals = signalRates(w, card, forecast, opts.Models.Load)
