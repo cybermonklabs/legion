@@ -32,9 +32,9 @@ const unbounded = time.Duration(1 << 60)
 // A2's callers still use this; A2 deletes it with its last caller.
 func Remaining(t *testing.T, spare time.Duration) time.Duration {
 	t.Helper()
-	started := time.Now()
-	left, err := leftOf(t, spare, "Remaining", callerSite())
+	left, err := leftOf(t, spare, "Remaining")
 	if err != nil {
+		started := time.Now()
 		deadline, _ := t.Deadline()
 		text := err.Error()
 		_, _ = os.Stderr.WriteString(text + "\n")
@@ -51,10 +51,10 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 // there prints the goroutine stacks as that moment came.
 // A2's callers still use this; A2 deletes it with its last caller.
 func Left(t *testing.T, spare time.Duration) (time.Duration, error) {
-	return leftOf(t, spare, "Left", callerSite())
+	return leftOf(t, spare, "Left")
 }
 
-func leftOf(t *testing.T, spare time.Duration, fn, site string) (time.Duration, error) {
+func leftOf(t *testing.T, spare time.Duration, fn string) (time.Duration, error) {
 	deadline, bounded := t.Deadline()
 	if !bounded {
 		return unbounded, nil
@@ -64,7 +64,7 @@ func leftOf(t *testing.T, spare time.Duration, fn, site string) (time.Duration, 
 		timeout, known := binaryTimeout()
 		return 0, errors.New(oneLine.Replace("testwait: " + t.Name() + ": " + spent(left, spare, timeout, known)))
 	}
-	shared.Watch(t, shared.Bound{Function: fn, End: deadline.Add(-spare), EndDescription: shared.DeadlineLess(spare), Site: site})
+	shared.Watch(t, shared.Bound{Function: fn, End: deadline.Add(-spare), EndDescription: shared.DeadlineLess(spare), Caller: packagePrefix})
 	return left - spare, nil
 }
 

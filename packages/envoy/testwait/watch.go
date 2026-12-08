@@ -26,12 +26,13 @@ type Bound struct {
 	// Began is the caller's clock reading when it took the bound and computed End.
 	// Using the same reading preserves the requested span. Zero makes Watch read the clock itself.
 	Began time.Time
-	// Site is the caller's source line. Empty makes Watch find its direct caller.
-	Site string
+	// Caller is the requesting package's function-name prefix. Empty skips only this package.
+	Caller string
 }
 
 type observedBound struct {
 	Bound
+	site          string
 	startedFailed bool
 	timer         *time.Timer
 	ended         bool
@@ -42,7 +43,7 @@ func (b observedBound) String() string {
 		return fmt.Sprintf("testwait.%s gave an already-spent bound at %s", b.Function, clockOf(b.End))
 	}
 	return fmt.Sprintf("the bound of %s testwait.%s gave at %s at %s, which ends at %s",
-		b.End.Sub(b.Began).Round(time.Millisecond), b.Function, b.Site, clockOf(b.Began), clockOf(b.End))
+		b.End.Sub(b.Began).Round(time.Millisecond), b.Function, b.site, clockOf(b.Began), clockOf(b.End))
 }
 
 // ownWait is what the wait that took b waited for, as a give-up names it.
@@ -118,14 +119,11 @@ func Watch(t testing.TB, bound Bound) {
 	if bound.Began.IsZero() {
 		bound.Began = time.Now()
 	}
-	if bound.Site == "" {
-		bound.Site = CallerSite(packagePrefix)
-	}
 	startedFailed := false
 	if !w.afterBody {
 		startedFailed = t.Failed()
 	}
-	w.bounds = append(w.bounds, observedBound{Bound: bound, startedFailed: startedFailed})
+	w.bounds = append(w.bounds, observedBound{Bound: bound, site: callerSite(bound.Caller), startedFailed: startedFailed})
 	if !bound.Span && !w.afterBody {
 		index := len(w.bounds) - 1
 		w.bounds[index].timer = time.AfterFunc(time.Until(bound.End), func() {
@@ -273,17 +271,18 @@ func watcherKey(t testing.TB) any {
 
 func clockOf(t time.Time) string { return t.UTC().Format("15:04:05.000Z") }
 
-// CallerSite is the source line, as file:line, that asked a package for a bound: the first frame
-// of the calling goroutine's stack, from CallerSite's caller on, whose function does not begin with
-// prefix, or whose file is a _test.go file. A member that takes its bound from another member of
-// its package so names its own caller's line, at whatever depth the bound was taken. It reads the
-// first 32 frames, and is "an unknown line" where none of them is such a frame.
-func CallerSite(prefix string) string {
+// callerSite is the source line, as file:line, that asked a package for a bound: the first frame
+// outside this package and outside prefix, or in a _test.go file. A member that takes its bound
+// from another member of its package so names its own caller's line, at whatever depth the bound
+// was taken. An empty prefix skips only this package. It reads the first 32 frames, and is
+// "an unknown line" where none of them is such a frame.
+func callerSite(prefix string) string {
 	pcs := make([]uintptr, 32)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		frame, more := frames.Next()
-		if !strings.HasPrefix(frame.Function, prefix) || strings.HasSuffix(frame.File, "_test.go") {
+		if strings.HasSuffix(frame.File, "_test.go") ||
+			(!strings.HasPrefix(frame.Function, packagePrefix) && (prefix == "" || !strings.HasPrefix(frame.Function, prefix))) {
 			return filepath.Base(frame.File) + ":" + fmt.Sprint(frame.Line)
 		}
 		if !more {
@@ -292,5 +291,5 @@ func CallerSite(prefix string) string {
 	}
 }
 
-// packagePrefix begins the name of each function of this package, for Watch's CallerSite.
+// packagePrefix begins the name of each function of this package, for Watch's callerSite.
 var packagePrefix = reflect.TypeOf(watcher{}).PkgPath() + "."

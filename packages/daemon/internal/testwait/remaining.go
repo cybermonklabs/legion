@@ -42,7 +42,6 @@ var deadlineOf = (*testing.T).Deadline
 // the goroutine running the test.
 func Remaining(t *testing.T) time.Duration {
 	t.Helper()
-	started := time.Now()
 	deadline, ok := deadlineOf(t)
 	if !ok {
 		return unboundedRemaining
@@ -50,10 +49,11 @@ func Remaining(t *testing.T) time.Duration {
 	left := time.Until(deadline)
 	end := deadline.Add(-giveUpMargin)
 	if left <= giveUpMargin {
+		started := time.Now()
 		text := fmt.Sprintf("testwait.Remaining: the test binary's deadline %s is %s away, less than the %s margin a wait leaves its test to fail in and run its cleanups",
 			deadline.Format(time.RFC3339Nano), left.Round(time.Millisecond), giveUpMargin)
 		fail(t, text, shared.Wait{Began: started, End: end, Spent: true, EndDescription: shared.DeadlineLess(giveUpMargin)})
 	}
-	shared.Watch(t, shared.Bound{Function: "Remaining", End: end, EndDescription: shared.DeadlineLess(giveUpMargin), Site: callerSite()})
+	shared.Watch(t, shared.Bound{Function: "Remaining", End: end, EndDescription: shared.DeadlineLess(giveUpMargin), Caller: packagePrefix})
 	return left - giveUpMargin
 }

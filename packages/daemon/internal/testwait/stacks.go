@@ -1,9 +1,7 @@
 package testwait
 
 import (
-	"path/filepath"
-	"runtime"
-	"strconv"
+	"reflect"
 	"testing"
 	"time"
 
@@ -24,8 +22,6 @@ func fail(t testing.TB, text string, wait shared.Wait) {
 	shared.Fail(t, text, wait)
 }
 
-// callerSite is the source line that asked an internal testwait helper for a bound.
-func callerSite() string {
-	_, file, line, _ := runtime.Caller(2)
-	return filepath.Base(file) + ":" + strconv.Itoa(line)
-}
+// packagePrefix begins the name of each function of this package, its closures and the instances
+// of its generic functions among them.
+var packagePrefix = reflect.TypeOf(realClock{}).PkgPath() + "."
