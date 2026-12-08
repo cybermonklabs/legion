@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// planNode is what the checks below read of one "Plan" node of `EXPLAIN (FORMAT JSON)`: its
+// planNode is what this package's checks read of one "Plan" node of `EXPLAIN (FORMAT JSON)`: its
 // type, the relation and index it names, the index condition it carries - nil when it carries
 // none, which is not the same as an empty one - the condition it tests every row it reads by
 // (Filter) and the one a bitmap heap scan rechecks a row by, a join's type, the condition a hash
@@ -17,8 +17,9 @@ import (
 // ANALYZE), the shared buffers it and the nodes under it hit and read (0 in a plan explained
 // without BUFFERS), the CTE it scans, the function a function scan reads, the alias the statement
 // gives what it reads, the set operation a SetOp node makes, the order an index scan reads its
-// index in, the output list a plan explained with VERBOSE prints of it (nil without VERBOSE), and
-// its children.
+// index in, the output list a plan explained with VERBOSE prints of it (nil without VERBOSE), its
+// sort and group keys (Sort Key, Group Key), a WindowAgg's window definition (Window), and its
+// children.
 type planNode struct {
 	NodeType                  string            `json:"Node Type"`
 	RelationName              string            `json:"Relation Name"`
