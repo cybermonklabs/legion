@@ -37,6 +37,7 @@ type codeReader struct {
 	domains       map[uint32]*codeDomain
 	domainNames   map[string]*codeDomain
 	typeDomains   map[uint32][]uint32
+	domainsRead   bool
 	// typeDefs holds, by schema and name, each type a pending statement creates, renames or moves
 	// but a domain (codeTypeDef); inputTypes what reading a literal of each catalog type the census
 	// has met runs (catalogInput), nil for an oid the catalog holds no type of.
@@ -46,9 +47,10 @@ type codeReader struct {
 	// literalsRead, and each pending type's, in the order the pending statements create them.
 	literals     []*codeLiteralInput
 	literalsRead bool
-	// extensions are the extensions a pending create extension creates that the catalog does not
-	// hold, whose types the census does not read.
-	extensions []string
+	// extensions are extensions whose pending create or update can introduce types the census
+	// cannot read. updatedExtensions also invalidates catalog types and the vector native rule.
+	extensions        []string
+	updatedExtensions map[string]bool
 	// vectorMembers says, by oid, whether a function is an immutable member of vector 0.8.1, read
 	// once for each (nativeReason).
 	vectorMembers map[uint32]bool
@@ -191,7 +193,7 @@ func newCodeReader(ctx context.Context, q Querier, schema *string) *codeReader {
 		types: map[string][]codeType{}, typeNames: map[string]bool{},
 		domains: map[uint32]*codeDomain{}, domainNames: map[string]*codeDomain{}, typeDomains: map[uint32][]uint32{},
 		typeDefs: map[string]*codeTypeDef{}, inputTypes: map[uint32]*codeInputType{}, vectorMembers: map[uint32]bool{},
-		deferred: map[string][]func() error{}}
+		updatedExtensions: map[string]bool{}, deferred: map[string][]func() error{}}
 }
 
 // loadTypes reads every type of the catalog named name, once.
@@ -974,7 +976,7 @@ func (c *codeReader) nativeReason(f *codeFunction) (string, error) {
 			}
 			c.vectorMembers[f.oid] = vector
 		}
-		if vector {
+		if vector && !c.updatedExtensions["vector"] {
 			return "", nil
 		}
 	}

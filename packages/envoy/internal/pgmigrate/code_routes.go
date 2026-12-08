@@ -113,15 +113,15 @@ func (f *codeFollower) path(s codeScope) []string {
 
 // message visits only expressions that run now. Definitions that store an expression for a later
 // write, read or call (a function, a trigger, a view, a rule, a policy, a domain, a table's
-// columns and constraints) are model updates, not calls; of such a definition, only the input
-// functions of its literals run now, as Postgres reads them into constants (definitionLiterals). A
-// write runs what writeCode gathers for it, and a read of a view its query (fromList). Index
+// columns and constraints) are model updates, not calls; their type modifier input functions and
+// the input functions of their literals run now as Postgres stores them (definitionLiterals).
+// A write runs what writeCode gathers for it, and a read of a view its query (fromList). Index
 // definitions run their expressions now. A literal runs the input function of the type Postgres
 // reads it as, and what that function reads and calls (typeInput): an explicit coercion's type
-// (coercion), the type of the column a write gives it (columnLiterals) and, for an untyped string
-// literal anywhere else, whose type the census does not resolve, every type's (literal), and a
-// null every type's that is not strict. Other implicit operators and coercions absent from the raw
-// parse tree are not followed.
+// (coercion), the type of the column a write gives it (columnLiterals) and, for an untyped literal
+// elsewhere, every type's and every domain's checks (literal). Nulls need only non-strict input
+// functions. Type modifiers run typmodin, and writes to length-limited columns run their
+// self-casts. Other implicit operators and coercions absent from the raw tree are not followed.
 func (f *codeFollower) node(n *pg_query.Node, s codeScope, text string) {
 	if n == nil || f.err != nil {
 		return
@@ -169,7 +169,7 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		*pg_query.CreateStmt, *pg_query.AlterTableStmt, *pg_query.DefineStmt, *pg_query.CreateCastStmt,
 		*pg_query.ViewStmt, *pg_query.RuleStmt, *pg_query.CreatePolicyStmt, *pg_query.AlterPolicyStmt,
 		*pg_query.CreateDomainStmt, *pg_query.AlterDomainStmt, *pg_query.CreateTableAsStmt,
-		*pg_query.CompositeTypeStmt, *pg_query.CreateEnumStmt, *pg_query.CreateRangeStmt, *pg_query.CreateExtensionStmt:
+		*pg_query.CompositeTypeStmt, *pg_query.CreateEnumStmt, *pg_query.CreateRangeStmt, *pg_query.CreateExtensionStmt, *pg_query.AlterExtensionStmt:
 		f.c.generation++
 	}
 	switch n := m.Interface().(type) {
@@ -223,9 +223,11 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 			f.literal(s, n.GetIsnull())
 		}
 		return
-	case *pg_query.DefElem, *pg_query.TypeName:
-		// An option's value and a type's name and modifiers are words Postgres reads, not
-		// expressions it runs.
+	case *pg_query.TypeName:
+		f.namedTypmod(n, s)
+		return
+	case *pg_query.DefElem:
+		// Option values are words Postgres reads, not expressions it runs.
 		return
 	case *pg_query.DoStmt:
 		f.do(n, s)
@@ -335,6 +337,7 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		return
 	case *pg_query.CreateDomainStmt:
 		f.err = f.c.createDomain(n, f.path(s))
+		f.namedTypmod(n.GetTypeName(), s)
 		f.definition(s, n.GetConstraints()...)
 		return
 	case *pg_query.AlterDomainStmt:
@@ -350,6 +353,7 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		return
 	case *pg_query.CompositeTypeStmt:
 		f.c.createComposite(n, f.path(s))
+		f.definition(s, n.GetColdeflist()...)
 		return
 	case *pg_query.CreateEnumStmt:
 		f.c.createEnum(n, f.path(s))
@@ -359,6 +363,9 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		return
 	case *pg_query.CreateExtensionStmt:
 		f.err = f.c.createExtension(n)
+		return
+	case *pg_query.AlterExtensionStmt:
+		f.c.updateExtension(n.GetExtname())
 		return
 	case *pg_query.CreateCastStmt:
 		path := f.path(s)
@@ -939,6 +946,13 @@ func (f *codeFollower) createTrigger(n *pg_query.CreateTrigStmt, s codeScope) {
 // expression it sets. A default it sets, and a check not valid, are only stored, for later writes
 // to run, but for the literals Postgres reads as it stores them (definition).
 func (f *codeFollower) alterTable(n *pg_query.AlterTableStmt, s codeScope) {
+	if n.GetObjtype() == pg_query.ObjectType_OBJECT_TYPE {
+		f.err = f.c.alterTypeAttributes(n, f.path(s))
+		for _, cmd := range n.GetCmds() {
+			f.definition(s, cmd.GetAlterTableCmd().GetDef())
+		}
+		return
+	}
 	schema, name := n.GetRelation().GetSchemaname(), n.GetRelation().GetRelname()
 	var r *codeRelation
 	relation := func() *codeRelation {
@@ -1450,6 +1464,7 @@ func (f *codeFollower) cast(n *pg_query.TypeName, s codeScope) {
 		return
 	}
 	route := s.step("casts to " + display)
+	f.typmod(n, path, route, s)
 	f.coercion(n, path, display, route, true, s)
 	if f.err != nil {
 		return
@@ -1462,24 +1477,34 @@ func (f *codeFollower) cast(n *pg_query.TypeName, s codeScope) {
 		if cast.dropped {
 			continue
 		}
-		var fn *codeFunction
-		if cast.functionOID != 0 {
-			fn, err = f.c.functionOID(cast.functionOID)
-		} else {
-			var found []*codeFunction
-			found, err = f.c.objectFunctions(cast.function, cast.path)
-			if len(found) == 1 {
-				fn = found[0]
-			}
-		}
-		if err != nil {
-			f.err = err
-			return
-		}
-		if fn == nil {
-			f.refuse(route, "a call it cannot resolve to one body")
-			continue
-		}
-		f.function(fn, route+", whose cast function "+fn.label(), s)
+		f.castFunction(cast, route, s)
 	}
+}
+
+// castFunction resolves a catalog or pending cast's function by the same identity used for
+// ordinary casts and column length coercions.
+func (f *codeFollower) castFunction(cast *codeCast, route string, s codeScope) {
+	if f.err != nil {
+		return
+	}
+	var fn *codeFunction
+	var err error
+	if cast.functionOID != 0 {
+		fn, err = f.c.functionOID(cast.functionOID)
+	} else {
+		var found []*codeFunction
+		found, err = f.c.objectFunctions(cast.function, cast.path)
+		if len(found) == 1 {
+			fn = found[0]
+		}
+	}
+	if err != nil {
+		f.err = err
+		return
+	}
+	if fn == nil {
+		f.refuse(route, "a call it cannot resolve to one body")
+		return
+	}
+	f.function(fn, route+", whose cast function "+fn.label(), s)
 }

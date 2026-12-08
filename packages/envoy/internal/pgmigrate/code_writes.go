@@ -388,9 +388,10 @@ func (f *codeFollower) storedCode(r *codeRelation, event rowWrite, seen writeSee
 			f.storedExpression(check.expr, route+", which checks the constraint "+namePart(check.name), s)
 		}
 		for _, column := range r.columns {
-			if event == updatesRows && !seen.set.has(column.name) {
+			if event == updatesRows && !seen.set.has(column.name) && column.generated == nil {
 				continue
 			}
+			f.columnLength(column, route, s)
 			domains, err := f.c.columnDomains(column)
 			if err != nil {
 				f.err = err

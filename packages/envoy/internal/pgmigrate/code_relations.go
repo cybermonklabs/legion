@@ -50,6 +50,7 @@ type codeColumn struct {
 	def       *codeExpr
 	generated *codeExpr
 	typeOID   uint32
+	typeMod   bool
 	typeName  *pg_query.TypeName
 	typePath  []string
 }
@@ -194,7 +195,7 @@ func (c *codeReader) expressions(r *codeRelation) error {
 	if err != nil {
 		return err
 	}
-	rows, err := c.q.Query(c.ctx, `select a.attname::text, a.atttypid, a.attgenerated::text, coalesce(d.oid, 0)
+	rows, err := c.q.Query(c.ctx, `select a.attname::text, a.atttypid, a.attgenerated::text, coalesce(d.oid, 0), a.atttypmod >= 0
 		from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
 		where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped order by a.attnum`, r.oid)
 	if err != nil {
@@ -205,7 +206,7 @@ func (c *codeReader) expressions(r *codeRelation) error {
 		column := &codeColumn{}
 		var kind string
 		var def uint32
-		if err := rows.Scan(&column.name, &column.typeOID, &kind, &def); err != nil {
+		if err := rows.Scan(&column.name, &column.typeOID, &kind, &def, &column.typeMod); err != nil {
 			rows.Close()
 			return err
 		}
@@ -500,11 +501,20 @@ func (c *codeReader) domainOID(oid uint32) (*codeDomain, error) {
 	for i, check := range d.checks {
 		check.expr.calls = calls[objects[i+1]]
 	}
-	c.domains[oid] = d
+	return c.adoptDomain(d), nil
+}
+
+// adoptDomain keeps the catalog domain's identity and every pending change already applied to
+// it, whether the single-domain read or the bulk literal-candidate read finds it first.
+func (c *codeReader) adoptDomain(d *codeDomain) *codeDomain {
+	if old := c.domains[d.oid]; old != nil {
+		return old
+	}
+	c.domains[d.oid] = d
 	if key := codeName(d.schema, d.name); c.domainNames[key] == nil {
 		c.domainNames[key] = d
 	}
-	return d, nil
+	return d
 }
 
 // catalogTypeDomains is every domain whose checks a value of the catalog's type oid meets: the
