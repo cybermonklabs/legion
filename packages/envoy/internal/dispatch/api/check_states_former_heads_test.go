@@ -628,7 +628,8 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 //     #71, open at H1, which holds another job: the settler schedules a mark at #70's key's expiry,
 //     and once it expires k3 at H1 is no longer yes.
 func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
-	// Not parallel: the expiry rows must read their records before the real 15-second TTL.
+	// Not parallel: rows 5a and 5b must read their records before ciShortTTL.
+	// Every child calls t.Parallel() first and runs only beside this parent's other children.
 	t.Run("a fail at the tested head after a move", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -876,6 +877,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		})
 	}
 	t.Run("5a the record of a published former head expires with no other write", func(t *testing.T) {
+		t.Parallel()
 		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
 		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
@@ -887,6 +889,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 			stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
 	})
 	t.Run("5b a former pull request's key expires beside an open one's at the same head", func(t *testing.T) {
+		t.Parallel()
 		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
 		awaitPutsApart(t, rig.ci, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
