@@ -146,6 +146,11 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 	})
 	mux.HandleFunc("GET /repos/cybermonklabs/legion/actions/workflows/.github%2Fworkflows%2Fci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
+		switch query.Get("event") {
+		case "merge_group", "push", "workflow_dispatch":
+		default:
+			t.Errorf("CI listing must use a supported event filter, got %q", query.Get("event"))
+		}
 		if want := shadowDay.Format(time.RFC3339) + ".." + shadowAt(23, 59).Add(59*time.Second).Format(time.RFC3339); query.Get("created") != want {
 			t.Errorf("runs listed over %q, want the day, %q", query.Get("created"), want)
 		}
@@ -378,7 +383,7 @@ func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 		{name: "no membership known", groups: groups, runs: []mergeBotShadowRunV2{unread}, now: after, want: []string{shadowMembershipsUnknown, shadowGroupsNotTested}},
 		{name: "empty groups", groups: []mergeBotGroupV2{{}}, runs: []mergeBotShadowRunV2{untested}, now: after, want: []string{shadowNoGroup, shadowGroupsNotTested}},
 		{name: "no tested proposal", groups: groups, runs: []mergeBotShadowRunV2{untested}, now: after, want: []string{shadowGroupsNotTested}},
-		{name: "no known failed cause", groups: groups, runs: []mergeBotShadowRunV2{unexplained}, now: after, want: []string{shadowNoKnownCause}},
+		{name: "no known failed cause", groups: groups, runs: []mergeBotShadowRunV2{unexplained}, now: after, want: []string{shadowGroupsNotTested, shadowNoKnownCause}},
 		{name: "a CI run the bot started", groups: groups, runs: []mergeBotShadowRunV2{good}, botRuns: botRun, now: after, want: []string{shadowBotRanCI}},
 		{name: "a day not over", groups: groups, runs: []mergeBotShadowRunV2{good}, now: shadowAt(12, 0), want: []string{shadowDayNotOver}},
 	} {

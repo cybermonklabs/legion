@@ -38,7 +38,7 @@ func TestGroupPassAtAndTemporalCutUseDatabaseClock(t *testing.T) {
 			if !group.PassAt.Equal(evaluatedAt) {
 				t.Fatalf("initial group did not keep its evaluation's database time: group=%v evaluation=%v", group.PassAt, evaluatedAt)
 			}
-			atCut, held, err := w.store.GroupAtOrBefore(t.Context(), mergewindowtest.Repo, after)
+			atCut, held, err := w.store.GroupAtOrBefore(t.Context(), mergewindowtest.Repo, after, nil, nil)
 			if err != nil || !held || atCut.ID != group.ID {
 				t.Fatalf("database-clock cut missed the judgement: %+v, %t, %v", atCut, held, err)
 			}

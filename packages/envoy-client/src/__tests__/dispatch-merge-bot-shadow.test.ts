@@ -380,3 +380,25 @@ test("dispatch merge-bot-shadow never calls missing comparison evidence a standi
     expect(result.output).not.toContain("The day stands as a print-only day.");
   }
 });
+
+test("dispatch merge-bot-shadow does not call a cancelled match an outcome comparison", async () => {
+  const failing = structuredClone(report);
+  failing.runs[0].conclusion = "cancelled";
+  failing.runs[0].bot_verdict = "unknown";
+  failing.runs[0].cause = null;
+  failing.runs[0].members =
+    failing.runs[0].members?.map((member) => ({
+      ...member,
+      outcome: null,
+    })) ?? null;
+  failing.runs[1].bot_verdict = "not_tested";
+  failing.failures = [{ kind: "groups_not_tested", detail: "no known outcome was compared" }];
+  const result = await cli(
+    ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
+    failing
+  );
+  expect(result.code, result.output).toBe(0);
+  expect(result.output).toContain("bot verdict: unknown");
+  expect(result.output).toContain("- groups_not_tested: no known outcome was compared");
+  expect(result.output).not.toContain("The day stands as a print-only day.");
+});

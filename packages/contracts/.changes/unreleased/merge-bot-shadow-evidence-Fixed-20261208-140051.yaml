@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   The shadow report's day-failure enum includes `groups_not_tested` and `no_known_cause`.
   Its route description now specifies current queue-entry matching, database-clock bounds,
-  nonempty evidence requirements, configured-repository access and staging runs of any event.
+  nonempty evidence requirements, configured-repository access and push/dispatched staging runs.
 time: 2026-12-08T14:00:51Z
 custom:
   Issue: merge-bot-shadow

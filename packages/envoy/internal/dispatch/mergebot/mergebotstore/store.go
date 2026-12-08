@@ -200,10 +200,17 @@ func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, boo
 	return groups[0], true, nil
 }
 
-// GroupAtOrBefore filters by the database PassAt cutoff, then picks the newest judgement.
-func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time) (mergebot.Group, bool, error) {
+// GroupAtOrBefore keeps the entry's time bounds and skips judgements that leave a run member's
+// queue place unread. A missing lower bound permits the oldest retained group.
+func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error) {
 	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 and pass_at <= $2 order by judgement desc, pass_at desc, id desc limit 1`, repo, at)
+		where repo = $1 and pass_at <= $2 and ($3::timestamptz is null or pass_at > $3)
+			and not exists (
+				select 1 from jsonb_array_elements(left_out) as omitted(value)
+				where (omitted.value->>'number')::int = any($4::int[])
+					and omitted.value->>'reason' = $5 and omitted.value->>'fact' = $6)
+		order by judgement desc, pass_at desc, id desc limit 1`, repo, at, after, members,
+		mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue)
 	if err != nil {
 		return mergebot.Group{}, false, err
 	}
