@@ -511,7 +511,7 @@ func (w *shapeWriter) writeDiffering() {
 	}
 	for _, index := range w.rng.Perm(len(candidates))[:differing] {
 		version := candidates[index]
-		WriteDifferingSpecVector(t, w.database.Pool, version)
+		writeDifferingSpecVector(t, w.database.Pool, version, nil)
 		w.shape.Differing = append(w.shape.Differing, version)
 	}
 	slices.SortFunc(w.shape.Differing, func(a, b SpecVersion) int {
@@ -531,12 +531,25 @@ type Execer interface {
 // a row whole. It fails t unless it wrote that one row, whose vector must hold a lexeme.
 // WriteProductionShape writes its Differing versions so, and the search test of the API at a past
 // time (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce) one of its issues' spec
-// versions.
+// versions. A direct call is timed as one seed span of t's (testdbcost); Execer exposes no database
+// name, so the span has no database attribute.
 func WriteDifferingSpecVector(t testing.TB, db Execer, version SpecVersion) {
+	t.Helper()
+	seed := testdbcost.Start(t, "seed", "textversionstest.WriteDifferingSpecVector")
+	writeDifferingSpecVector(t, db, version, seed)
+	seed.End(nil)
+}
+
+// writeDifferingSpecVector shares the write with WriteProductionShape, whose seed span already
+// encloses it.
+func writeDifferingSpecVector(t testing.TB, db Execer, version SpecVersion, seed *testdbcost.Span) {
 	t.Helper()
 	if tag, err := db.Exec(t.Context(), `
 		update artifact_versions set search = ts_delete(search, (tsvector_to_array(search))[1])
 		 where artifact_id = $1::uuid and number = $2 and length(search) > 0`, version.Artifact, version.Number); err != nil || tag.RowsAffected() != 1 {
+		if seed != nil {
+			seed.End(fmt.Errorf("write differing document vector: %v, %d rows", err, tag.RowsAffected()))
+		}
 		t.Fatalf("write the differing document vector of %s's version %d: %v, %d rows", version.Issue, version.Number, err, tag.RowsAffected())
 	}
 }
