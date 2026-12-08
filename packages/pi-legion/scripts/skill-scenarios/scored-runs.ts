@@ -66,9 +66,11 @@ import {
 import {
   activeShellExpansions,
   type HereInput,
+  isIdentityStdinRedirect,
   literalWord,
   plainWord,
   printedText,
+  redirectedDescriptor,
   type ShellCommand,
   type ShellExpansion,
   type ShellScript,
@@ -1309,7 +1311,7 @@ function* shellRuns(
       const { command, at, text, snippets, output: destination } = run;
       const input =
         command.stdin ??
-        (command.targets.some((target) => target.fd === 0 && redirectedDescriptor(target) !== 0)
+        (command.targets.some((target) => target.fd === 0 && !isIdentityStdinRedirect(target))
           ? undefined
           : piped);
       const shellInput = !text && shellReadsStdin(command.words, at);
@@ -1425,10 +1427,9 @@ function emittedInput(
     if (words[0]?.startsWith("-v")) return undefined;
     if (words[0] === "--") start++;
     // Split conversions before decoding escapes: \045s prints a literal %s.
+    // A backslash never protects a percent conversion.
     const format = Array.from(
-      (words[start++] ?? "").matchAll(
-        /(%[%sb])|((?:\\(?:[0-7]{1,3}|x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[abeEfnrtv\\'"?])|[^%\\]|%(?![%sb])|\\)+)/g
-      ),
+      (words[start++] ?? "").matchAll(/(%[%sb])|((?:[^%]|%(?![%sb]))+)/g),
       ([, conversion, literal]) => ({
         conversion,
         text: literal === undefined ? "" : printedText(literal, "printf").text,
@@ -1480,19 +1481,6 @@ const GIT_VALUE_OPTIONS: Record<string, true> = {
   "--namespace": true,
 };
 
-/** The existing descriptor a literal redirection reads, excluding descriptor moves. */
-function redirectedDescriptor({
-  descriptor,
-  word,
-}: ShellCommand["targets"][number]): number | undefined {
-  const value = literalWord(word);
-  if (descriptor) return /^\d+$/.test(value ?? "") ? Number(value) : undefined;
-  const alias = /^\/dev\/(?:fd\/(\d+)|std(in|out|err))$/.exec(value ?? "");
-  if (alias === null) return undefined;
-  if (alias[1] !== undefined) return Number(alias[1]);
-  return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
-}
-
 /** Apply redirections to stdout and stderr and report whether every target is plain text.
  * The scanner distinguishes descriptor operands, including moves and dynamic words, from files.
  * Other descriptors, process substitutions, network paths and fd paths can reach a reader.
@@ -1504,7 +1492,8 @@ function plainTargets({ targets }: ShellCommand, output: ShellOutput): boolean {
   for (const redirection of targets) {
     const { word, descriptor, fd, stdout, stderr } = redirection;
     const inherited = redirectedDescriptor(redirection);
-    if (fd === 0 && !stdout && !stderr && !redirection.writes && inherited === 0) continue;
+    // Reopening descriptor 0 as itself opens no destination.
+    if (isIdentityStdinRedirect(redirection)) continue;
     let target =
       !/^[<>]\(/.test(word.raw) &&
       !/^\/dev\/(?:tcp|udp|fd)\//.test(word.value) &&
@@ -1571,8 +1560,8 @@ function sentText(source: string): string {
       )
         parts.push(word.value, word.raw);
     });
-    // A known shell's code inputs were inspected recursively; its other inputs and /dev/stdin
-    // script operands are not read by this bounded inspection.
+    // Non-stdin code inputs and shell script-file operands, including /dev/stdin and /dev/fd/0,
+    // are outside this bounded inspection.
     if (!text) for (const input of run.data) parts.push(input.text);
   }
   return parts.join("\n");

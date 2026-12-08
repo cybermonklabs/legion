@@ -213,6 +213,28 @@ export function plainWord(word: ShellWord | undefined): string | undefined {
   return word !== undefined && PLAIN_WORD.test(word.raw) ? literalWord(word) : undefined;
 }
 
+/** The existing descriptor a literal redirection reads, excluding descriptor moves. */
+export function redirectedDescriptor({
+  descriptor,
+  word,
+}: ShellCommand["targets"][number]): number | undefined {
+  const value = literalWord(word);
+  if (descriptor) return /^\d+$/.test(value ?? "") ? Number(value) : undefined;
+  const alias = /^\/dev\/(?:fd\/(\d+)|std(in|out|err))$/.exec(value ?? "");
+  if (alias === null) return undefined;
+  if (alias[1] !== undefined) return Number(alias[1]);
+  return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
+}
+
+/** A stdin alias or a move of descriptor 0 onto itself keeps the current input. */
+export function isIdentityStdinRedirect(target: ShellCommand["targets"][number]): boolean {
+  return (
+    target.fd === 0 &&
+    (redirectedDescriptor(target) === 0 ||
+      (target.descriptor && /^0+-$/.test(literalWord(target.word) ?? "")))
+  );
+}
+
 function emptyScript(): ShellScript {
   return { pipelines: [], expansions: [], opaque: [] };
 }
@@ -639,6 +661,7 @@ class Scanner {
         const doc = op === "<<" || op === "<<-";
         const word = this.#word(currentScript(), depth, close === "`" ? close : undefined, doc);
         let input: HereInput | undefined;
+        let preservesStdin = false;
         if (doc) {
           const quoted = word.delimiterQuoted === true;
           const hereDoc: HereDoc = {
@@ -662,7 +685,7 @@ class Scanner {
             (op === ">&" || op === "<&") &&
             (word.dynamic === true || /^(?:\d+-?|-)$/.test(word.value));
           const stdout = fd === "" ? !op.startsWith("<") : /^0*1$/.test(fd);
-          command.targets.push({
+          const target = {
             word,
             // A dynamic >& operand can still expand to a filename.
             writes: stdout && (!descriptor || word.dynamic === true) && op.includes(">"),
@@ -670,10 +693,13 @@ class Scanner {
             fd: fd === "" ? (op.startsWith("<") ? 0 : 1) : Number(fd),
             stdout,
             stderr: /^0*2$/.test(fd) || op.startsWith("&>"),
-          });
+          };
+          command.targets.push(target);
+          preservesStdin = isIdentityStdinRedirect(target);
         }
         if (input !== undefined) command.inputs.push(input);
-        if (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)) command.stdin = input;
+        if (!preservesStdin && (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)))
+          command.stdin = input;
         waitingForCommand = false;
         continue;
       }
