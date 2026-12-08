@@ -5,7 +5,6 @@ import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contrac
 import { searchResponse } from "../web/src/__tests__/search-fixture";
 import type { Issue, SearchResult } from "../web/src/api/types";
 import { REF_PICKER_PARTY_WORDS, REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
-import { buildDispatchReference, documentRoute } from "../web/src/features/refs/routes";
 import { MEANING_PAUSE_MS } from "../web/src/features/search/useTieredSearch";
 import { setLiveSessions } from "./agents";
 import {
@@ -19,7 +18,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
-import { unorderedDoorRowsFault } from "./door-rows";
+import { doorRowsFault } from "./door-rows";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
@@ -913,18 +912,20 @@ for (const trigger of ["@", "#", "[["] as const) {
       );
     }
 
-    const expected = [...candidates.keys()];
-    // Autosave can make the typed query find this spec and its own issue.
-    const autosaved = new Map<string, string>();
+    // The live sessions list in the order they were set. A search lists equal matches newest first
+    // (`updated_at desc` in the search query's order), so the issue or document seeded last leads.
+    const expected = trigger === "@" ? [...candidates.keys()] : [...candidates.keys()].reverse();
+    // Autosave can make the typed query find this spec and its own issue, which the picker lists
+    // after the candidates: the issue, then its spec.
+    const autosaved: string[] = [];
     if (trigger !== "@") {
       const host = await getIssue(document.owner.issue);
-      autosaved.set(`Issues: ${host.title}`, `dispatch://${host.key}`);
+      autosaved.push(`Issues: ${host.title}`);
       if (trigger === "[[") {
         const spec = await getArtifact(document.id);
-        autosaved.set(`Documents: ${spec.name}`, buildDispatchReference(documentRoute(spec)));
+        autosaved.push(`Documents: ${spec.name}`);
       }
     }
-    const autosavedRows = [...autosaved.keys()];
 
     await openSpec(page, document.owner.issue, ANCHOR);
     await placeCaret(page, "after", ANCHOR);
@@ -932,9 +933,9 @@ for (const trigger of ["@", "#", "[["] as const) {
     await page.keyboard.type(`${trigger}Keyboard`);
     const list = refPicker(page);
     const rows = list.getByRole("option");
-    // This row tests the second displayed option, not the order of the seeded candidates.
+    // The candidates come first in their seeded order, and only the complete host tail may follow.
     await expect
-      .poll(async () => unorderedDoorRowsFault(await pickerRows(list), expected, autosavedRows), {
+      .poll(async () => doorRowsFault(await pickerRows(list), expected, autosaved), {
         message: `the ${trigger} door's rows`,
       })
       .toBeUndefined();
@@ -943,9 +944,8 @@ for (const trigger of ["@", "#", "[["] as const) {
     await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
     // One read is safe here: the poll above settled the list, and the selection moved already.
     const selected = (await pickerRows(list))[1];
-    const picked = candidates.get(selected) ?? autosaved.get(selected);
-    if (picked === undefined)
-      throw new Error("The selected row was not a seeded or autosaved reference");
+    const picked = candidates.get(selected);
+    if (picked === undefined) throw new Error("The selected row was not a seeded reference");
     await page.keyboard.press("Enter");
     await expect(list).toHaveCount(0);
     await expect.poll(() => savedDocument(page, document), { timeout: 10_000 }).toContain(picked);
