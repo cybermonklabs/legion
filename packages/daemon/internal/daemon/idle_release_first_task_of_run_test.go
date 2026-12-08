@@ -138,11 +138,9 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTask
 		} {
 			t.Run(writer.name+"/"+c.name, func(t *testing.T) {
 				r := newPauseRig(t, claim.RoleImplementer)
-				if _, err := r.pool.Exec(r.ctx, `update issues set generation = $2 where key = $1`, pauseIssue,
-					int64(c.generation)); err != nil {
-					t.Fatalf("move %s to run %d: %v", pauseIssue, c.generation, err)
-				}
-				issue := record.Issue{Key: pauseIssue, Tree: pauseIssue, Phase: phase.Implementing, Generation: c.generation}
+				issue := podIssueRecord()
+				issue.Generation = c.generation
+				putOutboxIssue(t, r.pool, r.pauses.records, issue)
 				implementer := r.claim(claim.RoleImplementer, supervise.StateSuspended)
 				implementer.Generation, implementer.ServingGeneration = c.generation, c.servingGeneration
 				implementer.ServedEntry = 0

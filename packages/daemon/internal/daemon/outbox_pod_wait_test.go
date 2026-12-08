@@ -420,8 +420,36 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 			var lastError string
 			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if enqueue {
-					start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Phase: issue.Phase,
-						Task: "Run the " + string(role) + ".", Generation: issue.Generation}, clock)
+					// Replace the task's step before its next start, as the workflow does. Each
+					// deployment role must own the open run the shared start fence reads.
+					open, err := runner.records.OpenRuns(ctx, tx, []string{issue.Key})
+					if err != nil {
+						return err
+					}
+					for _, run := range open {
+						if _, _, err := runner.records.EndRun(ctx, tx, run.Ref); err != nil {
+							return err
+						}
+					}
+					if err := runner.records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
+						return err
+					}
+					version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+						ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+						GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: clock}
+					task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1,
+						BlockText: "Check the widget.", State: record.TaskWaiting}
+					steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+						{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: 1, Role: string(role), Type: "testing"},
+					})
+					if err := runner.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+						return err
+					}
+					if _, err := seedIssueAt(ctx, tx, runner.records, issue, phase.Step); err != nil {
+						return err
+					}
+					start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Phase: phase.Step,
+						PlanTask: "a", Task: "Run the " + string(role) + ".", Generation: issue.Generation}, clock)
 					if err := runner.records.EnqueueStart(ctx, tx, start); err != nil {
 						return err
 					}
