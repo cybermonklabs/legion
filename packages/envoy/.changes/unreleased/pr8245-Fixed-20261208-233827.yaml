@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `bus.Client.flushWith` returns `nats.ErrTimeout` when its own flush window expires while preserving caller cancellation and deadline errors distinctly.
+  `bus.Client.flushWithin` returns `nats.ErrTimeout` when its own flush window expires while preserving caller cancellation and deadline errors distinctly.
 time: 2026-12-08T23:38:27Z
 custom:
     Issue: pr8245
