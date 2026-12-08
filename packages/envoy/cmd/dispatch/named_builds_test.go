@@ -7,15 +7,22 @@
 // A run names each commit by its full id in an environment variable: HEAD_SHA for the head,
 // BASELINE_SHA for the baseline (testbaseline.Variable), and ROLLBACK_SHA for a rollback, which
 // only a test that asks for one reads. Whoever starts the run gives each commit as that input.
-// The baseline and a rollback are binaries the run builds before the test, each from its commit's
-// own source and stamped with it, at $TMPDIR/base-dispatch and $TMPDIR/rollback-dispatch
-// (releaseBinary). A test of this run is a build Job's run once the head is a commit, from a clean
-// checkout of that commit: the Job builds the baseline from the baseline's own source and names
-// both commits. From packages/envoy, with the test's name for <Test>:
+// The baseline and a rollback are binaries built before the test, each from its commit's own
+// source and stamped with it, at $TMPDIR/base-dispatch and $TMPDIR/rollback-dispatch
+// (releaseBinary). scripts/build-dispatch-build.sh builds each: a tree that holds the testhooks
+// build tag with -tags testhooks, as dispatchd-test, and a tree from before the tag with no tag,
+// since the run starts every process with the end-to-end tests' settings (below), which the
+// production build of a tree that holds the tag refuses. The script needs git, tar, go and bun, a
+// commit that is an ancestor of HEAD, and the floor release's tag its header names in the clone.
+// A test that reads ROLLBACK_SHA gets its rollback the same way, with --commit "$ROLLBACK_SHA" and
+// the server copied to $TMPDIR/rollback-dispatch. A test of this run is a build Job's run once the
+// head is a commit, from a clean checkout of that commit: the Job builds the baseline from the
+// baseline's own source and names both commits. From packages/envoy, with the test's name for
+// <Test>:
 //
 //	export BASELINE_SHA=<the baseline's full commit id> HEAD_SHA=$(git rev-parse HEAD)
-//	source=$(mktemp -d) && git -C ../.. archive "$BASELINE_SHA" | tar -x -C "$source"
-//	(cd "$source/packages/envoy" && go build -ldflags "-X main.buildCommit=$BASELINE_SHA" -o "$TMPDIR/base-dispatch" ./cmd/dispatch)
+//	base=$(mktemp -d) && scripts/build-dispatch-build.sh --commit "$BASELINE_SHA" --out "$base"
+//	cp "$base/envoy-dispatch" "$TMPDIR/base-dispatch"
 //	log="$TMPDIR/<Test>.log"
 //	(
 //		set -o pipefail

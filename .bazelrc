@@ -80,7 +80,7 @@ build:race --@rules_go//go/config:race
 # One configuration for each Go build tag a test runs under; each builds
 # the files of that tag into the same go_test targets. A go vet target passes its tags in its own
 # args (modellive, moto), and forced-order.sh its own -tags odatrace to the host go, so neither
-# has a configuration here.
+# has a configuration here. The default build passes no tag: testhooks is a test build's alone.
 build:e2e --@rules_go//go/config:tags=e2e
 build:memory --@rules_go//go/config:tags=memory
 build:multiprocess --@rules_go//go/config:tags=multiprocess
@@ -90,3 +90,15 @@ build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:testhooks --@rules_go//go/config:tags=testhooks
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# rules_go's tags is one string_list_flag, not a repeatable flag: a later value replaces the list
+# an earlier one set, so stacked configurations do not add up (--config=memory --config=testhooks
+# builds with testhooks alone). A file whose //go:build line names a tag and testhooks, such as
+# memory && testhooks, builds only under that tag's combined configuration, which names the base
+# configuration and then sets both tags in one value.
+build:memory_testhooks --config=memory
+build:memory_testhooks --@rules_go//go/config:tags=memory,testhooks
+build:multiprocess_testhooks --config=multiprocess
+build:multiprocess_testhooks --@rules_go//go/config:tags=multiprocess,testhooks
+build:natslive_testhooks --config=natslive
+build:natslive_testhooks --@rules_go//go/config:tags=natslive,testhooks
