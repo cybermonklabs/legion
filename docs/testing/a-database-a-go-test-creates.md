@@ -122,7 +122,7 @@ Completed sweep errors are reported and counted by `Run` alongside completed dro
 That safety rests on the owner session staying open: if the server ends it while the binary runs, the lock goes with it and another binary's sweep may drop the binary's private databases and templates.
 Single-segment `dispatch_template_<16 hex>` and `dispatch_test_<16 hex>` databases created directly by `internal/dispatch/store`'s own tests are outside that sweep;
 drop any that a killed run of `internal/dispatch/store` left by hand when no run is going.
-The direct `sweepOrphans` database tests create a role of their own (requiring `CREATEROLE`) and own their databases through it, so another binary's sweep cannot select them while a test frees a run's lock.
+The sweep selects only databases owned by its own login, so the direct `sweepOrphans` database tests create a role of their own (requiring `CREATEROLE`) and own their databases through it, keeping another binary's sweep from selecting them while a test frees a run's lock.
 
 Every other template stays the test binary's own: each `OpenFrom` caller's and each `Filled`'s, which `storetest` drops at the binary's end, and the store package's per-version templates (above).
 A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its template is a file copy of Open's, as the store package's per-version templates are copies of the nearest one below them, into which `Fill` writes the rows once before the template is closed to connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.

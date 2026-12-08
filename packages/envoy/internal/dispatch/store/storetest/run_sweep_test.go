@@ -276,6 +276,59 @@ func TestTheSweepDropsDeadRunsAndPreservesLiveAndNonmatchingDatabases(t *testing
 	}
 }
 
+// TestTheSweepDropsOnlyTheDatabasesItsLoginOwns checks that ownership, not permission to drop,
+// limits a sweep: role A can drop role B's database but leaves it for role B's own sweep.
+func TestTheSweepDropsOnlyTheDatabasesItsLoginOwns(t *testing.T) {
+	t.Parallel()
+	ready(t)
+	ctx := context.Background()
+	admin := openPostgresConn(t)
+	roleA := openPostgresConn(t)
+	roleB := openPostgresConn(t)
+	isolateSweep(t, roleA)
+	isolateSweep(t, roleB)
+
+	// Let A drop B's databases, so PostgreSQL's permission check cannot hide a missing
+	// ownership filter in sweepOrphans.
+	grant := "grant " + pgx.Identifier{currentLogin(t, roleB)}.Sanitize() + " to " + pgx.Identifier{currentLogin(t, roleA)}.Sanitize()
+	if _, err := admin.Exec(ctx, grant); err != nil {
+		t.Fatalf("grant role B to role A: %v", err)
+	}
+
+	runA := highBitRun(t)
+	for runA == shared.run {
+		runA = highBitRun(t)
+	}
+	runB := highBitRun(t)
+	for runB == runA || runB == shared.run {
+		runB = highBitRun(t)
+	}
+	deadA := "dispatch_test_" + runA + "_" + randomHex(t, 8)
+	deadB := "dispatch_test_" + runB + "_" + randomHex(t, 8)
+	testcleanup.Add(t, func() { dropDatabases(t, admin, deadA, deadB) })
+	createRowDatabase(t, roleB, deadB)
+	createRowDatabase(t, roleA, deadA)
+
+	dropped, err := sweepOrphans(ctx, roleA, shared.run)
+	if !databaseExists(t, admin, deadB) {
+		t.Fatalf("the sweep dropped a database its login does not own: %s", deadB)
+	}
+	if err != nil {
+		t.Fatalf("sweepOrphans as role A: %v", err)
+	}
+	if !slices.Contains(dropped, deadA) || databaseExists(t, admin, deadA) {
+		t.Fatalf("the sweep left its login's dead-run database %s (dropped: %s)", deadA, namesOrNone(dropped))
+	}
+
+	dropped, err = sweepOrphans(ctx, roleB, shared.run)
+	if err != nil {
+		t.Fatalf("sweepOrphans as role B: %v", err)
+	}
+	if !slices.Contains(dropped, deadB) || databaseExists(t, admin, deadB) {
+		t.Fatalf("the sweep left its login's dead-run database %s (dropped: %s)", deadB, namesOrNone(dropped))
+	}
+}
+
 // gateDropRelay forwards PostgreSQL wire messages between a sweeper and upstream, pausing the
 // single simple-protocol DROP message that names target until release is closed.
 type gateDropRelay struct {
