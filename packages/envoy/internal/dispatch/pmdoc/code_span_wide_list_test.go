@@ -28,7 +28,7 @@ func TestCodeSpanInAWideOrderedItemKeepsAHarmlessLineEnding(t *testing.T) {
 				t.Fatal(err)
 			}
 			if written != source {
-				t.Fatalf("Render() = %q, want main's harmless-line bytes %q", written, source)
+				t.Fatalf("Render() = %q, want the source's bytes %q, whose harmless line ending stays", written, source)
 			}
 			back, err := Parse(written)
 			if err != nil {

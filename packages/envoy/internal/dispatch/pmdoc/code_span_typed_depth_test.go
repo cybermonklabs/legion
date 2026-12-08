@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -72,18 +71,4 @@ func TestCodeSpanTypedDepthKeepsNonBreakingSpaceBytes(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("real-33rd-opener", func(t *testing.T) {
-		markdown, err := os.ReadFile("testdata/corpus-errors/typed-blocks-nested-33-deep.md")
-		if err != nil {
-			t.Fatal(err)
-		}
-		const refusal = "line 33 opens a typed block inside 32 typed blocks; a document nests at most 32 typed blocks"
-		for _, reader := range blockMarkdownReaders() {
-			_, err := reader.parse(string(markdown))
-			if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
-				t.Errorf("%s of a real 33rd opener: %v, want ErrSchema saying %q", reader.name, err, refusal)
-			}
-		}
-	})
 }

@@ -11,7 +11,7 @@ import (
 // A code span's text is written as it is, but for a line ending before a line that changes the
 // paragraph, which is written as a space, a CRLF as one space. A reader shows a code span's line
 // ending as a space, but the tree keeps the line feed, so a line ending is a space only where a line
-// feed would lose the paragraph, and every other code span is written with the bytes it always had.
+// feed would lose the paragraph.
 //
 // A line changes the paragraph where a reader, reading it as this writer writes it after the real
 // line above it, ends the paragraph there, makes a heading or a table of the lines above, or, for
@@ -38,8 +38,8 @@ import (
 // A line ending is decided once the run holding it is written, against the markdown written
 // (codeLinesWritten), so the line above it holds the escapes and the markers written there and the
 // line after it the closing fence and the text after the span. Text holding a blank line - two
-// line endings with only spaces and tabs between - is written as it is, as this writer always wrote
-// it: the blank line ends the paragraph before any reader reads the span.
+// line endings with only spaces and tabs between - is written as it is: the blank line ends the
+// paragraph before any reader reads the span.
 //
 // The browser editor's writer keeps its own rule, a space before each line one of its `atBreak`
 // patterns matches and before a line opening a directive Go's reader refuses
@@ -116,12 +116,12 @@ func (r *renderer) writeCodeSpanText(text string, index, offset int, crlf, recor
 }
 
 // codeLinesWritten writes nodes, a paragraph's or a setext heading's children holding a code line
-// ending, behind prefix. The run is written as it always was, and each line ending of its code is
-// then decided against the markdown written (codeLinesJoined). Where one is to be a space, the run
-// is written again from the start with those line endings spaces in its code's text, so it is read
-// back (inlineWithEscapes) as the text it writes, and the line endings left are decided again
-// against that writing, until none is to be a space. The render records each code span's text it
-// wrote so (codeJoins), from which writtenTree gives the tree it wrote.
+// ending, behind prefix. The run is first written with its code's text as it is, and each line
+// ending of its code is then decided against the markdown written (codeLinesJoined). Where one is
+// to be a space, the run is written again from the start with those line endings spaces in its
+// code's text, so it is read back (inlineWithEscapes) as the text it writes, and the line endings
+// left are decided again against that writing, until none is to be a space. The render records
+// each code span's text it wrote so (codeJoins), from which writtenTree gives the tree it wrote.
 //
 // Each nonfinal pass replaces at least one code line ending with a space and introduces none.
 // With k line endings there are at most k+1 writings. Probes read adjacent lines, not the document;
@@ -353,7 +353,7 @@ type codeLineProbe struct {
 	// quote or footnote definition stands around that typed block.
 	typedPrefix int
 	// closesTyped reports whether a lone `:::` at prefix closes the typed block around the
-	// paragraph, which the head opens nothing for (endLine's lineCandidate.closesTyped).
+	// paragraph, which the head opens nothing for (closesTypedAt).
 	closesTyped  bool
 	body, source []byte
 	// merged and clipped hold the line joinOnward runs on.
@@ -372,7 +372,7 @@ func (r *renderer) newCodeLineProbe(prefix string) *codeLineProbe {
 		kinds:       probeBlockKinds(head),
 		prefix:      prefix,
 		typedPrefix: typedPrefix,
-		closesTyped: typed != nil && (typed.prefix == prefix || typed.colons == 3 && typedFenceReach(typed.prefix, prefix)),
+		closesTyped: r.closesTypedAt(prefix),
 	}
 }
 

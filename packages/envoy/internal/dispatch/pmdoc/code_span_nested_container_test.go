@@ -5,8 +5,8 @@ import (
 )
 
 // A code line that takesCodeLineIndent matches is written behind its containers' prefix, also
-// where a quote is inside a list item or a footnote. Each source below is main's spelling, and
-// both readers read it back unchanged, so each of its line endings changes nothing and Go keeps it.
+// where a quote is inside a list item or a footnote. Both readers read each source below back
+// unchanged, so each of its line endings changes nothing, and Go writes it back with the same bytes.
 func TestCodeSpanInANestedQuoteKeepsALineThatChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, source, code string }{
@@ -46,14 +46,14 @@ func TestCodeSpanInANestedQuoteKeepsALineThatChangesNothing(t *testing.T) {
 				return true
 			})
 			if code != row.code {
-				t.Fatalf("main's bytes %q read the code as %q, want %q", row.source, code, row.code)
+				t.Fatalf("source %q reads the code as %q, want %q", row.source, code, row.code)
 			}
 			written, err := Render(tree)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if written != row.source {
-				t.Fatalf("Render() = %q, want main's bytes %q, which read back unchanged", written, row.source)
+				t.Fatalf("Render() = %q, want the source's bytes %q, which read back unchanged", written, row.source)
 			}
 		})
 	}

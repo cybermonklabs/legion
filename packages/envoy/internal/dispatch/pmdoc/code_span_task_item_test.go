@@ -8,11 +8,11 @@ import (
 // A task list item's checkbox stands before its first paragraph, on that paragraph's first line,
 // so a code span that begins the paragraph does not begin its markdown line: its fence of three
 // backticks or more opens no fenced code block there, and each line ending of its code before its
-// first backtick changes nothing. Go writes such a span with the bytes of main, and both readers
-// read them back as the item with the whole code span in it. A code span that begins a later
-// paragraph of the item, or a plain item's first paragraph, does begin its line: there a line
-// ending before the first backtick would leave the fence opening a code block, so Go writes it as
-// a space.
+// first backtick changes nothing. Go writes such a span with each line ending of its code as it
+// is, and both readers read those bytes back unchanged, as the item with the whole code span in
+// it. A code span that begins a later paragraph of the item, or a plain item's first paragraph,
+// does begin its line: there a line ending before the first backtick would leave the fence
+// opening a code block, so Go writes it as a space.
 func TestCodeSpanInATaskItemKeepsTheLineEndingsItsCheckboxProtects(t *testing.T) {
 	t.Parallel()
 	rows := []struct {

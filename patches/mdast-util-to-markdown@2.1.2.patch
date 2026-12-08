@@ -40,7 +40,7 @@ diff --git a/lib/handle/inline-code.js b/lib/handle/inline-code.js
 +  // is written whole (`withCodeSpanLines`). The scan below skips a line whose
 +  // line ending a match took as the character after its marker, and a line
 +  // right after a CRLF it made one space, and never sees the fence. A value
-+  // holding a blank line is scanned below as it always was.
++  // holding a blank line is scanned below as the unpatched package scans it.
 +  if (
 +    /[\r\n]/.test(value) &&
 +    !/\n[\t ]*[\r\n]|\r(?:[\t ]+[\r\n]|\r)/.test(value)

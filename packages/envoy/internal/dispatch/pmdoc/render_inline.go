@@ -78,9 +78,7 @@ type lineCandidate struct {
 	// item's paragraph, after its blocks are decided, so no HTML block opens after it on its line.
 	firstOnLine bool
 	// closesTyped reports whether a lone `:::` line of the textblock is escaped as one that could
-	// close the typed block around it: the textblock is written at the typed block's own prefix, or,
-	// in a block fenced with three colons, less than four columns past it with no quote marker
-	// between (typedFenceReach).
+	// close the typed block around it (closesTypedAt).
 	closesTyped bool
 	// prefix is the prefix the textblock's lines are written at.
 	prefix string
@@ -771,15 +769,23 @@ func markdownLineStart(written []byte, offset int) int {
 	return 0
 }
 
+// closesTypedAt reports whether a lone `:::` line written at prefix closes the innermost typed
+// block around the block being written: prefix is the typed block's own prefix, or, in a block
+// fenced with three colons, less than four columns past it with no quote marker between
+// (typedFenceReach).
+func (r *renderer) closesTypedAt(prefix string) bool {
+	typed := r.scope().typed
+	return typed != nil && (typed.prefix == prefix || typed.colons == 3 && typedFenceReach(typed.prefix, prefix))
+}
+
 func (r *renderer) holdLineStart(before string, char rune, position *inlinePosition, prefix string, first bool) {
 	r.writeText(before)
-	typed := r.scope().typed
 	r.heldLineStart = &lineCandidate{
 		at:          r.b.Len(),
 		char:        char,
 		afterLine:   position.afterLine,
 		firstOnLine: first && !position.afterMarker && r.checkboxEnd <= markdownLineStart(r.b.Bytes(), r.b.Len()),
-		closesTyped: typed != nil && (typed.prefix == prefix || typed.colons == 3 && typedFenceReach(typed.prefix, prefix)),
+		closesTyped: r.closesTypedAt(prefix),
 		prefix:      prefix,
 	}
 }

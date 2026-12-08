@@ -38,7 +38,7 @@ func TestRenderParseRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			md, want, err := renderedTree(doc)
+			md, err := Render(doc)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -46,9 +46,9 @@ func TestRenderParseRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("re-parse canonical markdown: %v\n%s", err, md)
 			}
-			if !want.Equal(back) {
+			if !StripAnchorMarks(doc).Equal(back) {
 				g, _ := back.JSON()
-				w, _ := want.JSON()
+				w, _ := StripAnchorMarks(doc).JSON()
 				t.Fatalf("round trip differs\n got: %s\nwant: %s\nmd:\n%s", g, w, md)
 			}
 		})
