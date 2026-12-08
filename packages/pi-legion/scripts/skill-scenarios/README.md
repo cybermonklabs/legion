@@ -4,8 +4,8 @@
 `scored-job.sh` runs the owner-walk batch in a build Job.
 
 `daemon-pane.ts` runs the daemon's own functions through a Go overlay.
-For an overlay test, it creates a missing `cmd/daemon-pane` directory and its missing parents, so a partial source checkout can run it.
-It removes the empty test directory after the command ends.
+For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
+It creates no directory in the checkout.
 
 ## Rebuild a recorded case
 
