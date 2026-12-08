@@ -102,6 +102,13 @@ check "the optional minutes and the quoted name are dropped" \
   "$(is "$(command_of "$pool start --minutes 15 'plain tests' go test ./pkg")" "go test ./pkg")"
 check "a queued non-go command is left for the caller to refuse" \
   "$(is "$(command_of "$pool start check printf ok")" "printf ok")"
+line="$pool start --minutes 15 supervise-table $gotestsum_quiet go test -json -count=1 -run '^(TestOne|TestTwo)\$' ./pkg"
+check "the text after a --minutes bound and gotestsum keeps the quoting of -run" \
+  "$(is "$(text_of "$line")" "go test -count=1 -run '^(TestOne|TestTwo)\$' ./pkg")"
+check "the pool's path from the repository root is the pool too" \
+  "$(is "$(command_of ".github/scripts/harness-pool.sh start tools $gotestsum_quiet go test -json ./...")" "go test ./...")"
+check "a wait, which queues no command, is left for the caller, which passes over it" \
+  "$(is "$(command_of '.github/scripts/harness-pool.sh wait --allow-none')" ".github/scripts/harness-pool.sh wait --allow-none")"
 
 echo "case: a pooled step yields its go tests and passes over the wait"
 found=$(py 'pool, gotestsum = sys.argv[1:]

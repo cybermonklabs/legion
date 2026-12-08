@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -488,7 +489,8 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	live, retired, err := s.retiredBuild(r.Context(), r.URL.Query().Get(contracts.LiveSocketWebBuildParam))
+	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	live, retired, err := s.retiredBuild(r.Context(), build)
 	if err != nil {
 		// A read that fails retires nothing: the socket is served as it was before pages named a build.
 		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
@@ -504,8 +506,9 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {
-		// The request's own line names the page's build (web_build).
-		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live)
+		// web_build is cut as the request's own line cuts it (accesslog.Clip), so this line's bound
+		// does not rest on retiredBuild's, which retires no value longer than pageBuildMaxBytes.
+		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return
 	}

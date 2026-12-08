@@ -119,6 +119,7 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // plan rows: its member held from testing by a failed claim and its member in retro each start
 // their step again, and the one in retro gets its implementer's phase work, as today.
 func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
+	t.Parallel()
 	t.Run("a stopped task and a parent held for its children", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, heldTesting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})

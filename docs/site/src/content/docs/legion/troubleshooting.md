@@ -418,6 +418,8 @@ Check, in order:
    Under board rank alone, there is only one band and `waitingLine.priority` is absent.
    Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
    The daemon waits for a current decision from Dispatch before it starts an issue from the line.
+   It does not wait where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`.
+   It then starts the line in the order it used before that release, priority first, and logs `delivery rank fallback` at each read.
 
 5. **GitHub refuses its branch.** Before the architect starts, the daemon creates the issue's
    branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
@@ -481,6 +483,8 @@ its slot already, and its `why.state` is `waiting`.
 `waitingLine.priority` gives the decision's band only under priority first.
 If the decision is not current, the daemon lists the waiting issues but starts none of them from the line, this resume included,
 and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
+Where Dispatch serves no delivery-rank route, the daemon resumes the root in the order it used before the reader release,
+and the `reason` says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
 Nothing is sent to its architect about
 the wait, and the daemon resumes the root by itself on that pass, so neither the
 place nor the wait is anything to act on.
@@ -1425,7 +1429,8 @@ A root's architect that fails at its acceptance is started again the same way, a
 Two trailers in a commit's message name the session and the role that made the commit: `Omp-Session: <session id>` and `Legion-Role: <role>`.
 Each role process writes them from its own environment, so the workspace that the roles of an issue share does not mix them up.
 A jj commit gets them from the role's jj overlay: the `omp-attribution-<session id>.toml` file that the role's harness plugin writes and puts at the end of `JJ_CONFIG`.
-The overlay sets `templates.commit_trailers`, `templates.revert_description` and `templates.duplicate_description`, so a `jj revert` and a `jj duplicate` get the two lines too.
+The overlay sets `templates.commit_trailers`, `templates.revert_description` and `templates.duplicate_description`, so a `jj revert` gets the two lines too.
+So does a `jj duplicate` of a commit that already carries a `Legion-Role` line, or whose author is the role's own identity, the `JJ_EMAIL` of the role's process.
 A `git commit` gets them from the git wrapper first on the role's `PATH`, which hands the commit to `legion git`: the image's `/opt/legion/bin/git` in a pod, and under tmux the `git` in the state directory's `bin/`, or the image's wrapper where that is the first git on the daemon's `PATH`.
 `Omp-Session` holds the role's session id, and `Legion-Role` holds the role process's `LEGION_ROLE`.
 Read the two lines of each commit on a branch with this template:
@@ -1440,6 +1445,10 @@ jj log --no-graph -r 'trunk()..<branch>@origin' -T '
 Nothing adds the two lines to these commits:
 
 - A commit that a process with no overlay made outside a role's shell.
+
+- A `jj duplicate` of a commit that carries no `Legion-Role` line and whose author is not the role's own identity, such as a contributor's pull request commit or a person's commit from `main`.
+  That commit may carry an `Omp-Session` line alone, as a commit from a person's own session does.
+  The duplicate keeps the description and the author of the commit it copies, and with no `Legion-Role` trailer it keeps that author through the push.
 
 - A commit that a git command other than `git commit` made: a merge, a revert, a cherry-pick or a rebase.
 
@@ -1794,12 +1803,47 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   of that claim reaches the store. Each such write is owed, and the first decision after that time
   makes it, so a claim whose every write is refused tries one write in each probe interval and
   starts no process. The daemon asks the claim's agent for its state before it sends it anything.
+  An end the operator or the controller asks for inside that window is the one write it does not
+  hold back: `legion claims stop`, `legion claims suspend`, and the operator's close of a tree,
+  whose stops of the tree's other claims are part of it. Such a request is not what the pacing is
+  for: each makes one claim write and one read of the row, however often it is asked, while the
+  pacing is there to stop a claim retrying a write the store keeps refusing. Holding one back told
+  the asker to wait while the end stayed owed in memory alone — a daemon that stopped inside the
+  window lost it, and the row kept the claim as it was, its session still listed in Dispatch with
+  no process behind it. Each such request still passes its own refusals first: a stop still
+  cannot end a tree's root, and a close is still put to the tree's own rule. A write the store
+  refuses again fails the request with that refusal. The daemon's own decisions are paced as
+  before, those that name the operator included (a boot's session conflict, the boot's stop of a
+  controller an earlier boot launched).
   A read that fails or finds no row writes `supervise: the claim could not be read again from the
   store after a refused write` at Warn instead, with `store=`, `found=`, `error=` and `retry=`.
   The claim then decides nothing until a read lands, and the read is tried again every
   `probe_interval_seconds`. A request to the claim is answered with a wait. Every other event is
   dropped and counted, and the line of the read that lands names them (`dropped=`,
   `droppedEvents=`). If the Warn line keeps coming, look at the database.
+- **`supervise: the task's confirmation rests on no result of its prompt; it waits for that
+  result, and the task goes out again if none comes`** at Info, with `delivery=` (the pending task)
+  and `event=` (`refused claim write`, `daemon restart` or `restart question`), means the daemon
+  built the claim from the store after a refused write or at its start and found that task
+  confirmed with no result of its prompt recorded, or confirmed it at a restart on the agent's word
+  that it is in a turn. That turn may have been another input's, so the task is not retired at the
+  turn's end: it waits for its own result. The result comes live after `agent_end` for a turn
+  still running at the restart and for any turn after a refused write, whose connection stays; for
+  a turn that ended while the daemon was down, the shim replays it after its hello. With the result
+  the task is retired once and nothing more is logged. Nothing to do; the next line says when no
+  result came.
+- **`supervise: no result came for a task whose confirmation was in doubt; it is taken back and
+  goes out again`** at Info, with `delivery=` (the delivery in doubt), `sentAs=` (the id the task
+  holds once the take-back returns: the new id, or the id it kept where the take-back's write
+  failed) and `event=` (as above), means no result of that task came within
+  `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the hello, for a claim
+  whose turn ended while the daemon was down), or by the end of the write window after a refused
+  write if that is later, so the daemon took the task back and sends it again. The line records
+  that decision: a pause, a held suspension or an answered update round holds the send, a busy
+  answer or a rewrite at the send gives the task another id, and a refused write of the take-back
+  logs the line again for the same delivery. The agent may get the task twice; it never loses it.
+  Nothing to do unless the line repeats for the same `delivery=`, the second time with
+  `event=refused claim write`, which points at a refused write.
 - **`supervise: a turn started`** and **`supervise: a turn ended`** at Info, each with the claim
   and its `generation`, and with `delivery=` where the turn is a task's, are how a reader tells a
   turn that started from one the daemon never saw, and a turn that ended from one still running.

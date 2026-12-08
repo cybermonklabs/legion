@@ -286,7 +286,7 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, row record.PhaseRow) error {
 	if row.EntryAwaiting != nil {
 		return e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
-			Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation, Awaiting: row.EntryAwaiting, Entry: row.Entry,
+			Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Awaiting: row.EntryAwaiting, Entry: row.Entry,
 		})
 	}
 	task, kept, err := e.architectStartWork(ctx, tx, root)

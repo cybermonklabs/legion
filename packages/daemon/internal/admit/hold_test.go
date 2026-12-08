@@ -29,6 +29,7 @@ import (
 // the record's own sequence, with the consumer caught up to it — applies immediately, including
 // through the engine when its own status changed.
 func TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-750", "A")
@@ -71,6 +72,7 @@ func TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor(t *testing.T) {
 // all, and not while an unrelated fact runs in between. Only a synthetic DispatchConsumerPosition
 // fact whose ack floor has actually reached target releases it.
 func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
@@ -99,6 +101,7 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 // an operator needs to tell a genuinely stuck hold from one still catching up, without a per-issue
 // count.
 func TestReconcileLogsTheHoldItStartsWithItsTargetAndAckFloor(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logs, nil)))
@@ -117,6 +120,7 @@ func TestReconcileLogsTheHoldItStartsWithItsTargetAndAckFloor(t *testing.T) {
 // roots its own promote actually admitted — not merely how many it released from the held set,
 // since the cap may still leave some of them waiting.
 func TestReleaseLogsThePositionItReachedAndHowManyRootsItAdmitted(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
@@ -142,6 +146,7 @@ func TestReleaseLogsThePositionItReachedAndHowManyRootsItAdmitted(t *testing.T) 
 // reaches Reconcile's own target does. Once it does, the next promote-triggering call admits the
 // deferred candidate.
 func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCatchesUp(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		replay func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
@@ -201,6 +206,7 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 // listing shows a newer sequence than what the first boot recorded for it); with the consumer
 // idle, that must not hold B back once A's slot frees.
 func TestReconcileReleasesImmediatelyWhenTheDispatchConsumerIsIdle(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	admission := newAdmission(t, 1, log)
@@ -235,6 +241,7 @@ func TestReconcileReleasesImmediatelyWhenTheDispatchConsumerIsIdle(t *testing.T)
 // root whose label was removed while the daemon was down would still be admitted once the
 // consumer catches up.
 func TestReleaseAppliesTheHeldSummaryBeforePromotingSoAnUnlabeledRootIsNeverAdmitted(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
@@ -264,6 +271,7 @@ func TestReleaseAppliesTheHeldSummaryBeforePromotingSoAnUnlabeledRootIsNeverAdmi
 // backlog summary; the stale replay, reaching Apply while held, decides nothing — only release,
 // from that summary, does.
 func TestReconcileHoldsAnUnrecordedKeyBehindTheStreamWhateverItsListedStatus(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
@@ -298,6 +306,7 @@ func TestReconcileHoldsAnUnrecordedKeyBehindTheStreamWhateverItsListedStatus(t *
 // summary alone (see the daemon package's own test of the exact commit/commit-hook race this
 // depends on).
 func TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
@@ -330,6 +339,7 @@ func TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease(t *
 // never happened. A failing store on the first attempt, a working one on the second, proves the
 // hold survives the failure and a later attempt still admits.
 func TestReleaseLeavesTheHoldIntactWhenItsOwnTransactionFails(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	real := record.NewStore()
 	failing := &failingSlotsStore{Store: real}
@@ -384,6 +394,7 @@ func (f *failingSlotsStore) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot
 // record-and-admit path below it; the triage wake runs on every observation of an unrecorded root,
 // held or not.
 func TestATriageRootIsWokenEvenWhileItsKeyIsHeld(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
@@ -408,6 +419,7 @@ func TestATriageRootIsWokenEvenWhileItsKeyIsHeld(t *testing.T) {
 // boot summary as if that event had never arrived. The held summary now updates to match a newer
 // event even when the event itself creates no record.
 func TestANewerEventThatCreatesNoRecordRefreshesTheHeldSummary(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
@@ -442,6 +454,7 @@ func TestANewerEventThatCreatesNoRecordRefreshesTheHeldSummary(t *testing.T) {
 // issue on the repository the held summary named, and the edit reached no record. The release says
 // so at Info, naming the issue, so a change that ever leaves such an issue with no trace shows.
 func TestAHeldSummaryOlderThanAnAppliedEventRecordsNothingAtItsRelease(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -490,6 +503,7 @@ func TestAHeldSummaryOlderThanAnAppliedEventRecordsNothingAtItsRelease(t *testin
 // the pass — and then the two together, where release's own promote bypasses the consumer hold but
 // not the catch-up hold, so the slot stays free until both are gone.
 func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// heldLastSeq is LEGION-HELD's own sequence in the boot listing: ahead of the record (2)

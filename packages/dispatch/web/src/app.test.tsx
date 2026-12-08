@@ -2,7 +2,7 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "./__tests__/fake-clock";
 import { graphNode } from "./__tests__/graph-fixture";
@@ -700,6 +700,84 @@ test("project routes render the project page and a project document route", asyn
     listProjectArchitectureSources.mockRestore();
     getInbox.mockRestore();
     getProjectArtifact.mockRestore();
+    getMyState.mockRestore();
+    listIssues.mockRestore();
+    listProjectArtifacts.mockRestore();
+    listProjects.mockRestore();
+    whoAmI.mockRestore();
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+/** The address the router holds, which a row reads to assert the path it moved to. */
+const routerAddress = { pathname: "" };
+function RouterAddress(): null {
+  routerAddress.pathname = useLocation().pathname;
+  return null;
+}
+
+test("a change between two tabs of a project keeps the project page mounted, since one entry of ROUTES draws both paths", async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (() =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: "",
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const user = userEvent.setup();
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
+    {
+      created_at: "2026-09-10T00:00:00Z",
+      key: "CORE",
+      name: "Core",
+      open_asks: 0,
+      gated_steps: [],
+      proven_sessions: false,
+    },
+  ]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
+  const listProjectArchitectureSources = spyOn(
+    api,
+    "listProjectArchitectureSources"
+  ).mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+        <RouterAddress />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await screen.findByRole("heading", { name: "Core" });
+    const tabs = screen.getByRole("tablist", { name: "Project" });
+    expect(routerAddress.pathname).toBe("/projects/CORE/issues");
+
+    await user.click(within(tabs).getByRole("tab", { name: "Documents" }));
+    await waitFor(() => expect(routerAddress.pathname).toBe("/projects/CORE/documents"));
+    expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
+    // The router moved from one path of the project's entry to another, and React kept the
+    // page's tree: the tab list is the very node drawn before the press, not a new page's.
+    expect(screen.getByRole("tablist", { name: "Project" })).toBe(tabs);
+  } finally {
+    view.unmount();
+    listProjectArchitectureSources.mockRestore();
+    getInbox.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();
     listProjectArtifacts.mockRestore();

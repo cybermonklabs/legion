@@ -19,6 +19,7 @@ import { yUndoPluginKey } from "y-prosemirror";
 import { maxBlockNesting } from "./block-nesting";
 import { armListTabExit, armsListTabExit, cancelListTabExit, isListTabExit } from "./list-tab-exit";
 import { readThePage } from "./progressive-build";
+import { closeSharedUndoStep } from "./shared-undo";
 
 function withoutShortcut(shortcuts: string | string[], key: string): string | string[] {
   if (typeof shortcuts === "string") return shortcuts === key ? [] : shortcuts;
@@ -287,10 +288,14 @@ export const listTabPlugin = $prose((ctx) => {
         if (!tr.docChanged) return true;
         // A description is imported just before the first edit. Never merge that import or
         // another list key into this key's undo step, in either of the editor's undo managers.
+        // A document's shared manager ignores `stopCapturing` outside an undo, and
+        // `closeSharedUndoStep` closes its step instead (./shared-undo.ts).
         const undo = yUndoPluginKey.getState(state)?.undoManager;
         undo?.stopCapturing();
+        closeSharedUndoStep(view);
         view.dispatch(closeHistory(tr));
         undo?.stopCapturing();
+        closeSharedUndoStep(view);
         return true;
       },
     },

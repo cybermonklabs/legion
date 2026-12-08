@@ -28,6 +28,7 @@ import (
 // Control, in the same table: an event at 6 that recorded nothing (its repository unread) holds
 // back each of the three at 5.
 func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-READ"
 	summary := dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: "read", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 5}
 	view := intake.ObservedIssue(dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: "read", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 5})
@@ -92,6 +93,7 @@ func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 // be held, since release, which would apply a held one later, answers nothing. A summary no older
 // than any applied fact is not answered.
 func TestReconcileAnswersEachSummaryOlderThanAnAppliedFact(t *testing.T) {
+	t.Parallel()
 	const stale, fresh = "LEGION-STALE", "LEGION-FRESH"
 	for _, tc := range []struct {
 		name             string
