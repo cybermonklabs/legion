@@ -10,7 +10,7 @@
 // Nothing of a role's path is stood in for. Dispatch is the real server this checkout builds
 // (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server, so the role block
 // of each version is read by Dispatch's own parser. The daemon is the whole daemon (run, through
-// startDaemonWithin) with dispatch_url at that server, no role of the deployment and the listed
+// startDaemonLogging) with dispatch_url at that server, no role of the deployment and the listed
 // models [prober-model], so register_plan reads the plan's version and its blocks from Dispatch with
 // the daemon's own client and judges the role's model against that list, and each step record goes
 // through the daemon's outbox to the real route. The issues walk as the package's whole-daemon test

@@ -371,14 +371,16 @@ scenario_runs() {
 # first such commit whose parent the clone lacks, as at the edge of a shallow clone, are refused
 # with exit 2.
 queued_base() {
-  local line mark='' found order first
-  [ -r "$root/$driver_file" ] || fail "this checkout holds no $driver_file to read the rule's mark from"
+  local line mark='' found order first source
+  { exec {source}<"$root/$driver_file"; } 2>/dev/null ||
+    fail "this checkout holds no $driver_file to read the rule's mark from"
   while IFS= read -r line; do
     [[ "$line" =~ ^const[[:space:]]+queuedMark[[:space:]]*=[[:space:]]*\"(.*)\"[[:space:]]*$ ]] || continue
     [[ "${BASH_REMATCH[1]}" != *[\\\"]* ]] ||
       fail "$driver_file writes queuedMark with a backslash or a quote in its text, which this script does not read"
     mark=${BASH_REMATCH[1]}
-  done <"$root/$driver_file"
+  done <&"$source"
+  exec {source}<&-
   [ -n "$mark" ] ||
     fail "$driver_file assigns no queuedMark as const queuedMark = \"<text>\" alone on its line, so this run cannot find the base, the parent of the first commit that adds the rule's mark"
   found=$(git -C "$root" log --format=%H -S"$mark" HEAD -- "$prompts_dir") ||

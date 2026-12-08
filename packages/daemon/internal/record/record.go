@@ -1660,27 +1660,23 @@ type PhaseRow struct {
 	// one (workflow's DecidesRound), kept until the round ends, since the reviewer's completion can
 	// come after the review it posted. Nil until a review decides.
 	Decision *ReviewDecision
-	// ReviewedHead is the commit the daemon last recorded as read by the reviewer's own deciding
-	// review of the entry that stood: the head named in the Legion footer of a review that
-	// approved or requested changes, submitted as the review App from the session the claims
-	// record holds for the claim the daemon starts the reviewer under (workflow's review,
-	// byReviewer and reviewersClaim), in the first round as in every later one. Only the
-	// reviewer's row holds it. A person's review does not move it, since the reviewer did not read
-	// that commit; neither does another review-App session's review or a review that decides
-	// nothing, and while the reviewer's claim records no session no review-App review decides the
-	// round or moves it (workflow's RefusedWhileNoSession). Unlike Decision it outlives its round:
-	// no entry into a phase clears it (workflow's clearHandoff, whose list of fields does not hold
-	// it), so the task of the reviewer's next round names it (workflow's namingTheReviewRound) and
-	// the reviewer reads the difference from it to the head. Only a review of the entry that stands
-	// moves it: the row holds the task of an entry (EntryTask), and the review's footer names that
-	// entry (Entry, intake.PullRequestReview.LegionEntry). No time is compared. A review that names
-	// no entry, or another one, decides its round and leaves the commit where it stands, so the
-	// next round reads more: from an older commit, or the whole change. A new generation clears it
-	// (Store.ClearGeneration), and the clear empties the entry's task until the next start raises
-	// an entry, so the first review of a re-admitted root, of a child run again and of an adopted
-	// member reads the whole change, and a review of an entry before the clear moves nothing,
-	// however late it is applied; a carried hand-over keeps its rows, and the commit with them.
-	// Empty until such a review, and on every row the release before the column wrote.
+	// ReviewedHead is the commit this row's agent last read in a review. The reviewer's own
+	// deciding GitHub review records its footer's head only when the review App's session is the
+	// session of that agent's claim (workflow's byReviewer and reviewersClaim), its footer names
+	// the current Entry, and EntryTask is still present (reviewedCommitStays). A person's review,
+	// another session's review, or a review that decides nothing never moves it.
+	// A review-typed step of a deployment or plan role records its completion's commit instead,
+	// only for the current step and its current entry with EntryTask present (recordStepReview,
+	// stepCommitStays). A completion at no commit or outside those fences leaves it unchanged.
+	// It belongs to the agent whose Claim the row names, not to every agent of its Role. After
+	// resolving its worker, a start clears another agent's inherited head; a new step takes that
+	// worker's newest head from the role's earlier rows (enter, stepRunRow).
+	// Unlike Decision it outlives a round: clearHandoff keeps it, so a repeat review by the same
+	// agent names its own commit (namingTheReviewRound); another agent can read it only as another
+	// agent's review (AnotherAgentsReview). A new generation clears it (Store.ClearGeneration)
+	// and EntryTask, so late reviews of the old entry move nothing. A carried hand-over keeps
+	// its rows and their commits. Empty until a fenced review records one, and on rows written
+	// before the column existed.
 	ReviewedHead string
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
 	// then. The reviewer's orders the reviews its round receives against the completion (workflow's

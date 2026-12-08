@@ -256,6 +256,9 @@ type Deployment struct {
 	// (runtime.kubernetes.pod.volumes), none under a runtime that builds no pods: a slot of an
 	// agent of a plan whose volume takes one of them is refused (slotReasons).
 	PodVolumes []string
+	// PodSlots says whether agents need Kubernetes-compatible physical slot names, even when
+	// the operator supplies no pod volumes. Other runtimes keep the shared role-name grammar.
+	PodSlots bool
 	// GHDirBesideFiles says whether the runtime keeps a claim's GitHub directory beside the claim's
 	// files, named `<claim>-gh` (the tmux runtime's runtime.GHConfigDir), where the claim of a role
 	// `<n>-gh` writes its own file at the path of agent `<n>`'s directory (ghReasons).

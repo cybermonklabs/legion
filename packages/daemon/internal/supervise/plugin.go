@@ -502,7 +502,9 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 	if got == m.deps.PluginContract {
 		return m.endCurrentPluginRound(ctx)
 	}
-	installs, err := InstallsPlugin(ctx, m.claim, m.deps.NoPluginInstall)
+	reading, cancel := m.bounded(ctx)
+	installs, err := InstallsPlugin(reading, m.claim, m.deps.NoPluginInstall)
+	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
 			m.log.Warn("supervise: a registration on another plugin contract stands unjudged: the read of whether this claim's launch installs a plugin failed; the stale-plugin lane reads it again at its next sweep",
@@ -614,7 +616,9 @@ func InstallsPlugin(ctx context.Context, c Claim, noPluginInstall func(context.C
 // `legion` call of the claim is judged again when it comes (internal/api's staleClaim). A read
 // that fails because ctx ended, the daemon stopping, writes no line.
 func (m *Machine) staleRefusesClaim(ctx context.Context) bool {
-	refused, err := StaleRefusesCalls(ctx, m.claim, m.deps.PluginContract, m.deps.PluginRelaunchable, m.deps.NoPluginInstall)
+	reading, cancel := m.bounded(ctx)
+	refused, err := StaleRefusesCalls(reading, m.claim, m.deps.PluginContract, m.deps.PluginRelaunchable, m.deps.NoPluginInstall)
+	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
 			m.log.Warn("supervise: the read of whether this claim's launch installs a plugin failed, so its task is not held back for a stale plugin",

@@ -723,7 +723,7 @@ func askedOnce(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string, 
 }
 
 // GitHub computes mergeability in a background job and can answer CONFLICTING about a base it has
-// not caught up with, so one read acts on nothing (dispatch://INFRA-4374 R2). The first read
+// not caught up with, so one read acts on nothing. The first read
 // records itself and queues the second read a minute after it; a MERGEABLE read releases it and
 // logs both reads; a CONFLICTING read sooner than the minute changes nothing, and the one a minute
 // after the first confirms the conflict and acts; the second read's row ending on GitHub's UNKNOWN
@@ -1297,7 +1297,7 @@ func TestAConflictIsActedOnOnlyWhenNeeded(t *testing.T) {
 // In implementing the work a conflict needs is where the issue already stands, so a confirmed
 // conflict that needs a merge sends the implementer the one ask and nothing else: no hold, no
 // notice to the architect, no worker started, and the implementer's own phase entry as it was, so
-// its assignment and its completion stand (dispatch://INFRA-4374 R0). A second confirmed read of
+// its assignment and its completion stand. A second confirmed read of
 // the same head asks nothing more. A strict ruleset needs the merge though every check is green;
 // with every required check green and no strict rule nothing is sent. The ask of a required check
 // not green names that check.
@@ -1409,7 +1409,7 @@ func readingEngine(asked *[]string) *Engine {
 var basePushOntoMain = intake.BasePush{Repo: "sjawhar/legion", Branch: "main", After: "base-2"}
 
 // A merge forward keeps the issue in its phase, so the work a role did at the head the merge
-// replaced is work on code the pull request no longer stands on (dispatch://INFRA-4374 R1). Once
+// replaced is work on code the pull request no longer stands on. Once
 // the merge lands, a completion of testing, reviewing or retro at the replaced head is refused
 // HANDOFF_HEAD_MERGED_FORWARD, naming the new head, and records and moves nothing; so is one that
 // names no head, which says nothing about which head its work judged. The completion at the new
@@ -1534,10 +1534,9 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 	})
 }
 
-// The merge forward's completion fence is of the phase the issue stands in (dispatch://INFRA-4374
-// R1). The reviewer's approval moves the issue on past reviewing before the reviewer completes,
-// and in merging a conflict asks the merger for the merge forward (cybermonklabs/legion#4979), which
-// lands and asks the reviewer for no new review. The reviewer's
+// The merge forward's completion fence is of the phase the issue stands in. The reviewer's
+// approval moves the issue on past reviewing before the reviewer completes, and in merging a
+// conflict asks the merger for the merge forward, which lands and asks for no new review. The reviewer's
 // completion of reviewing that arrives after it, at the head the merge replaced, is the report of
 // the review it made of that head, which the next phase reads: it is recorded on the reviewer's own
 // row and moves nothing (engine's leftItsPhase), and
@@ -1657,7 +1656,7 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 }
 
 // A push onto the base can make a head conflict with it, and GitHub sends no event of the pull
-// request while it computes that (dispatch://INFRA-4374 R0, R4). So a base push reads the merge
+// request while it computes that. So a base push reads the merge
 // state of each open pull request on that base whose issue is still in the workflow.
 // In merging the read is one read rather than a ladder (classify.MergeStateReadOnce).
 // The control is an issue out of the workflow, parked at backlog in done: the push records the base
@@ -1691,7 +1690,7 @@ func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 }
 
 // GitHub runs no checks on a head that conflicts with its base, so a head pushed in implementing
-// is read for a conflict at once (dispatch://INFRA-4374 R0): without the read, a conflicting push
+// is read for a conflict at once: without the read, a conflicting push
 // stands with no CI and nobody is told. The synchronize that carries the pushed head is the fact
 // that asks: the push of the same commits, delivered before it, moves no head of the record and
 // asks nothing, so one push to the branch asks for one ladder.
@@ -1727,10 +1726,9 @@ func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 
 // A base push can leave the record reading a merge state GitHub no longer answers: GitHub
 // recomputes whether the head still merges into the moved base and sends no event of the pull
-// request while it does, so a record read `blocked` stood while GitHub answered DIRTY
-// (INFRA-4315). So a base push reads the merge state of an issue in reviewing though no round
-// waits on it - no review has approved the head (dispatch://INFRA-4374 R4) - and the record then
-// holds what GitHub answered for the head.
+// request while it does. So a base push reads the merge state of an issue in reviewing though
+// no round waits on it — no review has approved the head — and the record then holds what
+// GitHub answered for the head.
 func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.T) {
 	t.Parallel()
 	blocked := settledGreen("ci")
@@ -1758,8 +1756,8 @@ func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.
 }
 
 // A read GitHub answered before the first CONFLICTING read of a head is no second read of it
-// (dispatch://INFRA-4374 R2: the second read is made at least a minute after the first), however
-// late it is applied. The per-issue read dates its answer before it follows the head, which waits
+// (the second read is made at least a minute after the first), however late it is applied.
+// The per-issue read dates its answer before it follows the head, which waits
 // on the fact lock (daemon's readIssuePullRequest), so a MERGEABLE answer it had before a push to
 // the base can be applied after the ladder's CONFLICTING answer made since. That older answer
 // must leave the first read standing: released, the second read's row finds no first read and
@@ -1785,8 +1783,8 @@ func TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst(t *testing.T) {
 	askedOnce(t, pool, phase.Implementing, "in_progress", record.ConflictRulesUnread, "")
 }
 
-// A completion made for a head a merge forward replaced does not advance the issue
-// (dispatch://INFRA-4374 R1), whichever merge forward replaced it. The base can move again while
+// A completion made for a head a merge forward replaced does not advance the issue,
+// whichever merge forward replaced it. The base can move again while
 // the issue stands in testing, so the head the first merge forward left can conflict in its turn
 // and be merged forward again: the tester's completion at the head the first merge replaced is
 // refused HANDOFF_HEAD_MERGED_FORWARD while the second merge forward is asked and after it lands,
@@ -1844,7 +1842,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t
 }
 
 // A completion that names no head says nothing about which head its work judged, so once a merge
-// forward landed it is refused (dispatch://INFRA-4374 R1). When the head that merge left conflicts
+// forward landed it is refused. When the head that merge left conflicts
 // in its turn and a second merge forward is asked of it, the hold of that ask tells the tester not
 // to complete at the head the pull request stands at. So the tester's completion naming no head
 // then is refused HANDOFF_HEAD_MERGED_FORWARD with an answer that names that head, says its merge
@@ -1898,7 +1896,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionNamingNoHeadWhileASecondMergeFo
 }
 
 // The merge forward's fence refuses a completion that names no head only once a merge forward of
-// the record's stretch of work landed (dispatch://INFRA-4374 R1): before that, no merge forward
+// the record's stretch of work landed: before that, no merge forward
 // replaced any head, so the head such a completion judged is no head a merge replaced. A tester's
 // pass naming no head while the merge forward is asked and nothing landed passes the fence: it is
 // recorded on the tester's row with no commit, and it moves the issue to reviewing, as a pass does.
@@ -1935,7 +1933,7 @@ func TestAConflictKeepsPhaseAndTakesACompletionNamingNoHeadWhileNoMergeForwardLa
 	}
 }
 
-// A completion at a head an earlier merge forward replaced is refused (dispatch://INFRA-4374 R1),
+// A completion at a head an earlier merge forward replaced is refused,
 // and the refusal tells the role where to do its work. When the head that merge left conflicts in
 // its turn and a second merge forward is asked of it, the hold of that ask tells the tester not to
 // complete at the head the pull request stands at. So the refusal of the tester's completion at
@@ -1986,7 +1984,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAReplacedHeadWhileASecondMerg
 	}
 }
 
-// A completion at a head an earlier merge forward replaced is refused (dispatch://INFRA-4374 R1),
+// A completion at a head an earlier merge forward replaced is refused,
 // and the refusal tells the role where to do its work. In retro the role that completes is the
 // implementer, which no hold and no landed message reaches (record.MergeForwardReaches), so the
 // refusal sends it to do the phase's work at the head the pull request stands at, never to wait for
@@ -2057,7 +2055,7 @@ func TestAConflictKeepsPhaseSendsARetroCompletionAtAReplacedHeadToTheCurrentHead
 // at it without the merge, the move into testing asks nothing: the ask of implementing no longer
 // stands, so the implementer is told once that it is withdrawn (withdrawUnowed), and no hold
 // reached the tester. So the tester's completion naming no head is refused
-// HANDOFF_HEAD_MERGED_FORWARD (dispatch://INFRA-4374 R1) and sent to do the phase's work at the
+// HANDOFF_HEAD_MERGED_FORWARD and sent to do the phase's work at the
 // head the pull request stands at, never to wait for the landed message of an ask whose hold it
 // was not sent. It records and moves nothing.
 func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplementingWasNotAskedAgain(t *testing.T) {
@@ -2279,7 +2277,7 @@ func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 }
 
 // The ready of a launch of a keyed agent's claim asks it again whatever role its step has now, one
-// of Legion's included (dispatch://INFRA-4112 R5). In the plan `coder:a tester:a`, coder a role the
+// of Legion's included. In the plan `coder:a tester:a`, coder a role the
 // plan defines of the type implementation, key a's agent ran the coder's step and runs the
 // tester's, so the ask made in testing (asksWhereItStands) is the coder's and reaches that agent's
 // claim alone. The ready of its launch 2 names the role of its step now, the tester, which is

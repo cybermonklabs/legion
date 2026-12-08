@@ -41,15 +41,16 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon on that database stopped and before the
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It writes each mark
--- in flight back as the role each of its tokens names, the token's last part (claim.Token.Cut),
--- each once, in the order the stops recorded them, since the release before reads the set as roles.
+-- in flight back as the role its claim records, matched by token, project and issue, each once in
+-- the order the stops recorded them. A token whose claim is gone keeps the prior suffix reading
+-- (claim.Token.Cut), so historical records lose no name. The release before reads this set as roles.
 -- The way back then drops pod_releases.claims and deletes this migration's
 -- version row, which is what makes the version the store reports that release's own again, and is
 -- owed to the roll-forward, which then runs this file again. What the way back costs is the claims
 -- each record named, which the roles it keeps stand for.
 --
 -- begin;
--- update issue_releases m set suspended = coalesce((select array_agg(r.role order by r.first) from (select substring(t.token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') as role, min(t.n) as first from unnest(m.suspended) with ordinality t(token, n) group by 1) r where r.role is not null), '{}');
+-- update issue_releases m set suspended = coalesce((select array_agg(r.role order by r.first) from (select coalesce(c.role, substring(t.token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$')) as role, min(t.n) as first from unnest(m.suspended) with ordinality t(token, n) left join claims c on c.token = t.token and c.project = m.project and c.issue = m.issue group by 1) r where r.role is not null), '{}');
 -- alter table pod_releases drop column if exists claims;
 -- delete from schema_version where version = 20261203182606;
 -- commit;

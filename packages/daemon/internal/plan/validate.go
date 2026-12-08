@@ -118,6 +118,7 @@ const (
 	roleTaken
 	roleType
 	numberedRole
+	slotName
 	slotVolume
 	ghDirectory
 	unlistedModel
@@ -152,6 +153,7 @@ var causeWords = [causes]string{
 	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
 	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
 	numberedRole:           "roles the plan defines that share a name with an agent of another role",
+	slotName:               "agents of the plan whose names Kubernetes cannot use for a physical slot",
 	slotVolume:             "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
 	ghDirectory:            "names that would take the path of another agent's GitHub directory",
 	unlistedModel:          "roles whose model the deployment does not list",
@@ -253,7 +255,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 	roles := RolesOf(p, d)
 	roleReasons(p, d, &found)
 	numberedRoleRefusals(p, d, &found)
-	if len(d.PodVolumes) != 0 || d.GHDirBesideFiles {
+	if d.PodSlots || len(d.PodVolumes) != 0 || d.GHDirBesideFiles {
 		agents := planAgents(p)
 		slotReasons(agents, d, &found)
 		ghReasons(p, d, agents, &found)
@@ -387,15 +389,20 @@ func planAgents(p Plan) []planAgent {
 	return agents
 }
 
-// slotReasons checks each supplied agent's slot volumes (claim.SlotVolumePrefixes) against the
-// operator's pod volumes. Pure Validate supplies the plan roles' first slots; the workflow
-// supplies actual effective slots after naming. Kubernetes refuses duplicate volume names.
-// A runtime that builds no pods supplies no pod volumes.
+// slotReasons checks Kubernetes physical slot names and each supplied agent's slot volumes
+// against the operator's pod volumes. Pure Validate supplies the plan roles' first slots;
+// the workflow supplies actual effective slots after naming.
 func slotReasons(agents []planAgent, d Deployment, found *reasons) {
-	if len(d.PodVolumes) == 0 {
+	if !d.PodSlots && len(d.PodVolumes) == 0 {
 		return
 	}
 	for _, agent := range agents {
+		if d.PodSlots && !claim.IsPodSlot(agent.name) {
+			found.add(slotName, "", func() string {
+				return fmt.Sprintf("the role %s has the agent %s, whose name Kubernetes cannot use for a physical slot: its volume names and annotation keys must end in a letter or digit.",
+					quoted(agent.role), quoted(string(agent.name)))
+			})
+		}
 		for _, prefix := range claim.SlotVolumePrefixes {
 			volume := claim.SlotVolume(prefix, agent.name)
 			if !slices.Contains(d.PodVolumes, volume) {
@@ -500,12 +507,25 @@ func (d Deployment) Lists(model string) bool {
 	return model == "" || slices.Contains(d.Models, model)
 }
 
-// Listed is d's models as a reason writes them: "it lists m-one, m-two", or "it lists none".
+// Listed is d's models as a reason writes them, withholding token-shaped values by entry number.
 func (d Deployment) Listed() string {
 	if len(d.Models) == 0 {
 		return "it lists none"
 	}
-	return "it lists " + strings.Join(d.Models, ", ")
+	var shown strings.Builder
+	shown.WriteString("it lists ")
+	for i, model := range d.Models {
+		if i != 0 {
+			shown.WriteString(", ")
+		}
+		if redact.TokenShaped(model) {
+			shown.WriteString("models entry ")
+			shown.WriteString(strconv.Itoa(i + 1))
+		} else {
+			shown.WriteString(model)
+		}
+	}
+	return shown.String()
 }
 
 // modelReasons adds to found Validate's causes in the models of roles, each role a step names as

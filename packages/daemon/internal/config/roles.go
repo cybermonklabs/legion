@@ -338,6 +338,7 @@ func (c Config) Deployment() plan.Deployment {
 	}
 	d := plan.Deployment{Roles: roles, Models: c.ListedModels(), GHDirBesideFiles: c.Runtime.Kubernetes == nil}
 	if c.Runtime.Kubernetes != nil {
+		d.PodSlots = true
 		for _, volume := range c.Runtime.Kubernetes.Pod.Volumes {
 			d.PodVolumes = append(d.PodVolumes, volume.Name)
 		}

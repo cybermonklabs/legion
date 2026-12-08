@@ -416,6 +416,9 @@ func TestTheDeploymentSaysWhetherItsRuntimeKeepsAClaimsGitHubDirectoryBesideItsF
 		if got := cfg.Deployment().GHDirBesideFiles; got != tc.beside {
 			t.Errorf("Deployment().GHDirBesideFiles under %s = %t, want %t", tc.name, got, tc.beside)
 		}
+		if got := cfg.Deployment().PodSlots; got == tc.beside {
+			t.Errorf("Deployment().PodSlots under %s = %t, want the opposite of GHDirBesideFiles", tc.name, got)
+		}
 	}
 }
 

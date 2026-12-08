@@ -242,7 +242,7 @@ func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token
 // own name, so no start ends another agent's process. The controller's pod keeps its one slot,
 // and reads no plan.
 //
-// The agent inventory read is bounded (call, PlanAgents); role/App reads run on ctx.
+// The inventory and role/App reads share one bound (call) for this slot-read operation.
 // An inventory or agent-role read failure falls back to the kind's and launching claim's slots.
 // This fallback alone does not fail the launch. An error reading the launching role's App keeps
 // its slot below, and the subsequent credential build can still fail that launch for retry.
@@ -252,11 +252,11 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		return
 	}
 	reading, cancel := call(ctx)
+	defer cancel()
 	agents, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
-	cancel()
 	var slots []claim.Agent
 	if err == nil {
-		slots, err = r.agentSlots(ctx, l.spec.Issue, l.roles, agents)
+		slots, err = r.agentSlots(reading, l.spec.Issue, l.roles, agents)
 	}
 	if err != nil {
 		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the plan reads again",
@@ -275,7 +275,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	// A read of the plan that fails keeps the slot: the build's mint of it fails the launch, which
 	// is retried, rather than leave the launch waiting for a launcher.
 	if own := l.slot(); !slices.Contains(l.roles, launcherOf(own)) {
-		if names, err := r.namesApp(ctx, l.spec.Issue, l.spec.Role); err != nil || names {
+		if names, err := r.namesApp(reading, l.spec.Issue, l.spec.Role); err != nil || names {
 			l.roles = append(l.roles, launcherOf(own))
 		}
 	}
@@ -292,13 +292,20 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 // it.
 func (r *Runtime) agentSlots(ctx context.Context, issue string, roles []claim.Role, agents map[claim.Agent]claim.Role) ([]claim.Agent, error) {
 	var slots []claim.Agent
+	byRole := make(map[claim.Role]bool)
 	for _, agent := range slices.Sorted(maps.Keys(agents)) {
 		if slices.Contains(roles, launcherOf(agent)) {
 			continue
 		}
-		names, err := r.namesApp(ctx, issue, agents[agent])
-		if err != nil {
-			return nil, fmt.Errorf("the role %s of the agent %s: %w", agents[agent], agent, err)
+		role := agents[agent]
+		names, known := byRole[role]
+		if !known {
+			var err error
+			names, err = r.namesApp(ctx, issue, role)
+			if err != nil {
+				return nil, fmt.Errorf("the role %s of the agent %s: %w", role, agent, err)
+			}
+			byRole[role] = names
 		}
 		if names {
 			slots = append(slots, agent)

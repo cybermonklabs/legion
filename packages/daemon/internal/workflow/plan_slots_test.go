@@ -3,6 +3,7 @@ package workflow
 import (
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -186,5 +187,53 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	want := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "prober": "prober"}
 	if got, err := st.PlanAgents(t.Context(), "legion", root.Key); err != nil || !maps.Equal(got, want) {
 		t.Fatalf("the production inventory of the workflow's plan = %v, %v, want %v", got, err, want)
+	}
+}
+
+// Defaulting builtin roles must not erase the caller's models or runtime slot restrictions.
+// Each case gives a real plan to a newly constructed engine rather than inspecting config fields.
+func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, role, model, refusal string
+		deployment                 plan.Deployment
+	}{
+		{name: "a configured model stays listed", role: "prober", model: "m-one",
+			deployment: plan.Deployment{Models: []string{"m-one"}}},
+		{name: "a configured pod volume still collides", role: "prober", refusal: "whose slot would hold the volume gh-prober",
+			deployment: plan.Deployment{PodSlots: true, PodVolumes: []string{"gh-prober"}}},
+		{name: "tmux still reserves the reviewer directory", role: "reviewer-gh", refusal: "the name of the GitHub directory",
+			deployment: plan.Deployment{GHDirBesideFiles: true}},
+		{name: "Kubernetes checks names with no operator volume", role: "probe-", refusal: "Kubernetes cannot use for a physical slot",
+			deployment: plan.Deployment{PodSlots: true}},
+		{name: "tmux keeps the shared role grammar", role: "probe-",
+			deployment: plan.Deployment{GHDirBesideFiles: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			cfg := returnEngine().cfg
+			cfg.Deployment = tc.deployment
+			engine := New(record.NewStore(), cfg, nil)
+			root := stepRoot(t, pool, phase.Admitted)
+			given := ownersPlan(t, root.Key, root.Generation, 1,
+				givenTask(t, "Build and check.", "implementer", tc.role))
+			given.Plan.Roles = []plan.PlanRole{{Name: tc.role, Type: plan.TypeTesting, Model: tc.model, Prompt: "Check."}}
+			result := applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1), given)
+			if tc.refusal == "" {
+				mustTake(t, "the configured plan", result)
+				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+				reportsAtEntry(t, pool, engine, "impl-pass", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
+				if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning ||
+					task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
+					t.Fatalf("the configured role never started after implementation: %+v", task)
+				}
+				return
+			}
+			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" ||
+				!strings.Contains(result.Refusal.Message, tc.refusal) {
+				t.Fatalf("the plan give = %+v, want PLAN_REFUSED naming %q", result, tc.refusal)
+			}
+		})
 	}
 }

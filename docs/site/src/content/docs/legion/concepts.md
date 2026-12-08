@@ -609,8 +609,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
 - **CI** on the pull request's head is information, not a verdict. When GitHub's checks settle, the
   daemon names every check GitHub reported, with the conclusion GitHub gave it, and judges none of
   them: it sends one message each to the architect that owns the issue, the worker of the issue's
-  current phase and, before `merging`, the implementer whose code the checks ran on, and moves the
-  issue nowhere; in `merging` the merge and what breaks it are the merger's. The
+  current phase and, before `merging`, the agent of the task's implementation step (the implementer
+  on the default steps), and moves the issue nowhere; in `merging` the merge and what breaks it are the merger's. The
   message names the head's commit statuses too, each with its state: Dispatch reads them from
   GitHub for each open head where its GitHub App holds Commit statuses, since GitHub's status event
   names no pull request. A red is for those roles to decide on — re-run a check that failed on
@@ -647,15 +647,15 @@ Legion uses GitHub's own review mechanisms rather than labels:
   next, so the conflict waits there whatever the base requires, and the daemon acts once the issue
   enters `merging`.
   When it acts, the issue keeps its phase and takes no admission slot for the merge. Before
-  `merging` the implementer is asked on its role topic to merge the base forward in the issue
-  workspace and push, with no handoff and no completion for it, and the reviewer holding the phase
+  `merging` the agent of the task's implementation step (the implementer on the default steps) is
+  asked on its role topic to merge the base forward in the issue workspace and push, with no handoff and no completion for it, and the reviewer holding the phase
   is told to stop writing the workspace and not to complete its phase at the old
   head, and keeps its turn, its background jobs, its process and its session. In `merging` the
   merger is asked: the merge is its own, and it resolves the conflict itself. Each launch of the
   merger is told the merge forward it owes one time, a launch that comes up in `merging` and the
   launch that is up when the issue moves back into `merging` after its message ended outside
   `merging` alike. The architect is told once with a `checks-red` notice naming the phase the
-  issue stays in and the role asked. In `implementing` only the implementer is told. A parent
+  issue stays in and the role asked. At the task's implementation step only its agent is told. A parent
   that waits in `awaiting_children` is asked nothing, and once it is back in a phase this rule
   reads it as any other issue.
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a

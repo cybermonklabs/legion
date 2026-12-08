@@ -184,9 +184,12 @@ D keeps `plan.md:94`, "`dispatch steps --issue <KEY>` lists each run of each ste
 E takes the choice paragraph with a text of its own, `owner-cases-E-choice-paragraph.txt`, read from this checkout's `architect-common.md`: the paragraph "For every step of every task, your own `acceptance:owner` step included, write in the task's text which agent works it, and why. …" (line 17), after the newline that ends the blank line above it (line 16).
 So that blank line stays, and the key lines right under the paragraph (lines 18-26), which follow it with no blank line between, stand as their own lines.
 This checkout's paragraph is not the change's head's: `owner-walk-E-choice-paragraph.txt` occurs 0 times in this checkout's file, and `owner-cases-E-choice-paragraph.txt` occurs once there and 0 times at the change's head and at the base `06e38f48`.
-E names no line it keeps: the (E) row refuses each line E takes out that `AGENT_CHOICE` does not name, so a drop that reaches into the key lines under the paragraph, which say what Legion does with a step's agent and ask the owner for no choice, fails it.
+The (D) and (E) rows compare each built file byte for byte with this checkout's file minus that arm's exact drop inputs, applied in manifest order.
+This preserves every byte before, between and after the drops, including the key lines below E's prompt paragraph and the line D keeps between its heading and body drops, without matching those sentences' words.
+Both rows also check the exact numstat.
+D's extra-choice-drop and missing-heading controls differ in `plan.md`.
+E's extra-heading-drop control differs in `plan.md`, and its missing-paragraph-drop control differs in `architect-common.md`.
 Like form E of owner-walk above, E takes no third text: this checkout's `plan.md` holds no bullet that asks for the choice ("write the choice all the same"), so the task block's sentences are E's one text of that file.
-At this checkout, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|fresh or an earlier|which agent|agent the work needs'` over the two files finds six lines, `architect-common.md:15` and `:17` and `plan.md:20`, `:92`, `:95` and `:96`, and each is in a text that D or E takes out.
 
 rig.test.ts's rows of "the owner-cases arms (D) and (E) of v-guidance-walk" build a repository of one commit from this checkout's two files, so a change of either that breaks a drop fails them.
 

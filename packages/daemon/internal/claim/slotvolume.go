@@ -26,3 +26,11 @@ var SlotVolumePrefixes = []string{SlotVolumeLauncher, SlotVolumePrivate, SlotVol
 
 // SlotVolume is the volume of prefix (SlotVolumePrefixes) of agent's slot: `<prefix>-<agent>`.
 func SlotVolume(prefix string, agent Agent) string { return prefix + "-" + string(agent) }
+
+// IsPodSlot says whether an agent name can name a Kubernetes slot's volumes and annotation keys.
+// The shared role grammar already bounds it to 32 lowercase letters, digits and hyphens,
+// starting with a letter. Kubernetes also requires the final character to be alphanumeric.
+// Even the longest SlotVolume prefix leaves a name below its 63-byte label bound.
+func IsPodSlot(agent Agent) bool {
+	return IsRoleName(string(agent)) && agent[len(agent)-1] != '-'
+}

@@ -51,3 +51,38 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 		t.Errorf("the testing step received review history: %s", second.EntryTask)
 	}
 }
+
+// Ownership changes while the role is testing must clear the old review history too. Otherwise
+// changing that same agent back to review would make another agent's head look like its own.
+func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	key, generation := root.Key, root.Generation
+	give := func(version int, typ plan.Type, agent string) {
+		given := ownersPlan(t, key, generation, version, givenTask(t, "Build and check.", "implementer", "critic:"+agent))
+		given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: typ, Prompt: "Check."}}
+		mustTake(t, "the role version", applyFacts(t, pool, engine)(planID(key, generation, version), given))
+	}
+	give(1, plan.TypeReview, "one")
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	reportsAtEntry(t, pool, engine, "impl-one", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
+	first := roleRowOf(t, pool, engine, key, "critic")
+	reportsAtEntry(t, pool, engine, "review-one", key, generation, "critic", "fail", stepCommitX, first.Entry)
+	mustTake(t, "stop one", applyFacts(t, pool, engine)("stop-one", ownersStop(t, root, "a")))
+	give(2, plan.TypeTesting, "two")
+	reportsAtEntry(t, pool, engine, "impl-two", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
+	testing := roleRowOf(t, pool, engine, key, "critic")
+	if testing.ReviewedHead != "" {
+		t.Fatalf("the testing agent retained another agent's reviewed head: %+v", testing)
+	}
+	reportsAtEntry(t, pool, engine, "testing-two", key, generation, "critic", "fail", stepCommitY, testing.Entry)
+	mustTake(t, "stop two", applyFacts(t, pool, engine)("stop-two", ownersStop(t, root, "a")))
+	give(3, plan.TypeReview, "two")
+	reportsAtEntry(t, pool, engine, "impl-three", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
+	reviewing := roleRowOf(t, pool, engine, key, "critic")
+	if reviewing.ReviewedHead != "" || strings.Contains(reviewing.EntryTask, reviewround.CommitLabel) {
+		t.Fatalf("changing the testing agent to review exposed another agent's history: %+v", reviewing)
+	}
+}

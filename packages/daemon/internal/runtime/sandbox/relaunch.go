@@ -824,12 +824,13 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // false (keptOverlays): no pod is replaced for its record.
 func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	spec := s.Spec.PodTemplate.Spec
+	slot := launcherOf(l.slot())
 	seen, readable := roleMounts(spec, l.spec.Role)
 	if !readable {
 		return keptPod{}, false
 	}
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
-	kept := keptPod{enrolled: r.enrollsIn(&spec, l.spec.Role), trades: r.tradesIn(&spec, l.spec.Role),
+	kept := keptPod{enrolled: r.enrollsIn(&spec, slot), trades: r.tradesIn(&spec, slot),
 		checker: checker, recorded: recorded}
 	r.keptOverlays(&kept, s, podUID, seen, l)
 	return kept, true

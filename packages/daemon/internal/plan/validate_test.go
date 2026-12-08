@@ -454,10 +454,9 @@ func TestSlotChecksKeepLegionsClaimRoles(t *testing.T) {
 }
 
 // Validate refuses a role of a plan whose name a role of the deployment has, as it refuses one whose
-// name is Legion's (R4): the deployment defines checker, so a plan that defines checker is refused,
-// naming it, and a plan that defines critic, which nothing else defines, is taken. The rows of
-// TestValidateRefusesARoleThePlanCannotRun name only Legion's roles, so a Validate that read
-// IsLegionName alone, and not the deployment's roles (Deployment.Defines), passed every one of them.
+// name is Legion's: the deployment defines checker, so a plan that defines checker is refused,
+// naming it, and a plan that defines critic, which nothing else defines, is taken. Checking only
+// IsLegionName would miss the deployment's role (Deployment.Defines).
 func TestValidateRefusesAPlanRoleNamedAfterARoleOfTheDeployment(t *testing.T) {
 	roles := BuiltinRoles()
 	roles["checker"] = RoleDef{Name: "checker", Type: TypeTesting, Backend: planRoleBackend}
@@ -1173,5 +1172,26 @@ func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 				t.Errorf("the error %.1000q names %s, the length of the word with its credential", err.Error(), raw)
 			}
 		})
+	}
+}
+
+// Kubernetes slot checks run with no operator volume, and after effective names are assigned.
+// tmux retains the shared grammar; a numbered name's final digit makes its Kubernetes slot valid.
+func TestPlanSlotNamesAreCheckedOnlyForKubernetes(t *testing.T) {
+	p := oneTask("a", "implementer probe-")
+	p.Roles = []PlanRole{{Name: "probe-", Type: TypeTesting}}
+	pods := Deployment{Roles: BuiltinRoles(), PodSlots: true}
+	want := []Refusal{{Reason: "the role probe- has the agent probe-, whose name Kubernetes cannot use for a physical slot: its volume names and annotation keys must end in a letter or digit."}}
+	if got := Validate(p, pods); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Validate under Kubernetes with no operator volumes = %+v, want %+v", got, want)
+	}
+	if got := Validate(p, Deployment{Roles: BuiltinRoles(), GHDirBesideFiles: true}); len(got) != 0 {
+		t.Fatalf("tmux refused the shared role grammar: %+v", got)
+	}
+	if got := AssignedSlotRefusals(p, pods, map[claim.Agent]claim.Role{"probe-": "probe-"}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the assigned invalid slot = %+v, want %+v", got, want)
+	}
+	if got := AssignedSlotRefusals(p, pods, map[claim.Agent]claim.Role{"probe--2": "probe-"}); len(got) != 0 {
+		t.Fatalf("the valid numbered slot was refused: %+v", got)
 	}
 }

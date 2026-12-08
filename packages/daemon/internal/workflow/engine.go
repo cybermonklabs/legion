@@ -287,7 +287,7 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 		cfg.DefaultSteps = config.Project{}.RunsByDefault()
 	}
 	if cfg.Deployment.Roles == nil {
-		cfg.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+		cfg.Deployment.Roles = plan.BuiltinRoles()
 	}
 	if log == nil {
 		log = slog.Default()
@@ -1540,6 +1540,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion}
 		row.Decision = &decision
 	}
+	if current && issue.Phase == phase.Step {
+		e.recordStepReview(ctx, s.walk, &row, fact)
+	}
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return intake.Result{}, err
 	}
@@ -1597,11 +1600,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	case phase.Step:
 		// A role the deployment or the plan defines reports pass or fail and writes no handoff
 		// record; its fail goes back to the step its returnTo names, or to the one its plan reads
-		// (returnOf). A step of the type review keeps the commit its completion read first, before
-		// the move raises any entry (recordStepReview).
-		if err := e.recordStepReview(ctx, tx, s.walk, row, fact); err != nil {
-			return intake.Result{}, err
-		}
+		// (returnOf). The completed row already keeps any review commit before a move raises an entry.
 		switch fact.Verdict {
 		case "fail":
 			return intake.Result{}, e.transition(ctx, tx, s, TriggerStepFailed, returnTo, row, pr, "")
@@ -1620,26 +1619,21 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	return intake.Result{}, nil
 }
 
-// recordStepReview writes the commit a completion of a step of the type review that runs as step
-// read onto the step's phases row (record.PhaseRow.ReviewedHead), so the task of the step's next
-// run names it (namingTheReviewRound), as the reviewer's next round names the commit its own
-// review read. The row is the row of the step the completion is of, and the clear of a generation
-// empties it with the reviewer's (record.Store.ClearGeneration). It writes only where
-// stepCommitStays gives no reason, and otherwise logs that reason: the commit stays where it
-// stood, and the next run reads more. A step of another type writes none. w is the walk of the
-// completion's task, as handoff read it.
-func (e *Engine) recordStepReview(ctx context.Context, tx pgx.Tx, w Walk, row record.PhaseRow, fact intake.HandoffComplete) error {
+// recordStepReview sets the commit a completion of a review-typed step read on the completed row,
+// before handoff persists it once. Only the current step reaches this call. The entry and task
+// fences (stepCommitStays) leave the earlier commit in place and log the same reason when a
+// completion cannot move it.
+func (e *Engine) recordStepReview(ctx context.Context, w Walk, row *record.PhaseRow, fact intake.HandoffComplete) {
 	step, ok := w.stepAt(w.Place)
 	if !ok || claim.Role(step.Role) != fact.Role || step.Type != plan.TypeReview {
-		return nil
+		return
 	}
-	if why := stepCommitStays(fact, row); why != "" {
+	if why := stepCommitStays(fact, *row); why != "" {
 		e.logOnCommit(ctx, stepCommitStaysLog+why, "issue", fact.Issue, "role", fact.Role, "task", w.Task,
 			"step", w.Place.Position, "commit", fact.Commit, "completion_entry", fact.Entry, "entry", row.Entry)
-		return nil
+		return
 	}
 	row.ReviewedHead = fact.Commit
-	return e.store.PutPhase(ctx, tx, row)
 }
 
 // stepCommitStaysLog begins the line recordStepReview logs for a completion of a review step that

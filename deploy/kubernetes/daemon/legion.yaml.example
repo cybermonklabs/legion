@@ -267,8 +267,9 @@ projects:
 #                                      # merging-implementing, or any of the 41 valid moves).
 #                                      # A task's order decides which moves are backward,
 #                                      # such as testing-reviewing when review comes first.
-#                                      # A move into retro or merging, or from implementing
-#                                      # to a pull-request-reading step, is refused.
+#                                      # A move into merging, into retro except from merging,
+#                                      # or from implementing to a pull-request-reading step
+#                                      # (testing, reviewing or accepting), is refused.
 #                                      # Alternatively use any, the default when moves is absent.
 #                                      # every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,

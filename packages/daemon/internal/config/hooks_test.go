@@ -91,9 +91,9 @@ func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings + "]\n" }
 
 // A task in another order than today's moves back by its own order, so a hook's `moves` names a
-// move between any two different workflow phases: testing-reviewing, the move back of a task whose
-// review comes before its test, loads, and a phase paired with itself is refused, since it is no
-// move, by its place in the list, as every word that is no move is. The twin: a move back of
+// move between different workflow phases, or between distinct steps that both run as step:
+// testing-reviewing loads when the review comes before the test. A phase paired with itself
+// other than step-step is refused as no move, by its place in the list. The twin: a move back of
 // today's line and a move from a deployment or issue-plan role's step both load.
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing"} {

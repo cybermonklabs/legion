@@ -243,6 +243,11 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 	if value, set := pod.Env["DISPATCH_PUBLIC_URL"]; set && !dashboardURL(value) {
 		return fmt.Errorf("runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to %s, which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads", dashboardShown(value))
 	}
+	for _, role := range issueRoles {
+		if !claim.IsPodSlot(claim.RoleAgentName(role)) {
+			return fmt.Errorf("runtime.kubernetes role %s cannot name a physical slot: its volume names and annotation keys must end in a letter or digit", role)
+		}
+	}
 	carriesIdentity := exchange != NoExchange
 	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity)
 	for i, volume := range pod.Volumes {

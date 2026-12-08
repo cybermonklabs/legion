@@ -3985,123 +3985,52 @@ describe("label_tree", () => {
         path.join(root, file)
       );
     }
-    /** (D)'s subject, the read of how earlier plans went: a line that names `dispatch plans`, or
-     * how the earlier plans, or the plans of finished issues, went. */
-    const PLANS_READ =
-      /\bdispatch plans\b|\bhow (?:the )?(?:earlier )?plans (?:of [\w ]+ )?went\b/i;
-    /** (E)'s subject, the owner's choice of an agent for each step. Match phrases of the choice's
-     * sentences, including their wrapped lines in plan.md, not "fresh" or "choice" alone: a fresh
-     * reader's review is another subject. */
-    const AGENT_CHOICE =
-      /which agent works|for every step\b[^.]*`acceptance:owner`[^.]*\bincluded|for the owner's own `acceptance:owner` step|`acceptance:owner` step is yours|fresh agent\b[^.]*\bagent of an? (?:named )?earlier step|earlier step's agent|knows,? or must not know|cannot start (?:that|the) agent|Legion does in its place|choice of a fresh or an earlier agent/i;
-    /** An arm's rule: NAMES, the expression called NAME, matches each non-blank line the arm
-     * takes out and no line left in its tree, and each of KEEPS, a file and a line of it, stays in
-     * the tree. */
-    interface ArmRule {
-      name: string;
-      names: RegExp;
-      keeps: readonly (readonly [string, string])[];
-    }
-    const D_RULE: ArmRule = {
-      name: "PLANS_READ",
-      names: PLANS_READ,
-      keeps: [
-        [
-          "skills/legion-architect/references/plan.md",
-          "`dispatch steps --issue <KEY>` lists each run of each step of an issue and how it ended.",
-        ],
-      ],
-    };
     /** D's drop line of plan.md's heading "Reading how plans went". */
     const HEADING_DROP =
       "drop skills/legion-architect/references/plan.md controls/drops/owner-cases-D-plans-heading.txt\n";
-    const E_RULE: ArmRule = { name: "AGENT_CHOICE", names: AGENT_CHOICE, keeps: [] };
-    /** The lines an arm takes out of and adds to ARM_FILES, each with its file. */
-    interface ArmDiff {
-      removed: { file: string; text: string }[];
-      added: { file: string; text: string }[];
-    }
-    /**
-     * The lines the label tree NAME under WORK, an arm built from COMMIT, takes out of and adds to
-     * ARM_FILES: `git diff`'s of the tree, staged as cmd_label_tree stages it, against COMMIT, read
-     * by each hunk's counts, so a content line that starts with `--` or `++` counts.
-     */
-    function armDiff(work: string, name: string, commit: string): ArmDiff {
-      const tree = path.join(work, "label-trees", name, "tree");
-      const diff = git(
-        tree,
-        "diff",
-        "--cached",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-renames",
-        "--dst-prefix=b/",
-        "-U0",
-        commit,
-        "--",
-        ...ARM_FILES
-      ).split("\n");
-      const removed: ArmDiff["removed"] = [];
-      const added: ArmDiff["added"] = [];
-      let file = "";
-      for (let at = 0; at < diff.length; at++) {
-        const line = diff[at] ?? "";
-        if (line.startsWith("+++ b/")) file = line.slice("+++ b/".length);
-        const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
-        if (hunk === null) continue;
-        let left = Number(hunk[1] ?? 1) + Number(hunk[2] ?? 1);
-        while (left > 0 && at + 1 < diff.length) {
-          const body = diff[++at] ?? "";
-          // `\ No newline at end of file` belongs to the line before it.
-          if (body.startsWith("\\")) continue;
-          if (body.startsWith("-")) removed.push({ file, text: body.slice(1) });
-          else added.push({ file, text: body.slice(1) });
-          left--;
-        }
-      }
-      return { removed, added };
-    }
-    /**
-     * The problems of the label tree NAME under WORK against RULE, using DIFF from armDiff.
-     * Each problem identifies its file and text, not its line number, so an edit of owner text
-     * elsewhere in the file changes no problem. None when the tree holds the rule.
-     */
-    function armProblems(
+    /** Compares built files with the source bytes joined across only the supplied drop inputs.
+     * Repeated entries for one file apply in manifest order, preserving every other byte. */
+    function dropBoundaries(
+      repo: string,
       work: string,
-      name: string,
-      { removed }: ArmDiff,
-      rule: ArmRule
-    ): string[] {
-      const tree = path.join(work, "label-trees", name, "tree");
-      const problems: string[] = [];
-      for (const line of removed)
-        if (line.text.trim() !== "" && !rule.names.test(line.text))
-          problems.push(
-            `${line.file}: a line is taken out that ${rule.name} does not name: ${line.text}`
-          );
-      const treeLines = new Map<string, string[]>(
-        ARM_FILES.map((file) => [file, readFileSync(path.join(tree, file), "utf8").split("\n")])
-      );
-      for (const [file, lines] of treeLines)
-        for (const text of lines)
-          if (rule.names.test(text))
-            problems.push(`${file}: a line is left in the tree that ${rule.name} names: ${text}`);
-      for (const [file, text] of rule.keeps)
-        if (!treeLines.get(file)?.includes(text))
-          problems.push(`${file} has lost a line the arm keeps: ${text}`);
-      return problems;
+      drops: readonly (readonly [string, string])[]
+    ) {
+      const expected = new Map(ARM_FILES.map((file) => [file, readFileSync(path.join(repo, file))]));
+      for (const [file, drop] of drops) {
+        const source = expected.get(file);
+        if (source === undefined) throw new Error(`no source file ${file}`);
+        const removed = readFileSync(path.join(controls, "drops", drop));
+        const at = source.indexOf(removed);
+        expect(at).toBeGreaterThanOrEqual(0);
+        expect(source.indexOf(removed, at + removed.length)).toBe(-1);
+        expected.set(
+          file,
+          Buffer.concat([source.subarray(0, at), source.subarray(at + removed.length)])
+        );
+      }
+      return (name: string) =>
+        [...expected]
+          .filter(
+            ([file, bytes]) =>
+              !readFileSync(path.join(work, "label-trees", name, "tree", file)).equals(bytes)
+          )
+          .map(([file]) => file);
     }
 
-    // Catches: D's manifest that no longer applies at this checkout's two files (a change of either
-    // that leaves a drop's text other than once there), a drop of D that takes out more or fewer
-    // lines than D's texts hold, a D that takes out a line that names neither `dispatch plans` nor
-    // the read of how plans went (a drop too many, or one that reaches into the next paragraph),
-    // one that leaves such a line in its tree (a drop too few), and one that takes out the
-    // `dispatch steps --issue` line, which names neither and stays.
+    // Catches: a D manifest that no longer applies, drops too many or too few, or changes outside
+    // its exact input boundaries. The real label tree must preserve every other source byte.
     test("(D) takes out only the sentence and the lines that name the read of earlier plans", () => {
       const { repo, head } = checkoutRepo();
       const work = freshDir("arm-d");
       const manifest = path.join(controls, "owner-cases-D.txt");
+      const boundaryChanges = dropBoundaries(repo, work, [
+        [
+          "packages/daemon/internal/prompts/go/architect-common.md",
+          "owner-cases-D-plans-sentence.txt",
+        ],
+        ["skills/legion-architect/references/plan.md", "owner-cases-D-plans-heading.txt"],
+        ["skills/legion-architect/references/plan.md", "owner-walk-plans-read.txt"],
+      ]);
       builtTree(repo, work, "arm-d", head, manifest);
       expect(readFileSync(path.join(work, "label-trees/arm-d/diff.numstat"), "utf8")).toBe(
         [
@@ -4110,10 +4039,9 @@ describe("label_tree", () => {
           "",
         ].join("\n")
       );
-      expect(armProblems(work, "arm-d", armDiff(work, "arm-d", head), D_RULE)).toEqual([]);
+      expect(boundaryChanges("arm-d")).toEqual([]);
       const text = readFileSync(manifest, "utf8");
-      // D with one drop line more, the sentences of plan.md's task block on the choice of an agent,
-      // takes out lines PLANS_READ does not name.
+      // D with an extra choice drop changes bytes outside its intended boundaries in plan.md.
       builtTree(
         repo,
         work,
@@ -4124,16 +4052,7 @@ describe("label_tree", () => {
           `${text}drop skills/legion-architect/references/plan.md controls/drops/owner-walk-E-choice-sentence.txt\n`
         )
       );
-      expect(armProblems(work, "arm-d-more", armDiff(work, "arm-d-more", head), D_RULE)).toEqual([
-        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: writes it for them. For every step, `acceptance:owner` included where the task has it, the agent",
-        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: the work needs (for the owner's own `acceptance:owner` step, the owner; for each other step, a",
-        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: fresh agent, or the agent of a named earlier step of this or an earlier issue)",
-        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: and why: what it knows or must not know (the model or model family it runs on is no reason, and",
-        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: neither is what the step does or checks; your own `acceptance:owner` step is yours, not a fresh",
-        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: agent's or an earlier step's agent's).",
-        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: Where this release cannot start that agent, or its session has ended: that choice, and then what",
-        "skills/legion-architect/references/plan.md: a line is taken out that PLANS_READ does not name: Legion does in its place.",
-      ]);
+      expect(boundaryChanges("arm-d-more")).toEqual(["skills/legion-architect/references/plan.md"]);
       // D without its heading line leaves the heading in its tree.
       expect(text).toContain(HEADING_DROP);
       builtTree(
@@ -4143,24 +4062,28 @@ describe("label_tree", () => {
         head,
         controlManifest("arm-d-no-heading", text.replace(HEADING_DROP, ""))
       );
-      expect(
-        armProblems(work, "arm-d-no-heading", armDiff(work, "arm-d-no-heading", head), D_RULE)
-      ).toEqual([
-        "skills/legion-architect/references/plan.md: a line is left in the tree that PLANS_READ names: ## Reading how plans went",
+      expect(boundaryChanges("arm-d-no-heading")).toEqual([
+        "skills/legion-architect/references/plan.md",
       ]);
     });
 
-    // Catches: E's manifest that no longer applies at this checkout's two files (a change of either
-    // that leaves a drop's text other than once there), a drop of E that takes out more or fewer
-    // lines than E's texts hold, an E that takes out a line on no choice of an agent (a drop too
-    // many, or one that reaches into the next paragraph or into the key lines right under the
-    // choice paragraph), one that leaves a line on that choice in its tree (a drop too few, as E
-    // without its drop of the choice paragraph is), and one that adds a line other than the one its
-    // sentence drop shortens (a paragraph drop that splits a line).
+    // Catches: E's manifest that no longer applies at this checkout's two files, a drop too many
+    // or too few, and a drop that changes bytes before or after its exact input, including the
+    // key lines below the prompt paragraph. Compare the real built files with the original
+    // prefix and suffix joined across each drop, without matching the paragraph's words.
+    // The exact numstat also catches a paragraph drop that splits a line.
     test("(E) takes out only the owner's sentences on the choice of an agent", () => {
       const { repo, head } = checkoutRepo();
       const work = freshDir("arm-e");
       const manifest = path.join(controls, "owner-cases-E.txt");
+      const drops = [
+        [
+          "packages/daemon/internal/prompts/go/architect-common.md",
+          "owner-cases-E-choice-paragraph.txt",
+        ],
+        ["skills/legion-architect/references/plan.md", "owner-walk-E-choice-sentence.txt"],
+      ] as const;
+      const boundaryChanges = dropBoundaries(repo, work, drops);
       builtTree(repo, work, "arm-e", head, manifest);
       expect(readFileSync(path.join(work, "label-trees/arm-e/diff.numstat"), "utf8")).toBe(
         [
@@ -4169,16 +4092,9 @@ describe("label_tree", () => {
           "",
         ].join("\n")
       );
-      const diff = armDiff(work, "arm-e", head);
-      expect(armProblems(work, "arm-e", diff, E_RULE)).toEqual([]);
-      // The one line E adds is the first line of the task block's sentences, which the sentence
-      // drop shortens to the sentence before them.
-      expect(diff.added).toEqual([
-        { file: "skills/legion-architect/references/plan.md", text: "writes it for them." },
-      ]);
+      expect(boundaryChanges("arm-e")).toEqual([]);
       const text = readFileSync(manifest, "utf8");
-      // E with one drop line more, plan.md's heading "Reading how plans went", takes out a line
-      // AGENT_CHOICE does not name.
+      // E with one drop line more changes bytes outside the two intended drops, in plan.md.
       builtTree(
         repo,
         work,
@@ -4186,11 +4102,8 @@ describe("label_tree", () => {
         head,
         controlManifest("arm-e-more", `${text}${HEADING_DROP}`)
       );
-      expect(armProblems(work, "arm-e-more", armDiff(work, "arm-e-more", head), E_RULE)).toEqual([
-        "skills/legion-architect/references/plan.md: a line is taken out that AGENT_CHOICE does not name: ## Reading how plans went",
-      ]);
-      // E without its paragraph drop leaves the choice paragraph, the line that drop takes out
-      // after the newline of the blank line above it, in its tree, and no other line.
+      expect(boundaryChanges("arm-e-more")).toEqual(["skills/legion-architect/references/plan.md"]);
+      // E without its paragraph drop differs from the expected prompt at that deletion alone.
       const paragraph =
         "drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/owner-cases-E-choice-paragraph.txt\n";
       expect(text).toContain(paragraph);
@@ -4201,14 +4114,8 @@ describe("label_tree", () => {
         head,
         controlManifest("arm-e-no-paragraph", text.replace(paragraph, ""))
       );
-      const paragraphLine = readFileSync(
-        path.join(controls, "drops/owner-cases-E-choice-paragraph.txt"),
-        "utf8"
-      ).slice(1);
-      expect(
-        armProblems(work, "arm-e-no-paragraph", armDiff(work, "arm-e-no-paragraph", head), E_RULE)
-      ).toEqual([
-        `packages/daemon/internal/prompts/go/architect-common.md: a line is left in the tree that AGENT_CHOICE names: ${paragraphLine}`,
+      expect(boundaryChanges("arm-e-no-paragraph")).toEqual([
+        "packages/daemon/internal/prompts/go/architect-common.md",
       ]);
     });
   });

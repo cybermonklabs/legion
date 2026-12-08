@@ -188,3 +188,38 @@ func TestAFailedPlanReadOfTheAppASlotHoldsIsAnErrorAndNoWaitForTheRound(t *testi
 		})
 	}
 }
+
+// The plan can reserve coder for an earlier key and run only coder-2. A kept-pod resume must read
+// the broker's enrollment from that physical slot, not from the absent slot named for the role.
+func TestANumberedOnlyPlanSlotKeepsItsBrokerEnrollmentAndExchangeIdentity(t *testing.T) {
+	t.Parallel()
+	token, err := claim.AgentToken(testProject, testTree, "coder-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"coder-2": "coder"}),
+		withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue),
+		withOptions(func(o *Options) { o.AgentSecrets = exchangeEnrolled() }))
+	first := testSpec(t, token, "coder", testTree)
+	first.PlanRole = true
+	loc := g.spawn(first)
+	pod := g.pod(loc.Sandbox.Name)
+	if slices.Contains(builtRoles(pod.Spec), "coder") || !slices.Contains(builtRoles(pod.Spec), "coder-2") {
+		t.Fatalf("the pod's slots = %v, want coder-2 with no coder", builtRoles(pod.Spec))
+	}
+	spec := nextGeneration(first, 2)
+	spec.ResumeSessionFile = resumeSession
+	again, err := g.r.Resume(g.ctx, &loc, spec)
+	if err != nil || again.Sandbox == nil || again.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("Resume = %+v, %v, want the kept pod %s", again.Sandbox, err, loc.Sandbox.PodUID)
+	}
+	start := lastStart(t, g, token)
+	env := startEnv(start)
+	if start.Generation != 2 || !agentSecretsFlags(start, g.r) || env["AGENT_SECRETS_URL"] != g.r.agentSecrets.URL ||
+		env[identityVariable] != "kubernetes" || env[tokenFileVariable] != AgentSecretsExchangeDir+"/"+AgentSecretsExchangeFile {
+		t.Fatalf("the kept slot's start lost its broker or exchange identity: %+v", start)
+	}
+	if held := g.sandbox(loc.Sandbox.Name).Annotations[addressesAnnotation("coder-2")]; !strings.Contains(held, addressDigest(g.r.agentSecrets.URL)) {
+		t.Fatalf("the slot's address record = %s, want the digest of its real broker URL %s", held, g.r.agentSecrets.URL)
+	}
+}

@@ -28,7 +28,7 @@ const failedInstallRead = "api: the read of whether this claim's launch installs
 // nothing of the store, and no line is written for it. The rule is asked in both cases: the read
 // is counted, so the quiet case is one the read did reach.
 func TestAFailedInstallReadIsLoggedOnlyWhileItsCallerWaits(t *testing.T) {
-	logs := &bytes.Buffer{}
+	logs := &lockedLog{}
 	var reads atomic.Int32
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -73,7 +73,7 @@ func TestAFailedInstallReadIsLoggedOnlyWhileItsCallerWaits(t *testing.T) {
 			}
 			request := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/ready", bytes.NewReader(body)).WithContext(ctx)
 			request.Header.Set("Content-Type", "application/json")
-			before, logged := reads.Load(), logs.Len()
+			before, logged := reads.Load(), len(logs.String())
 
 			h.handler.ServeHTTP(httptest.NewRecorder(), request)
 

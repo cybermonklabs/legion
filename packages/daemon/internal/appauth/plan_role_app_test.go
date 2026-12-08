@@ -48,12 +48,19 @@ func TestTheAppOfARoleIsItsDefinitions(t *testing.T) {
 	// deployment says of it. A name an issue pod uses for itself (claim.PodNames) is Legion's too,
 	// and no claim is on it, so it acts as no App.
 	for _, name := range plan.LegionNames() {
-		_, err := AppRoleFor(claim.Role(name), DeploymentApps{claim.Role(name): Implement}, Planned{Defines: true, Type: plan.TypeTesting})
-		switch pod := slices.Contains(claim.PodNames, claim.Role(name)); {
+		role := claim.Role(name)
+		want, baselineErr := AppRoleFor(role, nil, Planned{})
+		// Both overrides disagree with the builtin answer, whichever App that answer names.
+		other, typ := Implement, plan.TypeImplementation
+		if want == Implement {
+			other, typ = Review, plan.TypeTesting
+		}
+		got, err := AppRoleFor(role, DeploymentApps{role: other}, Planned{Defines: true, Type: typ})
+		switch pod := slices.Contains(claim.PodNames, role); {
 		case pod && err == nil:
-			t.Errorf("AppRoleFor(%s) answers an App; want none for a name an issue pod uses for itself", name)
-		case !pod && err != nil:
-			t.Errorf("AppRoleFor(%s) = %v; want an App for every name of Legion's a claim can be on", name, err)
+			t.Errorf("AppRoleFor(%s) = %q; want no App for a name an issue pod uses for itself", name, got)
+		case !pod && (baselineErr != nil || err != nil || got != want):
+			t.Errorf("AppRoleFor(%s) with conflicting overrides = %q, %v; builtin = %q, %v", name, got, err, want, baselineErr)
 		}
 	}
 

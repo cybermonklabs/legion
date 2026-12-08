@@ -238,12 +238,22 @@ func TestAStaleRegistrationWhoseInstallReadFailsNamesTheReadAndDecidesNothing(t 
 	h.m.deps.PluginContract = PodUpdateContract + 2
 	h.m.deps.PluginRelaunchable = true
 	const cause = "the role prober of the plan of LEGION-209: connection refused"
-	h.m.deps.NoPluginInstall = func(context.Context, Claim) (bool, error) { return false, errors.New(cause) }
+	var read context.Context
+	h.m.deps.NoPluginInstall = func(ctx context.Context, _ Claim) (bool, error) {
+		read = ctx
+		if _, bounded := ctx.Deadline(); !bounded {
+			t.Error("the registration's database-backed install read has no deadline")
+		}
+		return false, errors.New(cause)
+	}
 
 	h.must(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
 		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract - 1,
 	})
+	if read == nil || !errors.Is(read.Err(), context.Canceled) {
+		t.Fatalf("the install read's bound was not canceled after the predicate returned: %v", read)
+	}
 
 	h.wantCalls("Resume", 0)
 	if c := h.claim(); c.Budgets != (Budgets{}) {

@@ -3093,7 +3093,7 @@ So a rollback runs the way back while no daemon of the database runs, then start
 1. Stop every daemon of the database, for every project.
 
 2. Run, in this order, each way back below that the store needs:
-   The releases adding `release_suspends_claims`, `pod_resume_claim` and `step_suspension_and_delivery_agent` reached main later despite their lower stamps.
+   The releases adding `merge_forward_own`, `plan_roles`, `release_suspends_claims`, `pod_resume_claim` and `step_suspension_and_delivery_agent` reached main later despite their lower stamps.
    Run their ways back where needed, in the order below, not in stamp order.
 
 

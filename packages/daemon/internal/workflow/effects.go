@@ -991,6 +991,13 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	work := row.EntryTask
 	if work == "" {
 		var err error
+		if place, _ := s.walk.placeIn(s.issue.Phase); workers == nil && s.walk.Stored && place.Kind == record.PlaceStep {
+			read, err := e.workersOf(ctx, tx, s.issue)
+			if err != nil {
+				return err
+			}
+			workers = &read
+		}
 		if work, err = e.resumeTaskFrom(ctx, tx, s, workers); err != nil {
 			return err
 		}
@@ -1009,7 +1016,10 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			if standing != nil {
 				at = standing.Phase
 			}
-			rows, err := e.roundRows(ctx, tx, s.issue.Key, role, at, workers)
+			var rows []record.PhaseRow
+			if role == claim.RoleReviewer || stepTypeOf(s.plan, row) == plan.TypeReview {
+				rows, err = e.roundRows(ctx, tx, s.issue.Key, role, at, workers)
+			}
 			if err != nil {
 				return err
 			}
@@ -1640,8 +1650,15 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	now := record.PhaseRowOf(rows, role)
 	row := now
 	worker := role != claim.RoleArchitect
+	var token claim.Token
+	agent := claim.RoleAgentName(role)
+	if worker && recordsSteps(issue) {
+		if token, agent, err = entryClaim(issue, w, role); err != nil {
+			return 0, "", err
+		}
+	}
 	if worker {
-		if row, err = e.stepRunRow(ctx, tx, issue, w, rows, now, role); err != nil {
+		if row, err = e.stepRunRow(ctx, tx, issue, w, rows, now, role, token); err != nil {
 			return 0, "", err
 		}
 	}
@@ -1668,16 +1685,9 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	// answers none), so the entry leaves the claim the row already holds rather than name one from a
 	// plan it cannot read, and a claim an earlier step or version left never stays on a row whose
 	// step the role's own claim works.
-	var token claim.Token
-	agent := claim.RoleAgentName(role)
-	if worker && recordsSteps(issue) {
-		if token, agent, err = entryClaim(issue, w, role); err != nil {
+	if worker && recordsSteps(issue) && w.Stored {
+		if row.Claim, err = claimNamed(issue, role, token); err != nil {
 			return 0, "", err
-		}
-		if w.Stored {
-			if row.Claim, err = claimNamed(issue, role, token); err != nil {
-				return 0, "", err
-			}
 		}
 	}
 	// The entry's sentence is named only while the row holds the task of that entry, as the row
@@ -1740,9 +1750,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 // (record.NoRowOfTheStep) it is now with no handoff (phaseHandoff), stamped with the step, so the
 // new row carries the record the role named last and the counts of its rounds, and the row of the
 // role's other step keeps its report. The role's row now (record.RowNow) is raised as it stands,
-// on the step it names.
+// on the step it names. Once token names the entering worker, history belongs to that worker:
+// a reused row loses a different worker's head, and a new step takes this worker's newest head
+// among the role's earlier rows. Empty and explicit own claims compare as one (rowWorker).
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
-	role claim.Role,
+	role claim.Role, token claim.Token,
 ) (record.PhaseRow, error) {
 	row, place, found := roleRowIn(rows, issue, w, role)
 	switch found {
@@ -1750,10 +1762,38 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		row.LastHandoff = now.LastHandoff
 	case record.RowOfNoStep:
 		row.StepTask, row.StepPlace = w.Task, place.Position
-		return row, e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place.Position)
+		if err := e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place.Position); err != nil {
+			return record.PhaseRow{}, err
+		}
 	case record.NoRowOfTheStep:
 		row = phaseHandoff{}.onto(now)
 		row.StepTask, row.StepPlace = w.Task, place.Position
+	}
+	if token != "" && w.Stored {
+		if found == record.NoRowOfTheStep {
+			var history record.PhaseRow
+			for _, earlier := range rows {
+				if earlier.Role != role || earlier.ReviewedHead == "" {
+					continue
+				}
+				owner, err := rowWorker(issue, role, earlier)
+				if err != nil {
+					return record.PhaseRow{}, err
+				}
+				if owner == token {
+					history = record.PhaseRowOf([]record.PhaseRow{history, earlier}, role)
+				}
+			}
+			row.ReviewedHead = history.ReviewedHead
+		} else {
+			owner, err := rowWorker(issue, role, row)
+			if err != nil {
+				return record.PhaseRow{}, err
+			}
+			if owner != token {
+				row.ReviewedHead = ""
+			}
+		}
 	}
 	return row, nil
 }
