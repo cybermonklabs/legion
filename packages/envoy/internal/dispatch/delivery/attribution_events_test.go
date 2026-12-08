@@ -170,6 +170,67 @@ func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 	}
 }
 
+func TestUpsertPullRequestHeadSerializesFirstWritesAcrossRepositorySpellings(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 79)
+	broker := events.NewBroker()
+	const number = 179
+
+	// SHARE lets both writers look for a row but blocks the insert. Without a lock on the
+	// pull request itself, both writers can decide it was not attributed before either inserts.
+	gate, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the table lock: %v", err)
+	}
+	defer rollbackOnItsOwnContext(ctx, gate)
+	if _, err := gate.Exec(ctx, `lock table pull_request_heads in share mode`); err != nil {
+		t.Fatalf("hold back head inserts: %v", err)
+	}
+	done := make(chan error, 2)
+	for _, repo := range []string{"Acme/Widgets", "acme/widgets"} {
+		head := attributedHeadRow(number, &issue, sourceTitleBody)
+		head.Repo = repo
+		go func() {
+			done <- UpsertPullRequestHead(ctx, pool, broker, head)
+		}()
+	}
+	waitFor(t, func() bool {
+		var waiting int
+		if err := pool.QueryRow(ctx, `
+			select count(*) from pg_locks
+			where database = (select oid from pg_database where datname = current_database())
+				and not granted
+				and (locktype = 'advisory'
+					or (relation = 'pull_request_heads'::regclass and mode = 'RowExclusiveLock'))
+		`).Scan(&waiting); err != nil {
+			t.Fatalf("read the waiting head writers: %v", err)
+		}
+		return waiting == 2
+	}, func() string { return "both head writers did not reach a lock wait" })
+
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatalf("release the table lock: %v", err)
+	}
+	timeout := time.After(30 * time.Second)
+	for range 2 {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("write the head: %v", err)
+			}
+		case <-timeout:
+			t.Fatal("head writes did not finish after releasing the table lock")
+		}
+	}
+	if repos := headRepos(t, ctx, pool, number); len(repos) != 1 {
+		t.Errorf("stored repositories = %q, want one row", repos)
+	}
+	if found := attributionEvents(t, ctx, pool, issue); len(found) != 1 {
+		t.Errorf("%s received %d attribution changes, want 1: only the first write credited the issue", issue, len(found))
+	}
+}
+
 // TestTheMergedArmTakesARowAnOlderRuleCredited: the one-off re-judging R8 asks for. A merged row
 // an older attribution rule credited is offered to this build's rule once — under rule 1 the arm
 // took the rows credited to nobody alone, which would have left a child's pull request on its

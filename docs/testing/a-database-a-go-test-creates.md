@@ -124,6 +124,16 @@ A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
 
+A test that calls `storetest.Restore` (`packages/envoy/internal/dispatch/store/storetest/restore.go`) needs `pg_dump` and `pg_restore` of the server's PostgreSQL major.
+Restore dumps the test's database with `pg_dump` and restores the dump into a new database with `pg_restore`, and it fails the test, never skips it, when either tool does not run or its major is not the server's.
+It runs the tools from `PATH`, or, where `DISPATCH_TEST_PG_TOOLS` (`storetest.PGToolsEnv`) is set, through the command prefix it names, split on spaces.
+Wherever that prefix runs them, the tools dial the host and port of the URL in `DISPATCH_TEST_DATABASE_URL`, with the password in `PGPASSWORD`, so a prefix works only where that host and port reach the server.
+CI sets the prefix to `docker exec -i -e PGPASSWORD <the service container>` in each Bazel test step whose targets run a test that calls Restore: envoy-go-race-api's API step (`api_test`), envoy-go-race's `packages` step (`storetest_test`) and envoy-go's `alone` step (`storetest_alone_test`), in `.github/workflows/ci-job-envoy-go-race-api.yaml`, `ci-job-envoy-go-race.yaml` and `ci-job-envoy-go.yaml`.
+Each step sets `DISPATCH_TEST_PG_TOOLS` in its own `env:`, since only a step may name `job.services`, and passes it to the test with `--test_env=DISPATCH_TEST_PG_TOOLS`.
+The service container holds PostgreSQL 18 clients, and the service publishes its port 5432 as the runner's 5432, so the URL's `localhost:5432` is the server inside that container too.
+That prefix does not reach the development database: `packages/envoy/scripts/dev-postgres.sh` runs the container `dispatch-pg` with its port 5432 published as the host's `127.0.0.1:55432`, the address of the URL it prints, and inside the container nothing listens at 55432.
+With `dispatch-pg`, install the PostgreSQL 18 client tools on the host and leave `DISPATCH_TEST_PG_TOOLS` unset, or set it to a prefix that runs the tools on the host's network.
+
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of its own (`pool_max_conns`), which it keeps.
 pgx sizes a pool with no size of its own at the greater of 4 and the machine's CPU count, so on a large machine one test could ask for more connections than PostgreSQL's default 100 allow, and pass only on a small one.
 `testdb.PoolBounded` gives a URL the pool keys `LEGION_TEST_PG_DSN` sets, or `pool_max_conns=4` (`testpool.PoolConns`) where it sets no size;

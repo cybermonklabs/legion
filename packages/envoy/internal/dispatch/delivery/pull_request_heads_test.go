@@ -15,6 +15,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubcaptures"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -463,6 +465,219 @@ func TestReadThroughCommitPullsStoresEveryPullRequestNamedForACommit(t *testing.
 	if err != nil || other {
 		t.Fatalf("HeadAttributedTo(HEAD-1) = %v, %v; want false", other, err)
 	}
+
+	readsEveryPageGitHubAnswers(t, ctx, pool)
+}
+
+// readsEveryPageGitHubAnswers holds the read to every page GitHub answers for a commit, from
+// answers captured from GitHub (githubcaptures, commit_pulls/capture.sh): one page of one merged
+// pull request is complete on one page; a first page of 100 and a second of one store all 101
+// and are complete on two pages; GitHub's 422 for a commit the repository lacks stores nothing
+// and is not complete; ten full pages, with an eleventh GitHub would answer, are read and not
+// complete, and the eleventh is never asked for; and a 502 on the second page fails the read.
+// That read waits between its tries on a fake the helper moves past each wait once the read has
+// armed it (movePastPageRetries), so its retries cost the test no time.
+func readsEveryPageGitHubAnswers(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	const repo = "cybermonklabs/legion"
+	const merged = "655c3613a8b6a39dd1d8d6277e9902979b6af3e1"
+	mergedAnswer := githubcaptures.Capture(t, "merged.http")
+	template := mergedAnswer.Objects(t)[0]
+	// pullRequest is a copy of the captured merged pull request with its number and head set.
+	pullRequest := func(number int, head string) map[string]any {
+		copied := maps.Clone(template)
+		headOf := maps.Clone(template["head"].(map[string]any))
+		headOf["sha"] = head
+		copied["number"], copied["head"] = number, headOf
+		copied["html_url"] = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+		return copied
+	}
+	fullPage := func(page int) []any {
+		pulls := make([]any, 100)
+		for i := range pulls {
+			number := 10000 + page*100 + i
+			pulls[i] = pullRequest(number, fmt.Sprintf("%040x", number))
+		}
+		return pulls
+	}
+	var asked atomic.Int64
+	answers := map[string]func(page int) githubcaptures.Answer{
+		merged: func(int) githubcaptures.Answer { return mergedAnswer },
+		"1111111111111111111111111111111111111111": func(page int) githubcaptures.Answer {
+			if page == 1 {
+				return mergedAnswer.WithBody(t, fullPage(page))
+			}
+			return mergedAnswer.WithBody(t, []any{pullRequest(6358, "1111111111111111111111111111111111111111")})
+		},
+		"0000000000000000000000000000000000000001": func(int) githubcaptures.Answer {
+			return githubcaptures.Capture(t, "unknown-422.http")
+		},
+		"2222222222222222222222222222222222222222": func(page int) githubcaptures.Answer {
+			return mergedAnswer.WithBody(t, fullPage(page))
+		},
+		"3333333333333333333333333333333333333333": func(page int) githubcaptures.Answer {
+			if page == 1 {
+				return mergedAnswer.WithBody(t, fullPage(page))
+			}
+			return githubcaptures.Answer{Status: http.StatusBadGateway, Header: http.Header{}, Body: []byte(`{"message":"Server Error"}`)}
+		},
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/cybermonklabs/legion/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		answer, known := answers[r.PathValue("sha")]
+		page, err := strconv.Atoi(r.URL.Query().Get("page"))
+		if !known || err != nil || r.URL.Query().Get("per_page") != "100" {
+			t.Errorf("the read asked for %s, which no capture answers; want per_page=100 and a page", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		answer(page).Serve(w)
+	})
+	// No copy's title, body or branch names an issue this database holds, so each attribution
+	// reads its commit messages, the fifth source.
+	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	client := fake.newTestClient()
+	tokenFor := func() (string, error) { return client.RepositoryToken(ctx, "cybermonklabs", "legion") }
+
+	one, err := unrenamed().ReadCommitPulls(ctx, pool, client, repo, merged, time.Now())
+	if err != nil || len(one.Heads) != 1 || !one.Complete || one.Pages != 1 || one.AtHead {
+		t.Fatalf("the read of %s = %d heads, complete %t on %d pages, at head %t, %v; want #6358 alone, complete on one page, not at its head",
+			merged, len(one.Heads), one.Complete, one.Pages, one.AtHead, err)
+	}
+
+	two, err := unrenamed().ReadCommitPulls(ctx, pool, client, repo, "1111111111111111111111111111111111111111", time.Now())
+	if err != nil || len(two.Heads) != 101 || !two.Complete || two.Pages != 2 || !two.AtHead {
+		t.Fatalf("the read of a commit of 101 pull requests = %d heads, complete %t on %d pages, at head %t, %v; want 101, complete on two pages, at #6358's head",
+			len(two.Heads), two.Complete, two.Pages, two.AtHead, err)
+	}
+	written, err := StoreCommitPulls(ctx, pool, nil, two)
+	if err != nil || written != 101 {
+		t.Fatalf("stored %d of the 101 pull requests named on two pages, %v; want all 101", written, err)
+	}
+	for _, number := range []int{10100, 10199, 6358} {
+		if row := readHead(t, ctx, pool, repo, number); row.Number != number {
+			t.Errorf("%s#%d = %+v after the read of two pages, want its row stored", repo, number, row)
+		}
+	}
+
+	unknown, err := unrenamed().ReadCommitPulls(ctx, pool, client, repo, "0000000000000000000000000000000000000001", time.Now())
+	if err != nil || len(unknown.Heads) != 0 || unknown.Complete || unknown.Pages != 1 {
+		t.Fatalf("the read of a commit GitHub answers 422 for = %d heads, complete %t on %d pages, %v; want none, not complete, one page, no error",
+			len(unknown.Heads), unknown.Complete, unknown.Pages, err)
+	}
+
+	before := asked.Load()
+	bounded, err := fetchCommitPullPayloads(ctx, clock.Real(), client, tokenFor, "cybermonklabs", "legion", "2222222222222222222222222222222222222222")
+	if err != nil || len(bounded.payloads) != 100*commitPullPages || bounded.complete || bounded.pages != commitPullPages {
+		t.Fatalf("the read of a commit past the page bound = %d pull requests, complete %t on %d pages, %v; want %d, not complete, %d pages",
+			len(bounded.payloads), bounded.complete, bounded.pages, err, 100*commitPullPages, commitPullPages)
+	}
+	if pages := asked.Load() - before; pages != commitPullPages {
+		t.Fatalf("the read past the page bound asked GitHub for %d pages; want %d, and no page past the bound", pages, commitPullPages)
+	}
+
+	waits := clocktest.New(time.Now())
+	var failed commitPullAnswer
+	movePastPageRetries(t, waits, func() {
+		failed, err = fetchCommitPullPayloads(ctx, waits, client, tokenFor, "cybermonklabs", "legion", "3333333333333333333333333333333333333333")
+	})
+	if err == nil || failed.complete || len(failed.payloads) != 0 {
+		t.Fatalf("the read whose second page GitHub answers 502 = %d pull requests, complete %t, %v; want an error and nothing", len(failed.payloads), failed.complete, err)
+	}
+}
+
+func TestUpsertPullRequestHeadKeepsTheFirstRepositorySpelling(t *testing.T) {
+	t.Parallel()
+	for _, order := range []struct {
+		name      string
+		fromEvent bool
+	}{
+		{"envelope then read-through", true},
+		{"read-through then envelope", false},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 41)
+			broker := events.NewBroker()
+			earlier := time.Date(2026, time.February, 5, 0, 0, 0, 0, time.UTC)
+			later := earlier.Add(time.Minute)
+			write := func(fromEvent bool, at *time.Time, sha, base string) PullRequestHead {
+				t.Helper()
+				head := attributedHeadRow(41, &issue, sourceTitleBody)
+				head.EventAt, head.HeadSHA, head.BaseRef = at, sha, base
+				head.FromEvent = fromEvent
+				if fromEvent {
+					head.Repo = "Acme/Widgets"
+					if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+						t.Fatalf("store the envelope's head: %v", err)
+					}
+				} else {
+					head.CheckedAt = at
+					if _, err := StoreCommitPulls(ctx, pool, broker, CommitPulls{
+						Heads: []PullRequestHead{head}, storedUnder: head.Repo,
+					}); err != nil {
+						t.Fatalf("store the read-through's head: %v", err)
+					}
+				}
+				return head
+			}
+
+			first := write(order.fromEvent, &earlier, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "main")
+			before := len(attributionEvents(t, ctx, pool, issue))
+			if before != 1 {
+				t.Fatalf("the first write recorded %d attribution changes, want 1", before)
+			}
+			second := write(!order.fromEvent, &later, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "release")
+			if after := len(attributionEvents(t, ctx, pool, issue)); after != before {
+				t.Errorf("the second write recorded %d more attribution changes, want 0", after-before)
+			}
+			if repos := headRepos(t, ctx, pool, first.Number); len(repos) != 1 || repos[0] != first.Repo {
+				t.Errorf("stored repositories = %q, want only %q", repos, first.Repo)
+			}
+			if got := readHead(t, ctx, pool, first.Repo, first.Number); got.HeadSHA != second.HeadSHA ||
+				got.BaseRef != second.BaseRef || creditedTo(got.IssueKey) != issue {
+				t.Errorf("stored head = %+v, want %s on %s attributed to %s", got, second.HeadSHA, second.BaseRef, issue)
+			}
+		})
+	}
+}
+
+func TestUpsertPullRequestHeadPrefersTheWritersRepositorySpelling(t *testing.T) {
+	t.Parallel()
+	for _, repo := range []string{"Acme/Widgets", "acme/widgets"} {
+		t.Run(repo, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 41
+			other := PullRequestHead{
+				Repo: "Acme/Widgets", Number: number, HeadSHA: "other-head", HeadRef: "topic", BaseRef: "main", State: "open",
+			}
+			head := other
+			head.Repo, head.HeadSHA = "acme/widgets", "old-head"
+			// Seed both primary keys directly, in the same order whichever spelling the writer uses.
+			for _, row := range []PullRequestHead{other, head} {
+				if applied, err := upsertHeadRow(ctx, pool, row); err != nil || !applied {
+					t.Fatalf("seed %s#%d: applied=%t, error=%v", row.Repo, number, applied, err)
+				}
+			}
+
+			if head.Repo != repo {
+				head, other = other, head
+			}
+			head.HeadSHA, head.BaseRef = "new-head", "release"
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []PullRequestHead{head, other} {
+				if got := readHead(t, ctx, pool, want.Repo, number); got.HeadSHA != want.HeadSHA || got.BaseRef != want.BaseRef {
+					t.Errorf("%s#%d stores %s on %s, want %s on %s", want.Repo, number, got.HeadSHA, got.BaseRef, want.HeadSHA, want.BaseRef)
+				}
+			}
+		})
+	}
 }
 
 // HeadStoredAt compares the repository without case, and the two spellings meet here: a row the
@@ -494,6 +709,48 @@ func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 	if err != nil || elsewhere {
 		t.Fatalf("HeadStoredAt(acme/gadgets) = %v, %v; want false: another repository's commit is not this one's",
 			elsewhere, err)
+	}
+}
+
+func TestHeadStoredAtLaysAnswersWhateverTheRepositorySpelling(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 42)
+	storedAt := time.Date(2026, time.February, 5, 0, 0, 0, 0, time.UTC)
+	stored := attributedHeadRow(42, &issue, sourceTitleBody)
+	stored.Repo, stored.EventAt, stored.FromEvent = "Acme/Widgets", &storedAt, true
+	if err := UpsertPullRequestHead(ctx, pool, nil, stored); err != nil {
+		t.Fatalf("store the envelope's head: %v", err)
+	}
+
+	var answers HeadAnswers
+	add := func(repo, sha string, at time.Time) {
+		head := attributedHeadRow(stored.Number, &issue, sourceTitleBody)
+		head.Repo, head.HeadSHA, head.EventAt, head.CheckedAt = repo, sha, &at, &at
+		answers.Add(CommitPulls{Heads: []PullRequestHead{head}, storedUnder: repo})
+	}
+	check := func(sha string, want bool) {
+		t.Helper()
+		got, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, answers)
+		if err != nil || got != want {
+			t.Errorf("HeadStoredAt(%s) = %v, %v; want %v and no error", sha, got, err, want)
+		}
+	}
+	const stale = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const fresh = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const latest = "cccccccccccccccccccccccccccccccccccccccc"
+	add("acme/widgets", stale, storedAt.Add(-time.Minute))
+	check(stale, false)
+	check(stored.HeadSHA, true)
+	add("acme/widgets", fresh, storedAt.Add(time.Minute))
+	check(stored.HeadSHA, false)
+	check(fresh, true)
+	add("ACME/Widgets", latest, storedAt.Add(2*time.Minute))
+	check(fresh, false)
+	check(latest, true)
+	got, found, err := NewestPullRequestHead(ctx, pool, issue, answers)
+	if err != nil || !found || got.Repo != stored.Repo || got.HeadSHA != latest {
+		t.Errorf("newest head = %+v, found %v, error %v; want %s at %s", got, found, err, stored.Repo, latest)
 	}
 }
 
@@ -780,17 +1037,19 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 		t.Fatalf("mint a token: %v", err)
 	}
 
-	pulls, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "widgets", "6666666666666666666666666666666666666666")
+	tokenFor := func() (string, error) { return token, nil }
+	answer, err := fetchCommitPullPayloads(ctx, clock.Real(), client, tokenFor, "acme", "widgets", "6666666666666666666666666666666666666666")
 	if err != nil {
 		t.Fatalf("fetch the pull requests of a commit: %v", err)
 	}
-	if len(pulls) != 1 || pulls[0].Number != 3 || pulls[0].MergedAt == nil || pulls[0].Base.Ref != "main" {
-		t.Fatalf("the pull requests of a commit = %+v, want one merged pull request #3 onto main", pulls)
+	pulls := answer.payloads
+	if len(pulls) != 1 || pulls[0].Number != 3 || pulls[0].MergedAt == nil || pulls[0].Base.Ref != "main" || !answer.complete || answer.pages != 1 {
+		t.Fatalf("the pull requests of a commit = %+v, want one merged pull request #3 onto main, complete on one page", answer)
 	}
-	if none, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none) != 0 {
-		t.Fatalf("the pull requests of a commit the repository lacks = %+v, %v; want none and no error", none, err)
+	if none, err := fetchCommitPullPayloads(ctx, clock.Real(), client, tokenFor, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none.payloads) != 0 || none.complete {
+		t.Fatalf("the pull requests of a commit the repository lacks = %+v, %v; want none, no error, and not complete", none, err)
 	}
-	if _, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+	if _, err := fetchCommitPullPayloads(ctx, clock.Real(), client, tokenFor, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("the pull requests of a commit of an unreadable repository = %v, want ErrRepositoryUnreadable", err)
 	}
 
@@ -1412,12 +1671,14 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 		name         string
 		pullStatus   int
 		commitStatus int
+		otherRepo    string
 		answered     bool
 		pending      bool
 	}{
-		{"complete attribution", http.StatusOK, http.StatusOK, true, false},
-		{"unread commit messages", http.StatusOK, http.StatusForbidden, true, true},
-		{"refused head read", http.StatusNotFound, http.StatusOK, false, true},
+		{"complete attribution", http.StatusOK, http.StatusOK, "", true, false},
+		{"unread commit messages", http.StatusOK, http.StatusForbidden, "", true, true},
+		{"refused head read", http.StatusNotFound, http.StatusOK, "", false, true},
+		{"refused head read with two repository spellings", http.StatusNotFound, http.StatusOK, "Acme/Gadgets", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1426,10 +1687,20 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 			attributor := unrenamed().WithMergeWindow([]string{gadgetsRepo})
 			const number = 533
 			const sha = "2626262626262626262626262626262626262626"
-			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			stored := PullRequestHead{
 				Repo: gadgetsRepo, Number: number, HeadSHA: sha, HeadRef: "topic", BaseRef: "main", State: "open",
-			}); err != nil {
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, stored); err != nil {
 				t.Fatal(err)
+			}
+			repos := []string{gadgetsRepo}
+			if row.otherRepo != "" {
+				// Seed a second primary key without folding repository case.
+				stored.Repo = row.otherRepo
+				if applied, err := upsertHeadRow(ctx, pool, stored); err != nil || !applied {
+					t.Fatalf("seed the second spelling: applied=%t, error=%v", applied, err)
+				}
+				repos = append(repos, row.otherRepo)
 			}
 			fake := newFakeGitHub(t)
 			fake.handle("GET /repos/acme/gadgets/pulls/533", func(w http.ResponseWriter, _ *http.Request) {
@@ -1448,17 +1719,25 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 			if answered && head.AttributionComplete != !row.pending {
 				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, !row.pending)
 			}
-			var pending bool
-			var checkedAt *time.Time
+			for _, repo := range repos {
+				got := readHead(t, ctx, pool, repo, number)
+				if got.CheckedAt == nil || !got.CheckedAt.Equal(now) {
+					t.Errorf("%s#%d checked_at = %v, want %v", repo, number, got.CheckedAt, now)
+				}
+			}
+			var owed, canonical int
 			if err := pool.QueryRow(ctx, `
-				select checked_at, exists (select from pull_request_link_reads where repo = $1 and number = $2)
-				from pull_request_heads where repo = $1 and number = $2
-			`, gadgetsRepo, number).Scan(&checkedAt, &pending); err != nil {
+				select count(*), count(*) filter (where repo = $2)
+				from pull_request_link_reads where number = $1
+			`, number, gadgetsRepo).Scan(&owed, &canonical); err != nil {
 				t.Fatal(err)
 			}
-			if checkedAt == nil || !checkedAt.Equal(now) || pending != row.pending {
-				t.Fatalf("stored head: checked_at = %v, window read pending = %v; want %v and %v",
-					checkedAt, pending, now, row.pending)
+			wantOwed := 0
+			if row.pending {
+				wantOwed = 1
+			}
+			if owed != wantOwed || canonical != wantOwed {
+				t.Errorf("owed reads = %d, under %s = %d; want %d of each", owed, gadgetsRepo, canonical, wantOwed)
 			}
 		})
 	}
@@ -1549,8 +1828,9 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	}
 
 	t.Run("not found only stamps the row", func(t *testing.T) {
+		const storedRepo = "Acme/Gadgets"
 		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-			Repo: gadgetsRepo, Number: notFound, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
+			Repo: storedRepo, Number: notFound, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
 			State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody),
 			AttributionComplete: true, Title: issue + ": the work", EventAt: &eventAt,
 		}); err != nil {
@@ -1560,24 +1840,40 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 			t.Helper()
 			if err := pool.QueryRow(ctx, `
 				select (to_jsonb(h) - 'checked_at')::text, checked_at from pull_request_heads h where repo = $1 and number = $2
-			`, gadgetsRepo, notFound).Scan(&row, &checkedAt); err != nil {
+			`, storedRepo, notFound).Scan(&row, &checkedAt); err != nil {
 				t.Fatalf("read stored head: %v", err)
 			}
 			return row, checkedAt
 		}
 		before, _ := readRow()
 
-		_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, notFound, now)
-		if err != nil || ok {
-			t.Fatalf("missing head: answered = %v, error = %v; want false and no error", ok, err)
-		}
-		after, checkedAt := readRow()
-		if checkedAt == nil || !checkedAt.Equal(now) || after != before {
-			t.Fatalf("missing head: checked_at = %v, row = %s; want %v and unchanged row %s", checkedAt, after, now, before)
-		}
-		if repos := headRepos(t, ctx, pool, notFound); len(repos) != 1 || repos[0] != gadgetsRepo {
-			t.Fatalf("missing head stored in %v, want only %s", repos, gadgetsRepo)
-		}
+		t.Run("read-only refresh", func(t *testing.T) {
+			pulls, err := attributor.ReadPullRequestHead(ctx, pool, client, gadgetsRepo, notFound, now, HeadAnswers{})
+			if err != nil || !pulls.stamped || len(pulls.Heads) != 1 {
+				t.Fatalf("missing head: read-only refresh = %+v, %v; want one stamped answer", pulls, err)
+			}
+			if head := pulls.Heads[0]; head.Repo != storedRepo || head.CheckedAt == nil || !head.CheckedAt.Equal(now) {
+				t.Errorf("stamped answer = %+v, want %q checked at %v", head, storedRepo, now)
+			}
+			after, checkedAt := readRow()
+			if checkedAt != nil || after != before {
+				t.Errorf("read-only refresh stored checked_at = %v, row = %s; want no stamp and unchanged row %s", checkedAt, after, before)
+			}
+		})
+
+		t.Run("write refresh", func(t *testing.T) {
+			_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, notFound, now)
+			if err != nil || ok {
+				t.Fatalf("missing head: answered = %v, error = %v; want false and no error", ok, err)
+			}
+			after, checkedAt := readRow()
+			if checkedAt == nil || !checkedAt.Equal(now) || after != before {
+				t.Fatalf("missing head: checked_at = %v, row = %s; want %v and unchanged row %s", checkedAt, after, now, before)
+			}
+			if repos := headRepos(t, ctx, pool, notFound); len(repos) != 1 || repos[0] != storedRepo {
+				t.Fatalf("missing head stored in %v, want only %s", repos, storedRepo)
+			}
+		})
 	})
 
 	t.Run("rate limited", func(t *testing.T) {
@@ -1702,13 +1998,13 @@ func TestOnePullRequestStoredUnderBothNamesEndsAsOneRow(t *testing.T) {
 	seedRenamedGadgets(t, ctx, pool)
 
 	const head = "5151515151515151515151515151515151515151"
-	// The row the old name left: an earlier head, read long enough ago to be stale, attributed
-	// to nobody, and its event older than the one GitHub answers with below.
+	// The row under the old name has an earlier head and uses GitHub's spelling;
+	// the refresh is asked under the lowercase old name.
 	earlier := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	now := time.Now()
 	stale := now.Add(-10 * time.Minute)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: gadgetsOldRepo, Number: 522, HeadSHA: "6262626262626262626262626262626262626262",
+		Repo: "OldCo/Gadgets", Number: 522, HeadSHA: "6262626262626262626262626262626262626262",
 		HeadRef: "legion/work", BaseRef: "main", State: "open", EventAt: &earlier, CheckedAt: &stale,
 	}); err != nil {
 		t.Fatalf("store the head under the old name: %v", err)
@@ -2003,8 +2299,8 @@ func TestAMergeWhoseBranchSeedCannotBeWrittenStoresNoHead(t *testing.T) {
 			merged.Repo, merged.Number, rows)
 	}
 
-	// A write with nothing to pair runs its one statement on the pool and opens no transaction,
-	// so the table being gone costs it nothing at all.
+	// An open head write still takes the advisory lock in its transaction, but it can commit
+	// without branch_commits because it writes no branch seed.
 	open := merged
 	open.Number, open.State, open.MergeCommitSHA = 96, "open", ""
 	if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {

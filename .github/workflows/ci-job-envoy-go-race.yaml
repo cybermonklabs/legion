@@ -237,15 +237,18 @@ jobs:
         with:
           job: envoy-go-race
           export-go-env: 'true'
+      # why: docs/testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates
       - name: Race-test delivery, bus, store helpers, session, kvwatch, natscred, testnats, natscallout and oidc
         uses: ./.github/actions/bazel-test
+        env:
+          DISPATCH_TEST_PG_TOOLS: docker exec -i -e PGPASSWORD ${{ job.services.postgres.id }}
         with:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: packages
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
+          flags: --config=race --test_timeout=1800 --test_env=DISPATCH_TEST_PG_TOOLS
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1

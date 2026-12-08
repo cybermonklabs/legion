@@ -57,7 +57,8 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 }
 
 // UpsertPullRequestHead moves a pull request from one issue to another in this test. The
-// window opens with the locked read of the old issue (headIssueBefore), followed by the
+// window opens with the locked read of the stored row (headIssueBefore), after the advisory lock
+// (lockHeadLinkRead), which assigns no transaction ID, and is followed by the
 // row's upsert. Then writeHeadAttributionAndLinkRead locks both issues' owners in lock-key
 // order (events.Broker.LockOwners). It sends one batch that appends
 // issue.pull_request_attribution_changed to both issues and unparks the pull request's

@@ -110,17 +110,20 @@ func (s *server) retractCheckResultAs(
 
 	// The read phase holds no transaction id (INFRA-636). The result's row is read plainly, for
 	// the owner it names: nothing ever updates a check_results row, and its one writer, the
-	// record route, inserts it under that same owner's lock (results.go, lockIssueOwners), so
-	// the row read here holds still. The owner's lock comes after the check of the owner's
-	// project below, and it is the lock the event's append would otherwise be the first to take
-	// (store.LockOwner, events' lockEventOwner): advisory, so this route waits for it holding no
-	// transaction id, where a `select ... for update` of the result taken first would have held
-	// one across the wait and across every read below it.
+	// record route, inserts it under that same owner's lock (results.go, lockIssueOwners). The
+	// owner's lock comes after the check of the owner's project below, and it is the lock the
+	// event's append would otherwise be the first to take (store.LockOwner, events'
+	// lockEventOwner): advisory, so this route waits for it holding no transaction id, where a
+	// `select ... for update` of the result taken first would have held one across the wait and
+	// across every read below it.
 	//
-	// Who may retract the result, and whether a retraction of it stands already, are read in the
-	// statements after that lock, each taking a fresh snapshot: a second retraction of this
-	// result, whose only writer is this route under this lock, reads the first one as soon as
-	// that one commits.
+	// One delete removes a row: the check-result retention (results_retention.go), under the
+	// same owner's lock. So the row is read again once that lock is held, and a result the
+	// retention deleted between the two reads is answered as a result that does not exist, never
+	// as a foreign-key failure of the retraction's insert. Who may retract the result, and
+	// whether a retraction of it stands already, are read in the statements after that lock, each
+	// taking a fresh snapshot: a second retraction of this result, whose only writer is this route
+	// under this lock, reads the first one as soon as that one commits.
 	result, err := readRetractedResult(r.Context(), tx, resultID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -132,7 +135,14 @@ func (s *server) retractCheckResultAs(
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
+	if s.retractionBeforeLock != nil {
+		s.retractionBeforeLock()
+	}
 	if err := store.LockOwner(r.Context(), tx, store.IssueOwner(result.CheckIssueKey)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.CheckResultRetraction{}, false
+	}
+	if _, err := readRetractedResult(r.Context(), tx, resultID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
@@ -245,7 +255,8 @@ func claimingSession(ctx context.Context, q queryer, key string) (string, error)
 }
 
 // readRetractedResult reads the result a retraction names, before the route takes the owner's
-// lock: the result names that owner (check_issue_key). The route's one other read before that
+// lock, and again once it holds it: the result names that owner (check_issue_key), and the
+// check-result retention deletes results under that lock (results_retention.go). The route's one other read before that
 // lock is the check of the owner's project for a credential that names one
 // (refuseRetractionOfUncoveredCheck). This read takes no row lock, so it leaves the transaction
 // without a transaction id for the wait on that lock. A row lock here would serialise nothing the

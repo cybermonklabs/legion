@@ -201,15 +201,18 @@ jobs:
       # Runs this leg's share of the three Dispatch API test-group targets under --config=race.
       # GO_TEST_WRAP_TESTV=1 (in .bazelrc's ci config) records every test's events in test.log;
       # the job envoy-go-race-api-database-skips below counts the database skips in them.
+      # why: docs/testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates
       - name: Race-test the Dispatch API
         uses: ./.github/actions/bazel-test
+        env:
+          DISPATCH_TEST_PG_TOOLS: docker exec -i -e PGPASSWORD ${{ job.services.postgres.id }}
         with:
           job: envoy-go-race-api
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=4200
+          flags: --config=race --test_timeout=4200 --test_env=DISPATCH_TEST_PG_TOOLS
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
