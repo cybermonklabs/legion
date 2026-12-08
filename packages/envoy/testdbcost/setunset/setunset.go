@@ -158,6 +158,15 @@ func Upstream(t testing.TB, variable string) string {
 	return upstream
 }
 
+// InCopy reports whether this process is a copy of its test binary that Run started, in either
+// mode. It reads the copy's mark (modeEnv), which both modes set, and never DATABASE_COST_DIR or
+// RUNNER_TEMP, which tell the modes apart, so it answers the same in both copies. It is for a
+// package's test harness that opens pools for the helpers a scenario compares: read before the
+// binary's tests and before any setup done once, it gives both copies the same policy from their
+// first pool, while every other run of the binary keeps its own (Dispatch's storetest,
+// runPackage).
+func InCopy() bool { return os.Getenv(modeEnv) != "" }
+
 // runInCopy runs scenario in a copy Run started in mode, once it has checked that the copy runs the
 // test it was started for and that the recorder is set or unset as mode says.
 func runInCopy(t *testing.T, mode string, scenario Scenario) {
