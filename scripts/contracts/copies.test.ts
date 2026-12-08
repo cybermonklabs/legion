@@ -1,0 +1,219 @@
+import { describe, expect, test } from "bun:test";
+import {
+  baseAt,
+  COMMIT,
+  COPIED,
+  copied,
+  copy,
+  ENTRY,
+  fullLists,
+  gadget,
+  KEPT_MATCH,
+  KEPT_NAME,
+  passes,
+  refuses,
+  registerAt,
+  released,
+  treeWith,
+  widget,
+  without,
+} from "./copy-fixture";
+import { edit, fixtureSuite, write } from "./fixture";
+
+const suite = fixtureSuite("contracts-copies");
+const files = {
+  [COPIED]: copied,
+  [KEPT_NAME]: "export type Widget = { other: string };\n",
+  [KEPT_MATCH]: released,
+};
+const listedTree = () => {
+  const root = treeWith(suite, fullLists, files);
+  baseAt(suite, root);
+  return root;
+};
+
+describe("copy lists (T26, T41)", () => {
+  test("prints copies, kept names, kept matches and frozen provenance", () => {
+    const done = suite.run(listedTree(), ["--check"]);
+    passes(done, "listed rows");
+    for (const line of [
+      "copy lists: copy fixture-schema schema Widget",
+      `${COPIED}#Copied`,
+      "deleting child fixture-cut",
+      `kept name fixture-schema: ${KEPT_NAME}#Widget`,
+      "another concept",
+      `kept match fixture-schema schema Gadget: ${KEPT_MATCH}#ReleasedName`,
+      "another contract",
+      `frozen reader fixture-v1 (commit ${COMMIT})`,
+    ])
+      expect(done.stdout).toContain(line);
+  }, 120_000);
+
+  for (const [name, change, named] of [
+    [
+      "renames a kept name",
+      (root: string) => edit(root, KEPT_NAME, "Widget", "Different"),
+      [`kept_names row ${KEPT_NAME}#Widget`, "no declaration"],
+    ],
+    [
+      "deletes a kept name",
+      (root: string) => write(root, KEPT_NAME, "export {};\n"),
+      [`kept_names row ${KEPT_NAME}#Widget`, "no declaration"],
+    ],
+    [
+      "removes a kept name row",
+      (root: string) =>
+        registerAt(
+          root,
+          fullLists
+            .replace(`  - {path: ${KEPT_NAME}, symbol: Widget, reason: another concept}\n`, "")
+            .replace("kept_names:\n", "kept_names: []\n")
+        ),
+      [`${KEPT_NAME}#Widget`, "unlisted name match", "schema Widget"],
+    ],
+    [
+      "removes a kept match row",
+      (root: string) =>
+        registerAt(
+          root,
+          `${fullLists.slice(0, fullLists.indexOf("kept_matches:"))}kept_matches: []\n`
+        ),
+      [`${KEPT_MATCH}#ReleasedName`, "unlisted structural match", "schema Gadget"],
+    ],
+    [
+      "renames kind in a kept match",
+      (root: string) => edit(root, KEPT_MATCH, 'json:"kind"', 'json:"different"'),
+      [`kept_matches row ${KEPT_MATCH}#ReleasedName`, "no longer structurally matches", "Gadget"],
+    ],
+    [
+      "deletes a kept match",
+      (root: string) => without(root, KEPT_MATCH),
+      [`kept_matches row ${KEPT_MATCH}#ReleasedName`, "no declaration"],
+    ],
+    [
+      "removes frozen reader provenance",
+      (root: string) => edit(root, ENTRY, `, provenance: {commit: ${COMMIT}}`, ""),
+      ["kept_matches[0].frozen_reader.provenance", `row ${KEPT_MATCH}#ReleasedName`],
+    ],
+    [
+      "deletes a listed copy declaration",
+      (root: string) => write(root, COPIED, "export {};\n"),
+      [`copies row ${COPIED}#Copied`, "no declaration"],
+    ],
+  ] as const) {
+    test(name, () => {
+      const root = listedTree();
+      change(root);
+      refuses(suite.run(root, ["--check"]), name, ...named);
+    }, 120_000);
+  }
+
+  for (const [name, row, field] of [
+    ["has no deleting child", `{path: ${COPIED}, symbol: Copied, schema: Widget}`, "child"],
+    ["has no path", "{symbol: Copied, schema: Widget, child: fixture-cut}", "path"],
+    ["has no symbol", `{path: ${COPIED}, schema: Widget, child: fixture-cut}`, "symbol"],
+  ] as const) {
+    test(`refuses a copies row that ${name}`, () => {
+      const root = treeWith(suite, `copies:\n  - ${row}\n`, { [COPIED]: copied });
+      refuses(suite.run(root, ["--check"]), name, `copies[0].${field}`, "row ");
+    }, 120_000);
+  }
+
+  test("requires at when a file holds two declarations of its symbol", () => {
+    const root = treeWith(suite, `copies:\n  - ${copy()}\n`, {
+      [COPIED]: `${copied}{ const Copied = 1; }\n`,
+    });
+    refuses(
+      suite.run(root, ["--check"]),
+      "ambiguous at",
+      `copies row ${COPIED}#Copied`,
+      "ambiguous",
+      "at"
+    );
+  }, 120_000);
+
+  test("rejects a stale at locator", () => {
+    const root = treeWith(
+      suite,
+      `copies:\n  - ${copy(COPIED, "Copied", "Widget", "const Copied = gone;")}\n`,
+      { [COPIED]: copied }
+    );
+    refuses(
+      suite.run(root, ["--check"]),
+      "stale at",
+      `copies row ${COPIED}#Copied`,
+      "no declaration",
+      "gone"
+    );
+  }, 120_000);
+
+  test("deletes the declaration of a seeded event copy (T41)", () => {
+    const root = treeWith(
+      suite,
+      "",
+      { "planted/events.test.ts": 'function run() { const event = "wire event"; }\n' },
+      { event: { type: "string" } }
+    );
+    baseAt(suite, root);
+    registerAt(root, `copies:\n  - ${copy("planted/events.test.ts", "event", "event")}\n`);
+    write(root, "planted/events.test.ts", "function run() {}\n");
+    refuses(
+      suite.run(root, ["--check"]),
+      "T41 deleted event",
+      "copies row planted/events.test.ts#event",
+      "no declaration"
+    );
+  }, 120_000);
+});
+
+describe("unlisted copy controls", () => {
+  const controls: [string, string, string, boolean][] = [
+    ["planted zod copy", "planted/zod.ts", copied, false],
+    [
+      "planted Go copy",
+      "planted/copy.go",
+      'package planted\ntype Copied struct { A string `json:"wa"` }\n',
+      false,
+    ],
+    [
+      "planted TypeScript name",
+      "planted/name.ts",
+      "export type Widget = { unrelated: string };\n",
+      false,
+    ],
+    ["zero-required all members", "planted/zero.go", released, false],
+    [
+      "zero-required unrelated",
+      "planted/unrelated.go",
+      "package planted\ntype Unrelated struct { Else string }\n",
+      true,
+    ],
+    [
+      "one required two optional",
+      "planted/required.go",
+      'package planted\ntype Required struct { A string `json:"wa"` }\n',
+      false,
+    ],
+  ];
+  for (const [name, path, text, pass] of controls) {
+    test(name, () => {
+      const root = treeWith(
+        suite,
+        "copies: []\n",
+        { [path]: text },
+        { Widget: widget, Gadget: gadget }
+      );
+      const done = suite.run(root, ["--check"]);
+      if (pass) passes(done, name);
+      else
+        refuses(
+          done,
+          name,
+          "fixture-schema",
+          path,
+          "unlisted",
+          name === "zero-required all members" ? "Gadget" : "Widget"
+        );
+    }, 120_000);
+  }
+});

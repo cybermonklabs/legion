@@ -19,6 +19,7 @@ import {
   fileId,
   GEN_GO_CHILDREN,
   GEN_GO_SCRIPT,
+  type SchemaEntry,
 } from "../../packages/contracts/scripts/contracts-register";
 import {
   type Declaration,
@@ -32,7 +33,8 @@ import {
 } from "../../packages/contracts/scripts/contracts-scan";
 import { exactPin } from "./pins";
 import type { Problem } from "./problems";
-import { documentKind, documentPlaces, resolve as resolvePointer } from "./report";
+import { documentKind, documentPlaces, resolve as resolvePointer, token } from "./report";
+import { locatorName, readSameOutput, type SameOutput } from "./sameoutput";
 import { coveredBy } from "./sources";
 import { spawn } from "./spawn";
 
@@ -51,6 +53,8 @@ export interface EntrySchema {
   name: string;
   from: string;
   document: string;
+  documentFile: string;
+  pointer: string;
   members: string[];
   required: string[];
   requirement?: string[] | undefined;
@@ -74,6 +78,8 @@ export interface CopyScan {
   declarations: Declaration[];
   matches: SchemaMatch[];
   failures: ScanFailure[];
+  sameoutput: SameOutput[];
+  listLines?: string[] | undefined;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -136,7 +142,7 @@ function schemaShape(
 export function entrySchemas(
   root: string,
   out: string,
-  entry: Entry
+  entry: SchemaEntry
 ): { schemas: EntrySchema[]; problems: Problem[] } {
   const id = entry.id ?? fileId(entry);
   const schemas: EntrySchema[] = [];
@@ -198,6 +204,13 @@ export function entrySchemas(
         name,
         from,
         document: path,
+        documentFile: file,
+        pointer:
+          from === "components.schemas"
+            ? `#/components/schemas/${token(name)}`
+            : from === "$defs" || from === "definitions"
+              ? `#/${from}/${token(name)}`
+              : "#",
         ...shape,
         requirement:
           shape.members.length >= 3
@@ -226,6 +239,26 @@ function goScan(root: string, files: string[], request: ScanRequest): ScanResult
   } catch (error) {
     return `GOWORK=off go -C tools run ./contractscan printed no JSON result: ${error instanceof Error ? error.message : String(error)}`;
   }
+}
+
+/** Runs the same declaration readers over a working tree or materialized base files. */
+export function scanDeclarations(
+  root: string,
+  files: readonly string[],
+  request: ScanRequest
+): ScanResult {
+  const typescript = scanTypeScript(root, files, request);
+  const go = goScan(
+    root,
+    files.filter((file) => file.endsWith(".go")),
+    request
+  );
+  if (typeof go === "string") throw new Error(go);
+  return {
+    files: typescript.files + go.files,
+    declarations: [...typescript.declarations, ...go.declarations],
+    failures: [...typescript.failures, ...go.failures],
+  };
 }
 
 /** What is wrong with the TypeScript compiler the scan loaded, version `loaded`, given
@@ -383,6 +416,7 @@ export function copyScan(
     declarations: [],
     matches: [],
     failures: [],
+    sameoutput: [],
   };
   let files: string[];
   try {
@@ -395,6 +429,8 @@ export function copyScan(
     });
     return { scan: empty, problems };
   }
+  const sameoutput = readSameOutput(root, files);
+  problems.push(...sameoutput.problems);
   // The source symbols are asked for too, so the zod rule reads each one's category.
   const sourceNames = entries.flatMap((entry) => {
     const [file, fragment] = (entry.source?.symbol ?? "").split("#");
@@ -406,7 +442,20 @@ export function copyScan(
       requirements.set(JSON.stringify(schema.requirement), schema.requirement);
   }
   const request: ScanRequest = {
-    names: [...new Set([...schemas.map((schema) => schema.name), ...sourceNames])],
+    names: [
+      ...new Set([
+        ...schemas.map((schema) => schema.name),
+        ...sourceNames,
+        ...entries.flatMap((entry) =>
+          [...entry.copies, ...entry.kept_names, ...entry.kept_matches].flatMap((row) =>
+            locatorName(row.symbol)
+          )
+        ),
+        ...sameoutput.metadata.flatMap((document) =>
+          document.rows.flatMap((row) => locatorName(row.renamed?.name ?? row.symbol))
+        ),
+      ]),
+    ],
     requirements: [...requirements.values()],
   };
   const typescript = scanTypeScript(root, files, request);
@@ -424,6 +473,7 @@ export function copyScan(
     declarations,
     matches: matchesOf(root, entries, schemas, declarations),
     failures,
+    sameoutput: sameoutput.metadata,
   };
   // A file or a declaration fails where some entry with schemas reads it.
   const readers = entries
@@ -454,7 +504,7 @@ export function copyScan(
 export function copyScanLines(scan: CopyScan): string[] {
   const names = scan.matches.filter((match) => match.rule === "name").length;
   const lines = [
-    `copy scan: read ${scan.files.typescript} TypeScript files and ${scan.files.go} Go files; ${names} name matches and ${scan.matches.length - names} structural matches of ${scan.schemas.length} schemas`,
+    `copy scan: read ${scan.files.typescript} TypeScript files and ${scan.files.go} Go files; ${names} name associations and ${scan.matches.length - names} structural associations of ${scan.schemas.length} schemas, from ${new Set(scan.matches.map((match) => match.declaration)).size} physical declarations`,
   ];
   const sorted = [...scan.matches].sort(
     (a, b) =>
@@ -469,5 +519,6 @@ export function copyScanLines(scan: CopyScan): string[] {
       `copy scan: ${rule} match of ${entry} schema ${schema} (${from}): ${declaration.path}#${declaration.symbol} at ${JSON.stringify(declaration.at)} (${declaration.category}, line ${declaration.line})`
     );
   }
+  lines.push(...(scan.listLines ?? []));
   return lines;
 }

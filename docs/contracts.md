@@ -48,9 +48,36 @@ A zod object or a struct no declaration names is located by the declaration that
 
 The check prints each match with its rule, entry, schema, file, symbol, first line and category.
 It fails, naming the declaration, on a zod object or a struct whose members the scan cannot read, as one whose shape a call returns, and it fails on a file the scan cannot parse and on an entry document it cannot read.
-No rule of the check reads the register's `copies`, `kept_names` and `kept_matches`, so a match fails nothing.
-Each match is one physical declaration, located by its `path`, its `symbol` and its `at`, the trimmed text of its first line with `#<n>` where several declarations of that symbol in the file share it, and kept with its canonical text: the declaration as the TypeScript printer or `go/printer` prints it, with no comment and no layout of the source.
-The rows of `scripts/contracts/scan.test.ts`, `packages/contracts/scripts/contracts-scan.test.ts` and the `TestContractScan*` rows of `tools/contractscan` hold these.
+The register's `copies` rows name declarations with their deleting child.
+`kept_names` covers only exact name matches of another concept, and `kept_matches` only structural matches of another contract.
+A row whose declaration is absent or ambiguous fails; a kept name must still match a schema name, and a kept match must still structurally match its schema.
+A frozen reader prints its release and immutable commit or captured-bytes sha256 provenance.
+One row covers one declaration under one schema, and a duplicate row cannot invent another occurrence.
+One declaration may have associations to several schemas; the report counts those associations separately from physical declarations.
+Each declaration is located by its `path`, its `symbol` and its `at`, the trimmed text of its first line with `#<n>` where several declarations of that symbol in the file share it.
+Its canonical text is the declaration as the TypeScript printer or `go/printer` prints it, with no comment and no source layout.
+
+The copy associations of each established schema only shrink against `origin/main` (`scripts/contracts/copy-history.ts`).
+The same entry id and schema name retain history through shape edits.
+A renamed or relocated schema is matched by normalized shape, first within the same entry and then across all base entries.
+The shape inlines local references, represents cycles by position, sorts object keys and drops `title`, `description`, `examples`, `default` and `x-` annotations.
+An ambiguous match for a schema with copy rows fails and names every candidate; its rows are never compared with a union.
+When no base register file has a `copies` key, the head lists seed the first inventory.
+An empty base `copies: []` key establishes history too.
+A genuinely new schema may also seed, but each seed declaration must exist unchanged at its base path, with multiplicity preserved per schema.
+Changes to a locator do not add a physical declaration.
+When shape matching needs the base documents, the check runs the base's own frozen install and contracts command in a detached temporary worktree and removes that worktree afterward.
+A failed base read or build fails the check, never supplies an empty base.
+
+An old copy under `sameoutput` is exempt only when its directory's `rows.json`, or a sibling `sameoutput_rows.json`, names that one declaration.
+The metadata gives its row id, merge-base path and symbol, a partial-function line range where needed, and the current name and file for a renamed copy.
+The report prints each exempt match with its row id.
+A comparison file is not exempt, and no register list may name a file there.
+
+Unlisted-match failures are temporarily enabled only when a head or base register file writes a `copies`, `kept_names` or `kept_matches` key.
+This condition includes empty lists and is removed when the first inventory is seeded; until then, the report prints unlisted matches without failing them.
+The rows of `scripts/contracts/copies.test.ts`, `copy-history.test.ts` and `sameoutput.test.ts` hold the list and history rules.
+The rows of `scripts/contracts/scan.test.ts`, `packages/contracts/scripts/contracts-scan.test.ts` and the `TestContractScan*` rows of `tools/contractscan` hold the scanners.
 
 | Scanner | Version | Pin | Reads |
 | --- | --- | --- | --- |
@@ -74,7 +101,7 @@ It fails the test that reads the table, naming the table, where the table is mis
 
 Cases are only added.
 `bun run contracts:check` reads the base, `origin/main`, and each case of a table the base registers must still be held, equal in `name`, `input` and `want`, by a table the tree registers for the same rule, wherever that table now lies (`scripts/contracts/base.ts`).
-It reads a base register file for its `id` and its case tables' paths alone, so a key this tree's reader no longer knows is no fault of the base, and it refuses only a base register file that is not YAML (`packages/contracts/scripts/contracts-register.ts#parseBaseRegisterFile`).
+The base reader reads the case paths and the copy history fields alone, so unknown keys still belong to the base's reader (`packages/contracts/scripts/contracts-register.ts#parseBaseRegisterFile`).
 A case changed or deleted fails, naming its rule and its name; a rule that no table of the base registers appears for the first time.
 An `origin/main` that `git rev-parse --verify` cannot read fails the check, naming the ref, and is never read as an empty base.
 CI's `contracts / check` job points `origin/main` at the commit the run's tree lands onto before the check runs, since its checkout holds none.

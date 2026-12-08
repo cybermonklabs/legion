@@ -21,6 +21,7 @@ import {
   readStampOf,
 } from "../../packages/contracts/scripts/contracts-stamp";
 import { caseProblems } from "./cases";
+import { copyListProblems } from "./copies";
 import { drift, inventory } from "./drift";
 import { goDirectoriesOf, resolveInputs, tsClosure } from "./inputs";
 import { formatProblems, type Problem } from "./problems";
@@ -228,6 +229,8 @@ export async function checkContracts(
       return [...registered, { kind: "step", message }];
     }
     const scanned = copyScan(root, out, entries);
+    const listed = copyListProblems(root, entries, dirs, scanned.scan);
+    scanned.scan.listLines = listed.lines;
     options.scan?.(scanned.scan);
     return [
       ...registered,
@@ -236,6 +239,7 @@ export async function checkContracts(
       ...inventory(root, out, ordered, entries),
       ...drift(root, out, entries),
       ...scanned.problems,
+      ...listed.problems,
     ];
   } finally {
     rmSync(out, { force: true, recursive: true });
