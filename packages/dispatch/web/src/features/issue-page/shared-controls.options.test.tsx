@@ -58,10 +58,10 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { AskCard } from "../inbox/AskCard";
 import { UnsentReply } from "../inbox/AskThread";
-import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { ClaimChip } from "../issue/ClaimChip";
@@ -171,6 +171,7 @@ interface Stubs {
   readonly getArtifact: Mock<typeof api.getArtifact>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
+  readonly getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
@@ -215,6 +216,14 @@ beforeEach(() => {
       version: null,
       unsettled: true,
     }),
+    // An open decision's card reads its block's document for the question's marks
+    // (`useBlockQuestion`); the spec holds no such block, so the card shows the ask's own question.
+    getArtifactTextWithBlocks: spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+      blocks: [],
+      markdown: "The live document",
+      token: "sha256:spec-text",
+      version: null,
+    } as never),
     getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async (id) => ({
       artifact_id: id,
       read_at: null,
@@ -4676,6 +4685,15 @@ async function radioOf(scope: CardScope, name: string): Promise<HTMLInputElement
   return (await scope.findByRole("radio", { name })) as HTMLInputElement;
 }
 
+/** The card's Ask back: the item of the menu its split button's chevron opens, which the menu
+ *  draws in a panel of the page's body, out of the card's scope. Pressing it turns the split
+ *  button's action into Ask back, which sends the question back; answers that action. */
+async function askBackOf(scope: CardScope, user: UserEvent): Promise<HTMLElement> {
+  await user.click(scope.getByRole("button", { name: "More actions" }));
+  await user.click(within(document.body).getByRole("menuitem", { name: "Ask back" }));
+  return scope.getByRole("button", { name: "Ask back" });
+}
+
 /** Types a question-shaped answer and sends it from the box, which offers to ask it back
  *  instead; answers the choice's two actions once drawn. */
 async function offerToAskBack(
@@ -4782,7 +4800,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     name: "Ask back",
     press: async (scope, user) => {
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      const askBack = scope.getByRole("button", { name: "Ask back" });
+      const askBack = await askBackOf(scope, user);
       act(() => {
         askBack.focus();
       });
@@ -5155,7 +5173,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       const scope = within(view.container);
       await settleReads();
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      const askBack = scope.getByRole("button", { name: "Ask back" });
+      const askBack = await askBackOf(scope, user);
       act(() => {
         askBack.focus();
       });
@@ -5194,11 +5212,13 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       answerReread(threadOf(ask));
       await waitFor(() => expect(askBack.getAttribute("aria-describedby")).not.toBeNull());
       await settleReads();
+      // After Ask back lands the split button's action returns to Answer, which refuses the
+      // empty card with Answer's reason while keeping the reader's focus.
       expect(askBack.hasAttribute("disabled")).toBe(false);
       expect(askBack.getAttribute("aria-disabled")).toBe("true");
       expect(
         document.getElementById(askBack.getAttribute("aria-describedby") ?? "")?.textContent
-      ).toBe(EMPTY_DRAFT_REFUSAL);
+      ).toBe(ASK_FORM_WORDS.refused.answer);
       expect(document.activeElement).toBe(askBack);
       expect(focus.moved).toHaveLength(0);
       expect(createComment).toHaveBeenCalledTimes(1);
@@ -5296,7 +5316,7 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
       await settleReads();
       await user.click(await radioOf(scope, "Ship"));
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      await user.click(scope.getByRole("button", { name: "Ask back" }));
+      await user.click(await askBackOf(scope, user));
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
 
