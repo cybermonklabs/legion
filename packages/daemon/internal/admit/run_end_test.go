@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -313,6 +314,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		// arrange brings the running tree to the state the fact applies on.
 		arrange func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler)
 		fact    intake.Fact
+		refused string
 		// leaves is the issue the fact takes out of the step it stands in, "" for none.
 		leaves string
 		// keeps is the issue the fact acts on and leaves in the step it stands in, its run still
@@ -354,6 +356,20 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}, Text: "Build the widget."}}}}, keeps: planning}},
 		"TaskStopped": {{name: "the owner stops the task of a child in planning", arrange: runsTheDefaultTask(planning),
 			fact: intake.TaskStopped{Issue: planning, Task: "default", By: ownersArchitect(t, finishedRoot), Generation: 1}, leaves: planning}},
+		// Force start grants only a new run, never a restart of a step already running. This
+		// prepared request names the running child's current fences, so the already-started
+		// refusal, not stale authorization, is what keeps its step and run open.
+		"ForceStart": {{name: "a new-start request on a running child is refused and keeps its step",
+			arrange: func(_ *testing.T, _ *pgxpool.Pool, admission *Admission, _ intake.Handler) {
+				admission.UseForceStart(true)
+			},
+			fact: intake.ForceStart{Issue: planning, RequestID: "b812db76-195c-432d-a076-389a9ce25b14", Prepared: true,
+				Request: &dispatch.ForceStartRequest{RequestID: "b812db76-195c-432d-a076-389a9ce25b14", Issue: planning, Project: testProject,
+					LastSeq: 3, Actor: dispatch.ForceStartActor{Kind: "user", ID: "owner@example.test"}, CredentialKind: "cookie",
+					Scopes: []string{"force-start"}, CreatedAt: fixedNow.Add(-time.Second), Deadline: fixedNow.Add(time.Minute)},
+				Target: intake.ForceStartFence{Present: true, Key: planning, Generation: 1, TreeRun: 1, Tree: finishedRoot, Parent: finishedRoot},
+				Root:   intake.ForceStartFence{Present: true, Key: finishedRoot, Generation: 1, TreeRun: 1, Tree: finishedRoot}},
+			keeps: planning, refused: "FORCE_START_ALREADY_STARTED"}},
 		"PullRequestMerged": {{name: "a member's merge lands while its tree lingers", arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 			seedAwaitingPullRequest(t, pool)
 			parked(t, pool, admission, engine)
@@ -416,8 +432,12 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				if source == "" {
 					source = "api"
 				}
-				if _, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
+				result, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", tc.fact, engine, admission)
+				if err != nil {
 					t.Fatalf("apply %s: %v", kind, err)
+				}
+				if tc.refused != "" && (result.Refusal == nil || result.Refusal.Code != tc.refused) {
+					t.Fatalf("%s's refusal = %+v, want %s", kind, result.Refusal, tc.refused)
 				}
 				if tc.leaves != "" {
 					after := issue(t, pool, tc.leaves)

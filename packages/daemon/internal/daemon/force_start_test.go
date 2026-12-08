@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestForceStartPublicationKeepsAnEarlierDecisionAfterExpiryPauseAndGenerationChange(t *testing.T) {
@@ -62,4 +63,33 @@ func TestForceStartPublicationKeepsAnEarlierDecisionAfterExpiryPauseAndGeneratio
 	if err := runner.publishForceStart(t.Context(), row, record.ForceStartPublish{RequestID: request.RequestID}); err == nil {
 		t.Fatal("foreign project publication was accepted")
 	}
+}
+
+// A return to credentials that cannot publish a Force start result keeps that row for a
+// broker-enabled boot, but other board writes still run and the lane exits instead of retrying it.
+func TestForceStartPublicationWaitsForABrokerWithoutHoldingItsBoardLane(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	clock := microClock()
+	client := &postingDispatch{}
+	records := record.NewStore()
+	runner := &outbox{pool: pool, records: records, dispatchProject: "LEGION", dispatch: client, log: quietLogger()}
+	publish := mustOutboxRow(t, "LEGION-950", record.ForceStartPublish{RequestID: "b812db76-195c-432d-a076-389a9ce25b14"}, clock.Now())
+	enqueueOutbox(t, pool, records, publish)
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-950", record.MessagePost{Body: "another board write"}, clock.Now()))
+	runLanes(t, runner, clock)
+	testwait.Eventually(t, "the other board write posted", func() bool {
+		return client.postsTo("LEGION-950") == 1 && outboxRowsOf(t, pool, "LEGION-950") == 1
+	})
+	var kind string
+	var attempts int
+	if err := pool.QueryRow(t.Context(), `select kind, attempts from outbox where issue = 'LEGION-950'`).Scan(&kind, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if kind != string(record.OutboxKindForceStartPublish) || attempts != 0 {
+		t.Fatalf("pending publication = %s with %d attempts, want force_start_publish kept without an attempt", kind, attempts)
+	}
+	testwait.Eventually(t, "the board lane with only an unpublishable result exited", func() bool {
+		return liveLanes(runner) == 0
+	})
 }

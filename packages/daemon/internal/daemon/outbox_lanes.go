@@ -202,7 +202,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 			return kind == record.OutboxKindProjectControllerPublish
 		})
 	}
-	if lane.key.Lane == record.LaneRecord && r.putForceStartState == nil {
+	if lane.key.Lane == record.LaneBoard && r.putForceStartState == nil {
 		kinds = slices.DeleteFunc(kinds, func(kind record.OutboxKind) bool {
 			return kind == record.OutboxKindForceStartPublish
 		})

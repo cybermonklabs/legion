@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -772,7 +773,7 @@ func (r *forceStackRig) restartComponent(t *testing.T, component string) {
 	case "bus":
 		command := exec.CommandContext(t.Context(), os.Getenv("LEGION_E2E_FORCE_START_NATS_RESTART"))
 		command.Dir = r.broker.root
-		command.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.TempDir()}
+		command.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + testtmp.Dir(t, "")}
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("isolated JetStream restart failed (output withheld, %d bytes): %v", len(output), err)
 		}

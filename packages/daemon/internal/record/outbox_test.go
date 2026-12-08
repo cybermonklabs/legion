@@ -427,6 +427,11 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
 	}
+	// A Force start result writes the issue's Dispatch row, so it runs beside the other board
+	// writes and never waits behind the step and plan records of the issue's work.
+	if got := LaneOf(OutboxKindForceStartPublish); got != LaneBoard {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindForceStartPublish, got, LaneBoard)
+	}
 	if lane := LaneOf("unsupported"); lane != "" {
 		t.Errorf("LaneOf of a kind that is not one = %q, want none", lane)
 	}
@@ -501,7 +506,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A plan record writes Dispatch the plan one run of an issue carries out (main's plan
 		// ratings, contract 168) and starts no turn, so the pause lets it run as a step record.
 		OutboxKindPlanRecord: "",
-		// A committed decision is history, not new work. Publish it through a pause.
+		// The result publication writes Dispatch and starts no turn. A pause must not hide a
+		// committed decision.
 		OutboxKindForceStartPublish: "",
 		// The reconcile of a tree's news of its approved design reads Dispatch and writes the news
 		// record, and starts no turn: the news reaches a role only through a news-only start, a

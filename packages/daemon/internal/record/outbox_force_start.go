@@ -9,7 +9,8 @@ import (
 
 // ForceStartPublish names a decision, not an instruction to start. The executor
 // reads the immutable result at send, with no generation or deadline recomputation.
-// It runs on LaneRecord and a project pause does not hold it.
+// It writes the issue's Dispatch row on LaneBoard, so step and plan records cannot
+// delay the operator's result. A project pause does not hold it.
 type ForceStartPublish struct {
 	RequestID string `json:"request_id"`
 }

@@ -15,8 +15,8 @@ func init() {
 		answers:         []Answer{{ID: AnswerForceStart, Routes: []string{"POST /legion/v1/issues/{key}/force-start"}, Since: forceStartContract}},
 		identityAnswers: []AnswerID{AnswerForceStart},
 		enumeratedFields: []EnumeratedField{{Answer: AnswerForceStart, KeyPath: "state", Values: []EnumeratedValue{
-			{Value: "started", Since: forceStartContract},
 			{Value: "refused", Since: forceStartContract},
+			{Value: "started", Since: forceStartContract},
 		}}},
 	})
 }

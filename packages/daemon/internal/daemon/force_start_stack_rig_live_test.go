@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -289,7 +290,7 @@ func (r *forceStackRig) startDriver() {
 	r.process = exec.Command("bun", filepath.Join(r.broker.root, "packages/dispatch/e2e/force-start-driver.ts"), path)
 	r.process.Dir = r.broker.root
 	// No ambient Dispatch, broker or session configuration reaches the driver.
-	r.process.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.private, "TMPDIR=" + os.TempDir()}
+	r.process.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.private, "TMPDIR=" + testtmp.Dir(r.t, "")}
 	r.input, err = r.process.StdinPipe()
 	if err != nil {
 		r.t.Fatal(err)

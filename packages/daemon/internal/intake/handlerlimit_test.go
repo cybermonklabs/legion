@@ -142,6 +142,7 @@ var reviewBoundedReads = map[string]string{
 var otherFactBoundedReads = map[string]string{
 	"PrepareRepository": "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and neither review resolver touches it: one read in all",
 	"PrepareArtifact":   "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all",
+	"PrepareForceStart": "a ForceStart fact reads its replay, local fences and persisted Dispatch authorization inside one AckWait for the whole preparation (handleMessage); it is neither an issue, artifact nor pull request fact, so repository preparation, artifact preparation, recordedPullRequest and the review resolvers make no other bounded read",
 }
 
 // consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
