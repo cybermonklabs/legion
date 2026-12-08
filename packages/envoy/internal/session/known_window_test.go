@@ -25,6 +25,7 @@ import (
 // answers the record whole, and its copy of the chunks still joins the manifest. Every wait ends on
 // its fact, bounded by the test binary's deadline alone (testwait).
 func TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes(t *testing.T) {
+	t.Parallel()
 	const sessionID = "ses_known_window"
 	conn := kvchunktest.SmallPayloadNATS(t)
 	open := func(whose string) *KnownSessions {

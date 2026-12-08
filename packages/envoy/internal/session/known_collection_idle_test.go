@@ -23,6 +23,7 @@ import (
 // no skip. A copy that did not count the barrier its read passed would read itself one message
 // behind its bucket at every pass, skip it with a WARN, and collect nothing until a write came.
 func TestAChunkCollectionPassRunsOnAnIdleKnownSessionBucketAfterARead(t *testing.T) {
+	t.Parallel()
 	const id = "ses_known_orphaned_chunks"
 	ctx := testwait.Context(t)
 	conn := kvchunktest.SmallPayloadNATS(t)

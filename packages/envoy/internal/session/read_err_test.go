@@ -22,6 +22,7 @@ import (
 // answers unhealthy. Ping reads only the bucket's stream and the watcher's terminal error, and both
 // stay healthy throughout.
 func TestReadErrReportsSessionReadsThatCannotReadPastABarrier(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
 	if err != nil {
@@ -90,6 +91,7 @@ func TestReadErrReportsSessionReadsThatCannotReadPastABarrier(t *testing.T) {
 // its own ReadErr, which names the store's watcher and its bucket: it is none of the listener's
 // caches, so /healthz reads this one to report them (degraded, cmd/listener's healthz handler).
 func TestKnownSessionsReadErrReportsReadsThatCannotReadPastABarrier(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1))
 	if err != nil {
