@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Check the size and structure of every file under .github/workflows, including repeated scalar
-# keys and mapping keys written as aliases.
+# Check workflow-file sizes and the workflow and action rules listed below.
 #
 # A workflow file above GitHub's cap of 500 KB starts no run at all, and it fails silently: the run
 # appears with no jobs in it, no annotation and no error, so the change that crossed the cap reads
@@ -15,9 +14,13 @@
 #   2. a file above 500,000 bytes, GitHub's own cap, which is the same fault with the consequence
 #      named, because such a file starts no run whatever this check says;
 #   3. a file that is not valid YAML, which GitHub reads no further than either;
-#   4. two scalar keys of one mapping whose raw values are equal after upper-casing, and a mapping
+#   4. two scalar keys of one mapping whose raw key text is equal after upper-casing, and a mapping
 #      key written as an alias, repeating a key or not. The check walks composed nodes and uses
-#      KeyMarkLoader's per-position marks to report where each offending key is written;
+#      KeyMarkLoader's per-position marks to report where each offending key is written.
+#      In recorded probes, @actions/workflow-parser 0.3.61 refused http_proxy/HTTP_PROXY in env.
+#      Scalar alias-key fixtures in env, at workflow/job level and in step with reported
+#      "Unexpected value 'undefined'" at the alias key:
+#      https://www.npmjs.com/package/@actions/workflow-parser/v/0.3.61
 #   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
@@ -236,8 +239,10 @@ def composed(path: Path) -> tuple[object, object]:
 
 def loaded(path: Path) -> object:
     """Construct with yaml.SafeLoader from a deep copy of composed()'s node tree, without parsing
-    again. The copy preserves the original composed tree for the other rules. Cache the result
-    beside that tree, or None if there is no tree or construction raises a YAML error."""
+    again. SafeLoader's flatten_mapping mutates mapping nodes during merge construction, so the
+    copy preserves the composed tree for the other rules (PyYAML 6.0.2:
+    https://github.com/yaml/pyyaml/blob/6.0.2/lib/yaml/constructor.py).
+    Cache the result beside that tree, or None if there is no tree or construction raises a YAML error."""
     if path not in documents:
         node, _ = composed(path)
         try:
@@ -248,7 +253,8 @@ def loaded(path: Path) -> object:
 
 
 def check_folded_keys(path: Path, root: object) -> None:
-    """Rule 4: refuse repeated upper-cased scalar values and mapping keys written as aliases.
+    """Rule 4: refuse scalar keys with repeated upper-cased raw text, and mapping keys written as
+    aliases.
     Visit each reachable node once, including mappings in sequences, so an aliased mapping is
     reported once and recursive aliases terminate. Report each offending key once, at its own
     written line."""

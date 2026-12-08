@@ -235,7 +235,7 @@ echo "case: UniqueKeyLoader refuses a merge key written as an alias"
 check "an alias of a merge key is refused, naming its line, the alias and the merge key's line" \
   "$(contains "$(unique_load $'site: [b]\n&merge <<: {}\n*merge : {}\n')" \
     "^refused: the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (\*merge)")"
-check "a scalar value still reports the alias and merge key before value construction" \
+check "alias refusal precedes the constructor's merge-value error for a scalar value" \
   "$(contains "$(unique_load $'site: first\n&m <<: {}\n*m : value\n')" \
     "^refused: the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (\*m)")"
 check "and so where it is written twice" \

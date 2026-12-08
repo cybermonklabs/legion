@@ -3,7 +3,7 @@ them: a walk of the repository's files, a path glob as a regex, an ordered patte
 negates, a dorny/paths-filter filter under its predicate quantifier, and a workflow's events; the
 YAML helpers those checks use: a mapping's repeated scalar keys (repeated_keys), a loader that
 records where each key is written and the alias it is written as (KeyMarkLoader, whose record
-rule 4 of check-workflow-files.sh reads), a loader that refuses repeated written scalar values
+rule 4 of check-workflow-files.sh reads), a loader that refuses scalar keys with repeated raw text
 and aliased merge keys (UniqueKeyLoader), and the composed-node readers (mapping_get, scalar)
 that rules 5 and 6 of check-workflow-files.sh use. Rule 7
 (postgres_service_steps.py) and rule 10 (bun_test_steps.py) import those readers themselves. And
@@ -315,18 +315,18 @@ def unread_filter_patterns(patterns: list) -> list:
     return [p for p in patterns if any(char in str(p) for char in "{}")]
 
 
-# The tag this code tests to exclude merge keys from written-key comparison and to refuse an
-# alias targeting a merge-tagged scalar in key position.
+# The YAML tag of a plain `<<` merge key.
 MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 def repeated_keys(
     node: yaml.MappingNode, normal: Callable[[yaml.ScalarNode], str | None]
 ) -> Iterator[tuple[int, int]]:
-    """Positions of the first and repeated scalar key in one composed mapping, in written order.
+    """Yield a (first, repeat) position pair for each repeated scalar key, in written order.
+    The positions index this mapping's node.value.
     Keys repeat when `normal` returns the same text for them; None and non-scalar keys are not
     compared. Only this mapping is read, not its children. check-workflow-files.sh compares
-    upper-cased ScalarNode.value strings; UniqueKeyLoader uses written_key's raw values and
+    upper-cased ScalarNode.value strings; UniqueKeyLoader uses written_key's raw key text and
     merge-tag exclusion."""
     first_seen: dict[str, int] = {}
     for position, (name, _) in enumerate(node.value):
@@ -388,16 +388,17 @@ def one_line(text: object) -> str:
 class UniqueKeyLoader(KeyMarkLoader):
     """Refuse repeated written scalar keys in each composed mapping at any depth.
 
-    Compare raw ScalarNode.value strings, excluding merge-tagged keys (written_key). Compare
-    before construction, so keys supplied by a merge are not included in this written-key test.
-    A written key may therefore override a merged key. Refuse an alias targeting a merge-tagged
-    scalar in key position before composing that alias.
+    Compare raw ScalarNode.value strings, excluding merge-tagged keys (written_key). Check during
+    composition, before PyYAML 6.0.2's flatten_mapping mutates mapping nodes during merge construction
+    (https://github.com/yaml/pyyaml/blob/6.0.2/lib/yaml/constructor.py).
+    This keeps keys supplied by a merge out of this written-key test. A written key may therefore
+    override a merged key. Refuse an alias targeting a merge-tagged scalar in key position before
+    composing that alias.
 
     Repetition diagnostics use KeyMarkLoader's per-position marks and alias names. They carry no
     stream mark or snippet; the caller chooses how to attribute the error to its input."""
 
     def compose_node(self, parent, index):
-        # Refuse a key-position alias targeting a merge-tagged scalar before composing it.
         if isinstance(parent, yaml.MappingNode) and index is None and self.check_event(yaml.AliasEvent):
             event = self.peek_event()
             merge = self.anchors.get(event.anchor)

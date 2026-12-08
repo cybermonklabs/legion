@@ -136,8 +136,7 @@ def read_repository_text(path: Path) -> str:
 
 
 def load_repository_yaml(path: Path):
-    """Parse a repository YAML file with UniqueKeyLoader, retaining its path on refusal.
-    The loader refuses repeated written scalar keys and aliased merge keys."""
+    """Parse a repository YAML file with UniqueKeyLoader, retaining its path on refusal."""
     try:
         return yaml.load(read_repository_text(path), Loader=UniqueKeyLoader)
     except RepositoryInputError:
