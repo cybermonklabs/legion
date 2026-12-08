@@ -15,7 +15,13 @@ jobs:
   tool-fallback:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
-    # 1 (set-up, both checkouts, a merge group's base step) + 2 + 1 + 1 + 2 + 1 + 4 + 1 + 4 + 3 = 20 min + 9 = 29 min; an install step's 2 x 326 s -> 11 min.
+    # Pre-matrix estimate with healthy-network staging: 20 min + 9 = 29 min; each install is 11.
+    # Pre-matrix branch run 47949075350, job 147090628770: 753 s, not an integration-base reading.
+    # Unlike arm, the old staging/read allowance assumes a healthy network, not a ladder per
+    # payload. Final staging has 21 payload transfers: 21 × 124 s = 43 min 24 s if each rides a
+    # whole ladder. The old 16 alone would cost 33 min 4 s, already over 29, so this is not a new
+    # all-fetches-slow guarantee being broken. Such a run is cut off and fails; head CI totals
+    # and recorded integration-base cold/warm/fallback comparisons remain required.
     timeout-minutes: 29
     env:
       JOB_TIMEOUT_MINUTES: 29 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -46,9 +52,8 @@ jobs:
       - name: Check the package holds the blob of every mirrored row
         run: .github/scripts/tool-fallback-package-blobs.sh
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-every-row-is-printed-beside-the-two-call-sites-that-read-its-digest
-      - name: Print every row beside the two call sites that read its digest
-        run: .github/scripts/tool-fallback-row-call-sites.sh
+      - name: Read the required install tuples from the manifest
+        run: .github/scripts/ci-tools-proof.sh inventory
 
       - name: Stage the correct bytes of every row a case serves, before the fault
         run: .github/scripts/ci-tools-proof.sh stage
@@ -60,6 +65,106 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#what-the-machine-watch-records-and-what-it-cannot-show
       - name: Start the machine watch over every faulted install
         run: .github/scripts/disk_watch.py start --path "$RUNNER_TEMP" --state "$RUNNER_TEMP/disk-watch.json"
+
+      # The same setup-go route as the model replay job; prepare once, before the fault.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Build the models command for the install consumer
+        run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+
+      - id: healthy-omp
+        timeout-minutes: 11
+        uses: ./.github/actions/install-omp
+
+      - name: Record the single-source OMP installation
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-omp '${{ steps.healthy-omp.outcome }}' github-release
+
+      - id: healthy-gitleaks
+        name: Install and probe the release guard engine without credentials
+        timeout-minutes: 11
+        run: env -u RELEASE_PUSH_LEAK_ENGINE .github/scripts/release-push.sh leak-engine
+
+      - name: Record the single-source gitleaks archive
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/scripts/release-push.sh '${{ steps.healthy-gitleaks.outcome }}' github-release
+
+      - name: Change received OMP bytes for its single-source checksum control
+        run: .github/scripts/ci-tools-proof.sh source-fault-start omp
+
+      - id: omp-checksum
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-omp
+
+      - name: Read the OMP checksum refusal and disable its fault
+        if: always() && steps.omp-checksum.outcome != 'skipped'
+        run: .github/scripts/ci-tools-proof.sh source-fault-stop omp '${{ steps.omp-checksum.outcome }}'
+
+      - name: Change received gitleaks bytes for its single-source checksum control
+        run: .github/scripts/ci-tools-proof.sh source-fault-start gitleaks
+
+      - id: gitleaks-checksum
+        continue-on-error: true
+        timeout-minutes: 11
+        run: env -u RELEASE_PUSH_LEAK_ENGINE .github/scripts/release-push.sh leak-engine
+
+      - name: Read the gitleaks checksum refusal and restore its verified cache
+        if: always() && steps.gitleaks-checksum.outcome != 'skipped'
+        run: .github/scripts/ci-tools-proof.sh source-fault-stop gitleaks '${{ steps.gitleaks-checksum.outcome }}'
+
+      # Both this action and its upstream action read /proc/cpuinfo to select the build.
+      - name: Select baseline Bun through the existing host detection
+        run: |
+          rm -f "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
+          .github/scripts/ci-tools-proof.sh mask-avx2
+
+      - id: healthy-baseline-bun
+        timeout-minutes: 11
+        uses: ./.github/actions/setup-bun
+        env:
+          https_proxy: http://127.0.0.1:1
+          CI_TOOLS_NPM_BASE: ${{ steps.origin.outputs.npm }}
+
+      - name: Execute and record the baseline Bun binary
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/setup-bun '${{ steps.healthy-baseline-bun.outcome }}' npm
+
+      - name: Restore host detection after baseline Bun
+        if: always()
+        run: |
+          .github/scripts/ci-tools-proof.sh unmask-avx2
+          rm -f "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
+
+      - name: Empty the model tools directory for the healthy non-Java action
+        run: rm -rf "$RUNNER_TEMP/model-tools"
+
+      - id: healthy-models
+        timeout-minutes: 11
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: 'false'
+        env:
+          CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
+
+      - name: Read and record the healthy non-Java model action
+        run: .github/scripts/ci-tools-proof.sh model-tools "$RUNNER_TEMP/model-tools" --outcome '${{ steps.healthy-models.outcome }}' --expect-source github-release
+
+      - name: Empty the model tools directory for the healthy Java action
+        run: rm -rf "$RUNNER_TEMP/model-tools"
+
+      - id: healthy-java-models
+        timeout-minutes: 11
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: 'true'
+        env:
+          CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
+
+      - name: Read and record the healthy Java model action
+        run: .github/scripts/ci-tools-proof.sh model-tools "$RUNNER_TEMP/model-tools" --java --outcome '${{ steps.healthy-java-models.outcome }}' --expect-source github-release
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-5-of-30-and-why-it-runs-before-the-fault
       - name: Corrupt nothing at the origin for the jj-primary case
@@ -84,6 +189,18 @@ jobs:
 
       - name: Read the jj-primary case
         run: .github/scripts/ci-tools-proof.sh report jj-primary --outcome ${{ steps.jj-primary.outcome }} --row jj --expect-source github-release
+
+      - id: healthy-mise-rows
+        name: Install the mise tools through their healthy primary route
+        timeout-minutes: 11
+        uses: ./.github/actions/install-mise
+        with:
+          tools: rows
+        env:
+          CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
+
+      - name: Record the healthy mise tool rows
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-mise:rows '${{ steps.healthy-mise-rows.outcome }}' github-release
 
       # It takes mise itself away too, from bin/ of that directory, so the next install-mise finds
       # no mise and must fetch one, which under the fault is its copy.
@@ -242,62 +359,148 @@ jobs:
           PULUMI_CLI_AT: ${{ steps.mark-base-pulumi.outputs.at }}
         run: .github/scripts/tool-fallback-nowhere-controls.sh crane changie gotestsum jj bun elan uv pulumi-docker pulumi-cli
 
+      - name: Mark the source logs before the head installs
+        run: .github/scripts/ci-tools-proof.sh corrupt
+
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-heads-own-installs-under-the-fault
 
       # This install is the one case that keeps the pinned ladder, and the ladder-report step
       # at the end of this job reads the measurement it leaves.
-      - timeout-minutes: 11
+      - id: head-crane
+        timeout-minutes: 11
         uses: ./.github/actions/install-crane
         env:
           CI_TOOLS_PROOF_FULL_LADDER: crane-head
 
-      - timeout-minutes: 11
+      - name: Record the crane install from its copy
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-crane '${{ steps.head-crane.outcome }}' ghcr-mirror
+
+      - id: head-changie
+        timeout-minutes: 11
         uses: ./.github/actions/install-changie
 
-      - timeout-minutes: 11
+      - name: Record the changie install from its copy
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-changie '${{ steps.head-changie.outcome }}' ghcr-mirror
+
+      - id: head-gotestsum
+        timeout-minutes: 11
         uses: ./.github/actions/install-gotestsum
 
-      - timeout-minutes: 11
+      - name: Record the gotestsum install from its copy
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-gotestsum '${{ steps.head-gotestsum.outcome }}' ghcr-mirror
+
+      - id: head-jj
+        timeout-minutes: 11
         uses: ./.github/actions/install-jj
 
-      - timeout-minutes: 11
+      - name: Record the mise and jj installs from their copies
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-jj '${{ steps.head-jj.outcome }}' ghcr-mirror
+
+      - id: head-bun
+        timeout-minutes: 11
         uses: ./.github/actions/setup-bun
+
+      - name: Record the Bun install from npm
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/setup-bun '${{ steps.head-bun.outcome }}' npm
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-elan-install-must-read-the-copy
       - name: Take elan away, so the faulted install must read the copy
         run: rm -rf "$RUNNER_TEMP/elan"
 
-      - timeout-minutes: 11
+      - id: head-elan
+        timeout-minutes: 11
         uses: ./.github/actions/install-elan
 
+      - name: Record the elan install from its copy
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-elan '${{ steps.head-elan.outcome }}' ghcr-mirror
+
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-uv-install-reads-the-wheel-pypi-serves
-      - timeout-minutes: 11
+      - id: head-uv
+        timeout-minutes: 11
         uses: ./.github/actions/install-uv
+
+      - name: Record the uv installation from its wheel
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-uv '${{ steps.head-uv.outcome }}' pypi
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-docker-provider-plugin-install-reads-getpulumicom
       - id: docker-plugin
         timeout-minutes: 11
         uses: ./.github/actions/install-docker-plugin
 
+      - name: Record the verified plugin archive
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-docker-plugin '${{ steps.docker-plugin.outcome }}' pulumi-releases '${{ steps.docker-plugin.outputs.tarball }}'
+
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-pulumi-clis-own-fallback-and-why-the-origin-serves-its-second-source
-      - timeout-minutes: 11
+      - id: head-pulumi
+        timeout-minutes: 11
         uses: ./.github/actions/install-pulumi
         env:
           CI_TOOLS_URL_BASE: http://127.0.0.1:1
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
 
+      - name: Record the Pulumi install from its release-asset alternate
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-pulumi '${{ steps.head-pulumi.outcome }}' github-release
+
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-helm-install-reads-the-copy
-      - timeout-minutes: 11
+      - id: head-helm
+        timeout-minutes: 11
         uses: ./.github/actions/install-helm
 
+      - name: Record the Helm install from its copy
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-helm '${{ steps.head-helm.outcome }}' ghcr-mirror
+
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-golangci-lint-shellcheck-conftest-oras-and-jv-install-reads-the-copies
-      - timeout-minutes: 11
+      - id: head-mise-rows
+        timeout-minutes: 11
         uses: ./.github/actions/install-mise
         with:
           tools: rows
 
       - name: Check every tool is the version its row pins
-        run: .github/scripts/tool-fallback-installed-versions.sh "${{ steps.docker-plugin.outputs.tarball }}"
+        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-mise:rows '${{ steps.head-mise-rows.outcome }}' ghcr-mirror
+
+      - name: Empty the model tools directory for the faulted non-Java action
+        run: |
+          .github/scripts/ci-tools-proof.sh corrupt
+          rm -rf "$RUNNER_TEMP/model-tools"
+
+      - id: fallback-models
+        timeout-minutes: 11
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: 'false'
+        env:
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+
+      - name: Read and record the faulted non-Java model action
+        run: .github/scripts/ci-tools-proof.sh model-tools "$RUNNER_TEMP/model-tools" --outcome '${{ steps.fallback-models.outcome }}' --expect-source ghcr-mirror
+
+      - name: Empty the model tools directory for the faulted Java action
+        run: rm -rf "$RUNNER_TEMP/model-tools"
+
+      - id: fallback-java-models
+        timeout-minutes: 11
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: 'true'
+        env:
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+
+      - name: Read and record the faulted Java model action
+        run: .github/scripts/ci-tools-proof.sh model-tools "$RUNNER_TEMP/model-tools" --java --outcome '${{ steps.fallback-java-models.outcome }}' --expect-source ghcr-mirror
+
+      - name: Read the real installer and models consumer with separate output streams
+        timeout-minutes: 11
+        env:
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+        run: |
+          proof=.github/scripts/ci-tools-proof.sh
+          "$proof" model-tools "$RUNNER_TEMP/models-cli" --run
+          "$proof" model-tools "$RUNNER_TEMP/models-cli-java" --java --run
+          "$proof" model-tools "$RUNNER_TEMP/models-consumer" --through "$RUNNER_TEMP/models"
+          "$proof" model-tools "$RUNNER_TEMP/models-consumer-java" --java --through "$RUNNER_TEMP/models"
+          "$proof" model-tools "$RUNNER_TEMP/models-consumer-java" --java --run
+          "$proof" model-consumer-control "$RUNNER_TEMP/models" "$RUNNER_TEMP/models-consumer-java"
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-negative-control-of-the-mise-rows-and-why-it-runs-after-the-heads-own-installs
       - name: Take jv's install away, so its control installs rather than finds one
@@ -930,7 +1133,8 @@ jobs:
       - name: Read the fault before the cold bootstrap of ORAS
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
-      - timeout-minutes: 11
+      - id: cold-oras
+        timeout-minutes: 11
         uses: ./.github/actions/install-mise
         with:
           tools: rows
@@ -948,6 +1152,12 @@ jobs:
             { echo "::error::the ORAS the cold bootstrap installed does not answer the oras row's version" >&2; exit 1; }
           "$proof" refusals github.com
           "$proof" held-member oras "$("$proof" payload-path oras)" oras "$oras"
+          "$proof" record --outcome '${{ steps.cold-oras.outcome }}' --expect-source ghcr-mirror \
+            --row oras --caller .github/actions/install-mise:rows --installed "$oras" \
+            --member "$("$proof" payload-path oras)" oras --executable
+
+      - name: Compare actual installs with every tuple of this machine
+        run: .github/scripts/ci-tools-proof.sh matrix-report
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#what-the-reading-of-the-stand-in-curl-refuses
       - name: Read what the stand-in curl measured of every fetch

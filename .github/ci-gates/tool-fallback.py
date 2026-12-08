@@ -1,11 +1,10 @@
-# The tool-fallback job: the live proof that every tool install reads the second source
-# .github/ci-tools.yaml names when the first one does not serve the bytes. It runs no go
-# command, so the gate is its reads alone: the base script that finds a merge group's base, the
-# manifest, the fetch helper, the filler and the gate beside it, the rig and the fault proxy it
-# drives, the eleven actions it installs through (install-jj installs mise through
-# install-mise, which this job also runs itself for golangci-lint, ShellCheck, Conftest, ORAS and
-# jv), and the four files a row's version is pinned in that a step of it reads.
-GATE = gate("tool_fallback", "tool-fallback", reads=reads(
+# The x86_64 install matrix compares actual caller outcomes and installed objects with the
+# manifest inventory. Build the models consumer once through the model replay job's Go setup.
+build = 'go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models'
+GATE = gate("tool_fallback", "tool-fallback", exact=[
+    pinned_step("tool-fallback", "Build the models command for the install consumer", ".", build,
+                [("tools", ["./models/cmd/models"], build, {"mode": "build"})]),
+], reads=reads(
     (EDITED_MIGRATIONS_BASE, f"{at('tool-fallback', TOOL_BASE_STEP)} runs it on a merge group for the base "
                              "the negative control's second tree is checked out at"),
     (".github/scripts/fetch-depth-if-shallow.sh", f"{at('tool-fallback', TOOL_BASE_STEP)}: "
@@ -22,15 +21,9 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
                                           "of GitHub's release assets"),
     (".github/scripts/mirror-ci-tools.sh", f"{at('tool-fallback', TOOL_BLOB_STEP)} refuses a row that script has "
                                            "not filled, and states the rule that is the opposite of its own"),
-    (".github/scripts/check-ci-tools.sh", f"{at('tool-fallback', TOOL_ROWS_STEP)} prints the one literal both "
-                                          "paths are held to, which that gate holds every row and every call "
-                                          "site of the tree to"),
     (".github/scripts/tool-fallback-package-blobs.sh",
      f"{at('tool-fallback', TOOL_BLOB_STEP)} is that script, which asks the registry for the "
      "blob of every ghcr-mirror row"),
-    (".github/scripts/tool-fallback-row-call-sites.sh",
-     f"{at('tool-fallback', TOOL_ROWS_STEP)} is that script, which prints each row beside the "
-     "manifest line and the call sites that read its digest"),
     (".github/scripts/tool-fallback-nowhere-controls.sh",
      f"{at('tool-fallback', TOOL_NOWHERE_STEP)} and {at('tool-fallback', TOOL_MISE_NOWHERE_STEP)} run "
      "that script, which reads the outcome and the window of each install with nowhere to go"),
@@ -54,6 +47,13 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
     (".github/actions/install-docker-plugin/**",
      at("tool-fallback", "./.github/actions/install-docker-plugin")),
     (".github/actions/install-helm/**", at("tool-fallback", "./.github/actions/install-helm")),
+    (".github/actions/install-model-tools/**", at("tool-fallback", "./.github/actions/install-model-tools")),
+    ("tools/models/**", f"{at('tool-fallback', 'Read the real installer and models consumer with separate output streams')} "
+                        "runs the models tools consumer and its installer"),
+    (".github/actions/install-omp/**", at("tool-fallback", "./.github/actions/install-omp")),
+    (".omp-pin", "`.github/actions/install-omp/action.yml#pin` and the installed-version reader read the pin"),
+    (".github/scripts/release-push.sh", at("tool-fallback", "Install and probe the release guard engine without credentials")),
+    (".github/private-names.toml", "`.github/scripts/release-push.sh#leak_guard` loads the guard's rule file"),
     (f"{DAEMON}/docker/worker.Dockerfile", f"{at('tool-fallback', TOOL_JJ_SEED_STEP)}: the rig reads ARG JJ_TOOL "
                                            "to name mise's own install directory for that tool, and "
                                            ".github/actions/install-jj reads that same ARG, while the mise row "
@@ -68,4 +68,4 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
                   "holds for each tool and holds it to the lock's checksum"),
     (".github/scripts/disk_watch.py", f"{at('tool-fallback', TOOL_WATCH_STEP)} runs it, and "
                                       f"{at('tool-fallback', TOOL_REPORT_STEP)} runs it again"),
-))
+) + setup_go("tool-fallback", "tools/go.mod"))

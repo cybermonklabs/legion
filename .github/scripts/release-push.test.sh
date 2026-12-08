@@ -189,6 +189,16 @@ leak_rules_into() {
   cp "$leak_rules_file" "$1/.github/private-names.toml"
 }
 
+echo "Case: leak-engine prepares the guard without a GitHub or tag write"
+rc=0
+out=$(env -u DEPLOY_KEY -u GH_TOKEN "$release_push" leak-engine 2>&1) || rc=$?
+check "a clean engine exits 0 without credentials" "$(is "$rc" 0)"
+check "prints no publication output" "$(is "$out" '')"
+rc=0
+out=$(LEAK_REFUSE='release-push.sh leak guard probe' "$release_push" leak-engine 2>&1) || rc=$?
+check "a failed engine probe exits 1" "$(is "$rc" 1)"
+check "the guard names the probe setup refusal" "$(contains "$out" 'gitleaks exited 7 over a text no rule matches')"
+
 identity() {
   git -C "$1" config user.name "release test"
   git -C "$1" config user.email "release-test@example.com"
@@ -1480,7 +1490,7 @@ check "the release-section write, a passing engine: viewed the body and edited i
 
 # The network fails after the first write. Change only the archive pin in a
 # fixture copy so the test can use the packaged stand-in without the network.
-mkdir -p "$work/runner" "$work/cold-runner" "$work/scanner-checkout/.github/scripts"
+mkdir -p "$work/runner" "$work/cold-runner" "$work/engine-runner" "$work/scanner-checkout/.github/scripts"
 leak_rules_into "$work/scanner-checkout"
 cp "$script_dir/gh-read.sh" "$work/scanner-checkout/.github/scripts/gh-read.sh"
 cp "$work/bin/leak-engine" "$work/gitleaks"
@@ -1504,6 +1514,18 @@ touch "$GH_TEST_DIR/downloaded-scanner"
 cp "$GH_TEST_DIR/scanner.tar.gz" "$2"
 CURL
 chmod +x "$work/bin/curl"
+# Drive the new verb through this same archive fixture, with no replacement engine path.
+rc=0
+out=$(GITHUB_ACTIONS=true RUNNER_TEMP="$work/engine-runner" RELEASE_PUSH_LEAK_ENGINE='' \
+  GH_TEST_DIR="$work" PATH="$work/bin:$PATH" "$scanner_script" leak-engine 2>&1) || rc=$?
+check "leak-engine downloads and probes the pinned fixture engine" "$(is "$rc" 0)"
+check "leaves the verified cache for record to read" \
+  "$(is "$(cmp -s "$work/scanner.tar.gz" "$work/engine-runner/release-push-gitleaks-$scanner_digest.tar.gz" && echo yes)" yes)"
+rc=0
+out=$(GITHUB_ACTIONS=true RUNNER_TEMP="$work/engine-runner" RELEASE_PUSH_LEAK_ENGINE='' \
+  GH_TEST_DIR="$work" PATH="$work/bin:$PATH" "$scanner_script" leak-engine 2>&1) || rc=$?
+check "leak-engine reuses that cache with the download now down" "$(is "$rc" 0)"
+rm -f "$work/downloaded-scanner"
 cached_scan() {
   GITHUB_ACTIONS=true RUNNER_TEMP="$1" RELEASE_PUSH_LEAK_ENGINE='' release_push="$scanner_script" \
     section_run '## Changelog' "$2"
@@ -1639,6 +1661,11 @@ check "the rule file unparseable: exits 1, the stub logged the view alone and no
   "$(is "$rc|$calls" "1|$view")"
 check "the rule file unparseable: says the guard could not run and that the file does not parse" \
   "$(is "$(contains "$out" 'the leak guard could not run, so the release create is refused')|$(contains "$out" 'does not parse')" 'true|true')"
+rc=0
+out=$("$k7/none/.github/scripts/release-push.sh" leak-engine 2>&1) || rc=$?
+check "leak-engine with no rule file exits 1" "$(is "$rc" 1)"
+check "leak-engine preserves the guard's missing rule-file refusal" \
+  "$(contains "$out" '.github/private-names.toml is not in this checkout')"
 
 echo
 echo "Case: check-built accepts a build of the Claude Envoy plugin and refuses what no build holds, writing nothing"

@@ -1,18 +1,10 @@
-# A second gate on tool_fallback: the tool-fallback-arm job proves the same two halves of
-# the Bun install on an arm64 runner, where no other job of this repository drives the second
-# half, the install from npm, and then the two halves of every other arm64 row: crane,
-# changie, gotestsum, mise, jj, elan, golangci-lint, ShellCheck, Conftest, ORAS and jv, each
-# through the same action the x86_64 job drives, and ORAS's cold bootstrap. It drives
-# the same actions over the same manifest through the same helper, so one filter selects both
-# jobs, and check-ci-filters.sh keys a claim by (job, step), so the two gates claim different
-# steps and do not collide.
-# It runs no go command either, and reads less than the job above: the actions, install-mise
-# among them, which install-jj installs mise through and which installs golangci-lint,
-# ShellCheck, Conftest, ORAS and jv itself, the version Bun's pins, the manifest rows the actions
-# and the rig both read, the helper that reads them, the Dockerfile install-jj reads the jj tool
-# spec from, mise.toml and mise.lock, which install-mise's `mise install --locked` reads, and the
-# rig and the fault proxy that put the release hosts out of reach.
-GATE = gate("tool_fallback", "tool-fallback-arm", reads=reads(
+# The arm64 matrix runs the real composite actions, the models CLI consumer, and both the
+# absent-zsh timeout child and the existing-zsh path.
+build = 'go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models'
+GATE = gate("tool_fallback", "tool-fallback-arm", exact=[
+    pinned_step("tool-fallback-arm", "Build the models command for the install consumer", ".", build,
+                [("tools", ["./models/cmd/models"], build, {"mode": "build"})]),
+], reads=reads(
     (".github/actions/setup-bun/**", at("tool-fallback-arm", "./.github/actions/setup-bun")),
     (".github/actions/install-crane/**", at("tool-fallback-arm", "./.github/actions/install-crane")),
     (".github/actions/install-changie/**", at("tool-fallback-arm", "./.github/actions/install-changie")),
@@ -22,6 +14,11 @@ GATE = gate("tool_fallback", "tool-fallback-arm", reads=reads(
                                         "`.github/actions/install-jj/action.yml#./.github/actions/install-mise` "
                                         "installs mise for each install-jj of this job"),
     (".github/actions/install-elan/**", at("tool-fallback-arm", "./.github/actions/install-elan")),
+    (".github/actions/install-model-tools/**", at("tool-fallback-arm", "./.github/actions/install-model-tools")),
+    (".github/actions/install-zsh/**", at("tool-fallback-arm", "./.github/actions/install-zsh")),
+    (".github/scripts/tool-fallback-installed-versions.sh", at("tool-fallback-arm", "Record the healthy mise tool rows")),
+    ("tools/models/**", f"{at('tool-fallback-arm', 'Read the real installer and models consumer with separate output streams')} "
+                        "runs the actual consumer of the installer's assignments"),
     (f"{DAEMON}/docker/worker.Dockerfile", f"{at('tool-fallback-arm', './.github/actions/install-jj')}: the "
                                            "action reads ARG JJ_TOOL, the tool spec mise installs, and the jj "
                                            "row the jj-aarch64 row carries the version of is pinned to it by "
@@ -47,4 +44,4 @@ GATE = gate("tool_fallback", "tool-fallback-arm", reads=reads(
                                           "front of GitHub's release assets"),
     (".github/scripts/disk_watch.py", f"{at('tool-fallback-arm', TOOL_ARM_WATCH_STEP)} runs it, and "
                                       f"{at('tool-fallback-arm', TOOL_REPORT_STEP)} runs it again"),
-))
+) + setup_go("tool-fallback-arm", "tools/go.mod"))

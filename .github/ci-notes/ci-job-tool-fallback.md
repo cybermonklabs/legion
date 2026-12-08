@@ -62,9 +62,10 @@ tools took 8.0 s and 7.6 s behind a refused connection at mise 2026.12.4, includ
 install under the fault: five in the head's own install-mise, five controls, five
 second-source cases and the cold bootstrap of ORAS, or 128 s, plus about 3 s in each of the five
 primary checksum cases, or about 143 s. That rounds up to three minutes.
-The sum is 20. A job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
-limit carries minutes over the sum: ten until the ORAS and jv rows, and nine since, because
-those rows raised the sum and no bound (the paragraph on them below).
+The pre-matrix sum was 20 minutes under its healthy-network staging assumption.
+The 29-minute limit then left nine minutes over that estimate, not over the final matrix.
+The current transfer inventory and the different arm sizing assumption are stated below.
+A selected job cut off at its limit reports `cancelled` and fails ci-ok.
 The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
 The base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s to 20 s where the
 changes and text-checks jobs ran that pass on dispatches of four branches, the slowest in
@@ -149,14 +150,15 @@ item's four minutes hold.
 Their primaries under the fault and the controls' dead copies are shortened like every fetch this
 job arranges to fail, and the cold bootstrap's probe is the second the fault's item holds. What
 no stand-in shortens is mise's own attempts at each tool, the last item, now three minutes.
-The sum is 20, and the limit stays 29: this change raises no bound, so the limit carries nine
-minutes over the sum where it carried ten.
+Those additions made the pre-matrix estimate 20 minutes against the unchanged 29-minute limit.
+That nine-minute difference is not a measured margin for the model, single-source and consumer
+cases now added.
 Both archives hold LICENSE and the executable at their root, so install-mise strips no directory
 component for either, and jv's executable is jv, which the action's layout table names, since
 its release repository is santhosh-tekuri/jsonschema.
 
 EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm DECLARES `timeout-minutes: 11`,
-and the forty-four installs whose control accepts a failure are timed as well, against
+and the installs whose controls accept a failure are timed as well, against
 the seconds .github/scripts/ci-tools-proof.sh holds every timed install to: a step the
 runner ends at its own bound leaves `outcome=failure` behind it, which those controls
 accept, so the wall time is the only reading that tells a hang from the refusal the case
@@ -165,7 +167,7 @@ The eleven minutes is derived from the installs as they ran before the ladders s
 sleeping: over the green runs of these two jobs between 2026-11-09T19:38Z and
 2026-11-10T10:51Z, 2422 install steps — the sixteen-install shape this job carried for
 part of that window counted as well as the thirty-two-install shape it carried for the
-rest; it carries fifty-six now — gave a median of
+rest — gave a median of
 64 s, a 99th percentile of 128 s and a maximum of 326 s, which is `install-jj` on five
 slow runs. Eleven minutes is twice that maximum, rounded up to the minute the key takes,
 so no step that would have finished is ended by it. Since the ladders stopped sleeping
@@ -209,12 +211,176 @@ exists to survive and a red ci-ok during that outage helps nobody. Here a cold r
 refusal, because this job records a pass for a fallback it drove, and a pass recorded for
 a row whose second source does not exist yet is a pass for nothing.
 
-## Why every row is printed beside the two call sites that read its digest
+## Comparing the manifest with actual installations
 
-Each row beside the two call sites that read its digest: the line of the manifest that
-holds the literal, and what reads that row in an action or in the rig.
-One literal is what both paths are held to, and this is the evidence of it — there is no
-second digest in an action to read it out of, which is the point.
+`ci-tools-proof.sh inventory` reads the manifest and mise.lock, then emits each required
+row/architecture/caller tuple in manifest order.
+The current inventory has 43 tuples: 25 on x86_64 and 18 on aarch64.
+Apalache's one archive is installed on both machines, and Quint and its evaluator have separate
+tuples for the model action's Java and non-Java forms.
+The two single-source entries remain separate from the two-source rows.
+
+After each successful install, `tool-fallback-installed-versions.sh` reads that caller's
+installed object and version answer, or `model-tools` reads the model action's footprint.
+They pass the action step's own outcome to the rig's `record` verb.
+That verb checks the real file, mode and executable state, holds the row's own bytes to its
+digest or checks the installed tool's version, and writes the existing six-field install record.
+For jv and the evaluator, whose executable has no release-version answer, it compares the installed
+binary with the member of a staged archive held to the manifest digest.
+The source comes from the origin's served-route log or the primary refusal in the proxy log,
+not a source label supplied by the workflow.
+An install with neither observation is refused rather than given its primary's word: read
+from the real hosts, a primary outage its real alternate covered leaves no local trace.
+So each healthy install whose caller takes the rig's seams reads its primary through the
+origin's github route, from the payload `stage` verified.
+oven-sh/setup-bun's own release download and install-jj's two third-party downloads
+(jdx/mise-action's mise and mise's jj) take no seam and expose no source output, so their
+healthy installs are read for their bytes and versions and record nothing; their tuples are
+proved by the installs under the fault, whose refused primaries the proxy logs.
+On x86_64 the healthy baseline Bun avoids that gap by sending the upstream download to a dead
+proxy, so its record names the npm route the origin served.
+A file that predates the preceding record window cannot prove a fresh installation.
+Expected failures write no successful record; their existing refusal and final-state checks
+still decide them.
+
+`matrix-report` defaults to the runner's own machine and fails if any of its tuples is unproved.
+`--machine all` retains the gathered-record comparison for the harness.
+The harness deliberately omits a model row and a jv row on each machine; neither omission passes.
+A parsed manifest digest, package HEAD, textual caller match or warm existing installation
+does not prove a tuple.
+
+## Model actions and their consumers
+
+Both jobs clear the model tools directory before each real Java/non-Java composite action,
+once healthy and once under the release-host fault.
+Staging fetches each architecture's verified model payloads once.
+Healthy actions exercise the primary through the origin's github route.
+Faulted actions, direct installer runs and models consumers use its ghcr route.
+Neither route repeats network preparation.
+
+`model-tools` checks ordered stdout assignments, separate stderr diagnostics, the documented
+Quint/evaluator/JRE/Apalache paths, mode 755 executables, the Apalache jar and digest markers.
+It executes Quint, Java and the Apalache version script.
+It also runs the real Apalache-reader child shell and requires exactly the version on stdout
+and nothing on stderr.
+The installer itself still never executes Java.
+
+Each job prepares Go once through actions/setup-go, using the model replay job's download
+route, and builds the models command once.
+The real `models tools` consumer runs with and without Java in fresh directories.
+The direct installer is held to the same exact assignments for each directory.
+A warm rerun must reuse every marker and make no origin request.
+A disposable checkout appends a diagnostic to the real installer's stdout; the real consumer
+must reject it and print no assignments.
+The proof harness also runs the real installer against a mismatched Quint pairing and confirms
+it refuses before creating an install directory or calling curl.
+
+## Baseline Bun, single-source tools and zsh
+
+The x86_64 job temporarily binds a cpuinfo copy without `avx2` over /proc/cpuinfo.
+Both setup-bun's existing host detection and its upstream action read that file, so the real
+action selects baseline Bun without a new action input.
+The baseline action's HTTPS primary is unavailable through a dead proxy, and the origin's
+npm route serves the selected baseline row; the record must observe that route.
+The job executes that binary, verifies its own row's digest and bunx pairing, restores cpuinfo
+even on failure, and removes the pair before the existing nowhere controls.
+
+Before the release-host fault, the x86_64 job runs install-omp and release-push.sh's
+credential-free `leak-engine` entry.
+The latter calls the existing leak guard over fixed harmless text; it makes no GitHub write
+and needs no publish or deploy credential.
+The record reads the verified gitleaks cache archive the guard leaves.
+These remain single-source installs: no alternate is invented.
+For each checksum control, a curl stand-in delegates the actual download, changes one received
+byte, and requires the actual action/script to fail within the existing refusal bound.
+No OMP executable or gitleaks cache may remain accepted from that refusal.
+The known-good gitleaks cache is restored afterward.
+
+The arm job moves any runner zsh off PATH before calling install-zsh.
+That action's actual timeout child downloads and verifies both pinned packages.
+The job reads the installed packages and executes zsh, calls the action again, and confirms
+the same binary and bytes remain with no new package installation.
+
+## Measured preparation and unchanged limits
+
+Pre-matrix branch run 47949075350 at bd3579e9 measured 753 seconds wall time for x86_64 job
+147090628770 (742 seconds in its steps), and 184 seconds for arm job 147090628752
+(180 seconds in its steps).
+The same run's formal-models setup-go and models build steps took 6 seconds each on arm64
+(job 147088444297).
+These readings are from this issue's branch before the matrix additions.
+They are neither integration-base comparisons nor results for the added steps.
+
+The added x86_64 model payloads total 380,479,030 bytes: Quint 135,268,632, evaluator 981,428,
+Apalache 192,038,403 and JRE 52,190,567.
+The arm64 set totals 380,411,368 bytes.
+Fresh healthy Java/non-Java actions make six loopback transfers from the verified staging set,
+and the remaining model installs also use loopback copies.
+The cold ORAS reading reuses its staged verified archive rather than fetching it again.
+
+The job limits remain 29 and 61 minutes, each install step remains 11 minutes, and the
+independent refusal bound remains 600 seconds.
+The arm sizing scenario charges a 124-second ladder per potentially slow payload transfer.
+Its final external inventory, excluding the separately budgeted Bun pair, is:
+
+| Route | Payload transfers |
+| --- | ---: |
+| Staging crane, changie, gotestsum, elan, five mise tools and four model payloads | 13 |
+| Healthy install-jj downloads through no seam: mise and jj | 2 |
+| Faulted crane, changie, gotestsum, elan; mise plus jj; five mise tools from the copies | 11 |
+| Cold ORAS bootstrap | 1 |
+| Total | 27 |
+
+The healthy crane, changie, gotestsum, elan and mise-tool installs read the staged payloads
+through the origin's github route, so they move no further external bytes.
+The payload subtotal is `27 × 124 = 3348` seconds, or 55 minutes 48 seconds.
+The retained allowances are 15 minutes for the Bun pair and its setup/readback, 2 minutes for
+jdx/mise-action's refused-download backoff, 1 for mise's refused requests, 4 for seven bounded
+probe pairs and 1 for existing readback.
+Together these give 78 minutes 48 seconds before the added Go, zsh and readback work.
+The two zsh package children have their own combined ceiling of 46 seconds.
+This arithmetic follows the final transfer inventory; it is not a measured complete-job time
+or a promise that every network schedule finishes within 61 minutes.
+
+The x86 derivation uses a different assumption: its staging/read allowance assumes a healthy
+network rather than charging a ladder to every payload.
+Final x86 staging has 21 payload transfers.
+Applying a whole 124-second ladder to each would cost 43 minutes 24 seconds for staging alone;
+the old 16 already cost 33 minutes 4 seconds under that scenario, above 29 minutes.
+The matrix therefore does not newly break an x86 all-fetches-slow guarantee.
+
+A job cut off before its last cases fails; it is not successful coverage or an expected control.
+Complete final-head CI jobs and representative cold, warm and fallback comparisons with the
+recorded integration base remain required.
+A required-case failure or measured regression needs an implementation fix, not a larger bound,
+omitted case or waiver.
+Local gVisor measurements below do not replace those CI and integration-base readings.
+
+The local head installer took 6.274 seconds without Java and 9.282 seconds with Java, each into
+a fresh directory with stdout and stderr kept apart.
+Warm marker/footprint readings took 1.424 and 2.386 seconds.
+Building the actual models command took 5.580 seconds; its real `go run ./cmd/models tools`
+consumers took 3.856 seconds without Java and 14.665 seconds with Java into fresh directories.
+These are gVisor pod readings, not runner timings.
+
+The prepared snapshot of recorded integration base `730d57e110651cab209dd2baa16dc3eb5927b6fa`
+was also exercised in the same gVisor pod.
+Its installer script is byte-identical to the head's; each uses its own checkout's fetch helper
+and manifest.
+The exported snapshot has no Git metadata, so its commit identity comes from the preparation
+record rather than a local `git rev-parse`.
+
+| Java installer path | Prepared integration-base snapshot | Head |
+| --- | ---: | ---: |
+| Fresh primary install | 19.161 s | 9.282 s |
+| Direct warm marker reuse | 0.798 s | 1.005 s |
+| Fresh declared GHCR fallback | 36.207 s | 33.294 s |
+
+Each command exited 0.
+The fallback runs refused the primary at a closed loopback address through the existing
+shortened ladder, then fetched all four payloads from the real declared GHCR copies.
+These are single local readings with real network transfers, not controlled runner benchmarks
+or complete-job timings.
 
 ## What the machine watch records, and what it cannot show
 
@@ -522,7 +688,7 @@ was taken away before the head's install-jj.
 The `Check every tool is the version its row pins` step runs each through mise with the row's
 own spec (the rig's `mise-spec` verb), and never as a bare `mise x -- <tool>`: inside this
 checkout that would first install every missing tool of the root mise.toml, actionlint among
-them, which mise builds with Go, and this job sets up no Go.
+them, which is unrelated preparation this proof does not need.
 jv prints no release version (`jv --version` prints its Go module's build information), so that
 step reads it by what it does: it must pass an instance a schema allows and refuse one that schema
 does not. Which release it is, is the tarball's digest, which its install held.
@@ -736,9 +902,9 @@ byte for byte, to the `oras` member of the payload `stage` fetched, which it hol
 digest again first.
 It installs with no seam, as the head's own installs do, and it carries no `continue-on-error`:
 it must succeed, so it is none of the timed installs, and a failure of it fails the job there.
-The tool-fallback-arm job runs the same case on arm64 after its own faulted install-mise, and
-fetches the archive its reading holds the binary to through ci_tools_fetch, since that job
-stages no payload.
+The tool-fallback-arm job runs the same case on arm64 after its own faulted install-mise.
+Its reading uses the archive staged before the fault, so proving the installed member adds
+no repeated network preparation.
 
 ## What the reading of the stand-in curl refuses
 

@@ -11,12 +11,15 @@
 # A second source nothing exercises rots, and this repository's own principle is that testing
 # means booting and running it, so the rig is part of the proof rather than a test beside it.
 #
-# THE VERBS, in the order the `tool-fallback` job runs them; `tool-fallback-arm` runs
-# `installed-bun`, `version-answers` and `mise-spec` before the fault, then `start-fault`,
-# `probe`, `installed-bun`, `shorten-ladder`, and one `probe`, `version-answers` and `refusals`
-# per faulted install, with `mise-spec` for the tools mise installs, and `take-mise-install`,
-# `hide-oci-clients`, `restore-oci-clients` and `held-member` around its cold bootstrap of ORAS,
-# then `stop-fault`.
+# THE VERBS, in the order the `tool-fallback` job runs them; `tool-fallback-arm` runs `stage`
+# and `origin-start` for its model tools, `installed-bun`, `installed-zsh`, `version-answers`,
+# `mise-spec`, `model-tools` and `record` before the fault, then `start-fault`, `probe`,
+# `installed-bun`, `shorten-ladder`, and one `probe`, `version-answers`, `refusals` and
+# `record` per faulted install, with `mise-spec` for the tools mise installs, and
+# `take-mise-install`, `hide-oci-clients`, `restore-oci-clients`, `payload-path` and `record`
+# around its cold bootstrap of ORAS, `model-tools` and `record` over its model tools under the
+# fault, then `matrix-report` and `stop-fault`. Both jobs run `record` after every install that
+# must succeed and `matrix-report` over what those records say.
 #
 #   origin-start
 #       Writes a small python3 HTTP origin to $RUNNER_TEMP/ci-tools-proof/origin.py, starts it on
@@ -31,7 +34,8 @@
 #       It logs every path it serves, the row it belongs to and whether it corrupted it.
 #
 #   stage
-#       Fetches the correct bytes of every row a case serves, through
+#       Fetches the correct bytes of every row a case of this machine serves (STAGED_ROWS below
+#       on an x86_64 runner, STAGED_ROWS_AARCH64 on an aarch64 one), through
 #       .github/scripts/ci-tools.sh itself, into $RUNNER_TEMP/ci-tools-proof/payload/, under
 #       every name the origin serves that row under: a row's own bytes reach one name as they
 #       are, an npm tarball and a PyPI wheel are packed around them, and for a row whose own
@@ -241,6 +245,104 @@
 #       file is not there, where the archive is not the row's, where the member does not come
 #       out of it, and where the file is not that member.
 #
+#   record --outcome <the step's outcome> --row <row> --caller <caller> --installed <path>
+#          [--answers <printed> [--pinned <version>] | --member <archive> <member>]
+#          [--mode <octal>] [--executable] [--expect-source <word>] [--row …]…
+#       The reading of one install step, written as the install record "THE INVENTORY AND THE
+#       INSTALL RECORD" below defines, one line for each `--row` it names, to
+#       $RUNNER_TEMP/ci-tools-proof/installs.log, which `matrix-report` reads.
+#       The step's own outcome is read first. Any outcome but `success` is an install that
+#       refused or never ran, which proves nothing: the verb says so and writes no record, and
+#       the tuple waits for an install that succeeded. A case that refuses on purpose is read by
+#       `report`.
+#       Each `--row` group names the caller that installed the row and the object it left at the
+#       path that caller documents, and how that object is held to the row:
+#         - by default the object is the row's own bytes, held to its `digest` with
+#           ci_tools_verify, or for a `no_second_source:<name>` entry to that entry's `digest`
+#           through the comparison behind ci_tools_verify;
+#         - `--answers <printed>` is what the object printed when asked for its version, held
+#           to the row's version as `version-answers` holds it, or to `--pinned <version>` for
+#           an entry the manifest gives no version, which a declined entry is;
+#         - `--member <archive> <member>` holds the object to that member of an archive held to
+#           the row's digest, as `held-member` does, for a row whose digest is of an archive.
+#       It prints the object's mode and whether it can be run, and refuses an object that is not
+#       a file, one of another mode than `--mode` names, and one that cannot be run where
+#       `--executable` or `--answers` says it must.
+#       A file whose change time predates the preceding record window is an existing object,
+#       not evidence of a fresh install, and is refused.
+#       The source is read and not given: the route the origin served this row on during this
+#       install, as `report` reads a route; else, where the fault proxy refused a request of this
+#       install to the host of the row's primary, or any request for a row whose primary a third
+#       party's installer fetches, the row's second source. An install that shows neither is
+#       refused: a primary outage met outside the fault proxy and served by the real alternate
+#       leaves no local trace, so no source word is assumed. A declined entry has the one source
+#       its `url` names, a GitHub release asset, which is `github-release`.
+#       "During this install" is the lines both logs gained after the latest of three marks: the
+#       last `record`, the last `corrupt` and, for the fault proxy's log, the last `probe`. So one
+#       call reads every row of one install step, and every install that succeeds is read before
+#       the next install starts.
+#       It refuses the job, writing no line, where the reading of any group is wrong.
+#
+#   model-tools <tools dir> [--java] [--run | --through <models command>]
+#               [--outcome <the action step's outcome> --expect-source <word>]
+#       The model tools in that directory, read against the footprint, the markers and the
+#       standard output .github/actions/install-model-tools/install.sh documents.
+#       With neither option it reads what the action beside that script wrote to $GITHUB_ENV,
+#       from this step's environment, and that the Quint the action put on $GITHUB_PATH is the
+#       one `command -v quint` finds. `--run` runs install.sh itself into the directory, and
+#       `--through` runs the models command's `tools` subcommand with MODELS_TOOLS_DIR set to
+#       it, which runs the same script and prints what it read of it. Each keeps standard output
+#       and standard error apart: standard output must be exactly the assignments of that
+#       directory, in their documented order, and standard error must say for each row either
+#       that a source served it (the helper's `ci-tools:` line) or, where the row's marker was
+#       in place before the run, that the install was already there, with the origin serving
+#       that row nothing during the run.
+#       Every form reads the footprint: quint-<version>/quint,
+#       quint-home/rust-evaluator-v<version>/quint_evaluator, and with --java jre-<version>/bin/java
+#       and quint-home/apalache-dist-<version>/apalache/{bin/apalache-mc,lib/apalache.jar}; each
+#       executable of it at mode 755, each `.ci-tools-<row>` marker holding its row's digest, the
+#       versions quint, java and apalache-mc answer, and with --java the child shell that
+#       tools/models' Apalache reader runs, which must print the version and nothing else.
+#       The installer never runs Java; this verb runs the installed tools to show they work.
+#       It refuses the job naming every reading that was wrong.
+#
+#   mask-avx2
+#       .github/actions/setup-bun and the oven-sh/setup-bun it calls each pick an x86_64 Bun
+#       build by one read of /proc/cpuinfo for `avx2`, and a runner without it gets the baseline
+#       build. This verb binds a copy of /proc/cpuinfo with that word taken out over the file,
+#       with sudo, so the setup-bun after it installs bun-linux-x64-baseline on a runner that has
+#       AVX2. It takes no argument, and it refuses where the runner is no x86_64 one and where
+#       /proc/cpuinfo still names avx2 afterwards.
+#
+#   unmask-avx2
+#       Takes that copy off /proc/cpuinfo again, and does nothing where `mask-avx2` bound none.
+#       It takes no argument, and refuses where /proc/cpuinfo is still the copy afterwards.
+#
+#   installed-zsh --absent | --installed | --existing
+#       The zsh .github/actions/install-zsh leaves on an arm64 runner. `--absent` moves every
+#       runner zsh off PATH before the first install, so it takes its package path, the one that
+#       runs ci_tools_curl in its timeout child. `--installed` is read after it:
+#       `zsh --version` answers, dpkg holds both of the action's packages installed, and the
+#       zsh found and dpkg's count of package installs are kept. `--existing` is read after a
+#       second install: the same zsh, the same bytes and no package installed since, which is
+#       the action's existing-install path.
+#
+#   source-fault-start <omp|gitleaks>
+#   source-fault-stop <omp|gitleaks> <the step's outcome>
+#       Before the release-host fault, hold the existing single-source checksum refusals to real
+#       bytes. The start verb puts a curl stand-in on PATH that delegates every request to real
+#       curl and changes one byte only after a successful download of the named decline's exact
+#       URL. It moves gitleaks' verified cache aside so its caller must download. The stop verb
+#       requires a failed step under INSTALL_BOUND, the changed-byte receipt and no accepted
+#       installed object, then restores the cache and disables the stand-in even on a refusal.
+#       No alternate source is added and a refused install writes no success record.
+#
+#   model-consumer-control <models command> <warm Java tools directory>
+#       Run the real models CLI against a disposable checkout whose real installer appends one
+#       diagnostic to stdout after a warm install. The consumer must refuse that extra line,
+#       print no assignments, and name its unexpected-output error. The real checkout is not
+#       edited, and marker reuse avoids preparing the tools again for this negative control.
+#
 #   install-bound
 #       The seconds no timed install may reach, printed and nothing else.
 #       INSTALL_BOUND below is the one place that number is written, and the `tool-fallback`
@@ -303,19 +405,21 @@
 #       caller of this tree installs: that entry is printed as the tuple
 #       `row=<name> arch=unknown caller=unknown`, which no install record can prove.
 #
-#   matrix-report [<record file>…]
+#   matrix-report [--machine <x86_64|aarch64|all>] [<record file>…]
 #       Every install record in those files, or in $RUNNER_TEMP/ci-tools-proof/installs.log where
-#       no file is named, read against the inventory above. It prints `proved <tuple>` or
-#       `unproved <tuple>` for each tuple of the inventory, and `rejected <reason> <record>` for
-#       each record that proves nothing, and it refuses the job where any tuple is unproved or
-#       any record is rejected.
+#       no file is named, read against the inventory's tuples of one machine: the one
+#       `--machine` names, or the word `uname -m` prints where it names none, so each job reads
+#       the tuples of its own runner over the records its own installs wrote, and `all` reads
+#       every tuple of both. It prints `proved <tuple>` or `unproved <tuple>` for each tuple it
+#       reads, and `rejected <reason> <record>` for each record that proves nothing, a record
+#       of the other machine's tuple among them, and it refuses the job where any tuple is
+#       unproved or any record is rejected.
 #       An absent installs.log is a run that recorded no install, so every tuple reads unproved;
 #       an absent file named as an argument is refused.
-#
-#       No step of either job runs these two verbs at this revision, and no install writes a
-#       record yet. .github/scripts/ci-tools-proof.test.sh runs them against the actual manifest
-#       and against disposable ones, with records it writes itself: those prove the comparison,
-#       and no install.
+#       The last step of each job's proof runs it over that job's records.
+#       .github/scripts/ci-tools-proof.test.sh runs it with `all` and with each machine, over
+#       records it writes itself and records `record` wrote: those prove the comparison, and no
+#       install.
 #
 # HOW `--expect-source` IS READ.
 # A composite action writes its refusal to the job's log, and no later step can read that log, so
@@ -360,6 +464,9 @@
 # `source` is the word of the source that served the bytes it installed, one of the six words
 # .github/scripts/ci-tools.sh reads a source with; `exit` is the caller's own exit status; and
 # `installed` is the absolute path of what it left on the runner.
+# `record` writes these lines. A composite action's step exposes its outcome and not its exit
+# status, so `record` writes `exit=0` for the outcome `success` and writes no line for any other
+# outcome; a line with another status is one a hand or a defect wrote.
 # A record proves its tuple where the tuple is one of the inventory's, the source is one of those
 # six words, and the exit is 0. matrix-report rejects every other record for one reason:
 # `malformed`, a line of another shape; `unknown-row`, a row the inventory does not hold;
@@ -390,14 +497,17 @@ curl_log="$work/curl.log"
 stand_in_bin="$work/bin"
 stand_in="$stand_in_bin/curl"
 installs_log="$work/installs.log"
+record_mark="$work/record.mark"
+masked_cpuinfo="$work/cpuinfo"
+zsh_state="$work/zsh.state"
 hidden="$work/hidden-oci-clients"
 hidden_record="$hidden/moved"
 
-# The rows a case installs, which are the rows `stage` fetches the correct bytes of.
-# The two other bun rows are the same binary for another runner (.github/ci-tools.yaml says so),
-# and no case installs them, so nothing would serve their payload. The -aarch64 rows are the
-# `tool-fallback-arm` job's, whose installs read their real sources and no origin of this rig's.
-STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm golangci-lint shellcheck conftest oras jv"
+# The rows whose payloads the cases of each machine serve. The origin serves these verified
+# objects to the healthy installs whose callers take its seams, so its log says which source
+# served each, and to the model installs, which then prepare no archive twice.
+STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 bun-linux-x64-baseline elan uv pulumi-docker pulumi-cli helm golangci-lint shellcheck conftest oras jv quint quint-evaluator temurin-jre apalache"
+STAGED_ROWS_AARCH64="crane-aarch64 changie-aarch64 gotestsum-aarch64 elan-aarch64 golangci-lint-aarch64 shellcheck-aarch64 conftest-aarch64 oras-aarch64 jv-aarch64 quint-aarch64 quint-evaluator-aarch64 temurin-jre-aarch64 apalache"
 
 # The OCI clients `hide-oci-clients` takes off PATH before the cold bootstrap of ORAS: ORAS
 # itself, crane, which .github/actions/install-crane puts on both jobs' PATH, and regctl and
@@ -491,8 +601,8 @@ RESERVED_SUFFIX=".invalid"
 PROBE_BOUND=15
 
 # The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote. The
-# forty-four installs whose control accepts a failure are the timed ones; the head's own eleven
-# and the cold bootstrap of ORAS, which no control lets fail, are not checked against it.
+# installs whose controls accept a failure are timed; installs that must succeed are not checked
+# against it. The two single-source checksum controls use the same bound in source-fault-stop.
 # Every install of a case carries `continue-on-error: true` and `timeout-minutes: 11`, and a
 # step the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome
 # `report` holds a case to, so a hung install would otherwise pass as a refusal.
@@ -837,6 +947,7 @@ origin_start() {
   [ "$#" -eq 0 ] || die "origin-start takes no argument, and this call gave $#"
   mkdir -p "$payload"
   : > "$control"
+  printf 'origin=0\nfault=0\n' > "$record_mark"
   write_origin
   local port_file="$work/origin.port"
   rm -f "$port_file"
@@ -997,8 +1108,13 @@ stage_member() {
 stage() {
   [ "$#" -eq 0 ] || die "stage takes no argument, and this call gave $#"
   mkdir -p "$payload"
-  local row file name names member primary_name failures=""
-  for row in $STAGED_ROWS; do
+  local row file name names member primary_name failures="" rows
+  case $(uname -m) in
+    x86_64) rows=$STAGED_ROWS ;;
+    aarch64) rows=$STAGED_ROWS_AARCH64 ;;
+    *) die "stage: no payload inventory for $(uname -m)" ;;
+  esac
+  for row in $rows; do
     note "staging $row"
     primary_name=$(ci_tools_field "$row" primary)
     primary_name=${primary_name##*/}
@@ -1038,8 +1154,12 @@ stage() {
       if [ -z "$member" ] || [ "$name" != "$primary_name" ]; then
         case $name in
           *.tgz)
-            pack_npm "$row" "$file" "$payload/$name"
-            packed_back "$row" "$payload/$name" "$(ci_tools_field "$row" npm_member)" tarball
+            if [ "$(ci_tools_field "$row" second_source)" = npm ]; then
+              pack_npm "$row" "$file" "$payload/$name"
+              packed_back "$row" "$payload/$name" "$(ci_tools_field "$row" npm_member)" tarball
+            else
+              cp -fl -- "$file" "$payload/$name"
+            fi
             ;;
           *.whl | *.zip)
             pack_zip "$row" "$file" "$payload/$name"
@@ -2254,16 +2374,30 @@ inventory() {
     die "inventory: no caller of this tree installs$unknown, so the matrix holds a tuple no install record can prove: name its callers in CONSUMERS of this script, or pin the tool in mise.toml and mise.lock, from which install-mise's tools: rows installs it"
 }
 
-# matrix_report [<record file>…]: every install record of those files read against the
-# inventory. It reads no file a record names and asks no source: a record is the reading an
-# install wrote where it ran, and this verb decides only whether those readings cover the
-# inventory, so it runs where the records of both machines' jobs are gathered.
+# Each job reads its own records; --machine all keeps the gathered-record comparison explicit.
 matrix_report() {
+  local selected
+  selected=$(uname -m)
+  if [ "${1:-}" = --machine ]; then
+    [ "$#" -ge 2 ] || die "matrix-report: --machine needs x86_64, aarch64 or all"
+    selected=$2
+    shift 2
+  fi
+  case $selected in x86_64 | aarch64 | all) ;; *) die "matrix-report: unknown machine '$selected'" ;; esac
   local -a files=("$@")
   [ "$#" -gt 0 ] || files=("$installs_log")
   local tuples tuple file line reason row machine caller source status rejected=0 unproved=0
   local -A wanted=() known=() proved=()
-  tuples=$(inventory_tuples)
+  local inventory
+  inventory=$(inventory_tuples)
+  tuples=""
+  while IFS= read -r tuple; do
+    row=${tuple%% *}
+    known[${row#row=}]=held
+    if [ "$selected" = all ] || [[ $tuple == *" arch=$selected "* || $tuple == *" arch=unknown "* ]]; then
+      tuples+="${tuples:+$'\n'}$tuple"
+    fi
+  done <<<"$inventory"
   while read -r tuple; do
     case $tuple in
       *" arch=unknown "*) ;;
@@ -2327,9 +2461,427 @@ matrix_report() {
   note "every tuple of the inventory has a record that proves it, and no record was rejected"
 }
 
+# ---------------------------------------------------------------- record
+
+# A decline has no tools: row, so read its own digest and URL rather than inventing one.
+declined_field() {
+  python3 - "${CI_TOOLS_MANIFEST:-$root/.github/ci-tools.yaml}" "${1#no_second_source:}" "$2" <<'PY'
+import re
+import sys
+import yaml
+with open(sys.argv[1]) as handle:
+    entries = yaml.safe_load(handle).get("no_second_source") or []
+matches = [entry for entry in entries
+           if re.split("[-_]", entry["url"].rsplit("/", 1)[-1], maxsplit=1)[0] == sys.argv[2]]
+if len(matches) != 1 or not matches[0].get(sys.argv[3]):
+    raise SystemExit("ci-tools-proof: no declined entry/field for " + sys.argv[2])
+print(matches[0][sys.argv[3]])
+PY
+}
+
+record_boundary() {
+  local key=$1 value=0 candidate file
+  for file in "$record_mark" "$mark"; do
+    [ -f "$file" ] || continue
+    candidate=$(sed -n "s/^$key=//p" "$file")
+    [ -z "$candidate" ] || [ "$candidate" -le "$value" ] || value=$candidate
+  done
+  if [ "$key" = fault ] && [ -f "$fault_state" ]; then
+    candidate=$(sed -n 's/^probed=//p' "$fault_state" | tail -n 1)
+    [ -z "$candidate" ] || [ "$candidate" -le "$value" ] || value=$candidate
+  fi
+  printf '%s\n' "$value"
+}
+
+record_source() {
+  local row=$1 primary second address host route word observed="" lines candidate corrupt
+  if [[ $row == no_second_source:* ]]; then
+    address=$(declined_field "$row" url)
+    [[ $address == https://github.com/*/releases/download/* ]] ||
+      die "record: $row has no known single source at $address"
+    printf 'github-release\n'
+    return
+  fi
+  primary=$(ci_tools_source_name "$row" primary)
+  second=$(ci_tools_source_name "$row" second)
+  if [ -f "$origin_log" ]; then
+    lines=$(awk -v skip="$(record_boundary origin)" -v row="$row" \
+      'NR > skip && $1 == "GET" && $3 == "row=" row && $5 == "status=200" { print }' "$origin_log")
+    while read -r _ address _ corrupt _; do
+      [ -n "$address" ] || continue
+      [ "$corrupt" = corrupt=no ] || die "record: $row received corrupted bytes from the origin"
+      route=${address#/}
+      route="/${route%%/*}/"
+      word=""
+      for candidate in "$primary" "$second"; do
+        [ "$(route_of "$candidate" record)" != "$route" ] || word=$candidate
+      done
+      [ -n "$word" ] || die "record: $row was served on unknown route $route"
+      [ -z "$observed" ] || [ "$observed" = "$word" ] ||
+        die "record: more than one source served $row during this install"
+      observed=$word
+    done <<<"$lines"
+  fi
+  if [ -n "$observed" ]; then
+    printf '%s\n' "$observed"
+    return
+  fi
+  address=$(ci_tools_field "$row" primary)
+  host=${address#*://}
+  host=${host%%/*}
+  # Empty primaries are fetched by the third-party installer. Its actual refused request,
+  # rather than a URL invented here, is the reading that sends it to its declared alternate.
+  if [ -f "$fault_log" ] && awk -v skip="$(record_boundary fault)" -v host="$host" '
+    NR > skip && $2 == "504" {
+      target=$4; sub(/^https?:\/\//, "", target); sub(/[:\/].*$/, "", target)
+      if (host == "" || target == host) found=1
+    }
+    END { exit !found }' "$fault_log"; then
+    printf '%s\n' "$second"
+  else
+    die "record: no observation says which source served $row during this install: the origin served it on no route and the fault proxy refused none of its primary requests, and a healthy-looking install read from the real hosts can be the primary or, after an unseen outage, its alternate; route the caller through the origin's seams or read it under the fault"
+  fi
+}
+
+record() {
+  local outcome="" expected="" index=-1 i machine source file mode executable tuple records="" pinned
+  local -a rows=() callers=() installed=() answers=() versions=() archives=() members=() modes=() runnable=()
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --outcome) outcome=$2; shift 2 ;;
+      --expect-source) expected=$2; shift 2 ;;
+      --row)
+        index=$((index + 1)); rows[index]=$2; callers[index]=""; installed[index]=""
+        answers[index]=""; versions[index]=""; archives[index]=""; members[index]=""
+        modes[index]=""; runnable[index]=false; shift 2 ;;
+      --caller | --installed | --answers | --pinned | --mode | --member | --executable)
+        [ "$index" -ge 0 ] || die "record: $1 needs a preceding --row"
+        case $1 in
+          --caller) callers[index]=$2; shift 2 ;;
+          --installed) installed[index]=$2; shift 2 ;;
+          --answers) answers[index]=$2; runnable[index]=true; shift 2 ;;
+          --pinned) versions[index]=$2; shift 2 ;;
+          --mode) modes[index]=$2; shift 2 ;;
+          --member) archives[index]=$2; members[index]=$3; shift 3 ;;
+          --executable) runnable[index]=true; shift ;;
+        esac ;;
+      *) die "record: unknown argument '$1'" ;;
+    esac
+  done
+  [ -n "$outcome" ] || die "record: --outcome is required"
+  [ "$index" -ge 0 ] || die "record: at least one --row is required"
+  case $outcome in
+    success) ;;
+    failure | skipped | cancelled)
+      note "record: outcome=$outcome; no successful install to record"
+      return ;;
+    *) die "record: unknown outcome '$outcome'" ;;
+  esac
+  machine=$(uname -m)
+  local inventory
+  inventory=$(inventory_tuples)
+  for ((i=0; i<=index; i++)); do
+    tuple="row=${rows[i]} arch=$machine caller=${callers[i]}"
+    grep -Fxq -- "$tuple" <<<"$inventory" || die "record: no inventory tuple $tuple"
+    file=${installed[i]}
+    [[ $file == /* && $file != *[[:space:]]* ]] || die "record: installed path must be absolute without whitespace: $file"
+    [ -f "$file" ] || die "record: no installed object at $file"
+    if [ -f "$record_mark" ] && [ -z "$(find -L "$file" -maxdepth 0 -cnewer "$record_mark" -print)" ]; then
+      die "record: $file predates this install window; an existing installation proves no fetch"
+    fi
+    mode=$(stat -Lc '%a' -- "$file")
+    executable=no
+    [ ! -x "$file" ] || executable=yes
+    note "record: $tuple installed=$file mode=$mode executable=$executable"
+    [ -z "${modes[i]}" ] || [ "$mode" = "${modes[i]}" ] ||
+      die "record: $file mode=$mode, expected ${modes[i]}"
+    [ "${runnable[i]}" = false ] || [ -x "$file" ] || die "record: $file is not executable"
+    source=$(record_source "${rows[i]}")
+    [ -z "$expected" ] || [ "$source" = "$expected" ] ||
+      die "record: ${rows[i]} source=$source, expected $expected"
+    if [ -n "${answers[i]}" ]; then
+      [ -z "${archives[i]}" ] || die "record: --answers and --member are alternatives"
+      pinned=${versions[i]}
+      if [ -z "$pinned" ]; then pinned=$(ci_tools_field "${rows[i]}" version); fi
+      [ -n "$pinned" ] || die "record: no pinned version for ${rows[i]}"
+      printf '%s answers %q, pinned %s\n' "$file" "${answers[i]}" "$pinned"
+      case ${answers[i]} in *"$pinned"* | *"${pinned%%-*}"*) ;; *) die "record: $file answers another version" ;; esac
+    elif [ -n "${archives[i]}" ]; then
+      held_member "${rows[i]}" "${archives[i]}" "${members[i]}" "$file"
+    elif [[ ${rows[i]} == no_second_source:* ]]; then
+      ci_tools__verify_as "${rows[i]}" "$file" "$source" "$(declined_field "${rows[i]}" digest)" "the declared single-source archive"
+    else
+      ci_tools_verify "${rows[i]}" "$file" "$source"
+    fi
+    records+="$tuple source=$source exit=0 installed=$file"$'\n'
+  done
+  mkdir -p "$work"
+  printf '%s' "$records" | tee -a "$installs_log"
+  {
+    printf 'origin=%s\n' "$([ -f "$origin_log" ] && wc -l < "$origin_log" || echo 0)"
+    printf 'fault=%s\n' "$([ -f "$fault_log" ] && wc -l < "$fault_log" || echo 0)"
+  } > "$record_mark"
+}
+
+# ---------------------------------------------------------------- model tools
+
+model_tools() {
+  [ "$#" -gt 0 ] || die "model-tools needs a tools directory"
+  local directory=$1 java=false run=false consumer="" outcome="" expected="" suffix=""
+  shift
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --java) java=true; shift ;;
+      --run) run=true; shift ;;
+      --through) consumer=$2; shift 2 ;;
+      --outcome) outcome=$2; shift 2 ;;
+      --expect-source) expected=$2; shift 2 ;;
+      *) die "model-tools: unknown argument '$1'" ;;
+    esac
+  done
+  case $(uname -m) in x86_64) ;; aarch64) suffix=-aarch64 ;; *) die "model-tools: unsupported machine" ;; esac
+  mkdir -p "$directory" "$work"
+  directory=$(realpath "$directory")
+  local qrow=quint$suffix erow=quint-evaluator$suffix jrow=temurin-jre$suffix
+  local qversion eversion jversion aversion quint home jre apalache output stderr expected_file row marker file key value
+  qversion=$(ci_tools_field "$qrow" version); eversion=$(ci_tools_field "$erow" version)
+  jversion=$(ci_tools_field "$jrow" version); aversion=$(ci_tools_field apalache version)
+  quint="$directory/quint-$qversion/quint"; home="$directory/quint-home"
+  jre="$directory/jre-$jversion"; apalache="$home/apalache-dist-$aversion/apalache"
+  output="$work/model-tools.stdout"; stderr="$work/model-tools.stderr"; expected_file="$work/model-tools.expected"
+  printf 'QUINT=%s\nQUINT_VERSION=%s\nQUINT_HOME=%s\nQUINT_EVALUATOR_VERSION=%s\n' \
+    "$quint" "$qversion" "$home" "$eversion" > "$expected_file"
+  if $java; then printf 'JAVA_HOME=%s\nAPALACHE_VERSION=%s\n' "$jre" "$aversion" >> "$expected_file"; fi
+  local -a args=() rows=("$qrow" "$erow") paths=("$directory/quint-$qversion" "$home/rust-evaluator-v$eversion") warm=()
+  if $java; then args+=(--java); rows+=("$jrow" apalache); paths+=("$jre" "$home/apalache-dist-$aversion"); fi
+  local i before=0 lines
+  [ ! -f "$origin_log" ] || before=$(wc -l < "$origin_log")
+  for ((i=0; i<${#rows[@]}; i++)); do
+    warm[i]=false
+    [ ! -f "${paths[i]}/.ci-tools-${rows[i]}" ] || warm[i]=true
+  done
+  if $run || [ -n "$consumer" ]; then
+    if [ -n "$consumer" ]; then
+      MODELS_TOOLS_DIR="$directory" "$consumer" tools "${args[@]}" > "$output" 2> "$stderr"
+    else
+      bash "$root/.github/actions/install-model-tools/install.sh" "${args[@]}" "$directory" > "$output" 2> "$stderr"
+    fi
+    cat "$stderr" >&2
+    cmp -s "$expected_file" "$output" || die "model-tools: stdout is not the exact ordered assignments (captured at $output)"
+    cat "$output"
+    for ((i=0; i<${#rows[@]}; i++)); do
+      row=${rows[i]}
+      if [ "${warm[i]}" = true ]; then
+        grep -Eq "^install-model-tools: $row .*: existing-install, already installed; nothing to install$" "$stderr" ||
+          die "model-tools: $row did not reuse its marker"
+        if [ -f "$origin_log" ]; then
+          lines=$(awk -v skip="$before" -v row="$row" 'NR > skip && $1=="GET" && $3=="row=" row {print}' "$origin_log")
+          [ -z "$lines" ] || die "model-tools: warm $row fetched again"
+        fi
+      else
+        grep -Eq "^ci-tools: $row: [^ ]+ served the bytes, sha256 " "$stderr" ||
+          die "model-tools: $row has no fetch diagnostic on stderr"
+      fi
+    done
+  else
+    while IFS='=' read -r key value; do
+      [ "${!key:-}" = "$value" ] || die "model-tools: action omitted or changed $key"
+    done < "$expected_file"
+    [ "$(command -v quint)" = "$quint" ] || die "model-tools: action did not put its Quint on PATH"
+  fi
+  for ((i=0; i<${#rows[@]}; i++)); do
+    marker="${paths[i]}/.ci-tools-${rows[i]}"
+    [ -f "$marker" ] && [ "$(<"$marker")" = "$(ci_tools_digest "${rows[i]}")" ] ||
+      die "model-tools: wrong or missing marker $marker"
+    note "$marker holds $(<"$marker")"
+  done
+  local -a executables=("$quint" "$home/rust-evaluator-v$eversion/quint_evaluator")
+  if $java; then executables+=("$jre/bin/java" "$apalache/bin/apalache-mc"); fi
+  for file in "${executables[@]}"; do
+    [ -x "$file" ] && [ "$(stat -Lc '%a' "$file")" = 755 ] || die "model-tools: $file is not mode 755 executable"
+    note "$file mode=755 executable=yes"
+  done
+  [ "$("$quint" --version)" = "$qversion" ] || die "model-tools: Quint version mismatch"
+  if $java; then
+    [ -f "$apalache/lib/apalache.jar" ] && [ "$(stat -Lc '%a' "$apalache/lib/apalache.jar")" = 644 ] ||
+      die "model-tools: no mode 644 Apalache jar"
+    "$jre/bin/java" -version > "$work/java.stdout" 2> "$work/java.stderr"
+    grep -Fq "\"$jversion\"" "$work/java.stderr" || die "model-tools: JRE version mismatch"
+    [ ! -s "$work/java.stdout" ] || die "model-tools: java version moved to stdout"
+    [ "$(JAVA_HOME="$jre" PATH="$jre/bin:$PATH" "$apalache/bin/apalache-mc" version)" = "$aversion" ] ||
+      die "model-tools: Apalache version mismatch"
+    bash -c 'source "$1"; ci_tools_field apalache version' ci-tools "$root/.github/scripts/ci-tools.sh" \
+      > "$work/apalache.stdout" 2> "$work/apalache.stderr"
+    printf '%s\n' "$aversion" > "$work/apalache.expected"
+    cmp -s "$work/apalache.expected" "$work/apalache.stdout" && [ ! -s "$work/apalache.stderr" ] ||
+      die "model-tools: Apalache reader child did not print only the version"
+  fi
+  if [ -n "$outcome" ]; then
+    local caller=.github/actions/install-model-tools
+    $java && caller+=:java
+    local -a records=(--outcome "$outcome" --expect-source "$expected"
+      --row "$qrow" --caller "$caller" --installed "$quint" --mode 755 --executable
+      --row "$erow" --caller "$caller" --installed "$home/rust-evaluator-v$eversion/quint_evaluator"
+      --member "$(payload_path "$erow")" quint_evaluator --mode 755 --executable)
+    if $java; then
+      records+=(--row "$jrow" --caller "$caller" --installed "$jre/bin/java"
+        --answers "$(<"$work/java.stderr")" --mode 755
+        --row apalache --caller "$caller" --installed "$apalache/bin/apalache-mc" --answers "$aversion" --mode 755)
+    fi
+    record "${records[@]}"
+  fi
+}
+
+mask_avx2() {
+  [ "$#" -eq 0 ] && [ "$(uname -m)" = x86_64 ] || die "mask-avx2 takes no arguments on x86_64"
+  [ ! -e "$masked_cpuinfo" ] || die "mask-avx2: an earlier mask was not removed"
+  mkdir -p "$work"
+  sed 's/avx2//g' /proc/cpuinfo > "$masked_cpuinfo"
+  sudo mount --bind "$masked_cpuinfo" /proc/cpuinfo
+  ! grep -q avx2 /proc/cpuinfo || die "mask-avx2: host detection still sees avx2"
+}
+
+unmask_avx2() {
+  [ "$#" -eq 0 ] || die "unmask-avx2 takes no arguments"
+  [ -e "$masked_cpuinfo" ] || return 0
+  sudo umount /proc/cpuinfo
+  rm -- "$masked_cpuinfo"
+}
+
+installed_zsh() {
+  [ "$#" -eq 1 ] || die "installed-zsh needs --absent, --installed or --existing"
+  local file digest installs count=0
+  if [ "$1" = --absent ]; then
+    mkdir -p "$work/hidden-zsh"
+    while file=$(command -v zsh); do
+      count=$((count + 1))
+      move_as_owner "$file" "$work/hidden-zsh/$count"
+      hash -r
+    done
+    note "no zsh resolves on PATH; hid $count runner binaries for the package-path proof"
+    return
+  fi
+  file=$(command -v zsh) || die "installed-zsh: no zsh"
+  "$file" --version
+  dpkg-query -W -f='${Package} ${Status} ${Version}\n' zsh zsh-common
+  [ "$(dpkg-query -W -f='${Status}\n' zsh zsh-common | sort -u)" = "install ok installed" ] ||
+    die "installed-zsh: packages are not installed"
+  digest=$(sha256sum "$file"); digest=${digest%% *}
+  installs=$(grep -cE ' (install|upgrade) zsh(-common)?:' /var/log/dpkg.log || true)
+  case $1 in
+    --installed) printf '%s %s %s\n' "$file" "$digest" "$installs" > "$zsh_state" ;;
+    --existing)
+      [ -f "$zsh_state" ] && [ "$(<"$zsh_state")" = "$file $digest $installs" ] ||
+        die "installed-zsh: existing path changed zsh or installed packages" ;;
+    *) die "installed-zsh: unknown argument '$1'" ;;
+  esac
+}
+
+source_fault_start() {
+  [ "$#" -eq 1 ] || die "source-fault-start needs omp or gitleaks"
+  local name=$1 url real pin owner repo version digest
+  mkdir -p "$work"
+  if [ -f "$work/source-fault-real-curl" ]; then
+    real=$(<"$work/source-fault-real-curl")
+  else
+    real=$(command -v curl)
+    printf '%s\n' "$real" > "$work/source-fault-real-curl"
+  fi
+  mkdir -p "$work/source-fault-bin"
+  case $name in
+    omp)
+      pin=$(<"$root/.omp-pin"); repo=${pin#github:}; version=${repo##*@}; repo=${repo%@*}
+      owner=${repo%%/*}; repo=${repo#*/}
+      url=$(declined_field no_second_source:omp url)
+      url=${url//'${owner}'/"$owner"}
+      url=${url//'${repo}'/"$repo"}
+      url=${url//'${tag}'/"v$version"} ;;
+    gitleaks)
+      url=$(declined_field no_second_source:gitleaks url)
+      digest=$(declined_field no_second_source:gitleaks digest)
+      mv -- "${RUNNER_TEMP}/release-push-gitleaks-$digest.tar.gz" "$work/gitleaks-cache" ;;
+    *) die "source-fault-start: unknown decline $name" ;;
+  esac
+  printf '%s\n' "$url" > "$work/source-fault-url"
+  date +%s > "$work/source-fault-started"
+  rm -f "$work/source-fault-hit"
+  {
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nreal=%q\nwork=%q\n' "$real" "$work"
+    cat <<'SH'
+output="" previous=""
+for argument in "$@"; do
+  case $previous in -o | --output) output=$argument ;; esac
+  previous=$argument
+done
+"$real" "$@"
+if [ -f "$work/source-fault-url" ]; then
+  target=$(<"$work/source-fault-url")
+  for argument in "$@"; do
+    if [ "$argument" = "$target" ]; then
+      [ -n "$output" ] || exit 1
+      python3 - "$output" <<'PY'
+import sys
+with open(sys.argv[1], "r+b") as handle:
+    handle.seek(-1, 2)
+    byte = handle.read(1)
+    handle.seek(-1, 2)
+    handle.write(bytes([byte[0] ^ 1]))
+PY
+      printf 'changed received bytes\n' > "$work/source-fault-hit"
+    fi
+  done
+fi
+SH
+  } > "$work/source-fault-bin/curl"
+  chmod 755 "$work/source-fault-bin/curl"
+  printf '%s\n' "$work/source-fault-bin" >> "${GITHUB_PATH:?source-fault-start needs GITHUB_PATH}"
+}
+
+source_fault_stop() {
+  [ "$#" -eq 2 ] || die "source-fault-stop needs a decline and its step outcome"
+  local name=$1 outcome=$2 problems="" elapsed digest
+  elapsed=$(($(date +%s) - $(<"$work/source-fault-started")))
+  [ "$outcome" = failure ] || problems+=" outcome=$outcome"
+  [ "$elapsed" -lt "$INSTALL_BOUND" ] || problems+=" elapsed=${elapsed}s"
+  [ -s "$work/source-fault-hit" ] || problems+=" no-changed-byte-receipt"
+  rm -f "$work/source-fault-url"
+  case $name in
+    omp)
+      [ ! -e "$RUNNER_TEMP/omp/bin/omp" ] && [ ! -e "$RUNNER_TEMP/omp.tar.gz" ] ||
+        problems+=" refused-omp-left-installed" ;;
+    gitleaks)
+      digest=$(declined_field no_second_source:gitleaks digest)
+      [ ! -e "$RUNNER_TEMP/release-push-gitleaks-$digest.tar.gz" ] ||
+        problems+=" refused-gitleaks-left-cached"
+      mv -- "$work/gitleaks-cache" "$RUNNER_TEMP/release-push-gitleaks-$digest.tar.gz" ;;
+    *) die "source-fault-stop: unknown decline $name" ;;
+  esac
+  note "$name checksum refusal: outcome=$outcome elapsed=${elapsed}s; no successful install record"
+  [ -z "$problems" ] || die "source-fault-stop:$problems"
+}
+
+model_consumer_control() {
+  [ "$#" -eq 2 ] || die "model-consumer-control needs models and warm tools"
+  local consumer=$1 directory=$2 fixture status=0
+  fixture=$(mktemp -d "$work/model-consumer-control.XXXXXX")
+  mkdir -p "$fixture/.github/actions/install-model-tools" "$fixture/.github/scripts" "$fixture/tools"
+  cp "$root/tools/go.mod" "$fixture/tools/go.mod"
+  cp "$root/.github/ci-tools.yaml" "$fixture/.github/ci-tools.yaml"
+  cp "$root/.github/scripts/ci-tools.sh" "$fixture/.github/scripts/ci-tools.sh"
+  cp "$root/.github/actions/install-model-tools/install.sh" "$fixture/.github/actions/install-model-tools/install.sh"
+  printf '%s\n' 'printf "%s\n" "unexpected fetch diagnostic"' >> "$fixture/.github/actions/install-model-tools/install.sh"
+  (cd "$fixture" && MODELS_TOOLS_DIR="$directory" "$consumer" tools --java) \
+    > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
+  [ "$status" -ne 0 ] && [ ! -s "$fixture/stdout" ] &&
+    grep -Fq 'unexpected model tools installer output' "$fixture/stderr" ||
+    die "model-consumer-control: real consumer accepted stdout diagnostics or printed assignments"
+  note "real models consumer refused stdout diagnostics (exit=$status, stdout empty)"
+  rm -rf -- "$fixture"
+}
+
 verb=${1:-}
 [ "$#" -ge 1 ] ||
-  die "usage: $(basename "$0") <origin-start|stage|shorten-ladder|start-fault|stop-fault|probe|version-answers|refusals|installed-bun|installed-bunx|corrupt|flip-last-byte|payload-path|seed-mise-jj|mise-spec|take-mise-install|return-mise-install|hide-oci-clients|restore-oci-clients|held-member|install-bound|report|ladder-report|inventory|matrix-report> [argument…]"
+  die "usage: $(basename "$0") <origin-start|stage|shorten-ladder|start-fault|stop-fault|probe|version-answers|refusals|installed-bun|installed-bunx|corrupt|flip-last-byte|payload-path|seed-mise-jj|mise-spec|take-mise-install|return-mise-install|hide-oci-clients|restore-oci-clients|held-member|record|model-tools|model-consumer-control|mask-avx2|unmask-avx2|installed-zsh|source-fault-start|source-fault-stop|install-bound|report|ladder-report|inventory|matrix-report> [argument…]"
 shift
 case $verb in
   origin-start) origin_start "$@" ;;
@@ -2352,10 +2904,18 @@ case $verb in
   hide-oci-clients) hide_oci_clients "$@" ;;
   restore-oci-clients) restore_oci_clients "$@" ;;
   held-member) held_member "$@" ;;
+  record) record "$@" ;;
+  model-tools) model_tools "$@" ;;
+  mask-avx2) mask_avx2 "$@" ;;
+  unmask-avx2) unmask_avx2 "$@" ;;
+  installed-zsh) installed_zsh "$@" ;;
+  source-fault-start) source_fault_start "$@" ;;
+  source-fault-stop) source_fault_stop "$@" ;;
+  model-consumer-control) model_consumer_control "$@" ;;
   install-bound) install_bound "$@" ;;
   report) report "$@" ;;
   ladder-report) ladder_report "$@" ;;
   inventory) inventory "$@" ;;
   matrix-report) matrix_report "$@" ;;
-  *) die "'$verb' is no verb of this rig (origin-start, stage, shorten-ladder, start-fault, stop-fault, probe, version-answers, refusals, installed-bun, installed-bunx, corrupt, flip-last-byte, payload-path, seed-mise-jj, mise-spec, take-mise-install, return-mise-install, hide-oci-clients, restore-oci-clients, held-member, install-bound, report, ladder-report, inventory, matrix-report)" ;;
+  *) die "'$verb' is no verb of this rig; run it without arguments for the verb list" ;;
 esac

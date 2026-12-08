@@ -137,6 +137,11 @@ root=$(cd "$script_dir/../.." && pwd)
 run_rig() {
   local manifest=$1 case_dir
   shift
+  # Existing comparison cases deliberately gather both machines. Selector cases pass their
+  # machine explicitly; the default-machine case below calls the entry without this helper.
+  if [ "${1:-}" = matrix-report ] && [ "${2:-}" != --machine ]; then
+    set -- matrix-report --machine all "${@:2}"
+  fi
   case_dir=$(mktemp -d "$work/case.XXXXXX")
   set +e
   out=$(RUNNER_TEMP="$case_dir" CI_TOOLS_MANIFEST="$manifest" "$rig" "$@" 2>&1)
@@ -399,6 +404,126 @@ $(records_of "$new_tuples")")"
 check "against the actual manifest, the new tools' records are rows it does not hold" \
   "$(is "$(marked "rejected unknown-row" "$out")" "$(sorted "$(records_of "$new_tuples")")")"
 
+echo "case: each machine's matrix drops the other machine's tuples, not missing-row refusals"
+for machine in x86_64 aarch64; do
+  own=$(awk -v arch="arch=$machine" '$2 == arch' <<<"$inventory")
+  run_rig "" matrix-report --machine "$machine" "$(records_file "only-$machine" "$(records_of "$own")")"
+  check "$machine passes with exactly its own records" "$(is "$status" 0)"
+  check "$machine proves only its own tuples" "$(is "$(marked proved "$out")" "$(sorted "$own")")"
+  missing=$(awk '/^row=(quint|quint-aarch64) / {print; exit}' <<<"$own")
+  run_rig "" matrix-report --machine "$machine" "$(records_file "missing-model-$machine" "$(drop "$(records_of "$own")" "$missing")")"
+  check "$machine missing model fails" "$(is "$status" 1)"
+  check "$machine names its missing model only" "$(is "$(marked unproved "$out")" "$missing")"
+  missing=$(awk '/^row=(jv|jv-aarch64) / {print; exit}' <<<"$own")
+  run_rig "" matrix-report --machine "$machine" "$(records_file "missing-jv-$machine" "$(drop "$(records_of "$own")" "$missing")")"
+  check "$machine missing new tool fails" "$(is "$status" 1)"
+  check "$machine names its missing new tool only" "$(is "$(marked unproved "$out")" "$missing")"
+done
+own=$(awk -v arch="arch=$(uname -m)" '$2 == arch' <<<"$inventory")
+status=0
+out=$(RUNNER_TEMP="$work/default-machine" "$rig" matrix-report "$(records_file default-machine "$(records_of "$own")")" 2>&1) || status=$?
+check "matrix-report defaults to uname -m" "$(is "$status" 0)"
+
+# The record verb reads real files here. These fixture bytes qualify the record/check boundary,
+# not a release install; all rows and pins of this fixture are explicitly disposable.
+echo "case: record reads the installed file before writing the existing record format"
+record_dir="$work/record"
+mkdir -p "$record_dir/ci-tools-proof"
+printf '#!/bin/sh\nprintf \"1.0.0\\n\"\n' > "$record_dir/tool"
+chmod 755 "$record_dir/tool"
+digest=$(sha256sum "$record_dir/tool"); digest=${digest%% *}
+record_row=probe-tool-a
+record_url=https://github.com/example/probe-tool-a/releases/download/v1.0.0/probe-tool-a_1.0.0_linux_amd64.tar.gz
+if [ "$(uname -m)" = aarch64 ]; then
+  record_row+=-aarch64
+  record_url=https://github.com/example/probe-tool-a/releases/download/v1.0.0/probe-tool-a_1.0.0_linux_arm64.tar.gz
+fi
+record_manifest=$(disposable_tree record "[{\"name\":\"$record_row\",\"version\":\"1.0.0\",\"digest\":\"$digest\",\"primary_source\":\"github-release\",\"primary\":\"$record_url\",\"second_source\":\"ghcr-mirror\",\"max_time\":60}]" "$new_lock")
+record_call() {
+  status=0
+  out=$(RUNNER_TEMP="$record_dir" CI_TOOLS_MANIFEST="$record_manifest" "$rig" record \
+    --outcome "$1" --row "$record_row" --caller "$mise_rows" --installed "$2" --mode 755 --executable "${@:3}" 2>&1) || status=$?
+}
+# served <route>: one GET the origin logs for this row on that route, as its log_served writes it.
+served() {
+  printf 'GET %s row=%s corrupt=no status=200 bytes=1\n' "$1" "$record_row" >> "$record_dir/ci-tools-proof/origin.log"
+}
+no_record() { is "$([ -s "$record_dir/ci-tools-proof/installs.log" ] && echo yes || echo no)" no; }
+# A healthy-looking install read from the real hosts leaves neither log a line: a primary outage
+# its real alternate covered reads the same as a primary that served, so no source is assumed.
+record_call success "$record_dir/tool"
+check "an install no log observed is refused, not given the primary's word" "$(is "$status" 1)"
+check "names the missing observation" "$(contains "$out" 'no observation says which source served')"
+check "an unobserved install writes no record" "$(no_record)"
+served "/github/example/probe-tool-a/releases/download/v1.0.0/${record_url##*/}"
+record_call success "$record_dir/tool" --expect-source github-release
+check "record exits 0 for the installed pinned file the origin's primary route served" "$(is "$status" 0)"
+expected_record="row=$record_row arch=$(uname -m) caller=$mise_rows source=github-release exit=0 installed=$record_dir/tool"
+check "writes exactly the six-field record" "$(is "$(<"$record_dir/ci-tools-proof/installs.log")" "$expected_record")"
+check "prints the actual mode and executable state" "$(contains "$out" 'mode=755 executable=yes')"
+rm "$record_dir/ci-tools-proof/installs.log"
+# Each case below starts a window of its own: a refused call advances no mark, so a served line
+# a refused case left would still be in the next case's window.
+served "/ghcr/v2/fixture/blobs/sha256:$digest"
+chmod 755 "$record_dir/tool"
+record_call success "$record_dir/tool" --expect-source ghcr-mirror
+check "record reads the served route, not a supplied source label" "$(is "$status" 0)"
+check "the origin's actual route becomes the record source" "$(contains "$(<"$record_dir/ci-tools-proof/installs.log")" 'source=ghcr-mirror exit=0')"
+rm "$record_dir/ci-tools-proof/installs.log"
+chmod 755 "$record_dir/tool"
+record_call success "$record_dir/tool" --expect-source ghcr-mirror
+check "a prior install's source cannot prove a later install" "$(is "$status" 1)"
+check "that later install is refused as unobserved" "$(contains "$out" 'no observation says which source served')"
+printf 'ci-fault-proxy: 504 CONNECT github.com:443\n' >> "$record_dir/ci-tools-proof/fault.log"
+record_call success "$record_dir/tool" --expect-source ghcr-mirror
+check "a refused primary request makes the second source the observed one" "$(is "$status" 0)"
+check "that record names the second source" "$(contains "$(<"$record_dir/ci-tools-proof/installs.log")" 'source=ghcr-mirror exit=0')"
+rm "$record_dir/ci-tools-proof/installs.log"
+record_call success "$record_dir/missing"
+check "missing installed object refuses" "$(is "$status" 1)"
+check "names the missing object" "$(contains "$out" "no installed object at $record_dir/missing")"
+check "missing object writes no record" "$(no_record)"
+printf '#!/bin/sh\nexit 0\n' > "$record_dir/wrong"
+chmod 755 "$record_dir/wrong"
+served "/github/example/probe-tool-a/releases/download/v1.0.0/${record_url##*/}"
+record_call success "$record_dir/wrong"
+check "wrong digest refuses" "$(is "$status" 1)"
+check "names the digest refusal" "$(contains "$out" 'not the pinned ones')"
+check "wrong digest writes no record" "$(no_record)"
+record_call failure "$record_dir/tool"
+check "refused outcome is left to report" "$(is "$status" 0)"
+check "a refused install never writes a success record" "$(no_record)"
+record_call success "$record_dir/tool"
+check "a tool found in place before this install window proves no fresh install" "$(is "$status" 1)"
+check "names the stale object" "$(contains "$out" 'predates this install window')"
+
+echo "case: the real model installer refuses a pairing mismatch before any download"
+pairing="$work/pairing"
+mkdir -p "$pairing/.github/actions/install-model-tools" "$pairing/.github/scripts" "$pairing/bin"
+cp "$root/.github/actions/install-model-tools/install.sh" "$pairing/.github/actions/install-model-tools/install.sh"
+cp "$script_dir/ci-tools.sh" "$pairing/.github/scripts/ci-tools.sh"
+python3 - "$root/.github/ci-tools.yaml" "$pairing/.github/ci-tools.yaml" <<'PY'
+import sys
+import yaml
+with open(sys.argv[1]) as handle:
+    document = yaml.safe_load(handle)
+for row in document["tools"]:
+    if row["name"] in ("quint-evaluator", "quint-evaluator-aarch64"):
+        row["version"] = "999.0.0"
+with open(sys.argv[2], "w") as handle:
+    yaml.safe_dump(document, handle, sort_keys=False)
+PY
+printf '#!/bin/sh\nprintf unexpected-download > "%s"\nexit 99\n' "$pairing/downloaded" > "$pairing/bin/curl"
+chmod 755 "$pairing/bin/curl"
+status=0
+PATH="$pairing/bin:$PATH" bash "$pairing/.github/actions/install-model-tools/install.sh" "$pairing/tools" \
+  > "$pairing/stdout" 2> "$pairing/stderr" || status=$?
+check "pairing mismatch exits nonzero" "$(is "$status" 1)"
+check "pairing refusal keeps stdout empty" "$(is "$([ -s "$pairing/stdout" ] && echo yes || echo no)" no)"
+check "pairing refusal occurs before tools directory creation" "$(is "$([ -e "$pairing/tools" ] && echo yes || echo no)" no)"
+check "pairing refusal performs no download" "$(is "$([ -e "$pairing/downloaded" ] && echo yes || echo no)" no)"
+check "pairing stderr names the mismatched evaluator" "$(contains "$(<"$pairing/stderr")" 'quint-evaluator')"
+
 # ---------------------------------------------------------------- hide-oci-clients and restore-oci-clients
 #
 # The clients these cases hide are stand-ins this file writes into two directories of its own.
@@ -547,4 +672,4 @@ run_rig "$manifest" held-member probe-tool-c "$held/probe.tar.gz" probe "$held/a
 check "exits 1" "$(is "$status" 1)"
 check "names the file" "$(contains "$out" "$held/absent")"
 
-summary "ci-tools-proof.sh ladder-report, inventory, matrix-report, hide-oci-clients, restore-oci-clients and held-member"
+summary "ci-tools-proof.sh ladder-report, inventory, per-machine matrix, real-file records, pairing refusal, OCI-client hiding and held members"

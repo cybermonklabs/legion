@@ -8,4 +8,5 @@ GATE = harness("ci_tools_proof_test", "Test the tool fallback rig", f"{SCRIPTS}/
     ("mise.lock", "`.github/scripts/ci-tools-proof.sh#inventory_facts` reads the lock beside the manifest to place the "
                   "rows .github/actions/install-mise installs, and `.github/scripts/ci-tools-proof.test.sh#disposable_tree` "
                   "copies the actual lock into each disposable tree"),
+    (".github/actions/install-model-tools/install.sh", "the pairing-refusal control runs the actual installer in a disposable checkout"),
 ])

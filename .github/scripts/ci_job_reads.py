@@ -2951,7 +2951,7 @@ TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.
 TOOL_BASE_STEP = "Find main's commit under this merge group"
 TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
-TOOL_ROWS_STEP = "Print every row beside the two call sites that read its digest"
+TOOL_ROWS_STEP = "Read the required install tuples from the manifest"
 TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
 TOOL_MISE_NOWHERE_STEP = "Check all five mise-row installs with nowhere to go failed, and failed in their own time"
 TOOL_VERSIONS_STEP = "Check every tool is the version its row pins"
@@ -2969,7 +2969,7 @@ TOOL_REPORT_STEP = "Report what this job ran on"
 TOOL_ARM_READ_STEP = "Read the Bun the release asset served"
 TOOL_ARM_WATCH_STEP = "Start the machine watch over both halves"
 # The step that reads every other -aarch64 row's healthy install against its row.
-TOOL_ARM_ROWS_STEP = "Read what the release assets served of the other arm64 rows"
+TOOL_ARM_ROWS_STEP = "Record the healthy mise tool rows"
 # The session message-wait suite's own job: the test job's one step that needs a database.
 SESSIONS_JOB = "sessions-script"
 SESSIONS_STEP = "Test the session message-wait script"

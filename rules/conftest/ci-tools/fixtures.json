@@ -760,11 +760,7 @@
         "path": "packages/envoy/infra/internal/pulumitest/pulumitest.go",
         "state": "text",
         "text": "package pulumitest\n\nconst DockerPluginVersion = \"4.4.4\"\n",
-        "lines": [
-          "package pulumitest",
-          "",
-          "const DockerPluginVersion = \"4.4.4\""
-        ]
+        "lines": ["package pulumitest", "", "const DockerPluginVersion = \"4.4.4\""]
       },
       {
         "path": "packages/envoy/loadtest/cluster/render-nats.sh",

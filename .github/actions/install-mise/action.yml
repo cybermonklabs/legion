@@ -64,9 +64,7 @@ runs:
             ;;
         esac
         machine=$(uname -m)
-        # The tool rows beside the mise row are the ones `tools: rows` installs, for this machine,
-        # in the order the tool step installs them. Each is written out as a `<tool>_row=`, which
-        # is how .github/scripts/tool-fallback-row-call-sites.sh finds this action reading it.
+        # The tool rows beside mise, in the order `tools: rows` installs them on this machine.
         case "$machine" in
           x86_64)
             row=mise golangci_row=golangci-lint shellcheck_row=shellcheck conftest_row=conftest

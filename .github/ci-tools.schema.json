@@ -5,59 +5,59 @@
   "type": "object",
   "required": ["path", "state", "root"],
   "properties": {
-    "path": {"const": ".github/ci-tools.yaml"},
+    "path": { "const": ".github/ci-tools.yaml" },
     "state": {
       "description": "parsed, or why the file could not be: missing, unreadable, undecodable or invalid (not YAML).",
       "const": "parsed"
     },
-    "root": {"$ref": "#/$defs/manifest"}
+    "root": { "$ref": "#/$defs/manifest" }
   },
   "$defs": {
     "mapping": {
       "type": "object",
       "required": ["kind", "fields"],
       "properties": {
-        "kind": {"const": "mapping"},
-        "fields": {"type": "object"}
+        "kind": { "const": "mapping" },
+        "fields": { "type": "object" }
       }
     },
     "text": {
       "description": "A field that is not empty once it is read as text.",
       "type": "object",
       "required": ["text"],
-      "properties": {"text": {"type": "string", "minLength": 1}}
+      "properties": { "text": { "type": "string", "minLength": 1 } }
     },
     "word": {
       "description": "A string that is not blank: a row's name, the registry.",
       "type": "object",
       "required": ["type", "text"],
       "properties": {
-        "type": {"const": "str"},
-        "text": {"type": "string", "minLength": 1}
+        "type": { "const": "str" },
+        "text": { "type": "string", "minLength": 1 }
       }
     },
     "digest": {
       "description": "64 lower-case hex characters, bare: the one literal goes into a sha256sum line and into a ghcr blob URL alike.",
       "type": "object",
       "required": ["text"],
-      "properties": {"text": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+      "properties": { "text": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
     },
     "manifest": {
       "description": "A mapping of registry: and tools:. registry names the package every ghcr-mirror row's copy lives in; tools holds at least one row; no_second_source is absent, null or a list.",
       "allOf": [
-        {"$ref": "#/$defs/mapping"},
+        { "$ref": "#/$defs/mapping" },
         {
           "properties": {
             "fields": {
               "required": ["registry", "tools"],
               "properties": {
-                "registry": {"$ref": "#/$defs/word"},
+                "registry": { "$ref": "#/$defs/word" },
                 "tools": {
                   "type": "object",
                   "required": ["kind", "items"],
                   "properties": {
-                    "kind": {"const": "sequence"},
-                    "items": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/row"}}
+                    "kind": { "const": "sequence" },
+                    "items": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/row" } }
                   }
                 },
                 "no_second_source": {
@@ -65,14 +65,17 @@
                     {
                       "type": "object",
                       "required": ["kind", "type"],
-                      "properties": {"kind": {"const": "scalar"}, "type": {"const": "NoneType"}}
+                      "properties": {
+                        "kind": { "const": "scalar" },
+                        "type": { "const": "NoneType" }
+                      }
                     },
                     {
                       "type": "object",
                       "required": ["kind", "items"],
                       "properties": {
-                        "kind": {"const": "sequence"},
-                        "items": {"type": "array", "items": {"$ref": "#/$defs/entry"}}
+                        "kind": { "const": "sequence" },
+                        "items": { "type": "array", "items": { "$ref": "#/$defs/entry" } }
                       }
                     }
                   ]
@@ -86,69 +89,94 @@
     "row": {
       "description": "One tool. The eleven fields every row carries, and two more its second_source decides. primary_source is one of the four words a primary may be written in: a copy this repository fills and the npm package Bun publishes beside its own release are no origin of the bytes, so ghcr-mirror and npm are written on the second side alone. second_source is one of the six words .github/scripts/ci-tools.sh names a source by. Only primary, mirror_member, second_member and the three primary_* fields may be empty.",
       "allOf": [
-        {"$ref": "#/$defs/mapping"},
+        { "$ref": "#/$defs/mapping" },
         {
           "properties": {
             "fields": {
               "required": [
-                "name", "version", "digest", "digest_of", "primary_source", "primary",
-                "primary_digest", "primary_digest_of", "primary_member", "second_source", "max_time"
+                "name",
+                "version",
+                "digest",
+                "digest_of",
+                "primary_source",
+                "primary",
+                "primary_digest",
+                "primary_digest_of",
+                "primary_member",
+                "second_source",
+                "max_time"
               ],
               "properties": {
-                "name": {"$ref": "#/$defs/word"},
-                "version": {"$ref": "#/$defs/text"},
-                "digest": {"allOf": [{"$ref": "#/$defs/text"}, {"$ref": "#/$defs/digest"}]},
-                "digest_of": {"$ref": "#/$defs/text"},
+                "name": { "$ref": "#/$defs/word" },
+                "version": { "$ref": "#/$defs/text" },
+                "digest": { "allOf": [{ "$ref": "#/$defs/text" }, { "$ref": "#/$defs/digest" }] },
+                "digest_of": { "$ref": "#/$defs/text" },
                 "primary_source": {
                   "type": "object",
                   "required": ["value"],
-                  "properties": {"value": {"enum": ["github-release", "pypi", "pulumi-releases", "helm-releases"]}}
+                  "properties": {
+                    "value": {
+                      "enum": ["github-release", "pypi", "pulumi-releases", "helm-releases"]
+                    }
+                  }
                 },
                 "primary_digest": {
                   "type": "object",
-                  "properties": {"text": {"type": "string", "pattern": "^(?:[0-9a-f]{64})?$"}}
+                  "properties": { "text": { "type": "string", "pattern": "^(?:[0-9a-f]{64})?$" } }
                 },
                 "second_source": {
                   "type": "object",
                   "required": ["value"],
                   "properties": {
-                    "value": {"enum": ["github-release", "ghcr-mirror", "npm", "pypi", "pulumi-releases", "helm-releases"]}
+                    "value": {
+                      "enum": [
+                        "github-release",
+                        "ghcr-mirror",
+                        "npm",
+                        "pypi",
+                        "pulumi-releases",
+                        "helm-releases"
+                      ]
+                    }
                   }
                 },
-                "max_time": {"$ref": "#/$defs/text"}
+                "max_time": { "$ref": "#/$defs/text" }
               }
             }
           }
         },
         {
-          "if": {"$ref": "#/$defs/second_source_is_ghcr_mirror"},
+          "if": { "$ref": "#/$defs/second_source_is_ghcr_mirror" },
           "then": {
             "properties": {
               "fields": {
                 "required": ["mirror_from", "mirror_member"],
-                "properties": {"mirror_from": {"$ref": "#/$defs/text"}}
+                "properties": { "mirror_from": { "$ref": "#/$defs/text" } }
               }
             }
           }
         },
         {
-          "if": {"$ref": "#/$defs/second_source_is_npm"},
+          "if": { "$ref": "#/$defs/second_source_is_npm" },
           "then": {
             "properties": {
               "fields": {
                 "required": ["npm_package", "npm_member"],
-                "properties": {"npm_package": {"$ref": "#/$defs/text"}, "npm_member": {"$ref": "#/$defs/text"}}
+                "properties": {
+                  "npm_package": { "$ref": "#/$defs/text" },
+                  "npm_member": { "$ref": "#/$defs/text" }
+                }
               }
             }
           }
         },
         {
-          "if": {"$ref": "#/$defs/second_source_is_an_address"},
+          "if": { "$ref": "#/$defs/second_source_is_an_address" },
           "then": {
             "properties": {
               "fields": {
                 "required": ["second_url", "second_member"],
-                "properties": {"second_url": {"$ref": "#/$defs/text"}}
+                "properties": { "second_url": { "$ref": "#/$defs/text" } }
               }
             }
           }
@@ -156,11 +184,31 @@
       ]
     },
     "second_source_is_ghcr_mirror": {
-      "properties": {"fields": {"required": ["second_source"], "properties": {"second_source": {"properties": {"value": {"const": "ghcr-mirror"}}, "required": ["value"]}}}},
+      "properties": {
+        "fields": {
+          "required": ["second_source"],
+          "properties": {
+            "second_source": {
+              "properties": { "value": { "const": "ghcr-mirror" } },
+              "required": ["value"]
+            }
+          }
+        }
+      },
       "required": ["fields"]
     },
     "second_source_is_npm": {
-      "properties": {"fields": {"required": ["second_source"], "properties": {"second_source": {"properties": {"value": {"const": "npm"}}, "required": ["value"]}}}},
+      "properties": {
+        "fields": {
+          "required": ["second_source"],
+          "properties": {
+            "second_source": {
+              "properties": { "value": { "const": "npm" } },
+              "required": ["value"]
+            }
+          }
+        }
+      },
       "required": ["fields"]
     },
     "second_source_is_an_address": {
@@ -170,7 +218,9 @@
           "required": ["second_source"],
           "properties": {
             "second_source": {
-              "properties": {"value": {"enum": ["github-release", "pypi", "pulumi-releases", "helm-releases"]}},
+              "properties": {
+                "value": { "enum": ["github-release", "pypi", "pulumi-releases", "helm-releases"] }
+              },
               "required": ["value"]
             }
           }
@@ -181,16 +231,16 @@
     "entry": {
       "description": "A no_second_source entry: the URL it declines, the digest its bytes are pinned at, the file that pins them, and why there is no second source.",
       "allOf": [
-        {"$ref": "#/$defs/mapping"},
+        { "$ref": "#/$defs/mapping" },
         {
           "properties": {
             "fields": {
               "required": ["url", "digest", "pinned_in", "why"],
               "properties": {
-                "url": {"$ref": "#/$defs/text"},
-                "digest": {"allOf": [{"$ref": "#/$defs/text"}, {"$ref": "#/$defs/digest"}]},
-                "pinned_in": {"$ref": "#/$defs/text"},
-                "why": {"$ref": "#/$defs/text"}
+                "url": { "$ref": "#/$defs/text" },
+                "digest": { "allOf": [{ "$ref": "#/$defs/text" }, { "$ref": "#/$defs/digest" }] },
+                "pinned_in": { "$ref": "#/$defs/text" },
+                "why": { "$ref": "#/$defs/text" }
               }
             }
           }
