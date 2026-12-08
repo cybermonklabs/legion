@@ -25,12 +25,7 @@ import {
   SESSION_ID,
 } from "./reference-surfaces";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
-import {
-  type Carets,
-  endSelectionHold,
-  holdSelectionReads,
-  keepDocumentView,
-} from "./unread-caret";
+import { endSelectionHold, holdSelectionReads, keepDocumentView, readCarets } from "./unread-caret";
 import { asUser } from "./users";
 
 /** What `watchPlainWrites` counted on the page. */
@@ -362,24 +357,6 @@ async function holdHighlighterWorker(context: BrowserContext): Promise<() => voi
   return releaseWorker;
 }
 
-/** The browser's caret and ProseMirror's head, as character offsets inside the block's code. */
-function codeCarets(code: Locator): Promise<Carets> {
-  return code.evaluate((element) => {
-    const view = window.__unreadCaretView;
-    if (view === undefined) throw new Error("the document editor's view is not kept");
-    const selection = window.getSelection();
-    const focus = selection?.focusNode ?? null;
-    let browser: number | null = null;
-    if (selection?.isCollapsed === true && focus !== null && element.contains(focus)) {
-      const range = document.createRange();
-      range.setStart(element, 0);
-      range.setEnd(focus, selection.focusOffset);
-      browser = range.toString().length;
-    }
-    return { browser, proseMirror: view.state.selection.head - view.posAtDOM(element, 0) };
-  });
-}
-
 for (const [key, offset] of [
   ["End", 10],
   ["ArrowRight", 1],
@@ -409,7 +386,7 @@ for (const [key, offset] of [
       await holdSelectionReads(page);
       await page.keyboard.press(key);
       // The key has finished; the held selectionchange and worker keep this window open.
-      const moved = await codeCarets(code);
+      const moved = await readCarets(code);
       expect(moved.browser, "the browser moved the caret").toBe(offset);
       expect(moved.proseMirror, "ProseMirror has not read the move").toBe(0);
       releaseWorker();
