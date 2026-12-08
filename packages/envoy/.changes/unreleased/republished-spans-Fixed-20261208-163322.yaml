@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The session registry's republished-record gap-laundering test and DecodeEntry-refusal
+  PutWithin test now bound their operations with the test binary's shared deadline and disable
+  bucket expiry instead of relying on fixed 15-second timeouts or a one-minute TTL. The
+  DecodeEntry-refusal test also sets its registry and NATS client request waits from the
+  remaining time to the test's shared give-up so slow server answers do not end early.
+time: 2026-12-08T16:33:22Z
+custom:
+    Issue: republished-spans

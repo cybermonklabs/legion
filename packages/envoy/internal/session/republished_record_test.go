@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A RePublish of another stream stores, at a session's key, a body that reads as the session's own
@@ -202,9 +203,9 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
-			r := openBindingRegistry(t, client)
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
+			// Disable expiry so a slow run cannot expire the record before the checks run.
+			r := openBindingRegistry(t, client, WithSessionTTL(0))
+			ctx := testwait.Context(t)
 			const victim, mark = "ses_edge_launder", "mark-chosen-by-the-writer"
 			if err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"OUT"}, Delivery: DeliveryConsumer}); err != nil {
 				t.Fatalf("register %s: %v", victim, err)
@@ -728,10 +729,12 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 // mark. Control: a record that names its own key carries its mark, as designed.
 func TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	r := openBindingRegistry(t, client)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	// Bound the owning client's requests and the registry handle's MaxWait by the test's shared
+	// give-up so a slow server answer or delete-marker read is not cut short by the defaults, and
+	// disable expiry so a slow run cannot expire the seeded records.
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	ctx := testwait.Context(t)
 	carried := func(sessionID, names string) string {
 		t.Helper()
 		if err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
