@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch read` of an issue's log (`--ref dispatch://<KEY>/log`) lists an
+  `artifact.references_indexed` event by its number, type, actor and time, with no summary: the
+  event records the first index of a document version and carries no text or version of its own.
+time: 2026-12-08T00:02:46Z
+custom:
+    Issue: pr6825

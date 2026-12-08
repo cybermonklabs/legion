@@ -10,20 +10,25 @@ Most of refs works inside a caller's transaction, and a write path's reads and w
 Refs imports the store for its advisory owner locks and its write batch, and takes no row lock on an owner table.
 
 An issue's first spec has no stored address while the create checks its block pointers.
+The request mints the spec's UUID with `uuid.NewString` inside its transaction, before the project's owner lock.
 Under the project's owner lock, `createIssueFrom` registers the spec's `DocumentAddress` on the ledger, by artifact UUID.
 The address holds the `<issue>/spec` reference key, the issue, project, pending parent and canonical `dispatch://` reference.
-`pmdoc.CheckIntroducedBlockPointers` refuses pointers that break the rules; `ResolveBlockTargets` looks up their targets using that address without writing the index.
-It uses the proposed blocks for a pointer into the writing document and the block index for a pointer into another document.
-It reads the block index and checks the missed documents for index debt in one statement, so settlement cannot clear the debt between those reads.
-When the index version is null or below the latest version, it resolves any remaining misses from that version's blocks.
+Before the owner lock, `ReadCreatedSpecReferences` reads stored mention targets, short-id candidates, pointer targets and the parent's ancestors under the dependency locks where needed.
+Under the owner lock, `pmdoc.CheckIntroducedBlockPointers` refuses pointers that break the rules; `ResolveBlockTargets` combines those stored readings with the new address without writing the index.
+It uses the proposed blocks for a pointer into the writing document and the block index for a pointer into another document; only the latter consumes the ancestor reading.
 
-An issue create resolves the spec's references in its own transaction, under the project's owner lock, as every version write resolves its own (`docs.Ledger.IndexCreatedSpec`), before its write phase inserts the issue's and the spec's rows.
-`createIssueFrom` registers the spec's address (`RegisterPendingArtifact`, above) and the issue's key (`RegisterPendingIssue`) on the ledger, and a reference read of the transaction answers for those queued rows from it as for stored ones (`refs.Pending`, merged by `resolveIssueTargets` and `scanArtifactTargets`), so a self-reference resolves to the issue and the spec the create is writing.
+An issue create resolves its spec's references in two phases in its own transaction (`docs.Ledger.IndexCreatedSpec`).
+The stored-target phase runs before the project's owner lock and retains hits, misses and errors for the ordinary resolvers.
+Under the lock, `createIssueFrom` registers the spec's address (`RegisterPendingArtifact`, above) and the issue's key (`RegisterPendingIssue`).
+The ordinary readers merge those queued rows (`refs.Pending`) and every same-spec ask registered before ask indexing, so self-references and one new ask's `#id` naming another resolve before any of their rows are inserted.
 A spec of more than 2,000 blocks still indexes its document mentions and typed nodes in the create; its remaining blocks and their links are left to `indexOwedDocument` after the commit, under the document owner's lock.
 
 Only a document registered pending by this transaction (`Ledger.RegisterPendingArtifact`) starts with known-empty block, reference and excerpt records on the ledger.
-The caller registers only a UUID minted in that transaction: by the create's owner-lock-and-number statement, or by `QueueNewArtifact` for a new-document upload.
-The index skips six stored-state reads: blocks, block references, the block stand, cited blocks, held reference targets and moved excerpts.
+The caller registers only a fresh UUID for the artifact the running transaction creates: `createIssueFrom` uses `uuid.NewString` before the owner lock, and `QueueNewArtifact` mints a new-document upload's id in the database.
+The index skips stored-state reads for blocks, block references, the block stand, cited blocks, held reference targets and moved excerpts.
+Pending registration also supplies the initial version number and address, skips check-result reads for the new document, and supplies the empty append-gate state when the document belongs to a pending issue or no issue.
+For a pending issue's spec, shown-answer reads find no answered ask to copy, and the question map uses the pending document and queued asks.
+`ReadAskOpening` initializes the new asks' reference and part indexes only for the ids it minted and reuses its pre-lock fleet read for deferred excerpts.
 Later indexing sees the ledger's queued blocks, links, stand, reference targets and excerpt records, never an empty answer substituted for them.
 `BlockIndexing.CitedBy` reads queued citations, and `ExcerptIndex` keeps the record rule's per-row stamps, freshness and owed state across those plans.
 The block-parent comparison stays a read under the lock: it is keyed by the reference address, which an earlier document could have held (`heldBlockParentDifferences`).
@@ -32,7 +37,7 @@ An upload or edit of an existing document, and settlement, has no pending regist
 The create prepares the mention scan and, for a spec of 2,000 blocks or fewer, the indexable blocks' hashes and excerpt cuts before any create lock (`docs.PrepareSeed`, `PrepareBlockTexts`); a new-document upload prepares them inside its transaction.
 They use the server's static origins for dashboard URLs.
 Each mentioned target's excerpt is still cut under the lock (`refs.MentionExcerpts`).
-`Reader.ResolveMentions` still resolves the prepared candidates in the indexing transaction, and `PlanBlocks` consumes the prepared block text through its ordinary plan.
+`Reader.ResolveMentions` merges pending targets under the lock with the stored readings made before it, and `PlanBlocks` consumes the prepared block text through its ordinary plan.
 Every other version keeps that plan's existing text work.
 An ask repair that changes the seed refreshes the prepared products before they are consumed.
 

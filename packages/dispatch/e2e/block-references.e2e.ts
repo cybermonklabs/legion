@@ -12,7 +12,6 @@ import {
   editComment,
   getArtifactText,
   getIssue,
-  getIssueEvents,
   latestVersion,
 } from "./api";
 import { blockId } from "./editor";
@@ -326,7 +325,8 @@ for (const { outline, title } of [
   },
 ]) {
   // SLOW(>=2s): an actual missing response precedes the create, then the page waits for the
-  // real index settlement and the event scheduler's refetch of that same cache entry.
+  // block-index reconciliation's first index of the new spec, up to its 30 s idle interval plus
+  // the pass itself, and the event scheduler's refetch of that same cache entry.
   test(title, async ({ page }, testInfo) => {
     const host = await createIssue({
       project: "CORE",
@@ -334,28 +334,20 @@ for (const { outline, title } of [
       title: "Future block citation",
     });
     expect(host.key).toBe("CORE-1");
-    // Finish the host's own deferred index before opening it: a late host settlement must not
-    // refresh the outline's batch after the target is created and rescue the negative control.
-    await expect
-      .poll(async () =>
-        (await getIssueEvents(host.key)).some(
-          (event) =>
-            event.type === "artifact.references_indexed" &&
-            event.payload.artifact_id === host.primary_artifact_id
-        )
-      )
-      .toBe(true);
+    // The host's spec is within the inline bound, so its create indexes it in its own transaction
+    // and appends no `artifact.references_indexed`: no later index of the host can refresh the
+    // outline's batch after the target is created and rescue the negative control.
     const targetKey = "CORE-2";
     const block = "callout-1";
-    // Until its document exists, the outline's one names read answers the block 200 with
+    // Until its spec's first index, the outline's one names read answers the block 200 with
     // `gone: true`, and the legacy Conversation's graph read of it answers 404. The settlement
     // names the block in `references_changed` under its canonical address (`refs.BlockRef`),
-    // and the build before the fix already reads again a graph read opened on exactly that
-    // address (`changedReferenceTargets`). So the Conversation cites the block under the spec's
-    // slug, the other address of the same block (`text.TargetID`), whose 404 only the
-    // settlement's own rule can read again. No rule of the build before the fix reads a names
-    // read again on this event, whatever the payload names, so the outline cites the canonical
-    // address.
+    // and another rule reads again a graph read opened on exactly an address the payload names
+    // (`changedReferenceTargets`). So the Conversation cites the block under the spec's slug,
+    // the other address of the same block (`text.TargetID`), whose 404 only the settlement's own
+    // rule reads again (`appendDocumentPanel`). Only the settlement's own case of
+    // `referenceNameTargets` reads a names read again on this event, whatever the payload names,
+    // so the outline cites the canonical address.
     const address = outline
       ? `dispatch://${targetKey}/spec#b-${block}`
       : `dispatch://${targetKey}/artifact/spec#b-${block}`;
@@ -446,15 +438,27 @@ for (const { outline, title } of [
     expect(new URL(opened).pathname).toBe(path);
 
     // The corpus supplies an authored stable id in the very first spec; blockId() would wait
-    // for indexing and destroy the pre-create missing state this row needs.
+    // for indexing and destroy the pre-create missing state this row needs. The plain 2,000-item
+    // list after it renders 2,001 blocks (`api/block_index_deferral_test.go`), past the 2,000 a
+    // version write indexes in its own request (`deferBlockIndexBlocks`,
+    // `docs/reference_excerpts.go`), so the create leaves the spec's blocks owed, and the
+    // block-index reconciliation's first index of them appends the event the page must act on
+    // (`indexOwedDocument`, `docs/block_index.go`). The list's items hold no reference.
     const target = await createIssue({
       project: "CORE",
-      spec: fixture("callout").markdown,
+      spec: `${fixture("callout").markdown}\n\n${"- x\n".repeat(2_000)}`,
       title: "First indexed block",
     });
     expect(target.key).toBe(targetKey);
+    // On an idle server the reconciliation waits 30 s between passes
+    // (`BlockIndexReconcileInterval`, `docs/block_index.go`), so the event can come that interval
+    // after the create; the poll waits for it and 15 s more for the pass itself, inside the row's
+    // 60 s.
     await expect
-      .poll(() => indexed.find((event) => event.payload.artifact_id === target.primary_artifact_id))
+      .poll(
+        () => indexed.find((event) => event.payload.artifact_id === target.primary_artifact_id),
+        { timeout: 45_000 }
+      )
       .toMatchObject({
         issue_key: targetKey,
         payload: { artifact_id: target.primary_artifact_id },
@@ -469,10 +473,10 @@ for (const { outline, title } of [
     });
     expect(settlement?.artifact_id ?? null).toBeNull();
     if (!outline) {
-      // The build before the fix reads a graph read again when a `references_changed` entry
-      // names its exact address, and reads every graph read again when the payload lists a
-      // truncated kind it does not know (`EVERY_REFERENCE_READ`). Either would rescue the 404
-      // without the fix, so neither may be what this payload holds.
+      // Two other rules read a graph read again: one opened on an address a `references_changed`
+      // entry names, and every one when the payload lists a truncated kind this page does not
+      // know (`changedReferenceTargets`, `EVERY_REFERENCE_READ`). Either would rescue the 404
+      // without the settlement's own rule, so the payload may hold neither.
       expect(
         (settlement?.payload.references_changed ?? []).filter((changed) => changed.ref === address)
       ).toEqual([]);

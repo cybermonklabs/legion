@@ -288,7 +288,7 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # Build A's dashboard (web/dist) once after the contracts. The browser steps run
+      # Build A's dashboard (web/dist) once after the contracts. The browser step runs
       # `e2e:multiprocess:run`, not `e2e:multiprocess`, which builds the contracts and A's dashboard.
       # B uses the previous build's own web/ via DISPATCH_E2E_WEB_DIST_B, so this job needs no
       # web/dist-b.
