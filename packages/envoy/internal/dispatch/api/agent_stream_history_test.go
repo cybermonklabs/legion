@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +69,145 @@ func TestAgentStreamHistoryRequiresBeforeInOpenAPI(t *testing.T) {
 		}
 		t.Fatalf("GET %s declares no before query parameter", path)
 	})
+}
+
+func TestAgentStreamHistoryDeclaresUnsupportedProbeInOpenAPI(t *testing.T) {
+	t.Parallel()
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		tree, _ := readOpenAPITreeOf(t, version)
+		root := tree.(map[string]any)
+		path := fmt.Sprintf("/api/v%d/agents/{session_id}/stream/history", version)
+		operation := openAPIAt(root, "paths", path, "get")
+		parameters, _ := operation["parameters"].([]any)
+		found := false
+		for _, parameter := range parameters {
+			declared, _ := parameter.(map[string]any)
+			if declared["name"] != "answer_unsupported" || declared["in"] != "query" {
+				continue
+			}
+			found = true
+			if declared["required"] == true || openAPIAt(declared, "schema")["type"] != "boolean" {
+				t.Errorf("GET %s declares answer_unsupported as %v, want an optional boolean", path, declared)
+			}
+		}
+		if !found {
+			t.Errorf("GET %s declares no answer_unsupported query parameter", path)
+		}
+		schema := openAPIAt(root, "components", "schemas", "AgentStreamHistoryResponse")
+		if supported := openAPIAt(schema, "properties", "supported"); supported["type"] != "boolean" ||
+			slices.Contains(openAPIRequiredOf(t, "AgentStreamHistoryResponse", schema), "supported") {
+			t.Errorf("history supported = %v, want an optional non-nullable boolean", supported)
+		}
+		description, _ := operation["description"].(string)
+		for _, text := range []string{"answer_unsupported=true", "supported:false", "400 INVALID_QUERY", "409 AGENT_HISTORY_NO_ANSWER"} {
+			if !strings.Contains(description, text) {
+				t.Errorf("GET %s description omits %q", path, text)
+			}
+		}
+	})
+}
+
+func TestAgentStreamHistoryRejectsUnsupportedAnswerOutsideAProbeBeforeRelaying(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	source := &historyTestSource{Memory: agentstream.NewMemory(), history: func(context.Context, string, string) (agentstream.Frame, error) {
+		calls++
+		return agentstream.Frame(agentHistoryEmptyPage), nil
+	}}
+	handler, _, _ := newTestServer(t, testServerOptions{agentStream: source})
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, query := range []string{
+			"answer_unsupported=true",
+			"before=&answer_unsupported=true",
+			"before=cursor&answer_unsupported=true",
+			"before=cursor&answer_unsupported=false",
+			"before=probe&answer_unsupported=",
+			"before=probe&answer_unsupported=1",
+			"before=probe&answer_unsupported=TRUE",
+			"before=probe&answer_unsupported=true&answer_unsupported=false",
+		} {
+			t.Run(version+"/"+query, func(t *testing.T) {
+				response := dispatchRequest(t, handler, http.MethodGet, version+agentHistoryPath+"?"+query, nil, "alice")
+				requireHistoryRefusal(t, response, apicode.InvalidQuery)
+			})
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("invalid probe queries reached history %d times", calls)
+	}
+}
+
+func TestAgentStreamHistoryProbeAnswersUnsupportedWithoutAnHTTPError(t *testing.T) {
+	t.Parallel()
+	const page = "{\n \"v\":1,\"kind\":\"history\",\"session_id\":\"" + plannerSessionID +
+		"\",\"frames\":[],\"supported\":true,\"extension\":\"kept\"}"
+	const unsupported = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[],"supported":false}` + "\n"
+	var reply agentstream.Frame
+	var replyError error
+	source := &historyTestSource{Memory: agentstream.NewMemory(), history: func(ctx context.Context, session, before string) (agentstream.Frame, error) {
+		if session != plannerSessionID || before != "probe" {
+			t.Errorf("history requested (%q, %q), want (%q, probe)", session, before, plannerSessionID)
+		}
+		if _, bounded := ctx.Deadline(); !bounded {
+			t.Error("probe request did not have a deadline")
+		}
+		return reply, replyError
+	}}
+	handler, _, _ := newTestServer(t, testServerOptions{agentStream: source})
+	for _, test := range []struct {
+		name  string
+		reply string
+		err   error
+	}{
+		{name: "no responder", err: agentstream.ErrNoResponder},
+		{name: "deadline", err: context.DeadlineExceeded},
+		{name: "invalid reply", reply: `{"v":1,"kind":"history","frames":[]}`},
+		{name: "empty reply"},
+		{name: "valid page", reply: page},
+		{name: "empty page", reply: agentHistoryEmptyPage},
+		{name: "relay failure", err: errors.New("private source diagnostic")},
+	} {
+		reply, replyError = agentstream.Frame(test.reply), test.err
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			for _, form := range []struct {
+				query       string
+				unsupported bool
+			}{
+				{query: "before=probe"},
+				{query: "before=probe&answer_unsupported=false"},
+				{query: "before=probe&answer_unsupported=true", unsupported: true},
+			} {
+				t.Run(test.name+"/"+version+"/"+form.query, func(t *testing.T) {
+					response := dispatchRequest(t, handler, http.MethodGet, version+agentHistoryPath+"?"+form.query, nil, "alice")
+					switch {
+					case test.name == "relay failure":
+						requireHistoryRefusal(t, response, apicode.StreamUnavailable)
+						if strings.Contains(response.Body.String(), "private source diagnostic") {
+							t.Error("relay failure exposed the source's error text")
+						}
+					case test.name == "valid page" || test.name == "empty page":
+						requireHistoryPage(t, response, test.reply)
+					case form.unsupported:
+						requireHistoryPage(t, response, unsupported)
+					default:
+						requireHistoryRefusal(t, response, apicode.AgentHistoryNoAnswer)
+					}
+				})
+			}
+		}
+	}
+	if source.Watches(plannerSessionID) != 0 || source.Viewers(plannerSessionID) != 0 {
+		t.Fatal("a history probe must not attach a viewer")
+	}
+}
+
+func TestAgentStreamHistoryProbeRequiresARelay(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		response := dispatchRequest(t, handler, http.MethodGet, version+agentHistoryPath+"?before=probe&answer_unsupported=true", nil, "alice")
+		requireHistoryRefusal(t, response, apicode.StreamUnavailable)
+	}
 }
 
 func TestAgentStreamHistoryRequiresTheLiveViewCredentialBeforeRequesting(t *testing.T) {
@@ -205,19 +345,25 @@ func TestAgentStreamHistoryDistinguishesNoAnswerFromAnEmptyPageAndRelayFailure(t
 		}
 	}}
 	handler, _, _ := newTestServer(t, testServerOptions{agentStream: source})
-	target := "/api/v2" + agentHistoryPath + "?before="
-	get := func(cursor string) *httptest.ResponseRecorder {
-		return dispatchRequest(t, handler, http.MethodGet, target+cursor, nil, "alice")
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run(version, func(t *testing.T) {
+			target := version + agentHistoryPath + "?before="
+			get := func(cursor string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodGet, target+cursor, nil, "alice")
+			}
+			requireHistoryRefusal(t, get("probe"), apicode.AgentHistoryNoAnswer)
+			requireHistoryRefusal(t, get("cursor"), apicode.AgentHistoryNoAnswer)
+			requireHistoryRefusal(t, get("slow"), apicode.AgentHistoryNoAnswer)
+			failure := get("failed")
+			requireHistoryRefusal(t, failure, apicode.StreamUnavailable)
+			if strings.Contains(failure.Body.String(), "private source diagnostic") {
+				t.Error("relay failure exposed the source's error text")
+			}
+			memory.SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
+			requireHistoryPage(t, get("probe"), agentHistoryEmptyPage)
+			memory.SetHistory(plannerSessionID, "probe", nil)
+		})
 	}
-	requireHistoryRefusal(t, get("probe"), apicode.AgentHistoryNoAnswer)
-	requireHistoryRefusal(t, get("slow"), apicode.AgentHistoryNoAnswer)
-	failure := get("failed")
-	requireHistoryRefusal(t, failure, apicode.StreamUnavailable)
-	if strings.Contains(failure.Body.String(), "private source diagnostic") {
-		t.Error("relay failure exposed the source's error text")
-	}
-	memory.SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
-	requireHistoryPage(t, get("probe"), agentHistoryEmptyPage)
 }
 
 func TestAgentStreamHistoryFixtureFansOutAndResets(t *testing.T) {

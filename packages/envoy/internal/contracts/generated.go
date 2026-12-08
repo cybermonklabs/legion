@@ -1017,6 +1017,10 @@ const (
 	AgentStreamHistoryBytes       = 524288
 )
 
+// AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
+// at all, without reading turns.
+const AgentStreamHistoryProbe = "probe"
+
 // The live stream's stop timeout and limits, shared with the session and the viewer.
 // Turn IDs and reasons are counted as Unicode code points.
 const (

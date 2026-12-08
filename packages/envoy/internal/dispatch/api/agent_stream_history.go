@@ -14,16 +14,20 @@ import (
 type agentStreamHistoryQuery struct {
 	// Before is a required, opaque cursor of at most 256 UTF-8 bytes. Use probe to check support.
 	Before string `query:"before" required:"true"`
+	// AnswerUnsupported, true, answers an unsupported probe with 200 and supported:false.
+	// Its presence is valid only beside before=probe, even when false.
+	AnswerUnsupported *bool `query:"answer_unsupported"`
 }
 
-// agentStreamHistoryResponse declares the HTTP response shape. The handler writes the original
-// reply bytes. Individual frames are opaque to the relay, just as on the live socket.
+// agentStreamHistoryResponse declares the HTTP response shape and the unsupported probe answer.
+// A valid session reply is written unchanged; individual frames are opaque to the relay.
 type agentStreamHistoryResponse struct {
 	Version   int    `json:"v"`
 	Kind      string `json:"kind" enum:"history"`
 	SessionID string `json:"session_id"`
 	Frames    []any  `json:"frames" nullable:"false"`
 	Earlier   string `json:"earlier,omitempty"`
+	Supported *bool  `json:"supported,omitempty"`
 }
 
 func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
@@ -32,9 +36,14 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.SessionIDInput, problem)
 		return
 	}
-	before := v2Query[agentStreamHistoryQuery](r).Before
+	query := v2Query[agentStreamHistoryQuery](r)
+	before := query.Before
 	if !agentstream.ValidHistoryCursor(before) {
 		writeInvalidHistoryCursor(w, r)
+		return
+	}
+	if query.AnswerUnsupported != nil && before != contracts.AgentStreamHistoryProbe {
+		writeError(w, r, apicode.InvalidQuery, "answer_unsupported is valid only with before=probe")
 		return
 	}
 	source := s.deps.AgentStream
@@ -56,6 +65,15 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "private, no-store")
 		_, _ = w.Write(frame)
+		return
+	}
+	if query.AnswerUnsupported != nil && *query.AnswerUnsupported {
+		supported := false
+		w.Header().Set("Cache-Control", "private, no-store")
+		WriteJSON(w, http.StatusOK, agentStreamHistoryResponse{
+			Version: contracts.AgentStreamProtocol, Kind: "history", SessionID: sessionID,
+			Frames: []any{}, Supported: &supported,
+		})
 		return
 	}
 	writeError(w, r, apicode.AgentHistoryNoAnswer, "the session did not answer with a valid history page")

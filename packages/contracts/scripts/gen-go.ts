@@ -3,6 +3,7 @@ import { dirname, relative, resolve } from "node:path";
 
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
+  AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
@@ -1268,6 +1269,10 @@ const (
 	AgentStreamHistoryMessages = ${AGENT_STREAM_LIMITS.historyMessages}
 	AgentStreamHistoryBytes = ${AGENT_STREAM_LIMITS.historyBytes}
 )
+
+// AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
+// at all, without reading turns.
+const AgentStreamHistoryProbe = ${JSON.stringify(AGENT_STREAM_HISTORY_PROBE)}
 
 // The live stream's stop timeout and limits, shared with the session and the viewer.
 // Turn IDs and reasons are counted as Unicode code points.

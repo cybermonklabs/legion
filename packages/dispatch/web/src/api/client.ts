@@ -1912,11 +1912,16 @@ export class DispatchApiClient {
     );
   }
 
-  getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
+  getAgentStreamHistory(
+    sessionID: string,
+    before: string,
+    signal: AbortSignal,
+    answerUnsupported?: boolean
+  ) {
     return this.read(
       "/api/v1/agents/{session_id}/stream/history",
       { session_id: sessionID },
-      { before },
+      { before, answer_unsupported: answerUnsupported },
       { signal }
     );
   }

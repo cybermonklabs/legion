@@ -428,9 +428,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       });
     };
     void api
-      .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
+      .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal, true)
       .then(
-        () => reportSupport(true),
+        (page) => reportSupport(page.supported !== false),
         (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)
       );
   }, [probeReplay, scope, update]);

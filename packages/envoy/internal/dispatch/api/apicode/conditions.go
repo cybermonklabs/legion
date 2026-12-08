@@ -90,7 +90,8 @@ var (
 var (
 	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
 	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
-	HistoryUnanswered     = Condition{"session did not answer with a valid history page"}
+	HistoryProbeRequired  = Condition{"answer_unsupported supplied with an agent history cursor other than probe"}
+	HistoryUnanswered     = Condition{"session did not answer with a valid history page and answer_unsupported is not true"}
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
