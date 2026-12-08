@@ -697,7 +697,7 @@ WebKit runs the rows a WebKit decision can change, and nothing else: it selects 
 `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
 Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
-cell: `markdown-table-width`'s wide-places row.
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
@@ -886,7 +886,7 @@ Firefox runs the rows a Firefox decision can change, and nothing else: it select
 `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
 Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
-cell: `markdown-table-width`'s wide-places row.
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.

@@ -339,14 +339,11 @@ function readTableOnce(table: Locator): Promise<TableReading> {
   );
 }
 
-/** Logs `reading` and attaches it, with a picture of the table where asked, for a person to
- *  read. */
+/** Logs `reading` and attaches it, for a person to read. */
 async function keepReading(
   where: string,
-  table: Locator,
   reading: TableReading,
-  testInfo: TestInfo,
-  picture: boolean
+  testInfo: TestInfo
 ): Promise<void> {
   const columns = reading.columns.map((column) => ({
     content: column.content,
@@ -362,10 +359,6 @@ async function keepReading(
     body: JSON.stringify(summary, null, 2),
     contentType: "application/json",
   });
-  if (picture) {
-    const body = await table.screenshot();
-    await testInfo.attach(`${where}.png`, { body, contentType: "image/png" });
-  }
 }
 
 /** Which of a table's three layouts the frame and the probe's widths call for. */
@@ -549,22 +542,22 @@ async function readWideTable(
   await expect(table, `${where}: one table`).toHaveCount(1);
   await expect(table.locator("th"), `${where}: the table's headings`).toHaveText(wide.headings);
   const reading = await readTable(where, table);
-  await keepReading(where, table, reading, testInfo, true);
+  await keepReading(where, reading, testInfo);
   expect(expectLayout(where, reading), `${where}: the table's layout`).toBe(wide.layout);
   wide.expectShape?.(where, reading);
   await test.step(`${where}: the page does not scroll sideways`, () =>
     assertPageFits(table.page()));
 }
 
-// SLOW(>=2s): stores a spec, four comments and four Inbox threads, then opens the spec page, the
-// Conversation tab and the Inbox and reads each table once its fonts load.
+// SLOW(>=2s): stores a spec, four comments and four Inbox threads, then opens the spec page and
+// reads each of its five tables once its fonts load.
 // @webkit @firefox: each engine must give a table's room above its columns' narrowest widths to
 // the columns whose words wrap, from each column's one-line width.
-test("a Markdown table with long text takes the width of the spec page, the Conversation tab and the Inbox's reading pane @webkit @firefox", async ({
+test("a Markdown table with long text takes the width of the spec page @webkit @firefox", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize(WIDE);
-  const { issue, posts, reference } = await seedWidePlaces();
+  const { issue, reference } = await seedWidePlaces();
 
   await page.goto(`/issues/${issue.key}/spec`);
   await pinFontFaces(page);
@@ -579,7 +572,7 @@ test("a Markdown table with long text takes the width of the spec page, the Conv
     "spec (e): the cited document is drawn by its name"
   ).toContainText(LONG_NAME.slice(0, 40));
   const cites = await readTable("spec (e)", cited);
-  await keepReading("spec (e)", cited, cites, testInfo, true);
+  await keepReading("spec (e)", cites, testInfo);
   expect(expectLayout("spec (e)", cites), "spec (e): the table's layout").toBe("frame");
   const note = cites.columns[1];
   const title = cites.reference;
@@ -592,16 +585,40 @@ test("a Markdown table with long text takes the width of the spec page, the Conv
   const capped = "spec (e): the reference is no wider than 24em";
   expect(title.width, capped).toBeLessThanOrEqual(title.em24 + WIDTH_TOLERANCE);
   await test.step("spec (e): the page does not scroll sideways", () => assertPageFits(page));
+});
+
+// SLOW(>=2s): stores a spec, four comments and four Inbox threads, then opens the Conversation
+// tab and reads each comment's table once its fonts load.
+// @webkit @firefox: each engine must give a table's room above its columns' narrowest widths to
+// the columns whose words wrap, from each column's one-line width.
+test("a Markdown table with long text takes the width of the Conversation tab @webkit @firefox", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize(WIDE);
+  const { issue, posts } = await seedWidePlaces();
 
   await page.goto(`/issues/${issue.key}/conversation`);
+  await pinFontFaces(page);
   for (const [at, wide] of WIDE_TABLES.entries()) {
     const post = posts[at];
     if (post === undefined) throw new Error(`no comment holds table (${wide.name})`);
     const turn = await expandedComment(page, post.comment);
     await readWideTable(`Conversation (${wide.name})`, turn.locator(POST_TABLE), wide, testInfo);
   }
+});
+
+// SLOW(>=2s): stores a spec, four comments and four Inbox threads, then opens the Inbox and reads
+// each thread's table in the reading pane once its fonts load.
+// @webkit @firefox: each engine must give a table's room above its columns' narrowest widths to
+// the columns whose words wrap, from each column's one-line width.
+test("a Markdown table with long text takes the width of the Inbox's reading pane @webkit @firefox", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize(WIDE);
+  const { posts } = await seedWidePlaces();
 
   await page.goto("/");
+  await pinFontFaces(page);
   for (const [at, wide] of WIDE_TABLES.entries()) {
     const post = posts[at];
     if (post === undefined) throw new Error(`no thread holds table (${wide.name})`);
@@ -939,7 +956,7 @@ async function readPlaceTable(
   expect(columns, `${place}: four columns in every row`).toEqual([4, 4, 4, 4, 4, 4]);
   expect(words, `${place}: a 60-word cell`).toBe(60);
   const reading = await readTable(place, table);
-  await keepReading(place, table, reading, testInfo, false);
+  await keepReading(place, reading, testInfo);
   expect(expectLayout(place, reading), `${place}: the table's layout`).toBe("scroll");
   await test.step(`${place}: page does not scroll sideways`, () => assertPageFits(table.page()));
   expect(look["right-aligned cell text-align"], `${place}: right-aligned cell text-align`).toBe(
