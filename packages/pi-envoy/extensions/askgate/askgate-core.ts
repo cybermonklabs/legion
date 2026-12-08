@@ -1517,7 +1517,7 @@ export interface ScopedCommand {
   stdinFileFlag?: string;
   /** `--path-file` chooses another path after the gate has no way to bind it. */
   unsafeFile?: UnsafeFile;
-  /** A `dispatch artifact` upload of a markdown document, reviewed against failure 10 alone. */
+  /** A possible document upload. Its mapped arguments decide whether failure-10 review applies. */
   upload?: true;
   /** The name's value and actual argv word: mapping it may decide the type, but posts no bytes. */
   uploadName?: { value: string; word: string };
