@@ -415,12 +415,12 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 	rig.open(t, "ses_edge_one_token")
 }
 
-// A socket whose client reads nothing, with a data frame's write blocked on it, is closed within
-// the close grace of the close's start (relaySocketCloseGrace, which the row lowers), after a
-// revoke and at the listener's stop: its close write is given the grace past the close's start as
-// its deadline, and once that write fails the connection is dropped, and the stop returns, while
-// the blocked write still waits. A write blocked on such a client holds the connection for up to
-// relaySocketWriteWait, so neither the close nor the watch's ping, the drop nor the stop may wait
+// After a revoke or the listener's stop, the close write gets a real close-grace deadline
+// (relaySocketCloseGrace, which the row lowers). It times out behind the held writer. The client's
+// read and, for the stop, the stop call complete before the writer is released. These are ordered
+// events, not elapsed drop or stop bounds. A write blocked on such a client holds the connection
+// for up to relaySocketWriteWait, so neither the close nor the watch's ping, the drop nor the stop
+// may wait
 // for it. The row holds the socket's writer inside its write of a frame at the gate (heldWrites),
 // which holds gorilla/websocket's write lock, queues a second frame behind it, runs the socket's
 // checks on a fake clock only the row moves (withSocketClock), and reads each close and ping the
@@ -434,10 +434,11 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // is established. The upgrade's DPoP proof is accepted through ciphertoken.ProofClockSkew plus
 // ciphertoken.ProofLifespan (61 s) after its issue time. These bounds can fail setup but cannot
 // prove the later close, drop or stop.
-// Every other real bound on the row's path is past the run (the read deadline,
+// Every other real bound on the row's path is past a prescribed bounded run (the read deadline,
 // three check intervals of testwait.PastTheRun; each data write's and ping's deadline; the token's
 // life; the upgrade's and the dial's handshake) or at the give-up (each ask of the broker,
-// on a client and transport with no timeout; the dial; both frames' flushes). Controls: end taking
+// on a client and transport with no timeout; the dial; both frames' flushes). The long spans are
+// finite: 24 h, or 72 h for the reader. With -timeout 0, the give-up has no deadline. Controls: end taking
 // the data writers' lock (no close write comes), the watch writing its ping in line (the revoke row's next
 // check is never armed), end dropping the connection after a failed close write on a timer of the
 // sockets' clock (the client's read never ends), or the stop waiting for the socket's pump (the

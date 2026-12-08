@@ -967,7 +967,7 @@ func (rec *controlWrites) write(conn *websocket.Conn, kind int, data []byte, dea
 // flood publishes n relay frames of 512 KiB on session's relay subject, far more than a
 // connection's buffers hold when n is in the tens, and returns once the server holds them, within
 // the bound nats.go's Flush sets. Each names an event of relaySocketProject as its stored subject,
-// which the edge's rule passes (edgeFrameVerdict), so each is written to the socket.
+// so each is eligible for forwarding (edgeFrameVerdict). Queue and budget limits can still drop frames.
 func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
 	if err := publishFlood(t, url, session, n).Flush(); err != nil {
@@ -975,8 +975,8 @@ func flood(t *testing.T, url, session string, n int) {
 	}
 }
 
-// publishFlood publishes flood's n frames on a connection of its own and answers that
-// connection, the frames not yet flushed, for a row that bounds the flush by its own give-up.
+// publishFlood publishes flood's n frames on a connection of its own and returns it without waiting
+// for an explicit flush. The caller chooses the flush context.
 func publishFlood(t *testing.T, url, session string, n int) *natsgo.Conn {
 	t.Helper()
 	publisher := testnats.Connect(t, url)

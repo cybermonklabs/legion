@@ -956,8 +956,9 @@ func (socket *relaySocket) end(code int, reason string) {
 // watch is the socket's tick: every relaySocketCheckEvery, and once at the token's expiry, it asks
 // the broker about the socket's token and closes it on the verdict; it closes it 1013
 // nats_unavailable once a subscription has ended under it (its connection closed and was
-// replaced); and otherwise pings the client (ping). It writes nothing itself, so a write blocked on
-// a client that reads nothing never holds back a check. Each tick is armed on the sockets' clock
+// replaced); and otherwise pings the client (ping). The ping is asynchronous, so a blocked data
+// writer does not hold back the next check. Closing branches call end synchronously.
+// Each tick is armed on the sockets' clock
 // once the work of the tick before it is done (clock.Ticker), so a test that sees it armed knows
 // that work has returned. One ask is in flight at a time: a tick's ask that is still waiting on the
 // broker when the token's expiry passes holds the expiry's check back until it returns, up to
