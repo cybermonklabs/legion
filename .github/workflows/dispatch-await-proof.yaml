@@ -11,7 +11,6 @@ on:
         options:
           - '4.34.2'
           - '4.35.0'
-          - '4.35.1'
       app-update-delay-seconds:
         description: Seconds Apply 2 holds the app Deployment's registration while the listener's healthy update starts (0 to 120)
         type: number
@@ -56,7 +55,7 @@ jobs:
       - name: Compile the real-component program and HTTP fixture
         run: bash .github/scripts/dispatch-await-proof.sh prepare
       - name: Export the upgraded component's production render
-        if: inputs.kubernetes-sdk == '4.35.1'
+        if: inputs.kubernetes-sdk == '4.35.0'
         shell: bash
         working-directory: packages/envoy/infra
         env:

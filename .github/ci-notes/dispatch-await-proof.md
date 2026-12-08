@@ -4,19 +4,21 @@ This manual experiment runs the real Dispatch Kubernetes constructor against a d
 It does not deploy a released component binary or establish a production fix.
 Under listener-first ordering, Apply 2 has been observed to return false success with `4.34.2` and to time out with `4.35.0`.
 The source-based explanation below remains a hypothesis; the exact production event sequence is not proved.
-No `4.35.1` result or healthy-template control result is recorded here.
+The `4.35.1` iteration failed before Apply: at `9e861fb9`, Pulumi `pkg/v3` 3.265.0 did not compile with `sdk/v3` 3.279.0.
+At `408fbc8f`, the matched 3.279.0 pair still failed in `pulumi-go-provider` 1.7.0's `internal/putil`, which cannot range over the iterator functions returned by `AsArray().All` and `AsMap().All`.
+No `4.35.1` Apply result or healthy-template control result is recorded here.
 
 ## Dispatch inputs
 
 The workflow is `.github/workflows/dispatch-await-proof.yaml`.
 Its only trigger is `workflow_dispatch`.
-Its inputs are `kubernetes-sdk`, with choices `4.34.2`, `4.35.0` and `4.35.1`, and `app-update-delay-seconds`, a whole number from 0 to 120 with default 15.
+Its inputs are `kubernetes-sdk`, with choices `4.34.2` and `4.35.0`, and `app-update-delay-seconds`, a whole number from 0 to 120 with default 15.
+The chosen `4.35.0` SDK requires Pulumi `sdk/v3` 3.268.0, so the manifests retain the original `sdk/v3` 3.268.0, `pkg/v3` 3.265.0 and `pulumi-go-provider` 1.7.0 pairing.
 Run the selected versions at the same fixture ref and delay:
 
 ```sh
 gh workflow run dispatch-await-proof.yaml --repo cybermonklabs/legion --ref <fixture-ref> -f kubernetes-sdk=4.34.2 -f app-update-delay-seconds=15
 gh workflow run dispatch-await-proof.yaml --repo cybermonklabs/legion --ref <fixture-ref> -f kubernetes-sdk=4.35.0 -f app-update-delay-seconds=15
-gh workflow run dispatch-await-proof.yaml --repo cybermonklabs/legion --ref <fixture-ref> -f kubernetes-sdk=4.35.1 -f app-update-delay-seconds=15
 ```
 
 GitHub must first know the workflow on the default branch before it accepts a manual dispatch.
@@ -47,6 +49,7 @@ Automatic provider acquisition is disabled: cloud SDK dependencies do not author
 The artifacts record the SDK selected by `go list -m`, the binary's build information, installed plugins and the Kubernetes provider version from stack state.
 The requested input or a cache entry is not evidence of the provider that ran.
 The committed dependency pin stays unchanged.
+On the chosen `4.35.0` arm, the workflow runs the named component checks and exports `production-render.golden` and `component-tests.log` for the operator to integrate the golden.
 
 The constructor creates its own Kubernetes provider from a secret kind kubeconfig, with server-side apply and mutable ConfigMaps enabled.
 It creates the actual namespace, accounts, Secrets, Services, NetworkPolicies, Deployments and pod specifications for this sandbox.
@@ -125,7 +128,7 @@ The provider alone decides when that Apply is complete.
 The listener keeps the healthy image, and its changed step annotation rolls it through Recreate to a new healthy pod.
 The app's RollingUpdate keeps its old Ready ReplicaSet while its replacement never becomes Ready.
 The observed listener-first baseline is false success with `4.34.2` and a provider timeout with `4.35.0`.
-`4.35.1` is another comparison arm, not a claimed fix; a readiness wait that rejects the never-Ready update is expected to time out.
+A provider readiness wait that rejects the never-Ready update is expected to time out.
 
 The delay is only a fixture-ordering input.
 It holds the app's registration without waiting for the listener to reach any condition.
@@ -242,4 +245,4 @@ There is no new component timeout input or production timeout policy.
 Those bounds are configured limits, not timing or cost results.
 
 All formatting, workflow and shell checks, compilation and real Apply runs belong to the operator of this change.
-Remaining factual questions include the exact shared-informer event sequence, `4.35.1`'s Apply 2 outcome, and the new healthy-template control's readiness, availability and cleanup on each version.
+Remaining factual questions include the exact shared-informer event sequence and the new healthy-template control's readiness, availability and cleanup on each supported version.

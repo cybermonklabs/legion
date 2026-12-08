@@ -37,8 +37,8 @@ observe_command() {
 
 prepare() {
   case "$SDK_VERSION" in
-    4.34.2|4.35.0|4.35.1) ;;
-    *) printf 'SDK_VERSION must be 4.34.2, 4.35.0 or 4.35.1\n' >&2; exit 2 ;;
+    4.34.2|4.35.0) ;;
+    *) printf 'SDK_VERSION must be 4.34.2 or 4.35.0\n' >&2; exit 2 ;;
   esac
   if [[ ! "$APP_UPDATE_DELAY_SECONDS" =~ ^[0-9][0-9]?[0-9]?$ ]] || (( 10#$APP_UPDATE_DELAY_SECONDS > 120 )); then
     printf 'APP_UPDATE_DELAY_SECONDS must be a whole number from 0 to 120\n' >&2
