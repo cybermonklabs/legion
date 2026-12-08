@@ -248,13 +248,15 @@ type replica struct {
 }
 
 // replica starts one process of the rig on the rig's store, its fake standing at at, and fails t
-// when its first loads fail. configure edits its loader before it starts.
+// when its first loads fail. It waits for the initial scheduling inspection to finish and the
+// scheduler to arm its next boundary or recheck timer. configure edits its loader before it starts.
 func (r *leaseRig) replica(at time.Time, configure ...func(*policy.Loader)) *replica {
 	r.t.Helper()
 	rep, err := r.startReplica(r.st, at, configure...)
 	if err != nil {
 		r.t.Fatalf("start a replica: %v", err)
 	}
+	rep.awaitWake(r.t)
 	return rep
 }
 
