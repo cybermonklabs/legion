@@ -1,0 +1,168 @@
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { AgentConversationRead } from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
+
+import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerAgentStates } from "../../__tests__/send-answers";
+import { api } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
+import type { Agent, Message } from "../../api/types";
+import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AgentConversationPage } from "./AgentConversationPage";
+import { liveViewsOf } from "./live-views";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
+
+const agent: Agent = {
+  capabilities: ["aside", "btw", "steer"],
+  dir: "/workspaces/planner",
+  host: "planner-host",
+  last_activity: null,
+  last_seen: Date.now(),
+  machine_id: "planner-host",
+  open_asks: 0,
+  roles: [],
+  session_id: SESSION,
+  state: "live",
+  title: "Planner",
+};
+
+const spies: { mockRestore: () => void }[] = [];
+const clients: QueryClient[] = [];
+let sockets: FakeLiveSockets;
+
+beforeEach(() => {
+  sockets = installFakeLiveSockets();
+});
+
+afterEach(() => {
+  cleanup();
+  for (const spy of spies.splice(0)) spy.mockRestore();
+  for (const client of clients.splice(0)) {
+    liveViewsOf(client).signOut("sami");
+    liveSocketFor(client).close();
+  }
+  window.sessionStorage.removeItem("dispatch.agents.open:sami");
+  window.sessionStorage.removeItem("dispatch.agents.last-live:sami");
+  sockets.restore();
+});
+
+function message(id: string, body: string, overrides: Partial<Message> = {}): Message {
+  return {
+    author: { id: "sami", kind: "user" },
+    body,
+    broadcast_id: null,
+    created_at: "2026-09-27T21:16:15Z",
+    deliveries: [],
+    ...messageCorrectionFields(),
+    id,
+    in_reply_to: null,
+    issue_key: null,
+    reply_block: null,
+    target: `session:${SESSION}`,
+    ...overrides,
+  };
+}
+
+/** Sami's Send to SESSION, which the session took as a turn and a Stop withdrew, and, where
+ *  `answered`, the session's reply that its attempt names: the row an older writer can leave with
+ *  both facts. */
+function withdrawnSend(answered: boolean): AgentConversationRead {
+  return {
+    message: message("m1", "Queued for the session", {
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          accepted_at: "2026-09-27T21:16:16Z",
+          attempt: 1,
+          created_at: "2026-09-27T21:16:15Z",
+          delivery: "steer",
+          envelope_id: "envelope-m1",
+          error: null,
+          message_id: "m1",
+          reply_id: answered ? "r1" : null,
+          session_id: SESSION,
+          state: "sent",
+          withdrawn_at: "2026-09-27T21:16:17Z",
+        },
+      ],
+    }),
+    replies: answered
+      ? [
+          message("r1", "It ran green.", {
+            author: { id: SESSION, kind: "session" },
+            created_at: "2026-09-27T21:16:18Z",
+            in_reply_to: "m1",
+          }),
+        ]
+      : [],
+  };
+}
+
+/** The page as the shell mounts it: the session the address names, in front, keyed by that
+ *  session, as `AgentConversationPage.test.tsx` mounts it. */
+function LiveView(): ReactNode {
+  const { sessionId = "" } = useParams<{ sessionId: string }>();
+  return <AgentConversationPage front key={sessionId} sessionId={sessionId} />;
+}
+
+/** SESSION's live view, signed in as sami, reading `read` as its stored conversation. */
+function openLiveView(read: AgentConversationRead): void {
+  spies.push(
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
+    spyOn(api, "listAgents").mockResolvedValue([agent]),
+    spyOn(api, "listAgentMessages").mockResolvedValue([read]),
+    spyOn(api, "getMyAgentState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([])
+  );
+  // The reply the page shows is read as it is shown, and that read mark is the page's one write.
+  answerAgentStates().mockImplementation(async (_session, input) => ({
+    cleared_before: input.cleared_before ?? undefined,
+    read_through: input.read_through ?? undefined,
+    unread_replies: 0,
+  }));
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
+  });
+  clients.push(client);
+  render(
+    <MemoryRouter initialEntries={[`/agents/${SESSION}/live`]}>
+      <QueryClientProvider client={client}>
+        <Routes>
+          <Route element={<LiveView />} path="/agents/:sessionId/live" />
+        </Routes>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+// A reply means the Send reached the session, so a withdrawal beside it is no Stop's withdrawal of
+// that Send: its turn is not marked Not run and offers no Send again.
+test("a Send the session answered reads as run in the live transcript, though its attempt holds a withdrawal", async () => {
+  openLiveView(withdrawnSend(true));
+  const thread = await screen.findByTestId("agent-thread");
+  await within(thread).findByText("Queued for the session");
+  await within(thread).findAllByTestId("agent-dispatch-reply");
+  expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+});
+
+test("a Send a Stop withdrew before any reply still reads Not run with Send again", async () => {
+  openLiveView(withdrawnSend(false));
+  expect(await screen.findByText("Not run")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+});
