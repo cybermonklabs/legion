@@ -18,7 +18,7 @@ import (
 // The run listing's bounds.
 const (
 	// runsPageSize is one page of GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs: the
-	// ten runs the delivery run reader asks for (delivery's workflowRunsPageSize), since a run
+	// ten runs the delivery run reader asks for (githubapp's workflowRunsPageSize), since a run
 	// object carries its head commit's whole message and a page of a hundred passes the client's
 	// 1 MiB response limit.
 	runsPageSize = 10
@@ -294,9 +294,10 @@ func (p *pass) get(ctx context.Context, kind, path string) ([]byte, int, http.He
 
 // retryRead sends each attempt, including any token lookup or mint, while the pass
 // holds its claim and before the event's deadline, ending by the earlier of the two.
-// An outage (408 or 5xx) or a call with no answer is retried, readAttempts in all.
-// A rate limit is a *githubapp.RateLimitError; the pass's end is errStopped,
-// errDeadline or errShutdown. Every other status is the caller's.
+// A failed attempt is retried unless it meets a rate limit, an oversized answer,
+// a grant without read access, or no App key. A 408 or 5xx is also retried,
+// readAttempts in all. The pass's end is errStopped, errDeadline or errShutdown.
+// Every other status is the caller's.
 func (p *pass) retryRead(ctx context.Context, kind string, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 	for attempt := 1; ; attempt++ {
 		attemptCtx, cancel, err := p.request(ctx, kind)

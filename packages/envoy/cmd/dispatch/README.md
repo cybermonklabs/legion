@@ -751,7 +751,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   A time value past ASCII can make such a text, since package time writes each of its bytes past ASCII as `\xNN`.
   The sweep's errors and lines therefore carry that text the same way.
   The delivery listing keeps its original path and follows the cursor go-github reads from each next-page `Link`.
-  The helper refuses a next target longer than 2,048 bytes, one it cannot parse, or one outside the API origin (`githubapp.checkPageLinks`).
+  The helper refuses a next target longer than 2,048 bytes, one it cannot parse, or one outside the API origin (`githubapp.checkPageRelation`).
   These refusals show the target as `githubapp.ShownBody` shows it.
 
 - The running sweep lists the last hour and six minutes (`redeliver.Lookback`, the longest backoff plus three sweep intervals), long enough that a delivery coming due still sees GitHub's answer to its last request in the listing.

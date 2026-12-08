@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/go-github/v93/github"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -162,17 +164,66 @@ func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string)
 	if err := cancelReadPath(owner, repo, path); err != nil {
 		return nil, 0, nil, err
 	}
+	body, status, header, _, err := c.read(ctx, owner, repo, c.client.base+path, etag)
+	return body, status, header, err
+}
+
+// read sends one GET with the scoped read token and forgets a token GitHub refused.
+// Callers validate the repository path before constructing target.
+func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag string) ([]byte, int, http.Header, *github.Response, error) {
 	token, err := c.token(ctx, owner, repo, cancelReads)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, nil, err
 	}
-	body, status, header, err := c.client.readREST(ctx, http.MethodGet, c.client.base+path, token.token,
-		restOptions{scope: InstallationScope(token.installation), etag: etag, limit: responseLimit, raw: true})
-	if err != nil {
-		return body, status, header, err
+	body, status, header, response, err := c.client.readRESTResponse(ctx, http.MethodGet, target, token.token,
+		restOptions{scope: InstallationScope(token.installation), etag: etag, limit: responseLimit, raw: true}, nil)
+	if err == nil {
+		c.refused(owner, repo, cancelReads, token, status, rateLimitAt(status, header, body, c.client.limitNow()) != nil)
 	}
-	c.refused(owner, repo, cancelReads, token, status, rateLimitAt(status, header, body, c.client.limitNow()) != nil)
-	return body, status, header, nil
+	return body, status, header, response, err
+}
+
+// ReadListPages visits each HTTP 200 page of path with owner/repo's scoped read token.
+// The shared paginator keeps path and its filters, taking only consecutive page numbers
+// from GitHub's links, even when they name /repositories/{id}/ instead of /repos/{owner}/{repo}/.
+// Each attempt resolves its token inside retry's context, so a retry can mint a fresh
+// token and observes those calls too. A nil retry sends each page once.
+// Returning true from visit stops before following or validating another page's link,
+// so a caller can split a creation window after its first page reports too many runs.
+func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path string, perPage int, retry PageRetry, visit func([]byte, int) (bool, error)) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	if err := cancelReadPath(owner, repo, path); err != nil {
+		return err
+	}
+	return c.client.walkPages(path, pageWalk{perPage: perPage, consecutive: true}, func(target string, page int) (*github.Response, bool, error) {
+		var response *github.Response
+		ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
+			body, status, header, last, err := c.read(ctx, owner, repo, target, "")
+			response = last
+			return body, status, header, err
+		}
+		var body []byte
+		var status int
+		var err error
+		if retry == nil {
+			body, status, _, err = ask(ctx)
+		} else {
+			body, status, _, err = retry(ctx, ask)
+		}
+		if err == nil {
+			err = checkStatus(status, body)
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("read page %d: %w", page, err)
+		}
+		stop, err := visit(body, page)
+		if stop || err != nil {
+			return nil, stop, err
+		}
+		return response, false, nil
+	})
 }
 
 // cancelReadPath refuses path unless it lies under owner/repo's API path, /repos/{owner}/{repo}/,
