@@ -2,12 +2,10 @@
 
 // The basebuild tag, and how a test of it is run: store_census_test.go. This file's test builds two
 // earlier builds with baseBuildOf, main's, the commit MAIN_BASELINE_SHA names, and the one
-// BASELINE_SHA names. The run command below sets BASELINE_SHA to
-// e8ab76189899d08e6d13a4fd101911f7ae814638, the merge commit of cybermonklabs/legion#4173 on main,
-// and MAIN_BASELINE_SHA to 62110c253b58ea2c852b60b85a7cd371f4951eac, the commit of main before
-// cybermonklabs/legion#3178 added the graph store. Both commits are on main, so the command needs
-// no change on any branch that holds cybermonklabs/legion#4173. requireTheStoreMigration's failures
-// name the same two ids (staleLensBaseCommit, staleLensMainCommit). The test is run as
+// BASELINE_SHA names. The command uses cybermonklabs/legion#4173's merge commit on main for
+// BASELINE_SHA (staleLensBaseCommit). It uses main's commit before cybermonklabs/legion#3178 added
+// the graph store for MAIN_BASELINE_SHA (staleLensMainCommit). The checkout must hold both commit
+// objects, regardless of its branch. The test is run as
 //
 //	BASELINE_SHA=e8ab76189899d08e6d13a4fd101911f7ae814638 MAIN_BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild -timeout 30m ./cmd/dispatch/ -run '^TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress$' -count=1 -v
 
@@ -52,12 +50,11 @@ const (
 	// staleLensKind is the lens_kind every lens of the run is of.
 	staleLensKind = "trade-off"
 	// staleLensBaseCommit is the commit the run command sets BASELINE_SHA to: the merge commit of
-	// cybermonklabs/legion#4173 on main, whose migrations hold 20261109013400 (graph_store). Only
-	// requireTheStoreMigration's failure names it.
+	// cybermonklabs/legion#4173 on main, whose migrations hold predicateCostStoreMigration.
 	staleLensBaseCommit = "e8ab76189899d08e6d13a4fd101911f7ae814638"
 	// staleLensMainCommit is the commit the run command sets MAIN_BASELINE_SHA to: the commit of
 	// main before cybermonklabs/legion#3178 added the graph store, whose migrations lack
-	// 20261109013400. Only requireTheStoreMigration's failure names it.
+	// predicateCostStoreMigration.
 	staleLensMainCommit = "62110c253b58ea2c852b60b85a7cd371f4951eac"
 )
 
@@ -250,8 +247,7 @@ func newStaleLensRoll(t *testing.T) *staleLensRoll {
 // migration that made the store (predicateCostStoreMigration) where holds is true, and lacks it
 // where holds is false: BASELINE_SHA must name a build of cybermonklabs/legion#4173, whose create
 // and removal write a document's node, and MAIN_BASELINE_SHA a build of main from before the
-// store, which writes none, or a case would read neither build's writes. Each failure names the
-// commit this file's run command sets the variable to (staleLensBaseCommit, staleLensMainCommit).
+// store, which writes none, or a case would read neither build's writes.
 func requireTheStoreMigration(t *testing.T, variable, commit string, holds bool) {
 	t.Helper()
 	held := holdsTheStore(commit)

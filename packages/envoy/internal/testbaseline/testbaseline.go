@@ -33,9 +33,10 @@ const (
 // Commit answers the full id of the commit BASELINE_SHA names (commitOf).
 func Commit(t testing.TB) string {
 	t.Helper()
-	return commitOf(t, Variable, "name the commit this build is compared with, such as "+
-		Variable+"=$(git merge-base origin/main HEAD) for a branch that lands on main, or the "+
-		"parent branch's head for a child stacked on it")
+	return commitOf(t, Variable, "name the commit this build is compared with. "+
+		"For an ordinary main-targeted comparison, use "+Variable+"=$(git merge-base origin/main HEAD). "+
+		"For a child stacked on another branch, use that branch's head. "+
+		"For a historical comparison, use the fixed commit named by the calling test's run command")
 }
 
 // MainCommit answers the full id of the commit MAIN_BASELINE_SHA names (commitOf).
