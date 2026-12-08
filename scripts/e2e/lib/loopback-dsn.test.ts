@@ -652,6 +652,7 @@ host.describe("proof entrypoints keep DSNs out of traces and argv", () => {
       expect(run.flags).toBeDefined();
       expect(run.flags).toContain("x");
       if (proof.script === "dispatch-served-addresses.sh") {
+        expect(run.stdout).toMatch(/^\++ go -C /m);
         expect(run.child?.tmpdir).toBeDefined();
         expect(existsSync(run.child?.tmpdir ?? "")).toBe(false);
       }
@@ -665,6 +666,9 @@ host.describe("proof entrypoints keep DSNs out of traces and argv", () => {
       expect(run.flags).toBeDefined();
       expect(run.flags).not.toContain("x");
       expectNoCanary(run);
+      if (proof.script === "dispatch-served-addresses.sh") {
+        expect(run.stdout).not.toMatch(/^\++ go -C /m);
+      }
     });
 
     proofHost.test(`${proof.script} keeps a nonzero test child as a failure`, () => {

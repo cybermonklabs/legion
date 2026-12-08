@@ -16,7 +16,9 @@
   No cluster is required.
 
 [`require_loopback_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
-The test child receives the DSN only through `BROKER_TEST_DATABASE_URL` in its environment.
+The test child receives `BROKER_TEST_DATABASE_URL` and inherits `LEGION_TEST_PG_DSN` in its environment.
+Both variables hold the DSN.
+
 No process argument contains the DSN.
 The export function disables xtrace only for the export.
 The rest of the script keeps the caller's tracing setting.

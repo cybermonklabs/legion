@@ -51,7 +51,9 @@ Each item below names an input and its default, then what it means.
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `SERVED_ADDRESSES_E2E_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, and hands the tests their inputs as `SERVED_ADDRESSES_E2E_*` with `DISPATCH_TEST_DATABASE_URL`.
 [`require_loopback_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
-A subshell gives the test child the DSN only through `DISPATCH_TEST_DATABASE_URL` in its environment.
+The test child receives `DISPATCH_TEST_DATABASE_URL` and inherits `LEGION_TEST_PG_DSN` in its environment.
+Both variables hold the DSN.
+
 No process argument contains the DSN.
 The subshell's export function disables xtrace only for the export.
 The test command and the rest of the script keep the caller's tracing setting.
