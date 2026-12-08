@@ -5077,12 +5077,12 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM"             # expect
 The baseline builds both plugins and the web app from [the pinned main revision](https://github.com/cybermonklabs/legion/commit/ea1a15a6dd7ff40fe98228008d979e5071fe235e).
 It uses the same driver, fixtures, and loopback services as the head run.
 `--plugins-from REV` selects another revision.
-`--web-dist DIR` accepts a prebuilt dashboard under `TMPDIR`.
+`--web-dist DIR` accepts a prebuilt dashboard under `TMPDIR`, which the driver hands the stack as `SESSION_DELIVERY_WEB_DIST`.
 For the baseline, build that dashboard from the same revision as the plugins.
 Neither command switches branches or replaces the checkout's `web/dist`.
 
 `--older-dispatch` marks a run whose Dispatch server and web app predate event rows, such as step 2 of `c-old-clients`: this checkout's plugins against `main`'s Dispatch.
-Give it a dashboard built from that older revision with `--web-dist`, and an `envoy-dispatch` built from the same revision through a `go` wrapper first on `PATH` that answers the stack's `./cmd/dispatch` build.
+Give it a dashboard built from that older revision with `--web-dist`, and an `envoy-dispatch` built from the same revision as `SESSION_DELIVERY_DISPATCH_BIN`, which the driver passes on to the stack with its environment.
 An older web app draws an event frame, or an Oh My Pi Envoy card, as a person's row with the source heading as its first line.
 The exposure guard then judges that row, whose DOM id is the frame's `e:` or `c<time>:` id, as the event it came from, so the event's own words do not count as exposure.
 Every other row and every frame keep every guard.
