@@ -1,4 +1,4 @@
-/** A run's stacks on a named data shape (dispatch://INFRA-7740/spec R4): with
+/** A run's stacks on a named data shape: with
  *  `DISPATCH_E2E_SHAPE=<name>`, each stack's Dispatch server starts on a clone of the shape's
  *  template, a database `dispatch-seed` makes from the server's one migrated template, and no row
  *  resets it (`freshDatabase`, `e2e/test.ts`).
@@ -23,8 +23,8 @@
  *
  *  The template step writes the shape's subjects file on every run, found or made, since every
  *  value of it is a function of the counts. Each stack carries its path in
- *  `DISPATCH_E2E_SHAPE_SUBJECTS` beside `DISPATCH_E2E_SHAPE`, where `shapeSubjects()`
- *  (`e2e/shapes.ts`) and `stackSubjectsFile` read it, and the shape's roster, which Dispatch holds
+ *  `DISPATCH_E2E_SHAPE_SUBJECTS` beside `DISPATCH_E2E_SHAPE`, where `shapeSubjects()` and
+ *  `stackSubjectsFile` read it, and the shape's roster, which Dispatch holds
  *  only as the fake Envoy's session list, is loaded into the stack's fake listener by
  *  `loadShapeRoster`. */
 
@@ -38,19 +38,16 @@ import type { FakeSession } from "./agents";
 import type { Stack } from "./harness-pool";
 import { harnessPort, harnessVariables, stackValue } from "./harness-ports";
 import { Interrupted, Supervisor, startRefusal, watchOutput } from "./local-instance-support";
-import {
-  isShapeName,
-  type ShapeName,
-  shapeCountsJson,
-  shapeNames,
-  shapeSubjects,
-  shapeSubjectsVariable,
-} from "./shapes";
+import { isShapeName, type ShapeName, shapeCountsJson, shapeNames } from "./shapes";
+import { member } from "./shapes/read";
 
 const execFileAsync = promisify(execFile);
 
 /** The shape every stack of the run starts on, by its name in `e2e/shapes.ts`. */
 export const shapeVariable = "DISPATCH_E2E_SHAPE";
+/** The variable that names the subjects file of the shape a stack runs on, which the pool sets
+ *  beside `DISPATCH_E2E_SHAPE` (e2e/harness-shape.ts). */
+export const shapeSubjectsVariable = "DISPATCH_E2E_SHAPE_SUBJECTS";
 /** A built `dispatch-seed` every step of the run executes in place of the one the run builds
  *  (`seedExecutable`), as `e2e/run-server.sh` takes `DISPATCH_E2E_SERVER_BIN` for the server. */
 export const seedBinVariable = "DISPATCH_E2E_SEED_BIN";
@@ -259,12 +256,110 @@ export async function stackDataDirectory(
   await execFileAsync("cp", ["-a", template, stack]);
 }
 
+/** The rows each reader binds from the subjects file `dispatch-seed` writes: the people,
+ *  projects, issues, A's spec and question blocks, its first open ask and linked URLs, the
+ *  roster, copies and events day. At `empty`, every key is "" and every list is empty. */
+export interface ShapeSubjects {
+  readonly empty: boolean;
+  readonly reader: string;
+  readonly other_person: string;
+  readonly project: string;
+  readonly marker_project: string;
+  readonly projects: readonly { readonly key: string }[];
+  readonly subject_issue: string;
+  readonly second_issue: string;
+  readonly marker_issue: string;
+  readonly spec_slug: string;
+  readonly spec_artifact_id: string;
+  readonly block_ids: readonly string[];
+  readonly subject_ask_id: string;
+  readonly pull_request_url: string;
+  readonly github_card_url: string;
+  readonly roster_sessions: readonly string[];
+  readonly largest_issue: string;
+  readonly copies: Readonly<Record<string, string>>;
+  readonly events_day: string;
+}
+
+/** The subjects file `file`, as `dispatch-seed`'s template step writes it. A file that is no
+ *  JSON or lacks a field a reader uses is refused, naming the file and the field. */
+export function readShapeSubjects(file: string): ShapeSubjects {
+  const read: unknown = JSON.parse(readFileSync(file, "utf8"));
+  const stringField = (value: unknown, name: string): string => {
+    const field = member(value, name);
+    if (typeof field !== "string") {
+      throw new Error(`the subjects file ${file} holds no string ${name}`);
+    }
+    return field;
+  };
+  const list = (name: string): unknown[] => {
+    const value = member(read, name);
+    if (!Array.isArray(value)) throw new Error(`the subjects file ${file} holds no list ${name}`);
+    return value;
+  };
+  const strings = (name: string): string[] => {
+    const values = list(name);
+    if (!values.every((value): value is string => typeof value === "string")) {
+      throw new Error(`the subjects file ${file} holds a ${name} entry that is no string`);
+    }
+    return values;
+  };
+  const copies = member(read, "copies");
+  if (typeof copies !== "object" || copies === null) {
+    throw new Error(`the subjects file ${file} holds no copies`);
+  }
+  const empty = member(read, "empty");
+  if (typeof empty !== "boolean") {
+    throw new Error(`the subjects file ${file} holds no boolean empty`);
+  }
+  return {
+    block_ids: strings("block_ids"),
+    copies: Object.fromEntries(
+      Object.keys(copies).map((name) => [name, stringField(copies, name)])
+    ),
+    empty,
+    events_day: stringField(read, "events_day"),
+    github_card_url: stringField(read, "github_card_url"),
+    largest_issue: stringField(read, "largest_issue"),
+    marker_issue: stringField(read, "marker_issue"),
+    marker_project: stringField(read, "marker_project"),
+    other_person: stringField(read, "other_person"),
+    project: stringField(read, "project"),
+    projects: list("projects").map((project) => ({ key: stringField(project, "key") })),
+    pull_request_url: stringField(read, "pull_request_url"),
+    reader: stringField(read, "reader"),
+    roster_sessions: strings("roster_sessions"),
+    second_issue: stringField(read, "second_issue"),
+    spec_artifact_id: stringField(read, "spec_artifact_id"),
+    spec_slug: stringField(read, "spec_slug"),
+    subject_ask_id: stringField(read, "subject_ask_id"),
+    subject_issue: stringField(read, "subject_issue"),
+  };
+}
+
+/** The subjects file of `env`'s stack, from the worker manifest or the stack's own variables.
+ *  A stack that names none is refused. */
+export function shapeSubjectsFile(env: NodeJS.ProcessEnv = process.env): string {
+  const file = stackValue(env, shapeSubjectsVariable) ?? "";
+  if (file === "") {
+    throw new Error(
+      `${shapeSubjectsVariable} names no subjects file: a stack carries it only when it runs on a ` +
+        "shape (DISPATCH_E2E_SHAPE, e2e/harness-shape.ts)"
+    );
+  }
+  return file;
+}
+
+/** The subjects of `env`'s stack, read through the one parser after resolving its subjects
+ *  file from the worker manifest or the stack's own variables. */
+export function shapeSubjects(env: NodeJS.ProcessEnv = process.env): ShapeSubjects {
+  return readShapeSubjects(shapeSubjectsFile(env));
+}
+
 /** The subjects file of the shape `stack` runs on, the one its `DISPATCH_E2E_SHAPE_SUBJECTS`
  *  names; a stack that names none is refused. */
 export function stackSubjectsFile(stack: Stack): string {
-  const file = stack.env[shapeSubjectsVariable];
-  if (file === undefined) throw new Error("the stack names no subjects file");
-  return file;
+  return shapeSubjectsFile(stack.env);
 }
 
 /** Loads the shape's roster into `stack`'s fake Envoy listener: one listed session for each id of

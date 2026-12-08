@@ -25,6 +25,7 @@ import {
   shapesFromCensus,
   "production-10x" as tenTimes,
 } from "../shapes";
+import { type Census, validateCensus } from "../shapes/census";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -67,8 +68,8 @@ const COPY_CENSUS_KINDS = [
   "files",
 ] as const;
 
-/** The copies' floors, as R2 names them from `FLOORS` of `e2e/scale-seed.ts`: 25 children, 60
- *  replies to one comment, 25 threads and 6 asks waiting on the reader. */
+/** The copies' floors from `FLOORS` of `e2e/scale-seed.ts`: 25 children, 60 replies to one
+ *  comment, 25 threads and 6 asks waiting on the reader. */
 const COPY_FLOORS = { children: 25, replies: 60, threads: 25, waiting_asks: 6 } as const;
 
 /** Every count a resolved shape holds, by its path, in the order `shapes:counts` writes them; an
@@ -148,11 +149,12 @@ function censusCount(census: unknown, path: string): number {
 }
 
 /** A copy of `census` whose entry at `path` holds `count`. */
-function withCount(census: unknown, path: string, count: number): unknown {
+function withCount(census: unknown, path: string, count: number): Census {
   const copy: unknown = structuredClone(census);
   const entry = path.split(".").reduce<unknown>((node, name) => member(node, name), copy);
   if (typeof entry !== "object" || entry === null) throw new Error(`census.json holds no ${path}`);
   Reflect.set(entry, "count", count);
+  validateCensus(copy);
   return copy;
 }
 
@@ -263,8 +265,8 @@ test("production-10x is ten times each count of production", () => {
 
 test("the copy with the most parts holds ten times its production parts at production-10x", () => {
   const census = committedCensus();
-  // Its parts are its blocks, its comments and its asks, as R2 counts them; a floor raises its
-  // comments to its replies plus one and its asks to its waiting asks, never its blocks.
+  // Its parts are its blocks, its comments and its asks; a floor raises its comments to its
+  // replies plus one and its asks to its waiting asks, never its blocks.
   const floors = {
     asks: COPY_FLOORS.waiting_asks,
     comments: COPY_FLOORS.replies + 1,
@@ -337,8 +339,7 @@ test("ci holds the subject issue's fixed counts and one hundredth of every other
       "largest_issue.asks",
       ci.largest_issue.answered_asks + ci.largest_issue.resolved_asks + ci.largest_issue.open_asks,
     ],
-    // The paragraphs its requirements and question blocks hold, one each (the standing rule for
-    // `ci`, dispatch://INFRA-7740/comment/da6b0674-eea9-4ba6-9130-bcc9f3c41d60).
+    // The paragraphs its requirements and question blocks hold, one each.
     [
       "largest_issue.paragraphs",
       Math.max(
@@ -352,8 +353,7 @@ test("ci holds the subject issue's fixed counts and one hundredth of every other
       return [
         // The replies answer one of its comments.
         [`copies.${copy}.comments`, Math.max(hundredth(comments), replies + 1)],
-        // Its documents hold its blocks, none above its largest document
-        // (dispatch://INFRA-7740/comment/e606a1d5-f91b-45ec-966c-da14b02c1e26).
+        // Its documents hold its blocks, none above its largest document.
         [
           `copies.${copy}.documents`,
           Math.max(hundredth(documents), Math.ceil(document_blocks / largest_document_blocks)),
@@ -395,7 +395,7 @@ test("each shape's event rate is its day's events over 86,400", () => {
     "production-10x": tenTimes.day_events / 86_400,
   });
   expect(production.event_rate).toBeGreaterThan(0);
-  // R2: `ci` and `empty` hold 0, whatever `ci`'s day holds.
+  // `ci` and `empty` hold 0, whatever `ci`'s day holds.
   expect(ci.day_events).toBeGreaterThan(0);
   expect({ ci: ci.event_rate, empty: empty.event_rate }).toEqual({ ci: 0, empty: 0 });
   for (const name of shapeNames) {
@@ -544,7 +544,7 @@ test("each census entry carries its date and its source, and production is the c
   expect([...new Set(entries.map(({ path }) => kindOf(path)))].sort()).toEqual(
     [...CENSUS_KINDS].sort()
   );
-  // The counts W2 derives from the census entries, each by its rule: the other open asks leave
+  // The counts derived from the census entries, each by its rule: the other open asks leave
   // out the other subject issues' open asks, the INFRA-1196-shaped issue's asks are its three
   // states, and a copy's comments and asks take their floors.
   const count = (path: string) => censusCount(census, path);

@@ -61,12 +61,12 @@ import {
   makeShapeTemplate,
   namedShape,
   type ShapeTemplate,
+  shapeSubjectsVariable,
   shapeVariable,
 } from "./harness-shape";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
 import { controlPortVariable } from "./process-control";
-import { shapeSubjectsVariable } from "./shapes";
 import { armsStopListener } from "./signal-ignores";
 
 /** What this module's own lines are prefixed with, as every starter in `e2e/` names itself. */

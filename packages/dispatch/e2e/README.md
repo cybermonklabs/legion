@@ -416,8 +416,10 @@ Without it, the harness writes the shape's counts into its run directory, with t
 
 The template step writes the shape's subjects file on every run, whether it found the template or made it.
 Each stack carries the file's path in `DISPATCH_E2E_SHAPE_SUBJECTS`, beside `DISPATCH_E2E_SHAPE`.
-`shapeSubjects()` (`e2e/shapes.ts`) reads the file: the subject issue's key and the session ids of the roster, which are `""` and none at `empty`.
-It refuses a stack that names no subjects file.
+`shapeSubjects()` and the other readers use `readShapeSubjects` in `e2e/harness-shape.ts`, the one typed parser of that file.
+It reads the people, projects, issues, spec, question blocks, roster, copies and events day, and refuses a missing field.
+At `empty`, every key is `""` and every list is empty.
+The readers resolve `DISPATCH_E2E_SHAPE_SUBJECTS` through the same helper, which refuses a stack that names no subjects file.
 Under a shape, `freshDatabase` (`e2e/test.ts`) resets nothing: the database and the fakes keep what each row did until the run ends, and each run starts on a new clone.
 The roster is the fake Envoy's session list alone, so the harness loads it into each stack's fake listener as the stack starts (`loadShapeRoster`, `e2e/harness-shape.ts`).
 It loads it again after `checkStack` (`e2e/global-setup.ts`), whose preflight empties that listener.
@@ -448,6 +450,7 @@ Three commands in this package read and check the shapes:
   Where either is unset, or the file holds no token, it sends no request, prints `UNKNOWN <kind>` for each kind, writes no file and exits 2.
   Otherwise it writes the census to `<file>` and prints each count; it never writes a census the module would refuse.
   It keeps the subject issue's five entries from the committed file.
+  Its `readLargestIssue` in `e2e/shapes/read.ts` also supplies `shapes:verify`, which adds the open asks from the same three ask-state counts.
 
 - `bun run shapes:counts --shape <name> --out <file>` writes the resolved counts of one shape as JSON, the file `dispatch-seed --counts` reads; with no `--out` it prints them.
   The four files `packages/envoy/cmd/dispatch-seed/testdata/counts-<shape>.json` are its output, which `e2e/__tests__/shapes.test.ts` holds byte for byte.
@@ -457,6 +460,9 @@ Three commands in this package read and check the shapes:
   `--subjects <file>` is an output: the command copies the stack's subjects file there.
   It prints the stack's `shape-seed` lines and its `shape-seed-settings` line, then one line for each kind, `shapes-verify <kind> want <n> read <n>`.
   It exits 0 when every kind is equal, 1 naming each kind that differs with both counts, and 2 with `UNKNOWN` when it read no row of a kind the shape holds, or read nothing at all.
+
+`e2e/tools/capture-live.ts` starts its own `ci` stack on the binaries provider and removes an inherited `DATABASE_URL` from the environment it passes to `startStacks`.
+It never replaces the database that variable names in the caller's shell.
 
 ## Projects
 

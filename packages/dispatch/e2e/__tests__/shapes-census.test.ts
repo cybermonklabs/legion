@@ -1,7 +1,7 @@
-/** The census of production (`e2e/shapes/census.ts`, dispatch://INFRA-7740/spec R1) and the file it
+/** The census of production (`e2e/shapes/census.ts`) and the file it
  *  writes, `e2e/shapes/census.json`, which `e2e/shapes.ts` reads.
  *
- *  The rows that read the committed file hold what R1 says the file holds, and three rows hold the
+ *  The rows that read the committed file hold its census fields, and three rows hold the
  *  routes of `shapes/read.ts` to the committed OpenAPI document of `/api/v2`. The other rows run the
  *  census against a `Bun.serve` stand-in that answers each read from an answer captured from
  *  production (`fixtures/shapes-census/`, whose README names the command that captured each file
@@ -89,7 +89,7 @@ const CENSUS_KINDS = [
   "copies.p99_parts.files",
 ] as const;
 
-/** The issue keys a committed file may name: those `main` and #7051 already name. */
+/** The issue keys a committed file may name. */
 const NAMED_KEYS: readonly string[] = [
   "INFRA-663",
   "INFRA-3149",
@@ -166,13 +166,12 @@ function strings(node: unknown, field = ""): { field: string; text: string }[] {
 
 /** A census file's faults as `census.json holds counts only` names them: a login, a URL other
  *  than a `dispatch://` link, a host name, a string field that is no date, source, census time,
- *  commit or read, and an issue key `main` and #7051 do not name. */
+ *  commit or read, and an issue key outside the named set. */
 function nonCounts(census: unknown): string[] {
   const faults: string[] = [];
   for (const { field, text } of strings(census)) {
     if (!STRING_FIELDS.includes(field)) faults.push(`the field ${field} holds a string`);
-    // The `@v<n>` of a dispatch:// link names a version, as #7051's sources write
-    // dispatch://INFRA-7690/spec@v4, and is no login.
+    // The `@v<n>` of a dispatch:// link names a version, not a login.
     const withoutLinks = text.replace(/dispatch:\/\/\S+/g, "dispatch-link");
     if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/.test(withoutLinks)) {
       faults.push(`${field} holds a login: ${JSON.stringify(text)}`);
@@ -458,7 +457,7 @@ test("the subject issue keeps its entries of 2026-11-29", () => {
     });
     expect(String(at(entry, "source")), kind).toContain("dispatch://INFRA-7690/spec");
   }
-  // R1's 60 asks of the INFRA-3862-shaped issue.
+  // The subject issue's 60 asks.
   expect(kept.asks + kept.block_asks).toBe(60);
 });
 
@@ -655,7 +654,7 @@ const STAND_IN_KINDS: readonly [string, number][] = [
   ["project_issues", 8_136],
   // project-open-issues-largest.json: total 2537.
   ["project_open_issues", 2_537],
-  // agents.json: total 1263, below INFRA-7103's roster of 1,616, which the count takes.
+  // agents.json: total 1263, below the roster floor of 1,616, which the count takes.
   ["roster_agents", 1_616],
   // asks-open.json: total 134, less the subject issue's 60 asks.
   ["other_open_asks", 74],

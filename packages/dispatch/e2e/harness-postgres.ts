@@ -201,10 +201,9 @@ const smallStackSettings = [
  *  `smallStackSettings`. A shape larger than `ci` runs one stack, one worker wide, on a database
  *  of up to 15.7 GB, and under those two settings the `production-10x` seed ran out of its
  *  60-minute bound on the template server: `texttreefill.FillThrough` took 910.8 s against
- *  128.4 s on a Postgres with the defaults, and the event counters 337.3 s against 191.7 s
- *  (dispatch://INFRA-7740/comment/f0e11be4-2ac7-4dda-b632-dd8116214c7b). So `production` and
- *  `production-10x` start on Postgres's defaults for those two, and the page-speed loads at
- *  `production-10x` run with them. */
+ *  128.4 s on a Postgres with the defaults, and the event counters 337.3 s against 191.7 s.
+ *  So `production` and `production-10x` start on Postgres's defaults for those two, and the
+ *  page-speed loads at `production-10x` run with them. */
 const takesSmallStackSettings: Readonly<Record<ShapeName, boolean>> = {
   ci: true,
   empty: true,

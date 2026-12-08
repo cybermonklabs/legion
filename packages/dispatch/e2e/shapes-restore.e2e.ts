@@ -1,6 +1,6 @@
 /** The rows of a run on a named data shape (`DISPATCH_E2E_SHAPE`, e2e/harness-shape.ts): each
  *  stack's server starts on a new clone of the shape's template, which `dispatch-seed` made, and
- *  no row resets it (dispatch://INFRA-7740/spec R4).
+ *  no row resets it.
  *
  *  The first row reads the subject issue's comments, the shape's count, and adds one; the second
  *  reads one more, so no row between them reset the data. Run twice against one Postgres server
@@ -17,8 +17,8 @@
  */
 
 import { createComment, devSignInPath, getIssue, listComments } from "./api";
-import { namedShape } from "./harness-shape";
-import { type ShapeCounts, shapeNamed, shapeSubjects } from "./shapes";
+import { namedShape, shapeSubjects } from "./harness-shape";
+import { type ShapeCounts, shapeNamed } from "./shapes";
 import { expect, type Page, test } from "./test";
 
 const shape = namedShape();

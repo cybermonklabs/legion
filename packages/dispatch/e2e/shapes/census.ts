@@ -1,5 +1,5 @@
 /** `bun run shapes:census --out <file>`, in `packages/dispatch`: the census of production that
- *  `e2e/shapes/census.json` holds (dispatch://INFRA-7740/spec R1), read with GET requests alone,
+ *  `e2e/shapes/census.json` holds, read with GET requests alone,
  *  each through the one request function of `shapes/read.ts`.
  *
  *  It reads the server from `DISPATCH_URL` and an agent's bearer from the file
@@ -9,9 +9,9 @@
  *  every kind, writes the census to `<file>`, every field in one fixed order, and prints each
  *  count; a census `validateCensus` refuses is never written, and a read that fails exits 1.
  *
- *  Each count is an entry of #7051's format, `{count, date, source}`, the date being the census
- *  time, or the day for the day's events. The census reads each kind it holds but the subject
- *  issue's five entries of 2026-11-29 (INFRA-7690's spec), which it keeps from the committed file.
+ *  Each count is an entry of `{count, date, source}`, the date being the census time, or the day
+ *  for the day's events. The census reads each kind it holds but the subject issue's five entries
+ *  of 2026-11-29, which it keeps from the committed file.
  *  `census` holds the census time, the commit the `dispatch` program's deploy serves, and each
  *  distinct read with how many requests made it. `e2e/shapes.ts` refuses a file `validateCensus`
  *  refuses as it loads it. */
@@ -21,15 +21,12 @@ import { parseArgs } from "node:util";
 
 import {
   artifactsOf,
-  blockTypes,
-  commentKinds,
   countIn,
   type DispatchReader,
   dispatchReader,
   EVENT_PAGE,
   eventTime,
   idValue,
-  keyValue,
   LIST_PAGE,
   listIn,
   member,
@@ -37,6 +34,7 @@ import {
   type Read,
   type RequestFunction,
   ROUTES,
+  readLargestIssue,
   totalOf,
 } from "./read";
 
@@ -52,8 +50,8 @@ export const SUBJECT_ISSUE_KINDS = [
   "spec_bytes",
 ] as const;
 
-/** The kinds of the INFRA-1196-shaped issue: `LARGEST_SHAPE` of #4259's
- *  `e2e/issue-page-t-scale.ts`, with each state of its asks and each kind of its comments. */
+/** The kinds of the INFRA-1196-shaped issue: `LARGEST_SHAPE` of `e2e/issue-page-t-scale.ts`,
+ *  with each state of its asks and each kind of its comments. */
 export const LARGEST_ISSUE_KINDS = [
   "requirements",
   "decisions",
@@ -118,13 +116,12 @@ const CENSUS_KINDS: readonly string[] = [
   ...COPY_NAMES.flatMap((copy) => COPY_KINDS.map((kind) => `copies.${copy}.${kind}`)),
 ];
 
-/** INFRA-7103's floors (dispatch://INFRA-7103/spec R5), which the roster and the largest project
- *  take where the census reads less. */
+/** The floors the roster and the largest project take where the census reads less. */
 const ROSTER_FLOOR = 1_616;
 const PROJECT_FLOOR = 6_369;
 
-/** The subject issue's open asks, its `asks` and `block_asks`, R1's 60, which the other open asks
- *  leave out. */
+/** The subject issue's 60 open asks, its `asks` and `block_asks`, which the other open asks leave
+ *  out. */
 const SUBJECT_OPEN_ASKS = 60;
 
 /** The census's bound on a transaction, Δ: the day's count is exact for every transaction that
@@ -140,7 +137,7 @@ const ENTRY_DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$/;
 /** A commit: 40 lower-case hex characters. */
 const COMMIT = /^[0-9a-f]{40}$/;
 
-/** One count, as #7051's file holds each. */
+/** One count with its date and source. */
 export interface Entry {
   readonly count: number;
   readonly date: string;
@@ -287,60 +284,6 @@ export async function countDayEvents(
     }
     after = countIn(page.at(-1), "id", ROUTES.events);
   }
-}
-
-/** Each kind of the INFRA-1196-shaped issue `key`. */
-async function readLargestIssue(
-  request: RequestFunction,
-  key: string
-): Promise<Record<LargestIssueKind, number>> {
-  const documents = (await artifactsOf(request, key)).filter(
-    (artifact) => member(artifact, "kind") === "doc"
-  );
-  const specs = documents.filter((document) => member(document, "primary") === true);
-  if (specs.length !== 1) {
-    throw new Error(
-      `${key} holds ${specs.length} documents with primary true, where its spec is one`
-    );
-  }
-  const plans = documents.filter((document) => member(document, "role") === "plan");
-  if (plans.length > 1) throw new Error(`${key} holds ${plans.length} plans`);
-  const spec = blockTypes(specs[0]);
-  const plan = blockTypes(plans[0] ?? { blocks: [] });
-  // Count only the spec's decision blocks, as include=blocks lists them. The Decisions route's
-  // total also includes answered question asks and decision blocks in the issue's other documents.
-  const { items: comments } = await pagedItems(request, ROUTES.issueComments, {}, LIST_PAGE, {
-    key,
-  });
-  const { posts, replies, text_comments: textComments } = commentKinds(comments);
-  return {
-    requirements: spec.get("requirement") ?? 0,
-    decisions: spec.get("decision") ?? 0,
-    questions: spec.get("ask") ?? 0,
-    headings: spec.get("heading") ?? 0,
-    paragraphs: spec.get("paragraph") ?? 0,
-    tables: spec.get("table") ?? 0,
-    checks: await totalOf(request, ROUTES.issueChecks, { limit: 1 }, { key }),
-    plan_tasks: plan.get("plan_task") ?? 0,
-    children: await totalOf(request, ROUTES.issues, { limit: 1, parent: keyValue(key) }),
-    asks: await totalOf(request, ROUTES.issueAsks, { limit: 1, state: "all" }, { key }),
-    answered_asks: await totalOf(
-      request,
-      ROUTES.issueAsks,
-      { limit: 1, state: "answered" },
-      { key }
-    ),
-    resolved_asks: await totalOf(
-      request,
-      ROUTES.issueAsks,
-      { limit: 1, state: "resolved" },
-      { key }
-    ),
-    posts,
-    replies,
-    text_comments: textComments,
-    messages: await totalOf(request, ROUTES.issueMessages, { limit: 1 }, { key }),
-  };
 }
 
 /** Each kind of the copy of the issue `key`. Its documents are every document it holds, its role
@@ -574,10 +517,10 @@ function isEntry(entry: unknown): entry is Entry {
   );
 }
 
-/** Throws, naming each fault, unless `census` is a census file R1 allows: a census time, a
- *  release commit, at least one read and only GET reads, each answered 200, and every kind of
- *  `CENSUS_KINDS` with a count of 0 or more, a date and a source. */
-export function validateCensus(census: unknown): void {
+/** Throws, naming each fault, unless `census` holds a census time, a release commit, at least
+ *  one read and only GET reads, each answered 200, and every kind of `CENSUS_KINDS` with a count
+ *  of 0 or more, a date and a source. */
+export function validateCensus(census: unknown): asserts census is Census {
   const faults: string[] = [];
   const meta = member(census, "census");
   const takenAt = member(meta, "taken_at");

@@ -39,7 +39,7 @@ import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
 import { withoutGitVariables } from "../../web/scripts/census/git";
 import { startStacks, stopStacks } from "../harness-pool";
 import { pgBinVariable } from "../harness-postgres";
-import { shapeVariable, stackSubjectsFile } from "../harness-shape";
+import { readShapeSubjects, shapeVariable, stackSubjectsFile } from "../harness-shape";
 import { armsStopListener } from "../signal-ignores";
 import { inboxAskOpened } from "../tab-work/classes";
 import { AUTH_PREFIX, pathOf, plainObject } from "../tab-work/reads";
@@ -61,14 +61,6 @@ function readArguments(): string {
     console.error(usage);
     process.exit(2);
   }
-}
-
-function stringAt(object: Readonly<Record<string, unknown>> | undefined, field: string): string {
-  const value = object?.[field];
-  if (typeof value !== "string" || value === "") {
-    throw new Error(`the subjects file holds no ${field}`);
-  }
-  return value;
 }
 
 /** One frame a capture socket sent or received, or its close, in the order the capture saw it. */
@@ -198,7 +190,9 @@ async function main(out: string): Promise<void> {
   try {
     // The stack's server starts on a clone of the `ci` shape's template, which the harness makes
     // with `dispatch-seed` (e2e/harness-shape.ts); the capture seeds and migrates nothing itself.
-    const [stack] = await startStacks(1, { env: { ...process.env, [shapeVariable]: "ci" } });
+    const env: NodeJS.ProcessEnv = { ...process.env, [shapeVariable]: "ci" };
+    delete env.DATABASE_URL;
+    const [stack] = await startStacks(1, { env });
     stacksUp = true;
     if (stack === undefined) throw new Error("the harness started no stack");
     const subjectsFile = stackSubjectsFile(stack);
@@ -208,18 +202,17 @@ async function main(out: string): Promise<void> {
     const { listedSession, setLiveSessions } = await import("../agents");
 
     const subjectsText = readFileSync(subjectsFile, "utf8");
-    const subjects = plainObject(JSON.parse(subjectsText));
-    const roster = Array.isArray(subjects?.roster_sessions) ? subjects.roster_sessions : [];
+    const subjects = readShapeSubjects(subjectsFile);
+    const roster = subjects.roster_sessions;
     const session = roster[0];
     if (typeof session !== "string") throw new Error("the subjects file lists no roster session");
-    const a = stringAt(subjects, "subject_issue");
-    const b = stringAt(subjects, "second_issue");
-    const spec = stringAt(subjects, "spec_artifact_id");
-    await setLiveSessions(
-      roster
-        .filter((id): id is string => typeof id === "string")
-        .map((id, index) => listedSession(id, `Roster ${index + 1}`))
-    );
+    for (const field of ["subject_issue", "second_issue", "spec_artifact_id"] as const) {
+      if (subjects[field] === "") throw new Error(`the subjects file holds no ${field}`);
+    }
+    const a = subjects.subject_issue;
+    const b = subjects.second_issue;
+    const spec = subjects.spec_artifact_id;
+    await setLiveSessions(roster.map((id, index) => listedSession(id, `Roster ${index + 1}`)));
     await api.publishAgentStreamFrame(
       session,
       {

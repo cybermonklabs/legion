@@ -1,11 +1,11 @@
-/** `bun run shapes:verify` (`e2e/shapes/verify.ts`, the plan's W7): the comparison of each kind of
+/** `bun run shapes:verify` (`e2e/shapes/verify.ts`): the comparison of each kind of
  *  a shape with what a stack's server read back (`compareShape`), and the reads that give each
  *  count (`readShape`), run against a `Bun.serve` stand-in.
  *
  *  The stand-in answers each read that only verify makes from an answer captured from a stack of
  *  the harness on the `ci` shape (`fixtures/shapes-verify/`, whose README names the command that
  *  captured each file), by the key the stack's subjects file names, and each read the census makes
- *  too from W1's answers of production (`fixtures/shapes-census/`), whatever key it names, as the
+ *  too from captured answers of production (`fixtures/shapes-census/`), whatever key it names, as the
  *  census's own stand-in answers them (`shapes-census.test.ts`). Its event log is the captured page
  *  of the day's events: the `ci` stack's 1,000 newest events, each dated on the subjects'
  *  `events_day` with a roster session as its actor.
@@ -17,14 +17,14 @@ import { fileURLToPath } from "node:url";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import type { Server } from "bun";
 
+import { e2eAgentToken } from "../api";
+import { readShapeSubjects } from "../harness-shape";
 import { ci, empty, type ShapeCounts } from "../shapes";
 import { dispatchReader } from "../shapes/read";
 import {
   compareShape,
   countRosterDayEvents,
-  harnessAgentToken,
   readShape,
-  readSubjects,
   type ShapeReading,
   wantedKinds,
 } from "../shapes/verify";
@@ -38,8 +38,10 @@ function fixture(directory: URL, name: string): unknown {
 }
 
 /** The subjects file of the `ci` stack the answers were captured from, and of an `empty` one. */
-const subjects = readSubjects(fileURLToPath(new URL("subjects.json", verifyFixtures)));
-const emptySubjects = readSubjects(fileURLToPath(new URL("subjects-empty.json", verifyFixtures)));
+const subjects = readShapeSubjects(fileURLToPath(new URL("subjects.json", verifyFixtures)));
+const emptySubjects = readShapeSubjects(
+  fileURLToPath(new URL("subjects-empty.json", verifyFixtures))
+);
 
 /** The answers captured from the `ci` stack, by the path and query the read sends, its values
  *  decoded. `subjects.json` names the keys: A is SHAPE-1, its spec's artifact the id below, the
@@ -58,7 +60,7 @@ const CAPTURED: Readonly<Record<string, string>> = {
   ),
 };
 
-/** W1's answers of production, by the route's pattern and the query with each value that names a
+/** Captured answers of production, by the route's pattern and the query with each value that names a
  *  row written as its name, as the census records a read. They hold no key, so they answer every
  *  issue's read: the INFRA-1196-shaped issue's, each copy's and A's. */
 const CENSUS: Readonly<Record<string, string>> = {
@@ -148,7 +150,7 @@ function startStandIn({
   const requests: { sent: string; status: number }[] = [];
   const log = [...capturedEvents, ...below];
   const answer = (request: Request): Response => {
-    if (request.headers.get("authorization") !== `Bearer ${harnessAgentToken}`) {
+    if (request.headers.get("authorization") !== `Bearer ${e2eAgentToken}`) {
       return Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
     }
     const url = new URL(request.url);
@@ -197,7 +199,7 @@ let shared: Promise<{ reading: ShapeReading; standIn: StandIn }> | undefined;
 function sharedReading(): Promise<{ reading: ShapeReading; standIn: StandIn }> {
   shared ??= (async () => {
     const standIn = startStandIn();
-    const reader = dispatchReader({ baseUrl: standIn.url, token: harnessAgentToken });
+    const reader = dispatchReader({ baseUrl: standIn.url, token: e2eAgentToken });
     return { reading: await readShape(reader.request, subjects), standIn };
   })();
   return shared;
@@ -329,7 +331,7 @@ test("verify counts spec decision blocks alone even while a legacy decisions doc
     },
   });
   try {
-    const reader = dispatchReader({ baseUrl: standIn.url, token: harnessAgentToken });
+    const reader = dispatchReader({ baseUrl: standIn.url, token: e2eAgentToken });
     const reading = await readShape(reader.request, subjects);
     expect(reading["largest_issue.decisions"]).toBe(2);
     expect(standIn.requests.filter((request) => request.sent.includes("/decisions?"))).toEqual([]);
@@ -361,7 +363,7 @@ test("the day's events stop at the first event that is not the roster's in the d
   const count = async (event: LoggedEvent) => {
     const standIn = startStandIn({ below: [event] });
     try {
-      const reader = dispatchReader({ baseUrl: standIn.url, token: harnessAgentToken });
+      const reader = dispatchReader({ baseUrl: standIn.url, token: e2eAgentToken });
       const counted = await countRosterDayEvents(reader.request, {
         day: subjects.events_day,
         roster: subjects.roster_sessions,
@@ -463,7 +465,7 @@ test("the empty shape read as empty passes, and read as ci is named kind by kind
   const standIn = startStandIn({ empty: true });
   let reading: ShapeReading;
   try {
-    const reader = dispatchReader({ baseUrl: standIn.url, token: harnessAgentToken });
+    const reader = dispatchReader({ baseUrl: standIn.url, token: e2eAgentToken });
     reading = await readShape(reader.request, emptySubjects);
   } finally {
     standIn.stop();

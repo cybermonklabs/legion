@@ -1,7 +1,6 @@
-/** The one request function through which the census of production (`shapes/census.ts`,
- *  dispatch://INFRA-7740/spec R1) reads Dispatch, and the helpers that read its answers, so the
- *  census and any later reader of the same counts (`shapes/verify.ts`) read the same answers by
- *  the same code.
+/** The one request function through which the census of production (`shapes/census.ts`) reads
+ *  Dispatch, and the helpers that read its answers, so the census and any later reader of the
+ *  same counts (`shapes/verify.ts`) read the same answers by the same code.
  *
  *  It sends GET alone: any other method throws before any request is sent. It records each read as
  *  `{method, path, query, status}`, where `path` is the route's pattern with each parameter named
@@ -291,4 +290,56 @@ export function commentKinds(comments: readonly unknown[]): {
     else posts += 1;
   }
   return { posts, replies, text_comments: textComments };
+}
+
+/** Each kind of the largest issue `key`: its spec and plan blocks, asks by state, comments by
+ *  kind, checks, children and messages. The spec is exactly one primary document. */
+export async function readLargestIssue(request: RequestFunction, key: string) {
+  const documents = (await artifactsOf(request, key)).filter(
+    (artifact) => member(artifact, "kind") === "doc"
+  );
+  const specs = documents.filter((document) => member(document, "primary") === true);
+  if (specs.length !== 1) {
+    throw new Error(
+      `${key} holds ${specs.length} documents with primary true, where its spec is one`
+    );
+  }
+  const plans = documents.filter((document) => member(document, "role") === "plan");
+  if (plans.length > 1) throw new Error(`${key} holds ${plans.length} plans`);
+  const spec = blockTypes(specs[0]);
+  const plan = blockTypes(plans[0] ?? { blocks: [] });
+  // Count only the spec's decision blocks, as include=blocks lists them. The Decisions route's
+  // total also includes answered question asks and decision blocks in the issue's other documents.
+  const { items: comments } = await pagedItems(request, ROUTES.issueComments, {}, LIST_PAGE, {
+    key,
+  });
+  const { posts, replies, text_comments: textComments } = commentKinds(comments);
+  return {
+    requirements: spec.get("requirement") ?? 0,
+    decisions: spec.get("decision") ?? 0,
+    questions: spec.get("ask") ?? 0,
+    headings: spec.get("heading") ?? 0,
+    paragraphs: spec.get("paragraph") ?? 0,
+    tables: spec.get("table") ?? 0,
+    checks: await totalOf(request, ROUTES.issueChecks, { limit: 1 }, { key }),
+    plan_tasks: plan.get("plan_task") ?? 0,
+    children: await totalOf(request, ROUTES.issues, { limit: 1, parent: keyValue(key) }),
+    asks: await totalOf(request, ROUTES.issueAsks, { limit: 1, state: "all" }, { key }),
+    answered_asks: await totalOf(
+      request,
+      ROUTES.issueAsks,
+      { limit: 1, state: "answered" },
+      { key }
+    ),
+    resolved_asks: await totalOf(
+      request,
+      ROUTES.issueAsks,
+      { limit: 1, state: "resolved" },
+      { key }
+    ),
+    posts,
+    replies,
+    text_comments: textComments,
+    messages: await totalOf(request, ROUTES.issueMessages, { limit: 1 }, { key }),
+  };
 }

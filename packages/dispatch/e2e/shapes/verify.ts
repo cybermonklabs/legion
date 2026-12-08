@@ -1,7 +1,6 @@
 /** `DISPATCH_E2E_SHAPE=<started> bun run shapes:verify --shape <expected> [--subjects <file>]`, in
  *  `packages/dispatch`: starts one stack of the browser harness on the shape `<started>` and reads
- *  each count of the shape `<expected>` of `e2e/shapes.ts` back through that stack's server
- *  (dispatch://INFRA-7740/spec R3).
+ *  each count of the shape `<expected>` of `e2e/shapes.ts` back through that stack's server.
  *
  *  The stack is `startStacks(1)`'s, whose server starts on a clone of the shape's template that
  *  `dispatch-seed` makes (`e2e/harness-shape.ts`), so the `shape-seed` lines of the seed and the
@@ -16,18 +15,23 @@
  *  names no shape, prints the usage and exits 2. Whatever the outcome, a SIGTERM, SIGINT or SIGHUP
  *  it was not started ignoring included, it stops the stack. */
 
-import { copyFileSync, readFileSync } from "node:fs";
+import { copyFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
+import { e2eAgentToken } from "../api";
 import { startStacks, stopStacks } from "../harness-pool";
 import { harnessPort, harnessVariables } from "../harness-ports";
-import { shapeVariable, stackSubjectsFile } from "../harness-shape";
+import {
+  readShapeSubjects,
+  type ShapeSubjects,
+  shapeVariable,
+  stackSubjectsFile,
+} from "../harness-shape";
 import { isShapeName, type ShapeCounts, type ShapeName, shapeNamed, shapeNames } from "../shapes";
 import { armsStopListener } from "../signal-ignores";
+import { LARGEST_ISSUE_KINDS } from "./census";
 import {
   artifactsOf,
-  blockTypes,
-  commentKinds,
   countIn,
   dispatchReader,
   EVENT_PAGE,
@@ -41,84 +45,19 @@ import {
   type Query,
   type RequestFunction,
   ROUTES,
+  readLargestIssue,
   totalOf,
 } from "./read";
 
-/** The harness's agent bearer, which `e2e/run-server.sh` pins as its server's
- *  `DISPATCH_AGENT_TOKEN` (`e2eAgentToken` of `e2e/api.ts`). That module is not imported here: it
- *  fixes the server's address the first time it is imported, before the stack has a port. */
-export const harnessAgentToken = "e2e-token";
-
-/** A `#` candidate as #7051's `shapeCommentBody` writes one: `#` and a question block's id
+/** A `#` candidate as `shapeCommentBody` writes one: `#` and a question block's id
  *  (`see #q1 for the decision.`) or an issue number (`the fix landed in #6225.`). */
 const CANDIDATE = /(?:^|\s)#[\w-]+/;
 
 /** The milliseconds of a day. */
 const DAY_MS = 86_400_000;
 
-/** What verify reads of a shape's subjects file (`ShapeSubjects` of
- *  packages/envoy/cmd/dispatch-seed/shape.go): the reader, P and M, every project, A and its spec,
- *  the session ids of the roster, the INFRA-1196-shaped issue, the copies by their names, and the
- *  day of the day's events. At the `empty` shape every key is "" and every list is empty. */
-export interface Subjects {
-  readonly reader: string;
-  readonly project: string;
-  readonly marker_project: string;
-  readonly projects: readonly { readonly key: string }[];
-  readonly subject_issue: string;
-  readonly spec_slug: string;
-  readonly spec_artifact_id: string;
-  readonly roster_sessions: readonly string[];
-  readonly largest_issue: string;
-  readonly copies: Readonly<Record<string, string>>;
-  readonly events_day: string;
-}
-
 /** Each kind verify read, by its name in `compareShape`'s lines, with its count. */
 export type ShapeReading = Readonly<Record<string, number>>;
-
-/** The string at `read[name]`, or a throw naming the subjects file and the field. */
-function stringField(read: unknown, name: string, file: string): string {
-  const value = member(read, name);
-  if (typeof value !== "string") {
-    throw new Error(`the subjects file ${file} holds no string ${name}`);
-  }
-  return value;
-}
-
-/** The subjects file `file`, as `dispatch-seed`'s template step writes it. A file that is no JSON,
- *  or that lacks a field verify reads, is refused, naming the file and the field. */
-export function readSubjects(file: string): Subjects {
-  const read: unknown = JSON.parse(readFileSync(file, "utf8"));
-  const list = (name: string): unknown[] => {
-    const value = member(read, name);
-    if (!Array.isArray(value)) throw new Error(`the subjects file ${file} holds no list ${name}`);
-    return value;
-  };
-  const roster = list("roster_sessions");
-  if (!roster.every((id): id is string => typeof id === "string")) {
-    throw new Error(`the subjects file ${file} holds a roster session that is no id`);
-  }
-  const copies = member(read, "copies");
-  if (typeof copies !== "object" || copies === null) {
-    throw new Error(`the subjects file ${file} holds no copies`);
-  }
-  return {
-    copies: Object.fromEntries(
-      Object.keys(copies).map((name) => [name, stringField(copies, name, file)])
-    ),
-    events_day: stringField(read, "events_day", file),
-    largest_issue: stringField(read, "largest_issue", file),
-    marker_project: stringField(read, "marker_project", file),
-    project: stringField(read, "project", file),
-    projects: list("projects").map((project) => ({ key: stringField(project, "key", file) })),
-    reader: stringField(read, "reader", file),
-    roster_sessions: roster,
-    spec_artifact_id: stringField(read, "spec_artifact_id", file),
-    spec_slug: stringField(read, "spec_slug", file),
-    subject_issue: stringField(read, "subject_issue", file),
-  };
-}
 
 /** The reads of the row `key` names, a project or an issue: each answers what a row that holds
  *  nothing answers, with no request sent, where `key` is "", as a subject of the `empty` shape is,
@@ -150,8 +89,8 @@ function isRosterSession(actor: unknown, roster: ReadonlySet<string>): boolean {
  *  `day` and its actor is one of the sessions of `roster`, stopping at the first that is not, or at
  *  the end of the log. The seed writes the day's events last, with the newest ids, each dated in its
  *  `events_day` with a roster session as its actor, and gives no other event of the shape such an
- *  actor (dispatch://INFRA-7740/spec R3); the document service's events, dated by the database's
- *  clock, stop the count whatever day the run falls on. A `day` that is "", as the `empty` shape's
+ *  actor; the document service's events, dated by the database's clock, stop the count whatever
+ *  day the run falls on. A `day` that is "", as the `empty` shape's
  *  is, holds no event. */
 export async function countRosterDayEvents(
   request: RequestFunction,
@@ -189,7 +128,7 @@ export async function countRosterDayEvents(
  *  (`include=text`). */
 async function readSubjectIssue(
   request: RequestFunction,
-  subjects: Subjects
+  subjects: ShapeSubjects
 ): Promise<Record<string, number>> {
   const key = subjects.subject_issue;
   const reads = rowReads(request, key);
@@ -231,51 +170,6 @@ async function readSubjectIssue(
     asks: asks - blockAsks,
     block_asks: blockAsks,
     spec_bytes: typeof markdown === "string" ? Buffer.byteLength(markdown) : 0,
-  };
-}
-
-/** Each kind of the INFRA-1196-shaped issue `key`, read as the census reads it
- *  (`readLargestIssue`, `shapes/census.ts`), and its open asks, its asks less its answered and
- *  resolved asks, since each ask is in one of the three states. */
-async function readLargestIssue(
-  request: RequestFunction,
-  key: string
-): Promise<Record<string, number>> {
-  const reads = rowReads(request, key);
-  const documents = (await reads.artifacts()).filter(
-    (artifact) => member(artifact, "kind") === "doc"
-  );
-  const specs = documents.filter((document) => member(document, "primary") === true);
-  if (specs.length > 1) throw new Error(`${key} holds ${specs.length} documents with primary true`);
-  const plans = documents.filter((document) => member(document, "role") === "plan");
-  if (plans.length > 1) throw new Error(`${key} holds ${plans.length} plans`);
-  const spec = blockTypes(specs[0] ?? { blocks: [] });
-  const plan = blockTypes(plans[0] ?? { blocks: [] });
-  // Count only the spec's decision blocks, as include=blocks lists them. The Decisions route's
-  // total also includes answered question asks and decision blocks in the issue's other documents.
-  const { items: comments } = await reads.items(ROUTES.issueComments, {}, LIST_PAGE);
-  const { posts, replies, text_comments: textComments } = commentKinds(comments);
-  const asks = await reads.total(ROUTES.issueAsks, { limit: 1, state: "all" });
-  const answered = await reads.total(ROUTES.issueAsks, { limit: 1, state: "answered" });
-  const resolved = await reads.total(ROUTES.issueAsks, { limit: 1, state: "resolved" });
-  return {
-    requirements: spec.get("requirement") ?? 0,
-    decisions: spec.get("decision") ?? 0,
-    questions: spec.get("ask") ?? 0,
-    headings: spec.get("heading") ?? 0,
-    paragraphs: spec.get("paragraph") ?? 0,
-    tables: spec.get("table") ?? 0,
-    checks: await reads.total(ROUTES.issueChecks, { limit: 1 }),
-    plan_tasks: plan.get("plan_task") ?? 0,
-    children: await reads.total(ROUTES.issues, { limit: 1, parent: keyValue(key) }),
-    asks,
-    answered_asks: answered,
-    resolved_asks: resolved,
-    posts,
-    replies,
-    text_comments: textComments,
-    messages: await reads.total(ROUTES.issueMessages, { limit: 1 }),
-    open_asks: asks - answered - resolved,
   };
 }
 
@@ -337,7 +231,7 @@ async function readCopy(
  *  A subject the file names as "" holds zero rows of each of its kinds, read with no request. */
 export async function readShape(
   request: RequestFunction,
-  subjects: Subjects
+  subjects: ShapeSubjects
 ): Promise<ShapeReading> {
   const reading: [string, number][] = [];
   const add = (prefix: string, counts: Readonly<Record<string, number>>) => {
@@ -398,7 +292,18 @@ export async function readShape(
     ["priorities", await totalOf(request, ROUTES.priorities, { limit: 1 })]
   );
 
-  add("largest_issue.", await readLargestIssue(request, subjects.largest_issue));
+  const largest =
+    subjects.largest_issue === ""
+      ? (Object.fromEntries(LARGEST_ISSUE_KINDS.map((kind) => [kind, 0])) as Record<
+          (typeof LARGEST_ISSUE_KINDS)[number],
+          number
+        >)
+      : await readLargestIssue(request, subjects.largest_issue);
+  add("largest_issue.", {
+    ...largest,
+    // Each ask is in one of three states; the census reads the other two explicitly.
+    open_asks: largest.asks - largest.answered_asks - largest.resolved_asks,
+  });
   const roster = new Set(subjects.roster_sessions);
   for (const [name, key] of Object.entries(subjects.copies)) {
     add(`copies.${name}.`, await readCopy(request, key, waiting.items, roster));
@@ -569,11 +474,11 @@ async function main(): Promise<number> {
     const { port } = harnessPort(stack.env, harnessVariables.dispatch);
     const { request } = dispatchReader({
       baseUrl: `http://127.0.0.1:${port}`,
-      token: harnessAgentToken,
+      token: e2eAgentToken,
     });
     const verdict = compareShape(
       shapeNamed(expected),
-      await readShape(request, readSubjects(subjectsFile))
+      await readShape(request, readShapeSubjects(subjectsFile))
     );
     for (const line of verdict.lines) console.log(line);
     return verdict.exit;

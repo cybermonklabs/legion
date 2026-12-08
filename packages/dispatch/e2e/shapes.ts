@@ -23,7 +23,7 @@
  * `other_projects` each other project's, largest first. `roster_agents` is the agents of the
  * roster, `day_events` the events of the census's day and `event_rate` those over the day's 86,400
  * seconds (0 in `ci` and `empty`), `priorities` the live priorities. `largest_issue` is the
- * INFRA-1196-shaped issue, each kind of #4259's `LARGEST_SHAPE` with its asks by state, and
+ * INFRA-1196-shaped issue, each kind of `LARGEST_SHAPE` with its asks by state, and
  * `copies` the copies of INFRA-663 (`most_comments`), INFRA-3149 (`most_parts`) and INFRA-1098
  * (`p99_parts`) of `scale-seed.ts`.
  *
@@ -38,8 +38,8 @@
 
 import { readFileSync } from "node:fs";
 
-import { stackValue } from "./harness-ports";
 import {
+  type Census,
   COPY_KINDS as COPY_CENSUS_KINDS,
   COPY_NAMES,
   type CopyName,
@@ -131,32 +131,12 @@ function copiesWaiting(copies: ShapeParts["copies"]): number {
   return COPY_NAMES.reduce((total, copy) => total + copies[copy].waiting_asks, 0);
 }
 
-/** The count of the census entry at `path` (`subject_issue.comments`, `projects.0.issues`),
- *  refused unless it is a whole number of 0 or more. `__tests__/shapes.test.ts` holds each
- *  entry's date and source. */
-function censusCount(census: unknown, path: string): number {
-  let entry = census;
-  for (const key of path.split(".")) {
-    entry = typeof entry === "object" && entry !== null ? Reflect.get(entry, key) : undefined;
-  }
-  const count: unknown =
-    typeof entry === "object" && entry !== null ? Reflect.get(entry, "count") : undefined;
-  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
-    throw new Error(
-      `shapes/census.json holds ${JSON.stringify(entry)} at ${path}, not a count of 0 or more`
-    );
-  }
-  return count;
-}
-
 /** The copy `copy` of `production`: its census kinds, the parts the census does not count at
  *  their floors, its asks at least its waiting asks, and its comments at least its replies plus
  *  one, since the replies answer one of its comments. A census whose copy's documents cannot hold
  *  its blocks is refused, naming the copy and the three counts. */
-function productionCopy(census: unknown, copy: CopyName): CopyCounts {
-  const counted = inOrder(COPY_CENSUS_KINDS, (kind) =>
-    censusCount(census, `copies.${copy}.${kind}`)
-  );
+function productionCopy(census: Census, copy: CopyName): CopyCounts {
+  const counted = inOrder(COPY_CENSUS_KINDS, (kind) => census.copies[copy][kind].count);
   const { document_blocks, documents, largest_document_blocks } = counted;
   if (
     largest_document_blocks > document_blocks ||
@@ -178,16 +158,16 @@ function productionCopy(census: unknown, copy: CopyName): CopyCounts {
 
 /** The INFRA-1196-shaped issue of `production` but its asks: each census kind, and its open asks,
  *  its asks less its answered and resolved asks, at least 0. A census whose questions are more
- *  than its answered asks is refused, naming both: its questions are among its answered asks, as
- *  #4259 counts them. So is one whose paragraphs are fewer than its requirements and questions
- *  together, naming the three: a requirement block holds its words as a paragraph and a question
- *  block its question, each a paragraph block the census counts. */
-function productionLargestIssue(census: unknown): ShapeParts["largest_issue"] {
+ *  than its answered asks is refused, naming both: its questions are among its answered asks.
+ *  So is one whose paragraphs are fewer than its requirements and questions together, naming the
+ *  three: a requirement block holds its words as a paragraph and a question block its question,
+ *  each a paragraph block the census counts. */
+function productionLargestIssue(census: Census): ShapeParts["largest_issue"] {
   const counted = inOrder(
     LARGEST_CENSUS_KINDS.filter(
       (kind): kind is Exclude<LargestCensusKind, "asks"> => kind !== "asks"
     ),
-    (kind) => censusCount(census, `largest_issue.${kind}`)
+    (kind) => census.largest_issue[kind].count
   );
   if (counted.questions > counted.answered_asks) {
     throw new Error(
@@ -202,7 +182,7 @@ function productionLargestIssue(census: unknown): ShapeParts["largest_issue"] {
         "requirement and each question block holds a paragraph of its spec"
     );
   }
-  const asks = censusCount(census, "largest_issue.asks");
+  const asks = census.largest_issue.asks.count;
   return {
     ...counted,
     open_asks: Math.max(0, asks - counted.answered_asks - counted.resolved_asks),
@@ -212,12 +192,11 @@ function productionLargestIssue(census: unknown): ShapeParts["largest_issue"] {
 /** The parts of `production`, from the census. A census whose Inbox the shape cannot hold is
  *  refused, naming the kind: a largest Inbox below the copies' waiting asks, which wait on the
  *  reader, or other open asks below 0 or below the reader's waiting asks on no copy. */
-function productionParts(census: unknown): ShapeParts {
-  const count = (path: string) => censusCount(census, path);
+function productionParts(census: Census): ShapeParts {
   const copies = copiesBy((copy) => productionCopy(census, copy));
   const largestIssue = productionLargestIssue(census);
   const waiting = copiesWaiting(copies);
-  const readerWaiting = count("reader_waiting_asks");
+  const readerWaiting = census.reader_waiting_asks.count;
   if (readerWaiting < waiting) {
     throw new Error(
       `shapes/census.json's reader_waiting_asks is ${readerWaiting}, below the copies' ` +
@@ -226,9 +205,9 @@ function productionParts(census: unknown): ShapeParts {
   }
   // The census's other open asks are its open asks less the subject issue's; the other subject
   // issues' open asks leave them too.
-  const otherOpen = count("other_open_asks") - waiting - largestIssue.open_asks;
+  const otherOpen = census.other_open_asks.count - waiting - largestIssue.open_asks;
   const derivation =
-    `the census's ${count("other_open_asks")} less the copies' ${waiting} waiting_asks and ` +
+    `the census's ${census.other_open_asks.count} less the copies' ${waiting} waiting_asks and ` +
     `largest_issue's ${largestIssue.open_asks} open_asks`;
   if (otherOpen < 0) {
     throw new Error(
@@ -241,22 +220,19 @@ function productionParts(census: unknown): ShapeParts {
         `${readerWaiting - waiting} asks that wait on the reader on no copy: ${derivation}`
     );
   }
-  // `validateCensus` holds that `projects` is a list of entries.
-  const projects: unknown =
-    typeof census === "object" && census !== null ? Reflect.get(census, "projects") : undefined;
   return {
-    subject_issue: inOrder(SUBJECT_ISSUE_KINDS, (kind) => count(`subject_issue.${kind}`)),
-    project_issues: count("project_issues"),
-    roster_agents: count("roster_agents"),
+    subject_issue: inOrder(SUBJECT_ISSUE_KINDS, (kind) => census.subject_issue[kind].count),
+    project_issues: census.project_issues.count,
+    roster_agents: census.roster_agents.count,
     other_open_asks: otherOpen,
     reader_waiting_asks: readerWaiting,
-    project_open_issues: count("project_open_issues"),
-    other_projects: (Array.isArray(projects) ? projects : []).map((_, index) => ({
-      issues: count(`projects.${index}.issues`),
-      open_issues: count(`projects.${index}.open_issues`),
+    project_open_issues: census.project_open_issues.count,
+    other_projects: census.projects.map((project) => ({
+      issues: project.issues.count,
+      open_issues: project.open_issues.count,
     })),
-    day_events: count("day_events"),
-    priorities: count("priorities"),
+    day_events: census.day_events.count,
+    priorities: census.priorities.count,
     largest_issue: largestIssue,
     copies,
   };
@@ -313,7 +289,7 @@ function resolved(parts: ShapeParts, holdsRate: boolean): ShapeCounts {
 
 /** The four shapes of `census`, a file `validateCensus` allows. A census a shape cannot be
  *  written from is refused, naming the counts. */
-export function shapesFromCensus(census: unknown): Readonly<Record<ShapeName, ShapeCounts>> {
+export function shapesFromCensus(census: Census): Readonly<Record<ShapeName, ShapeCounts>> {
   validateCensus(census);
   const parts = productionParts(census);
   const hundredth = scaled(parts, (count) => Math.max(1, Math.floor(count / 100)));
@@ -329,8 +305,7 @@ export function shapesFromCensus(census: unknown): Readonly<Record<ShapeName, Sh
       reader_waiting_asks: Math.max(hundredth.reader_waiting_asks, copiesWaiting(hundredth.copies)),
       // The paragraphs its requirements and question blocks hold: a requirement block holds its
       // words as a paragraph (its content is `paragraph+`) and a question block its question, so
-      // no spec holds fewer paragraphs than both together. The standing rule for `ci`, ruled on
-      // dispatch://INFRA-7740/comment/da6b0674-eea9-4ba6-9130-bcc9f3c41d60.
+      // no spec holds fewer paragraphs than both together.
       largest_issue: {
         ...hundredth.largest_issue,
         paragraphs: Math.max(
@@ -344,8 +319,7 @@ export function shapesFromCensus(census: unknown): Readonly<Record<ShapeName, Sh
           ...counts,
           comments: Math.max(counts.comments, counts.replies + 1),
           // The fewest documents that hold its blocks with none above its largest document,
-          // which holds at least 1 block in `ci`: the ruling on fault 1 of the plan's version 20,
-          // dispatch://INFRA-7740/comment/e606a1d5-f91b-45ec-966c-da14b02c1e26.
+          // which holds at least 1 block in `ci`.
           documents: Math.max(
             counts.documents,
             Math.ceil(counts.document_blocks / counts.largest_document_blocks)
@@ -404,52 +378,4 @@ export function shapeCountsJson(name: string): string {
  *  throws. */
 export function eventRateOf(name: string): number {
   return shapeNamed(name).event_rate;
-}
-
-/** The variable that names the subjects file of the shape a stack runs on, which the pool sets
- *  beside `DISPATCH_E2E_SHAPE` (e2e/harness-shape.ts). */
-export const shapeSubjectsVariable = "DISPATCH_E2E_SHAPE_SUBJECTS";
-
-/** What the harness and the restore rows read of a shape's subjects file, which `dispatch-seed`'s
- *  template step writes from the counts (`ShapeSubjects` of
- *  packages/envoy/cmd/dispatch-seed/shape.go): A, the INFRA-3862-shaped subject issue, and the
- *  session ids of the roster. At `empty` A is "" and the roster holds none. */
-export interface ShapeSubjects {
-  readonly subject_issue: string;
-  readonly roster_sessions: readonly string[];
-}
-
-/** The subjects of the shape `env`'s stack runs on, read from the file its
- *  `DISPATCH_E2E_SHAPE_SUBJECTS` names: a Playwright worker's from its stack's record, a process
- *  that started the stack from the stack's own variables. A stack that names no such file, and a
- *  file that holds no subject issue or roster as the seed writes them, are refused. */
-export function shapeSubjects(env: NodeJS.ProcessEnv = process.env): ShapeSubjects {
-  const file = stackValue(env, shapeSubjectsVariable) ?? "";
-  if (file === "") {
-    throw new Error(
-      `${shapeSubjectsVariable} names no subjects file: a stack carries it only when it runs on a ` +
-        "shape (DISPATCH_E2E_SHAPE, e2e/harness-shape.ts)"
-    );
-  }
-  const read: unknown = JSON.parse(readFileSync(file, "utf8"));
-  if (
-    typeof read !== "object" ||
-    read === null ||
-    !("subject_issue" in read) ||
-    !("roster_sessions" in read)
-  ) {
-    throw new Error(`the subjects file ${file} holds no subject_issue and roster_sessions`);
-  }
-  const { roster_sessions: roster, subject_issue: issue } = read;
-  if (
-    typeof issue !== "string" ||
-    !Array.isArray(roster) ||
-    !roster.every((id): id is string => typeof id === "string")
-  ) {
-    throw new Error(
-      `the subjects file ${file} holds a subject_issue that is no key or roster_sessions that ` +
-        "are no list of session ids"
-    );
-  }
-  return { roster_sessions: roster, subject_issue: issue };
 }
