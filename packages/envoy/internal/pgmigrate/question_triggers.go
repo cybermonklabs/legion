@@ -103,9 +103,10 @@ const questionStatementsRule = "neither an insert of literal rows, an update by 
 // tables misses, a function, a procedure, a trigger or a view that the migration or an earlier
 // pending one makes or changes, and a write of another relation that is no bounded write of an
 // ordinary table (questionWrite). Code the catalog holds before the pending migrations apply, a
-// trigger, a rule, a default or a policy of an ordinary table a statement writes, is code
-// production runs already, and the census does not read it, as it reads it for no bounded-write
-// admission.
+// trigger, a rule, a default or a policy of an ordinary table a statement writes, and an operator
+// that an unqualified = resolves to, a cast function and a type input function outside
+// pg_catalog, which a bounded write's values and key can run, is code production runs already,
+// and the census does not read it, as it reads it for no bounded-write admission.
 func (w *writeReading) questionTriggersUnfired(table string, oid uint32, unreviewed []string, touching []int) (string, error) {
 	var names, definitions []string
 	var deterministic bool
