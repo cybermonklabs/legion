@@ -5,13 +5,7 @@
  * without the components of `urgency.tsx`.
  */
 import type { AskUrgency } from "../../api/types";
-import {
-  askBlockTint,
-  askUrgencyAccent,
-  badgeHigh,
-  badgeLow,
-  badgeMed,
-} from "../../theme/classes";
+import { askBlockTint, askUrgencyAccent, badgeHigh, badgeLow, badgeMed } from "../../theme/classes";
 import { badgeBlocking } from "../../theme/shell-classes";
 
 /** The row badge's colour on the canvas; the block pill lifts the same hues one step. */

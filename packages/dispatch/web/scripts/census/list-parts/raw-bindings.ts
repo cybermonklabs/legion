@@ -15,12 +15,7 @@ export interface RawBindingRules {
   forFile(file: string): (node: ts.Node) => void;
 }
 
-export function rawBindingRules({
-  parts,
-  owner,
-  origin,
-  add,
-}: RawBindingContext): RawBindingRules {
+export function rawBindingRules({ parts, owner, origin, add }: RawBindingContext): RawBindingRules {
   const urgencyPart = parts.find((part) => part.part === "urgency");
   return {
     forFile(file) {

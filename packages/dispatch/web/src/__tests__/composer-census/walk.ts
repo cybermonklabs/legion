@@ -174,12 +174,7 @@ export function walkUp(program: Program, start: ts.Node, comp: Comp): Walked {
   return { items: walk.items, receivers: walk.receivers, unread: walk.unread };
 }
 
-function walkFrom(
-  walk: Walk,
-  start: ts.Node,
-  comp: Comp,
-  context: WalkContext
-): void {
+function walkFrom(walk: Walk, start: ts.Node, comp: Comp, context: WalkContext): void {
   const { inside, depth, path: initialPath = [], top, drawing } = context;
   const starts = walk.seen.get(start) ?? [];
   if (starts.some((other) => sameDrawing(other, drawing))) return;

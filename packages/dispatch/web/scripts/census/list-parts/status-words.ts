@@ -181,9 +181,7 @@ export function statusWordRules({
       call: ts.CallExpression,
       seen: Set<ts.Node>
     ): Carried =>
-      functionsOf(argument).some((fn) => returns(fn) !== undefined)
-        ? call
-        : carry(argument, seen);
+      functionsOf(argument).some((fn) => returns(fn) !== undefined) ? call : carry(argument, seen);
     // Whether a call hands the words in any argument but `except`.
     const handsWords = (
       call: ts.CallExpression,

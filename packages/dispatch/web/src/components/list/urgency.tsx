@@ -2,12 +2,7 @@ import { type HTMLAttributes, type ReactNode, useContext } from "react";
 
 import type { Ask, AskUrgency } from "../../api/types";
 import { ReadingViewSlotsContext, StripMark } from "../../features/inbox/reading-view-slots";
-import {
-  askBlockPill,
-  pageFailedText,
-  pagePaperBg,
-  pageStateText,
-} from "../../theme/classes";
+import { askBlockPill, pageFailedText, pagePaperBg, pageStateText } from "../../theme/classes";
 import { pageQuietText, surfaceBg } from "../../theme/shell-classes";
 import { useTooltips } from "../tooltips";
 import { askUrgency, URGENCY_BADGES, URGENCY_LABELS } from "./urgency-words";

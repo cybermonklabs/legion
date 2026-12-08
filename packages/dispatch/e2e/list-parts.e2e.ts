@@ -829,9 +829,9 @@ test("Every view marks its control row and its rows with their list parts @phone
     }
 
     const inbox = await openDrawer(page);
-    await expect(
-      controlRow(inbox).and(inbox.locator('[data-list-part="controls"]'))
-    ).toHaveCount(1);
+    await expect(controlRow(inbox).and(inbox.locator('[data-list-part="controls"]'))).toHaveCount(
+      1
+    );
     const drawerList = inboxListFrame(inbox);
     for (const side of SIDES) {
       await expect(rowFrame(drawerList, seeded.asks[side].id)).toHaveCount(1);
