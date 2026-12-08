@@ -1,11 +1,11 @@
 """What a GitHub Actions workflow's path filters cover, read as GitHub and dorny/paths-filter read
 them: a walk of the repository's files, a path glob as a regex, an ordered pattern list where `!`
 negates, a dorny/paths-filter filter under its predicate quantifier, and a workflow's events; the
-YAML those filters are written in, read as strictly as those readers read it: a mapping's repeated
-keys (repeated_keys), a loader that only records the line each key is written on and the alias it
-is written as (KeyMarkLoader, whose record rule 4 of check-workflow-files.sh reads), the loader
-built on it that refuses a file holding a repeated key (UniqueKeyLoader), and the composed-node
-readers (mapping_get, scalar) that rules 5 and 6 of check-workflow-files.sh use. Rule 7
+YAML helpers those checks use: a mapping's repeated scalar keys (repeated_keys), a loader that
+records where each key is written and the alias it is written as (KeyMarkLoader, whose record
+rule 4 of check-workflow-files.sh reads), a loader that refuses repeated written scalar values
+and aliased merge keys (UniqueKeyLoader), and the composed-node readers (mapping_get, scalar)
+that rules 5 and 6 of check-workflow-files.sh use. Rule 7
 (postgres_service_steps.py) and rule 10 (bun_test_steps.py) import those readers themselves. And
 what a Docker build's context holds: a `.dockerignore` read
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
@@ -315,21 +315,19 @@ def unread_filter_patterns(patterns: list) -> list:
     return [p for p in patterns if any(char in str(p) for char in "{}")]
 
 
-# The tag a plain `<<` key resolves to: a YAML merge key, which hands its mapping's keys to the
-# mapping it is written in rather than being one of them.
+# The tag this code tests to exclude merge keys from written-key comparison and to refuse an
+# alias targeting a merge-tagged scalar in key position.
 MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 def repeated_keys(
     node: yaml.MappingNode, normal: Callable[[yaml.ScalarNode], str | None]
 ) -> Iterator[tuple[int, int]]:
-    """Each key of one composed mapping that repeats an earlier key of that same mapping, as the
-    positions in node.value of its first copy and of the repeat, in the order they are written. Two
-    keys are one key when `normal` gives them the same text; a key it gives None is compared with
-    none, and so is a key that is not a scalar. The mapping alone is read, not the nodes below it:
-    whoever walks a tree calls this on each mapping of it. check-workflow-files.sh folds keys to
-    upper case, as GitHub's workflow parser compares them; UniqueKeyLoader compares them exactly,
-    as js-yaml does."""
+    """Positions of the first and repeated scalar key in one composed mapping, in written order.
+    Keys repeat when `normal` returns the same text for them; None and non-scalar keys are not
+    compared. Only this mapping is read, not its children. check-workflow-files.sh compares
+    upper-cased ScalarNode.value strings; UniqueKeyLoader uses written_key's raw values and
+    merge-tag exclusion."""
     first_seen: dict[str, int] = {}
     for position, (name, _) in enumerate(node.value):
         if not isinstance(name, yaml.ScalarNode):
@@ -366,8 +364,7 @@ def key_mark(node: yaml.MappingNode, position: int) -> tuple[yaml.Mark, str | No
 
 
 def written_key(name: yaml.ScalarNode) -> str | None:
-    """A key as js-yaml compares it: its text exactly, and a merge key not at all, since js-yaml
-    lets a mapping hold any number of `<<` keys (lib/loader.js, storeMappingPair)."""
+    """The raw ScalarNode.value for comparison, or None for a merge-tagged key."""
     return None if name.tag == MERGE_TAG else name.value
 
 
@@ -389,38 +386,26 @@ def one_line(text: object) -> str:
 
 
 class UniqueKeyLoader(KeyMarkLoader):
-    """yaml.SafeLoader, refusing a mapping that holds one key twice. yaml.safe_load keeps the last
-    copy and reports nothing, so a second `ci_router:` holding only 'docs/**' would leave the
-    filter that and nothing else; js-yaml, which dorny/paths-filter reads its filters with, and
-    GitHub's workflow parser both refuse the file instead, and so does this loader, in a mapping
-    at any depth.
+    """Refuse repeated written scalar keys in each composed mapping at any depth.
 
-    Only the keys written in a mapping are compared: a key a merge key (`<<`) supplies may be
-    overridden by one written beside it, as js-yaml allows. So the test runs as each mapping node
-    is composed, when it holds exactly what was written, and not in the constructor, whose
-    flatten_mapping rewrites a mapping's node in place once another mapping merges it, which can
-    be before that mapping is itself constructed. An aliased mapping is tested once, and a key
-    written again as an alias of a key or of a value is a repeated key, which js-yaml refuses as
-    well. A merge key written as an alias is refused at that alias: js-yaml reads it as a key named
-    `<<` (once, and as a duplicated key twice), where PyYAML reads it as a merge key, so the two
-    would read different mappings.
-    The refusal names the line each copy is written on (KeyMarkLoader) and the alias a repeat is
-    written as, and carries no mark, whose snippet would only repeat the line, and whose stream
-    name is `<unicode string>` for the text every reader passes, where the reader names the file."""
+    Compare raw ScalarNode.value strings, excluding merge-tagged keys (written_key). Compare
+    before construction, so keys supplied by a merge are not included in this written-key test.
+    A written key may therefore override a merged key. Refuse an alias targeting a merge-tagged
+    scalar in key position before composing that alias.
+
+    Repetition diagnostics use KeyMarkLoader's per-position marks and alias names. They carry no
+    stream mark or snippet; the caller chooses how to attribute the error to its input."""
 
     def compose_node(self, parent, index):
-        # js-yaml 4.1.0 merges a pair only when its key carries the merge tag, which composeNode
-        # gives a plain `<<` but not an alias, so readBlockMapping and readFlowCollection both
-        # store an alias of `<<` as a plain key `<<` (lib/loader.js, storeMappingPair).
+        # Refuse a key-position alias targeting a merge-tagged scalar before composing it.
         if isinstance(parent, yaml.MappingNode) and index is None and self.check_event(yaml.AliasEvent):
             event = self.peek_event()
             merge = self.anchors.get(event.anchor)
             if isinstance(merge, yaml.ScalarNode) and merge.tag == MERGE_TAG:
                 raise yaml.composer.ComposerError(
                     problem=f"the mapping key '<<' of line {event.start_mark.line + 1} is the merge key of line "
-                            f"{merge.start_mark.line + 1} written as an alias (*{event.anchor}): js-yaml "
-                            f"(dorny/paths-filter's reader) reads it as a key named '<<', where PyYAML reads it "
-                            f"as a merge key, so the two would read different mappings")
+                            f"{merge.start_mark.line + 1} written as an alias (*{event.anchor}): "
+                            f"this loader does not support aliased merge keys")
         return super().compose_node(parent, index)
 
     def compose_mapping_node(self, anchor):
@@ -430,7 +415,5 @@ class UniqueKeyLoader(KeyMarkLoader):
             written = f", written as the alias *{alias}," if alias is not None else ""
             raise yaml.composer.ComposerError(
                 problem=f"the mapping key '{node.value[repeat][0].value}' of line {mark.line + 1}{written} is the key "
-                        f"of line {first_mark.line + 1} again: js-yaml (dorny/paths-filter's reader) and GitHub's "
-                        f"workflow parser refuse a repeated key, where yaml.safe_load keeps the last copy and "
-                        f"reports nothing")
+                        f"of line {first_mark.line + 1} again: this loader refuses repeated written scalar keys")
         return node

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Every file under .github/workflows stays small enough for GitHub to read it, and plain enough for
-# GitHub's own parser to accept it.
+# Check the size and structure of every file under .github/workflows, including repeated scalar
+# keys and mapping keys written as aliases.
 #
 # A workflow file above GitHub's cap of 500 KB starts no run at all, and it fails silently: the run
 # appears with no jobs in it, no annotation and no error, so the change that crossed the cap reads
@@ -15,17 +15,9 @@
 #   2. a file above 500,000 bytes, GitHub's own cap, which is the same fault with the consequence
 #      named, because such a file starts no run whatever this check says;
 #   3. a file that is not valid YAML, which GitHub reads no further than either;
-#   4. two keys of one mapping that are equal after upper-casing, and a mapping key written as an
-#      alias, repeating a key or not. GitHub's parsers refuse both a repeated key and a key
-#      differing only in case (actions/languageservices'
-#      `is already defined` errors, https://github.com/actions/languageservices/blob/00d83b8521a6a179cc55ce9c93f5564035de0c5c/workflow-parser/src/templates/template-reader.ts#L212
-#      and #L359, actions/runner
-#      TemplateReader.cs with StringComparer.OrdinalIgnoreCase), and actions/languageservices'
-#      parser, published as @actions/workflow-parser 0.3.61, refuses any mapping key written as an
-#      alias (`Unexpected value 'undefined'`), while the YAML layer passes them through on purpose
-#      (yaml-object-reader.ts parses with uniqueKeys: false). A loaded mapping records neither
-#      the line a key is written on nor whether it was written as an alias, so this walks the
-#      composed nodes instead, and names the line each such key is written on;
+#   4. two scalar keys of one mapping whose raw values are equal after upper-casing, and a mapping
+#      key written as an alias, repeating a key or not. The check walks composed nodes and uses
+#      KeyMarkLoader's per-position marks to report where each offending key is written;
 #   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
@@ -243,10 +235,9 @@ def composed(path: Path) -> tuple[object, object]:
 
 
 def loaded(path: Path) -> object:
-    """The file's document as yaml.safe_load builds it, constructed from composed()'s node tree
-    rather than read and parsed again, or None where there is no tree or no constructor takes one
-    of its tags. Cached beside that tree. The constructor rewrites the merge keys (`<<`) of the
-    tree it builds from, so it builds from a copy: every other rule reads the tree as written."""
+    """Construct with yaml.SafeLoader from a deep copy of composed()'s node tree, without parsing
+    again. The copy preserves the original composed tree for the other rules. Cache the result
+    beside that tree, or None if there is no tree or construction raises a YAML error."""
     if path not in documents:
         node, _ = composed(path)
         try:
@@ -257,11 +248,10 @@ def loaded(path: Path) -> object:
 
 
 def check_folded_keys(path: Path, root: object) -> None:
-    """Every mapping reachable from the document, sequences included: two keys equal after
-    upper-casing are two keys GitHub's parser reads as one, and it refuses the file; and a key
-    written as an alias, repeating a key or not, which it refuses too. Each node is visited once,
-    so a mapping an alias repeats is reported once and a recursive alias ends. Each offending key
-    is reported once, at the line it is written on."""
+    """Rule 4: refuse repeated upper-cased scalar values and mapping keys written as aliases.
+    Visit each reachable node once, including mappings in sequences, so an aliased mapping is
+    reported once and recursive aliases terminate. Report each offending key once, at its own
+    written line."""
     stack = [root]
     seen: set[int] = set()
     while stack:

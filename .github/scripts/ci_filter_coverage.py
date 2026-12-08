@@ -136,9 +136,8 @@ def read_repository_text(path: Path) -> str:
 
 
 def load_repository_yaml(path: Path):
-    """Parse a repository YAML file, retaining its path if the parser refuses it. A mapping that
-    holds one key twice is refused (UniqueKeyLoader), as js-yaml and GitHub's workflow parser
-    refuse it, rather than read as its last copy."""
+    """Parse a repository YAML file with UniqueKeyLoader, retaining its path on refusal.
+    The loader refuses repeated written scalar keys and aliased merge keys."""
     try:
         return yaml.load(read_repository_text(path), Loader=UniqueKeyLoader)
     except RepositoryInputError:
@@ -148,8 +147,7 @@ def load_repository_yaml(path: Path):
 
 
 def load_repository_yaml_text(path: str, text: str):
-    """Parse YAML obtained from a repository file field, retaining that file's path. A repeated
-    key is refused, as load_repository_yaml refuses it."""
+    """Parse a repository field's YAML with the same loader, retaining the supplied file path."""
     try:
         return yaml.load(text, Loader=UniqueKeyLoader)
     except yaml.YAMLError as exc:

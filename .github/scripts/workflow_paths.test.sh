@@ -3,7 +3,7 @@
 # regex (picomatch's `**`, `*`, `?` and `[...]`, with `{` and `}` as literal characters), a GitHub
 # `paths` list where the last match wins and `!` negates, a dorny/paths-filter filter under its
 # predicate quantifier, a workflow's events, the patterns the model refuses to read rather than
-# guess, the loader that refuses a repeated mapping key as js-yaml does (UniqueKeyLoader), and
+# guess, the loader that refuses repeated written scalar keys (UniqueKeyLoader), and
 # the walk of the repository's files.
 #
 # Only what the model does. What each checker makes of it — its verdicts, its reading of a
@@ -201,7 +201,7 @@ check "a backslash is kept" "$(is "$(unread_filter 'docs/a\b')" '')"
 check "a brace picomatch expands is refused" "$(is "$(unread_filter '{a,b}/**')" '{a,b}/**')"
 check "a closing brace alone is refused" "$(is "$(unread_filter 'docker/}')" 'docker/}')"
 
-echo "case: UniqueKeyLoader refuses a key written again as an alias of it, as js-yaml does"
+echo "case: UniqueKeyLoader refuses repeated written scalar keys, including aliases"
 check "a key written twice is refused, naming the line of each copy" \
   "$(contains "$(unique_load $'app: [a]\nsite: [b]\napp: [c]\n')" \
     "^refused: the mapping key 'app' of line 3 is the key of line 1 again")"
@@ -225,22 +225,19 @@ check "an anchored key aliased only as a value is read" \
 check "a merge key whose mapping a written key overrides is read" \
   "$(is "$(unique_load $'base: &base\n  app: a\n  site: b\nover:\n  <<: *base\n  app: c\n')" \
     '{"base": {"app": "a", "site": "b"}, "over": {"app": "c", "site": "b"}}')"
-check "two merge keys written as such are read, as js-yaml reads them" \
+check "two merge keys written as such are read" \
   "$(is "$(unique_load $'site: [b]\n<<: {a: 1}\n<<: {b: 2}\n')" '{"a": 1, "b": 2, "site": ["b"]}')"
 check "and so is an anchored merge key no alias names" \
   "$(is "$(unique_load $'site: [b]\n&merge <<: {}\n')" '{"site": ["b"]}')"
 
 echo "case: UniqueKeyLoader refuses a merge key written as an alias"
-# js-yaml 4.1.0 reads a `<<` as a merge key only where it is written as one: an alias of one is a
-# key named `<<`, which it loads once and refuses twice as a duplicated mapping key. PyYAML reads
-# the alias as a merge key instead; the loader refuses it at its first alias, naming the alias's
-# own line.
+# The loader refuses the first key-position alias of a merge-tagged scalar at the alias's line.
 check "an alias of a merge key is refused, naming its line, the alias and the merge key's line" \
   "$(contains "$(unique_load $'site: [b]\n&merge <<: {}\n*merge : {}\n')" \
     "^refused: the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (\*merge)")"
-check "says why the readers disagree on an aliased merge key" \
-  "$(contains "$(unique_load $'site: [b]\n&merge <<: {}\n*merge : {}\n')" \
-    "reads it as a key named '<<', where PyYAML reads it as a merge key")"
+check "a scalar value still reports the alias and merge key before value construction" \
+  "$(contains "$(unique_load $'site: first\n&m <<: {}\n*m : value\n')" \
+    "^refused: the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (\*m)")"
 check "and so where it is written twice" \
   "$(contains "$(unique_load $'site: [b]\n&merge <<: {}\n*merge : {}\n*merge : {}\n')" "^refused: the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (\*merge)")"
 

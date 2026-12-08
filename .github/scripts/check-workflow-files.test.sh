@@ -150,7 +150,7 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names both keys and the line of the second" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=3::.github/workflows/ci.yaml${colon}3: the mapping key 'name' is the key 'name' of line 1 again after upper-casing")"
-check "says why GitHub refuses it" \
+check "explains the case comparison" \
   "$(contains "$out" 'compares keys without regard to case')"
 check "names this check's limit and GitHub's cap, with the file's bytes" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=3::.* The file is [0-9,]* bytes, against this check.s limit of 64,000 bytes and GitHub.s cap of 500,000 bytes (500 KB), above which GitHub starts no run at all\.$")"
@@ -265,9 +265,7 @@ check "names the alias's own line and the plain key's, not the anchor's" \
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key written as an alias that repeats no key"
-# GitHub's published workflow parser (@actions/workflow-parser 0.3.61) refuses a mapping key
-# written as an alias whether or not it repeats one ("Unexpected value 'undefined'"); YAML reads
-# it as the key its anchor names.
+# Rule 4 refuses this key-position alias even though it repeats no key.
 root=$(fixture aliased-key-once)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Build
@@ -285,7 +283,7 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the key, its line and the alias it is written as" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY' is written as the alias \*key")"
-check "says why GitHub refuses an alias key" \
+check "explains the alias-key refusal" \
   "$(contains "$out" "GitHub's workflow parser refuses a mapping key written as an alias\.")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
@@ -310,7 +308,7 @@ check "names line 5's key and the key and line it repeats" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'http_proxy' is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
 check "names line 6's key, alias and the key and line it repeats" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml${colon}6: the mapping key 'http_proxy', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
-check "says why GitHub refuses line 6's alias and repeated key" \
+check "explains both the alias-key refusal and case comparison" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.*GitHub's workflow parser refuses a mapping key written as an alias and compares keys without regard to case")"
 check "reports both keys, once each" "$(is "$(errors "$out")" 2)"
 
