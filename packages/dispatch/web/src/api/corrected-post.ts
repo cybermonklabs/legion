@@ -1,4 +1,5 @@
 import type {
+  ArtifactBriefRow,
   AskThreadHeadsPage,
   AskThreadPage,
   AskThreadRow,
@@ -152,7 +153,7 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   comments: ofKind("comment", markedComments),
   /** An issue's event log (`["events", key]`, pages), its unread line and head, and the margin's
    *  pinned events: each event of the post's own that carries its body. The feed's marks
-   *  (`["events", key, …, { fields: "marks" }]`, dispatch://INFRA-6679 K7a) carry no body and no
+   *  (`["events", key, …, { fields: "marks" }]`) carry no body and no
    *  mark of a post, as the server's read of them gives them, and are written nothing. */
   events: (answer, post, queryKey) => {
     const options = queryKey.at(-1);
@@ -170,12 +171,11 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   },
   /** The Inbox's ask rows (`inboxQuery`, `["inbox", project]`), each with its thread. */
   inbox: ofKind("comment", markedAskRows),
-  /** An issue's details (`["issue", key]`), and its brief read (`["issue", key, "brief"]`,
-   *  dispatch://INFRA-6679 K2): the name of each version of each of its documents it lists. Its
-   *  references read (`["issue", key, "references"]`, the Artifacts tab's): each row of `links`
-   *  and `linked_from` whose node is the post or a block of it, which the row names by the head of
-   *  its words. The other reads under it (coverage, results, collaborators and steps) hold no
-   *  comment or message. */
+  /** An issue's details (`["issue", key]`), and its brief read (`["issue", key, "brief"]`): the
+   *  name of each version of each of its documents it lists. Its references read (`["issue", key,
+   *  "references"]`, the Artifacts tab's): each row of `links` and `linked_from` whose node is the
+   *  post or a block of it, which the row names by the head of its words. The other reads under it
+   *  (coverage, results, collaborators and steps) hold no comment or message. */
   issue: (answer, post, queryKey) => {
     if (queryKey.length === 2) {
       return post.renamedVersion === undefined
@@ -185,7 +185,7 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
     if (queryKey.length === 3 && queryKey[2] === "brief") {
       return post.renamedVersion === undefined
         ? undefined
-        : renamedVersionInIssue(answer as IssueBriefDetail, post);
+        : renamedVersionInBrief(answer as IssueBriefDetail, post);
     }
     return queryKey[2] === "references"
       ? markedIssueReferences(answer as IssueReferencesAnswer, post)
@@ -238,7 +238,7 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
  * the replies of an ask's thread, with the quote a reply holds of a block of the post, as the
  * family's writer writes a row of its flat list; every other field of a thread and of a page,
  * `last_activity_at` among them, stays as it was. A page read under `replies=heads`
- * (dispatch://INFRA-6679 K7b, `readsHeads`) holds a reply that joins its parent's record as its
+ * (`readsHeads`) holds a reply that joins its parent's record as its
  * head, which only the post's own delete writes (`markedCommentReply`). Every other answer of the
  * family is written by the family's own writer, as before (`familyWrite`).
  */
@@ -271,9 +271,9 @@ const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   ),
 };
 
-/** Whether `queryKey` is a Threads page read under `replies=heads` (dispatch://INFRA-6679 K7b:
- *  `commentThreadHeadsQuery`, `messageThreadHeadsQuery`, `askThreadHeadsQuery`), whose replies
- *  that join their parent's record come as their heads. */
+/** Whether `queryKey` is a Threads page read under `replies=heads` (`commentThreadHeadsQuery`,
+ *  `messageThreadHeadsQuery`, `askThreadHeadsQuery`), whose replies that join their parent's record
+ *  come as their heads. */
 function readsHeads(queryKey: QueryKey): boolean {
   const options = queryKey[3];
   return (
@@ -383,7 +383,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  *   with no text, as a read of the reply answers it;
  * - each of those in a thread of Threads' pages (`THREADS_PAGE_FAMILIES`): the thread's root, its
  *   replies, or the replies of an ask's thread, with the quotes they hold of a block of the post;
- *   in a page under `replies=heads` (dispatch://INFRA-6679 K7b) a reply that came as its head
+ *   in a page under `replies=heads` a reply that came as its head
  *   carries no words, quote or edit's time, and takes the delete's `deleted_at` alone;
  * - each event of the post's own that carries its body, in an issue's log and the margin's pinned
  *   events: no `body`, `body_truncated`, `suggestion` or body tree, and the anchor quote the
@@ -889,15 +889,22 @@ function withRenamedVersion<
   return versions === undefined ? undefined : { ...document, versions };
 }
 
-/** An issue's details, or its brief read (`["issue", key, "brief"]`, dispatch://INFRA-6679 K2,
- *  which lists each document's newest version alone), with the version a comment's delete renamed
- *  given its new name, among the issue's documents; undefined where the issue lists no such
- *  version or it is so named already. */
-function renamedVersionInIssue<
-  I extends Pick<IssueDetails, "artifacts"> | Pick<IssueBriefDetail, "artifacts">,
->(issue: I, post: CorrectedPost): I | undefined {
-  const artifacts = markEach<NonNullable<I["artifacts"]>[number]>(issue.artifacts, (artifact) =>
-    withRenamedVersion(artifact, post)
+/** An issue's details with the version a comment's delete renamed given its new name, among the
+ *  issue's documents; undefined where the issue lists no such version or it is so named already. */
+function renamedVersionInIssue(issue: IssueDetails, post: CorrectedPost): IssueDetails | undefined {
+  const artifacts = markEach(issue.artifacts, (artifact) => withRenamedVersion(artifact, post));
+  return artifacts === undefined ? undefined : { ...issue, artifacts };
+}
+
+/** An issue's brief read (`["issue", key, "brief"]`) as `renamedVersionInIssue` renames the whole
+ *  read's: a document of it lists its newest version alone, and a file or a picture lists its
+ *  newest version's number alone (`ArtifactFileBrief`), which no delete names. */
+function renamedVersionInBrief(
+  issue: IssueBriefDetail,
+  post: CorrectedPost
+): IssueBriefDetail | undefined {
+  const artifacts = markEach<ArtifactBriefRow>(issue.artifacts, (artifact) =>
+    artifact.kind === "doc" ? withRenamedVersion(artifact, post) : undefined
   );
   return artifacts === undefined ? undefined : { ...issue, artifacts };
 }
@@ -1152,7 +1159,7 @@ function markedMessageThreadPage(
   return threads === undefined ? undefined : { ...page, threads };
 }
 
-/** Whether `reply`, a reply of a thread page under `replies=heads` (dispatch://INFRA-6679 K7b),
+/** Whether `reply`, a reply of a thread page under `replies=heads`,
  *  came as its head (`words_omitted`) rather than whole. */
 function isHead(reply: CommentReplyRow | MessageReplyRow): reply is CommentHead | MessageHead {
   return "words_omitted" in reply && reply.words_omitted === true;

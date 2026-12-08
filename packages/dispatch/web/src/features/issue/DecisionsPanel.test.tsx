@@ -325,6 +325,9 @@ test("a read of the decisions asked before a Keep does not put the kept decision
   const user = userEvent.setup();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const before = Promise.withResolvers<IssueDecisions>();
+  const outlineBefore = Promise.withResolvers<IssueDecisions>();
+  const outlineKey = ["decisions", "CORE-1", { outline: true }] as const;
+  queryClient.setQueryData(outlineKey, { entries: issueView().entries });
   const read = spyOn(api, "getIssueDecisions")
     .mockResolvedValueOnce(issueView())
     .mockReturnValueOnce(before.promise);
@@ -339,6 +342,11 @@ test("a read of the decisions asked before a Keep does not put the kept decision
       await settle();
     });
     expect(read).toHaveBeenCalledTimes(2);
+    // Another page holds the outline and asked for its pre-Keep state too. Its inactive read
+    // must not overwrite the Keep either; the card updates only shapes already held.
+    void queryClient
+      .fetchQuery({ queryKey: outlineKey, queryFn: () => outlineBefore.promise })
+      .catch(() => undefined);
 
     await user.click(within(waiting).getByRole("button", { name: "Keep" }));
     await waitFor(() => expect(keep).toHaveBeenCalledTimes(1));
@@ -372,6 +380,8 @@ test("a read of the decisions asked before a Keep does not put the kept decision
     await act(async () => {
       before.resolve(issueView());
       await settle();
+      outlineBefore.resolve(issueView());
+      await outlineBefore.promise;
     });
     await waitFor(() =>
       expect(queryClient.getQueryState(["decisions", "CORE-1"])?.fetchStatus).toBe("idle")
@@ -381,6 +391,11 @@ test("a read of the decisions asked before a Keep does not put the kept decision
     ).not.toBeInTheDocument();
     expect(within(list("Your decisions")).getByText("Store notices in a table")).toBeDefined();
     expect(read).toHaveBeenCalledTimes(3);
+    expect(
+      queryClient
+        .getQueryData<IssueDecisions>(outlineKey)
+        ?.entries?.find((entry) => entry.document?.block_id === kept.block_id)
+    ).toMatchObject({ kept, kept_by: "alice", waiting_review: false });
   } finally {
     read.mockRestore();
     keep.mockRestore();

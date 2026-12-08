@@ -3,7 +3,13 @@ body: |-
   The Dispatch OpenAPI document declares each first-load option's narrowed answer beside the
   route's own answer (`anyOf`, the narrowed arm marked `x-narrowed`), and the rendered
   TypeScript exports each narrowed answer under its own name while each operation's answer type
-  stays the one a request without the option reads.
+  stays the one a request without the option reads. The v1 decisions route declares
+  `outline=true`, absent by default: `IssueDecisionsOutline` carries entries alone, each a whole
+  `DecisionEntry` or marked `DecisionEntryWordsOmitted`. Linked ask and block entries stay whole.
+  The brief issue's `ArtifactBriefRow` distinguishes documents (kind `doc`) from minimal image/file
+  rows (kind `image` or `file`): id, slug, name, kind, primary, version_count and the newest version's
+  number alone. Documents retain their existing brief fields and approval dates.
+  Default operation answers and `/api/v2` answers do not change.
 time: 2026-11-30T17:42:49Z
 custom:
     Issue: first-load-options

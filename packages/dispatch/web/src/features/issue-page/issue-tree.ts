@@ -15,11 +15,11 @@ import type {
   IssueCheckResults,
   IssueChild,
   IssueCoverage,
-  IssueDecisions,
   MessageRead,
   ReferenceTarget,
 } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
+import type { DecisionEntries } from "../issue/decision-entries";
 import type { ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
@@ -444,13 +444,14 @@ export interface IssueTreeReads {
   /** The issue's asks, from the conversation; merged with the issue read's open asks by id. */
   readonly asks?: readonly ViewAsk[];
   readonly coverage?: IssueCoverage | IssueCoverageWordsOmitted;
-  /** The decisions read. The tree reads its `entries` and nothing else of it: each agent's
-   *  decision, a `decision` block of any document of the issue, and each answered ask, which is a
-   *  person's decision (`tree-drafts.ts`'s `addDecisions`, `isDecisionEntry`), with who decided
-   *  each agent's decision (`decided_by`), which is the decision's author, and the questions it
-   *  settles (`from_ask`); and the readings every entry lists, which place a reading under the
-   *  node its `part_of` reaches (`addReadingParents`). */
-  readonly decisions?: IssueDecisions;
+  /** The decisions read, whole or its outline. The tree reads its `entries` and nothing else of
+   *  it: each agent's decision, a `decision` block of any document of the issue, and each answered
+   *  ask, which is a person's decision (`tree-drafts.ts`'s `addDecisions`, `isDecisionEntry`),
+   *  with who decided each agent's decision (`decided_by`), which is the decision's author, and the
+   *  questions it settles (`from_ask`); and the readings every entry lists, which place a reading
+   *  under the node its `part_of` reaches (`addReadingParents`). An ask's words are its node's,
+   *  from the asks read, so an entry the outline answers without them draws as it does whole. */
+  readonly decisions?: DecisionEntries;
   /** The issue's comments, each a node of the tree (`addTurns`), with each body's reading. */
   readonly comments?: readonly (Comment & Pick<CommentWithTrees, "body_tree">)[];
   /** One entry per document of the issue whose blocks the page has read. */

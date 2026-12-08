@@ -137,6 +137,86 @@ type decisionReading struct {
 	AuthoredBy *decisionEntryNode `json:"authored_by"`
 }
 
+// decisionEntryWordsOmitted is an entry of the Decisions read under outline=true without its
+// words: decisionEntry less its text, text_tree, question, options, answer, answer_tree, selected,
+// resolution and declined_note, and marked words_omitted. The read answers an entry so only where
+// no view draws it by its own words (wordsOmittable): an ask's entry, whose question, options,
+// answer and closing the asks read answers to every view that draws them, that neither shaped a
+// spec node nor holds a reading. Every other field is the whole entry's, so a reader tells the
+// entry apart, files it, counts it and reads its Keep as it reads the whole one.
+type decisionEntryWordsOmitted struct {
+	Node       decisionEntryNode      `json:"node"`
+	Ref        string                 `json:"ref"`
+	Document   *decisionEntryDocument `json:"document"`
+	Kind       string                 `json:"kind"`
+	TextSHA256 string                 `json:"text_sha256"`
+
+	Urgency     *string    `json:"urgency"`
+	Multiple    *bool      `json:"multiple"`
+	AnswerState *string    `json:"answer_state"`
+	AnsweredBy  *string    `json:"answered_by"`
+	AnsweredAt  *time.Time `json:"answered_at"`
+	Declined    bool       `json:"declined"`
+
+	Uncertainty       *string          `json:"uncertainty"`
+	UncertaintyReason *string          `json:"uncertainty_reason"`
+	DecidedBy         *decisionDecider `json:"decided_by"`
+	KeptBy            *string          `json:"kept_by"`
+	KeptTextSum       *string          `json:"kept_text_sum"`
+
+	Replaced       bool                 `json:"replaced"`
+	Kept           *model.DecisionKeep  `json:"kept"`
+	WaitingReview  bool                 `json:"waiting_review"`
+	ChangedVersion int                  `json:"changed_version"`
+	ChangedAt      *time.Time           `json:"changed_at"`
+	Shaped         []model.DecisionLink `json:"shaped"`
+	FromAsk        []string             `json:"from_ask"`
+	Readings       []decisionReading    `json:"readings"`
+	WordsOmitted   bool                 `json:"words_omitted" const:"true"`
+}
+
+// decisionEntryRow is one entry of the Decisions read under outline=true: whole, or without its
+// words.
+type decisionEntryRow = partRow[decisionEntry, decisionEntryWordsOmitted]
+
+// wordsOmittable reports whether outline=true answers entry without its words: an ask's entry,
+// answered, open or declined, with no shaped link and no reading. An entry that shaped a spec node
+// is drawn beside that node, the Spec view's decided-by cell among them, which draws it by its own
+// words where the asks read holds no answer of its ask; one that holds a reading places that
+// reading under it. Each of those, and every decision block, stays whole.
+func (entry *decisionEntry) wordsOmittable() bool {
+	return entry.Node.Kind == graphstore.KindAsk && len(entry.Shaped) == 0 && len(entry.Readings) == 0
+}
+
+// withoutWords is entry as outline=true answers an entry it leaves the words of out.
+func (entry *decisionEntry) withoutWords() decisionEntryWordsOmitted {
+	return decisionEntryWordsOmitted{
+		Node: entry.Node, Ref: entry.Ref, Document: entry.Document, Kind: entry.Kind, TextSHA256: entry.TextSHA256,
+		Urgency: entry.Urgency, Multiple: entry.Multiple, AnswerState: entry.AnswerState,
+		AnsweredBy: entry.AnsweredBy, AnsweredAt: entry.AnsweredAt, Declined: entry.Declined,
+		Uncertainty: entry.Uncertainty, UncertaintyReason: entry.UncertaintyReason, DecidedBy: entry.DecidedBy,
+		KeptBy: entry.KeptBy, KeptTextSum: entry.KeptTextSum,
+		Replaced: entry.Replaced, Kept: entry.Kept, WaitingReview: entry.WaitingReview,
+		ChangedVersion: entry.ChangedVersion, ChangedAt: entry.ChangedAt, Shaped: entry.Shaped,
+		FromAsk: entry.FromAsk, Readings: entry.Readings, WordsOmitted: true,
+	}
+}
+
+// decisionEntryRows is entries as outline=true answers them, in their order: each whole where its
+// words stay (wordsOmittable), else without them. A whole row is the entry itself, in place, since
+// readDecisionEntries registered its trees there.
+func decisionEntryRows(entries []decisionEntry) []decisionEntryRow {
+	rows := make([]decisionEntryRow, len(entries))
+	for index := range entries {
+		if entries[index].wordsOmittable() {
+			rows[index] = partOfRow[decisionEntry](entries[index].withoutWords())
+			continue
+		}
+		rows[index] = decisionEntryRow{whole: &entries[index]}
+	}
+	return rows
+}
+
 // entryFactKinds are the values and relations of an entry's node the entries read takes itself;
 // the rest are decisionread's, kept_by and kept_text_sum among them (decisionEntries).
 var entryFactKinds = []string{
@@ -281,6 +361,13 @@ func decisionEntriesRead() string {
 // block a person decided and nobody kept answered kind `person` (compatDecision), so a page of the
 // release before reads what the store holds.
 func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []model.Decision, error) {
+	return s.readDecisionEntries(ctx, who, key, reader, false)
+}
+
+// readDecisionEntries is decisionEntries, and with outline the entries outline=true answers
+// (decisionEntryRows): no old `decisions` member, and no tree or footnote read for an entry it
+// answers without its words, so the answer costs no work of what it leaves out.
+func (s *server) readDecisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader, outline bool) ([]decisionEntry, []model.Decision, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
@@ -402,18 +489,24 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	entries = read
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
 	// kept for one release: compat-objects
-	decisions := []model.Decision{}
+	var decisions []model.Decision
 	// kept for one release: compat-objects
-	compatNodes := []decisionEntryNode{}
+	var compatNodes []decisionEntryNode
 	// kept for one release: compat-objects
-	for _, entry := range entries {
-		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == "answered") {
-			decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
-			compatNodes = append(compatNodes, entry.Node)
+	if !outline {
+		decisions, compatNodes = []model.Decision{}, []decisionEntryNode{}
+		for _, entry := range entries {
+			if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == "answered") {
+				decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
+				compatNodes = append(compatNodes, entry.Node)
+			}
 		}
 	}
-	called := s.entryFootnotes(ctx, entries, reader)
+	called := s.entryFootnotes(ctx, entries, reader, outline)
 	for index := range entries {
+		if outline && entries[index].wordsOmittable() {
+			continue
+		}
 		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text, called[entries[index].Node])
 		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
 	}
@@ -431,16 +524,17 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 // document writes outside the block, and read alone it reads a call of such a label as text,
 // where the document reads, and the browser editor holds, a reference. Only an entry whose text
 // holds a call at all (`[^`) and that its document still holds is read, and nothing is read for a
-// caller that asked for no trees (reader nil). A document that cannot be read or parsed leaves
+// caller that asked for no trees (reader nil), nor, with outline, for an entry outline=true
+// answers without its words (wordsOmittable). A document that cannot be read or parsed leaves
 // its entries the trees of their texts alone, and the failure is logged.
-func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader) map[decisionEntryNode]blockTreeSource {
+func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader, outline bool) map[decisionEntryNode]blockTreeSource {
 	if reader == nil {
 		return nil
 	}
 	var keys []decisionEntryNode
 	var texts map[decisionEntryNode]drawnText
 	for _, entry := range entries {
-		if entry.Document == nil || !strings.Contains(entry.Text, "[^") {
+		if entry.Document == nil || (outline && entry.wordsOmittable()) || !strings.Contains(entry.Text, "[^") {
 			continue
 		}
 		if texts == nil {

@@ -37,7 +37,7 @@ import type {
 } from "../../../api/types";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -144,6 +144,10 @@ function locationOf(view: RenderResult): string {
   return view.container.querySelector("[data-location]")?.getAttribute("data-location") ?? "";
 }
 
+/** The key of the decisions outline the page's tree reads and the body watches
+ *  (`issueDecisionsOutlineQuery`). */
+const OUTLINE = issueDecisionsOutlineQuery(KEY, true).queryKey;
+
 /** The reads the page's tree fills (`useIssueTree.ts`), each by an observer that fetches as the
  *  tree's own do, under the same keys and with the same requests: the body only watches them,
  *  so this stands in for the tree above it, which no view takes off the page. The results are
@@ -151,7 +155,7 @@ function locationOf(view: RenderResult): string {
  *  no check's words. */
 function TreeReads({ issue }: { issue: IssueDetails }): ReactNode {
   useQuery(issueCoverageQuery(issue.key));
-  useQuery(issueDecisionsQuery(issue.key, true));
+  useQuery(issueDecisionsOutlineQuery(issue.key, true));
   useQuery(SPEC_READS(issue.key).results);
   useQuery(issueAsksQuery(issue.key));
   useQueries({ queries: treeDocumentIds(issue).map((id) => artifactBlocksQuery(id)) });
@@ -177,7 +181,7 @@ interface Reads {
   readonly asks: Mock<typeof api.listIssueAsks>;
   readonly blocks: Mock<typeof api.getArtifactBlocks>;
   readonly coverage: Mock<typeof api.getIssueCoverage>;
-  readonly decisions: Mock<typeof api.getIssueDecisions>;
+  readonly decisions: Mock<typeof api.getIssueDecisionsOutline>;
   readonly results: Mock<typeof api.getIssueResults>;
   /** The results as the Spec view reads them (`VIEW_READS`), which the body draws its marks
    *  from. */
@@ -283,7 +287,7 @@ function drawBody(
     blocks: spyOn(api, "getArtifactBlocks"),
     comments: spyOn(api, "listComments"),
     coverage: spyOn(api, "getIssueCoverage"),
-    decisions: spyOn(api, "getIssueDecisions"),
+    decisions: spyOn(api, "getIssueDecisionsOutline"),
     // The results as the Spec view's tree reads them (`VIEW_READS`): with their standing fields
     // alone and no check's words.
     narrowedResults: spyOn(api, "getNarrowedIssueResults"),
@@ -304,7 +308,7 @@ function drawBody(
   };
   settle(decisions, spies.decisions, () => {
     const answer = decisionsRead(made);
-    client.setQueryData(["decisions", KEY], answer);
+    client.setQueryData(OUTLINE, answer);
     spies.decisions.mockResolvedValue(answer);
   });
   // The comments of the decisions document, which the Spec view's tree reads for its Changes
@@ -1084,7 +1088,7 @@ test("an address naming a statement puts the focus on it", async () => {
 function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
   client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf([]));
-  client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, {
+  client.setQueryData(OUTLINE, {
     decisions: [],
     document: null,
     open_questions: [],
@@ -1116,8 +1120,8 @@ test("a failed names read says so in its own line, after the view's own, and its
   // so the view draws a line of its own before the names'.
   client.setQueryData(["whoami"], { kind: "user", login: READER });
   holdTreeReads(client);
-  client.removeQueries({ queryKey: issueDecisionsQuery(KEY, true).queryKey });
-  const decisions = spyOn(api, "getIssueDecisions").mockRejectedValue(new Error("offline"));
+  client.removeQueries({ queryKey: OUTLINE });
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockRejectedValue(new Error("offline"));
   const names = spyOn(api, "getReferenceTargets").mockRejectedValue(new Error("offline"));
   const view = drawStage("", { client, issue, preset: "spec" });
   try {
@@ -2066,7 +2070,7 @@ test("a read that fails again over the statements and decisions the page holds k
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["decisions", KEY] });
     });
-    await waitFor(() => expect(client.getQueryState(["decisions", KEY])?.status).toBe("error"));
+    await waitFor(() => expect(client.getQueryState(OUTLINE)?.status).toBe("error"));
     expect(
       view.container.querySelector("[data-spec-nothing]"),
       "a failed read again over the held decisions takes the cell's words away"
@@ -2885,9 +2889,7 @@ test("a refused read's alert is said again for a new refusal, and not when its r
     // case waits for the pause rather than for a fixed time.
     act(() => retry.click());
     act(() => onlineManager.setOnline(false));
-    await waitFor(() =>
-      expect(client.getQueryState(["decisions", KEY])?.fetchStatus).toBe("paused")
-    );
+    await waitFor(() => expect(client.getQueryState(OUTLINE)?.fetchStatus).toBe("paused"));
     expect(alertSaying(view, STATE_LINES.issue_decisions_unreadable)).toBe(line);
     expect(
       within(line).getByRole("alert"),

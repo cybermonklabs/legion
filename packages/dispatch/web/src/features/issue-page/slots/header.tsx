@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 
-import { primarySpec } from "../../../api/issue-cache";
+import { isDocument, primarySpec } from "../../../api/issue-cache";
 import { userStateQuery } from "../../../api/queries";
 import { issuePriority } from "../../issue/issue-priority";
 import { stateForIssue } from "../../issue/pins";
@@ -23,10 +23,10 @@ import { readsAddress, useViewReads } from "../view-reads";
  * The document it draws the approval of is the issue's primary document, as the page's own issue
  * read holds it (`primarySpec`, the `drawn.spec` of today's page's `useIssueDetail`), and the
  * reader's state of the issue is the shell's one read of their state, as Details reads it
- * (`slots/details.tsx`): the slot makes no read of the whole issue, which the page does not hold
- * (dispatch://INFRA-6679 K2). The count of what waits on the reader reads the coverage as the view
- * the address opens reads it (`view-reads.ts`), whole on a view that reads it whole and without
- * the requirements' words on one that reads that, so it sends no read beyond the view's own.
+ * (`slots/details.tsx`): the slot makes no read of the whole issue, which the page does not hold.
+ * The count of what waits on the reader reads the coverage as the view the address opens reads it
+ * (`view-reads.ts`), whole on a view that reads it whole and without the requirements' words on
+ * one that reads that, so it sends no read beyond the view's own.
  * The header makes its own set of the issue's writes; Details makes another, and each write goes
  * in the issue's one line of the keyed store (`issue:<key>`), so the two keep their order. The
  * picker, the digits and the palette's Set priority rows share one priority write, so a refusal
@@ -34,9 +34,10 @@ import { readsAddress, useViewReads } from "../view-reads";
  */
 export function HeaderSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
+  const spec = primarySpec(issue);
   const view = useViewReads(
     issue,
-    readsAddress(issueAddress(route, search, hash, primarySpec(issue)?.slug), route, search)
+    readsAddress(issueAddress(route, search, hash, spec?.slug), route, search)
   );
   const state = useQuery(userStateQuery()).data;
   const issueState = stateForIssue(state, issue.key);
@@ -47,7 +48,7 @@ export function HeaderSlot({ issue, route }: SlotProps): ReactNode {
   return (
     <NoTooltips>
       <IssueHeader
-        documentArtifact={primarySpec(issue)}
+        documentArtifact={spec !== undefined && isDocument(spec) ? spec : undefined}
         isClosed={issue.closed_at !== null}
         issue={issue}
         onOpenField={(field) => openDetailsAt(field, true)}

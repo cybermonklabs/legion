@@ -22,8 +22,10 @@ import type {
   DispatchEvent,
   IssueDecisions,
 } from "../../api/types";
+import { fromEntry } from "../decision-card/adapters";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
 import type { DecisionsRead } from "../issue/decision-entries";
+import { MarginSlotProvider } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
@@ -1138,6 +1140,66 @@ test("an open and a declined ask are no decision beside the spec, and an answere
   } finally {
     view.unmount();
     getIssueDecisions.mockRestore();
+  }
+});
+
+test("opening the new page's spec margin draws linked person and agent words from the held outline without a full read", async () => {
+  const full = spyOn(api, "getIssueDecisions");
+  const outline = spyOn(api, "getIssueDecisionsOutline");
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  for (const key of [["comments", "CORE-1"], ["asks", "CORE-1"], ["inbox"]]) {
+    client.setQueryData(key, []);
+  }
+  client.setQueryData(["user-state"], {});
+  client.setQueryData(["decisions", "CORE-1", { outline: true }], {
+    entries: [
+      askOf("person", "answered", "p-a"),
+      decisionOf("agent", [decisionLink("agent", "p-b")]),
+    ],
+  });
+  const view = renderHook(
+    ({ shown }) =>
+      useMarginItems(
+        { key: "CORE-1", kind: "issue" },
+        "comments",
+        artifact,
+        new Map(),
+        new Map(),
+        undefined,
+        { documentShown: shown }
+      ),
+    {
+      initialProps: { shown: false },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(MarginSlotProvider, {
+            drawer: { open: true, setOpen: () => {}, setPage: () => {} },
+            children,
+          })
+        ),
+    }
+  );
+  try {
+    expect(view.result.current.decisions).toEqual([]);
+    view.rerender({ shown: true });
+    await waitFor(() => expect(view.result.current.decisions).toHaveLength(2));
+    const cards = view.result.current.decisions.map((item) => fromEntry(item.decision));
+    expect(cards.find((card) => card.kind === "person")).toMatchObject({
+      heading: "Question person?",
+      text: "Yes.",
+    });
+    expect(cards.find((card) => card.kind === "agent")?.text.trim()).toBe("We decided.");
+    expect(full).not.toHaveBeenCalled();
+    expect(outline).not.toHaveBeenCalled();
+    expect(client.getQueryData(["decisions", "CORE-1"])).toBeUndefined();
+  } finally {
+    view.unmount();
+    full.mockRestore();
+    outline.mockRestore();
   }
 });
 

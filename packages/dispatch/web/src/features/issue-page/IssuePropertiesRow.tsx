@@ -41,7 +41,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import type { PageArtifact, PageIssue } from "./slot-props";
+import type { PageDocument, PageIssue } from "./slot-props";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import type { ViewRead } from "./view-reads";
 import { useWaitingPress } from "./waiting";
@@ -66,7 +66,7 @@ export function IssuePropertiesRow({
   waitingCoverage,
   writes,
 }: {
-  documentArtifact: PageArtifact | undefined;
+  documentArtifact: PageDocument | undefined;
   isClosed: boolean;
   issue: PageIssue;
   /** Opens Details at its Labels row, which lists every label with its control. */
@@ -98,8 +98,8 @@ export function IssuePropertiesRow({
   // every view (dispatch://INFRA-5702/spec#b-r-header-count). Each read is kept fresh by the
   // events that name its key, never by its age (`EVENT_FRESH`), and none is the issue's whole
   // comments list: a Change is matched to its decision by its anchor, with no blocks read. The
-  // issue is the page's own brief read, and the coverage the view's own read of it
-  // (dispatch://INFRA-6679 K2, K8), so the count sends no read beyond the view's.
+  // issue is the page's own brief read, and the coverage the view's own read of it, so the count
+  // sends no read beyond the view's.
   const waiting = useWaitingItems(issue.key, "brief", waitingCoverage).items;
   // The document each approval request that waits on the reader is on (`requestedDocument`). A
   // stale approval is no request and moves no control.

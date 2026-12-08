@@ -810,7 +810,7 @@ test("API client encodes list filters and artifact version query parameters", as
   ]);
 });
 
-/** Each read of the issue page's first load that an option of dispatch://INFRA-6679 narrows, as
+/** Each read of the issue page's first load that an option narrows, as
  *  the client sends it: the whole read, by the function a page read it with before the options,
  *  and each narrowed one, each with the record of the real server's answer to that request
  *  (`first-load-fixtures.ts`) and the URL it goes to. */
@@ -824,6 +824,12 @@ const FIRST_LOAD_READS: readonly (readonly [
     "issue.artifacts-brief",
     "/api/v1/issues/FLD-1?artifacts=brief",
     (api) => api.getIssueBrief(FIRST_LOAD_ISSUE),
+  ],
+  ["decisions", "/api/v1/issues/FLD-1/decisions", (api) => api.getIssueDecisions(FIRST_LOAD_ISSUE)],
+  [
+    "decisions.outline",
+    "/api/v1/issues/FLD-1/decisions?outline=true",
+    (api) => api.getIssueDecisionsOutline(FIRST_LOAD_ISSUE),
   ],
   ["results", "/api/v1/issues/FLD-1/results", (api) => api.getIssueResults(FIRST_LOAD_ISSUE)],
   [

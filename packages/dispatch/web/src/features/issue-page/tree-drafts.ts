@@ -12,7 +12,7 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionContent, decisionDocumentId } from "../decision-card/change-anchor";
-import { isDecisionEntry, personDecisionAsk } from "../issue/decision-entries";
+import { isDecisionEntry, personDecisionAsk, wordsHeld } from "../issue/decision-entries";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -440,7 +440,7 @@ function addChildren(drafts: Map<string, Draft>, reads: IssueTreeReads): void {
  * the store holds it, which the ask's own row and body draw.
  *
  * A view whose first draw holds no ask's words reads the asks without them
- * (`AskWordsOmitted`, dispatch://INFRA-6679 K8): such an ask is placed, and stands, as the whole
+ * (`AskWordsOmitted`): such an ask is placed, and stands, as the whole
  * one is, and carries no words, author, option or answer. The issue read's open asks come whole,
  * so an open question keeps its words on every view: the one read without its words takes its
  * place only where it says the ask stands otherwise, closed since the issue was read.
@@ -749,6 +749,9 @@ function addDecisions(
       ask.chips = [...chips.values()];
       return;
     }
+    // An entry the outline answered without its words is an ask's, which `addAsks` drew; an
+    // agent's decision holds its words in either shape of the read.
+    if (!wordsHeld(decision)) return;
     const held = drafts.get(id);
     const draft = add(drafts, blank(id, "decision", ROOT_ORDER.decision + index));
     const answers = decision.from_ask ?? [];
@@ -935,8 +938,8 @@ function addRequirements(
     draft.pointers = held?.pointers ?? {};
     draft.reference = requirement.ref;
     draft.statement = true;
-    // A statement the coverage read holds without its words (`RequirementWordsOmitted`,
-    // dispatch://INFRA-6679 K8), which a view reads for its counts alone, keeps the words its
+    // A statement the coverage read holds without its words (`RequirementWordsOmitted`), which a
+    // view reads for its counts alone, keeps the words its
     // block was drawn with: the batched reference read's, where that read names the block.
     const omitted = "words_omitted" in requirement;
     if (omitted) draft.wordsOmitted = true;
@@ -985,8 +988,8 @@ function requirementGaps(
  * no `source`: a result is no record the reference graph indexes a text under (`TextSource`), so
  * a `#id` in its observed text declares nothing.
  *
- * A view reads the results narrowed for its first draw (`NarrowedCheckResults`,
- * dispatch://INFRA-6679 K1): a result with its standing fields alone (`StandingResult`) stands
+ * A view reads the results narrowed for its first draw (`NarrowedCheckResults`): a result with its
+ * standing fields alone (`StandingResult`) stands
  * as the whole one does, since a check's state reads those fields alone (`checkStanding`), and
  * holds no author, words or fact its read did not hold (`standingResultFacts`); a check read
  * without its words keeps the words its block was drawn with, the batched reference read's, and

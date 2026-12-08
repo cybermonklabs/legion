@@ -3,7 +3,7 @@ import { useCallback, useMemo } from "react";
 
 import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { changeDocumentIds, decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
@@ -138,7 +138,11 @@ export function useDecisionsEntries({
   /** The tree as the Decisions view leaves it. */
   view: TreeNode;
 }): DecisionsEntries {
-  const decisionsRead = useQuery({ ...issueDecisionsQuery(issue.key, true), ...EVENT_FRESH });
+  // The decisions' outline, which the page's tree reads too: the view reads no entry's words.
+  const decisionsRead = useQuery({
+    ...issueDecisionsOutlineQuery(issue.key, true),
+    ...EVENT_FRESH,
+  });
   const decisions = decisionsRead.data;
   const asksRead = useQuery({ ...issueAsksQuery(issue.key), ...EVENT_FRESH });
   const asks = asksRead.data;
@@ -146,9 +150,9 @@ export function useDecisionsEntries({
   // decisions read names them: none until it answers.
   const decided = changeDocumentIds(issue, decisions);
   // The comments of those documents, which hold the changes a person asked of a decision
-  // (`decision-review.ts`), under the key the Decisions view's tree reads them by (`VIEW_READS`,
-  // dispatch://INFRA-6679 K3): the view reads no whole comments list, and none until the
-  // decisions read names those documents.
+  // (`decision-review.ts`), under the key the Decisions view's tree reads them by (`VIEW_READS`):
+  // the view reads no whole comments list, and none until the decisions read names those
+  // documents.
   const comments = useQuery({
     ...VIEW_READS.decisions({ changeDocuments: [...decided], key: issue.key }).comments,
     ...EVENT_FRESH,

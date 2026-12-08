@@ -17,7 +17,7 @@ import {
 } from "../../../api/queries";
 import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
 import { pageFocusedRow } from "../../../theme/classes";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
@@ -1029,7 +1029,7 @@ function slotClient({
     issue: KEY,
     verification_artifact_id: "",
   });
-  client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, {
+  client.setQueryData(issueDecisionsOutlineQuery(KEY, true).queryKey, {
     decisions: [],
     document: null,
     open_questions: [],

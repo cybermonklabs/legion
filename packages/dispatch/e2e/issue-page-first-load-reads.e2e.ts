@@ -88,7 +88,7 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
     `GET /api/v1/projects/LAY/architecture`,
     `GET /api/v1/issues/${key}?artifacts=brief`,
     `GET /api/v1/issues/${key}/asks?state=open`,
-    `GET /api/v1/issues/${key}/decisions`,
+    `GET /api/v1/issues/${key}/decisions?outline=true`,
     `GET /api/v1/issues/${key}/comments?artifact=${seed.specArtifactId}`,
     `GET /api/v1/issues/${key}/subscribers`,
     `GET /api/v1/me/replies?issue=${key}&state=unread`,

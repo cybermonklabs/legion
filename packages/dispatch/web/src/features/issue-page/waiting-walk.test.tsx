@@ -169,11 +169,14 @@ function serve(store: Store): void {
   restoreReads.push(
     ...stubReads(),
     spyOn(api, "getIssue").mockImplementation(async () => store.issue),
-    // The page's own issue read is brief (dispatch://INFRA-6679 K2), and a view that reads the
-    // coverage without its words reads it so (K8): each answers from the same fixture.
+    // The page's own issue read is brief, and a view that reads the coverage without its words
+    // reads it so: each answers from the same fixture.
     spyOn(api, "getIssueBrief").mockImplementation(async () => briefIssue(store.issue)),
     spyOn(api, "listIssueAsks").mockImplementation(async () => store.asks),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
+    // The new page reads the decisions' outline (`decisions?outline=true`); the fixture's entries
+    // are agents' decisions and asks the tree draws by the asks read, each whole in it.
+    spyOn(api, "getIssueDecisionsOutline").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
     spyOn(api, "getIssueCoverageWithoutWords").mockImplementation(async () =>
@@ -671,7 +674,7 @@ function spyCountsReads(): CountsReadSpies {
   return spies;
 }
 
-// dispatch://INFRA-6679 K1, K8: on the new page Dashboard reads the results and the coverage as its
+// On the new page Dashboard reads the results and the coverage as its
 // view does (`VIEW_READS.dashboard`): the results with their standing fields alone and no check's
 // words, and the coverage without the requirements' words. Its list draws as before, and neither
 // it nor the header's count sends the whole results or the whole coverage.

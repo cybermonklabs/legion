@@ -1,5 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -30,6 +30,7 @@ import {
   pageMutedText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { writesOf } from "../writes/write-store";
@@ -154,6 +155,10 @@ function readOf(rows: readonly Decision[]): IssueDecisions {
 
 const read = readOf([decision]);
 
+/** The key of the decisions outline the new issue page reads, the one the controls read the
+ *  decision from (`issueDecisionsOutlineQuery`). An agent's decision is whole in it, as here. */
+const OUTLINE = ["decisions", KEY, { outline: true }] as const;
+
 /** The spec `read` is the read of: its title, then its `## Decisions` part holding the one
  *  decision. */
 const DOCUMENT_TEXT = `# Spec of CORE-1\n\n## Decisions\n\n${decision.text}`;
@@ -185,8 +190,8 @@ function renderActions(
   { page = false }: { page?: boolean } = {}
 ): { text: DocumentTextSpy; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["decisions", KEY], answer);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(answer);
+  client.setQueryData(OUTLINE, answer);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(answer);
   const text = spyDocumentText(documentText);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
@@ -227,16 +232,68 @@ test("the change form opens with the caret in its field", async () => {
   }
 });
 
-// A Keep the server took is the reader's at once: the decisions read the tree, its count and the
-// Decisions tab draw from holds the decision's entry kept and no longer waiting for review, so
-// nothing draws it as waiting until that read is asked again.
-test("a Keep marks the decision's entry in the decisions read kept and no longer waiting", async () => {
-  const user = userEvent.setup();
+// A Keep the server took is the reader's at once: the decisions outline the tree, its count and the
+// Decisions view draw from holds the decision's entry kept and no longer waiting for review, so
+// nothing draws it as waiting until that read is asked again. The whole read, which the new page
+// holds none of, is not made by it: a Keep creates no partial whole read.
+test.each([false, true])(
+  "a Keep updates the outline without creating or overwriting a different-text default read (default held: %s)",
+  async (held) => {
+    const user = userEvent.setup();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(OUTLINE, read);
+    const otherText = {
+      ...read,
+      entries: (read.entries ?? []).map((entry) => ({ ...entry, text_sha256: "different-text" })),
+    };
+    if (held) client.setQueryData(["decisions", KEY], otherText);
+    const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
+    const kept: DecisionKeep = {
+      artifact_id: document_.id,
+      block_id: "d1",
+      changed_version: 1,
+      kept_at: "2026-11-06T00:00:00Z",
+      kept_by: "alice",
+    };
+    const keep = spyOn(api, "keepDecision").mockResolvedValue(kept);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+      </QueryClientProvider>
+    );
+    try {
+      await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
+      await waitFor(() => expect(keep).toHaveBeenCalledTimes(1));
+      expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([document_.id, "d1", "sum"]);
+      await waitFor(() =>
+        expect(client.getQueryData<IssueDecisions>(OUTLINE)?.entries?.[0]).toMatchObject({
+          kept,
+          kept_by: "alice",
+          waiting_review: false,
+        })
+      );
+      expect(client.getQueryData<IssueDecisions>(["decisions", KEY])).toEqual(
+        held ? otherText : undefined
+      );
+      expect(screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision })).toBeNull();
+    } finally {
+      view.unmount();
+      decisions.mockRestore();
+      keep.mockRestore();
+    }
+  }
+);
+
+test("a Keep preserves both held decisions shapes when their older in-flight answers arrive", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  client.setQueryData(["decisions", KEY], read);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const fullBefore = Promise.withResolvers<IssueDecisions>();
+  const outlineBefore = Promise.withResolvers<IssueDecisions>();
+  const full = spyOn(api, "getIssueDecisions").mockReturnValueOnce(fullBefore.promise);
+  const outline = spyOn(api, "getIssueDecisionsOutline").mockReturnValueOnce(outlineBefore.promise);
   const kept: DecisionKeep = {
     artifact_id: document_.id,
     block_id: "d1",
@@ -244,27 +301,67 @@ test("a Keep marks the decision's entry in the decisions read kept and no longer
     kept_at: "2026-11-06T00:00:00Z",
     kept_by: "alice",
   };
+  const after: IssueDecisions = {
+    ...read,
+    entries: (read.entries ?? []).map((entry) => ({
+      ...entry,
+      kept,
+      kept_by: kept.kept_by,
+      waiting_review: false,
+    })),
+  };
+  full.mockResolvedValue(after);
+  outline.mockResolvedValue(after);
   const keep = spyOn(api, "keepDecision").mockResolvedValue(kept);
+  client.setQueryData(["decisions", KEY], read);
+  client.setQueryData(OUTLINE, { entries: read.entries });
+  function WholeReader(): ReactNode {
+    useQuery(issueDecisionsQuery(KEY, true));
+    return null;
+  }
   const view = render(
     <QueryClientProvider client={client}>
+      <WholeReader />
       <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
     </QueryClientProvider>
   );
   try {
-    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
-    await waitFor(() => expect(keep).toHaveBeenCalledTimes(1));
-    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([document_.id, "d1", "sum"]);
-    await waitFor(() =>
-      expect(client.getQueryData<IssueDecisions>(["decisions", KEY])?.entries?.[0]).toMatchObject({
+    act(() => {
+      void client.invalidateQueries({ queryKey: ["decisions", KEY] });
+    });
+    await waitFor(() => {
+      expect(full).toHaveBeenCalledTimes(1);
+      expect(outline).toHaveBeenCalledTimes(1);
+    });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
+    await waitFor(() => {
+      expect(client.getQueryData<IssueDecisions>(OUTLINE)?.entries?.[0]?.kept).toEqual(kept);
+      expect(client.getQueryData<IssueDecisions>(["decisions", KEY])?.entries?.[0]?.kept).toEqual(
+        kept
+      );
+      expect(client.isFetching()).toBe(0);
+    });
+    await act(async () => {
+      fullBefore.resolve(read);
+      outlineBefore.resolve(read);
+      await Promise.all([fullBefore.promise, outlineBefore.promise]);
+    });
+    for (const key of [OUTLINE, ["decisions", KEY]]) {
+      expect(client.getQueryData<IssueDecisions>(key)?.entries?.[0]).toMatchObject({
         kept,
         kept_by: "alice",
         waiting_review: false,
-      })
-    );
+      });
+    }
     expect(screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision })).toBeNull();
+    expect(full).toHaveBeenCalledTimes(2);
+    expect(outline).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
-    decisions.mockRestore();
+    full.mockRestore();
+    outline.mockRestore();
     keep.mockRestore();
   }
 });
@@ -337,8 +434,8 @@ test("Send change keeps the focus while its change is out, held rather than disa
  *  `close` takes the body away, as the focus leaving the rows does, and `open` draws it again. */
 function renderBody(): { close: () => void; open: () => void; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["decisions", KEY], read);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  client.setQueryData(OUTLINE, read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const text = spyDocumentText(DOCUMENT_TEXT);
   const body = (drawn: boolean) => (
     <QueryClientProvider client={client}>
@@ -751,8 +848,8 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
     () => new Promise<never>(() => {})
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["decisions", KEY], answer);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(answer);
+  client.setQueryData(OUTLINE, answer);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(answer);
   const documentText = spyDocumentText(`# Spec of CORE-1\n\n## Decisions\n\n${text}`);
   const user = userEvent.setup();
   const view = render(
@@ -788,8 +885,8 @@ test("a Change's write names its issue on the write store", async () => {
   const out = Promise.withResolvers<unknown>();
   const createComment = spyOn(api, "createComment").mockReturnValue(out.promise as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["decisions", KEY], read);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  client.setQueryData(OUTLINE, read);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
   const user = userEvent.setup();
   const view = render(

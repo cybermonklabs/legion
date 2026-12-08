@@ -2573,7 +2573,7 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     const countPaths = new Set([
       `/api/v1/issues/${seeded.key}/coverage`,
       `/api/v1/issues/${seeded.key}/coverage?words=none`,
-      `/api/v1/issues/${seeded.key}/decisions`,
+      `/api/v1/issues/${seeded.key}/decisions?outline=true`,
       `/api/v1/issues/${seeded.key}/results?results=standing`,
       `/api/v1/issues/${seeded.key}/results?check_words=none&results=standing`,
     ]);

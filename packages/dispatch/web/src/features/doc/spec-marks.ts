@@ -1,12 +1,18 @@
 import type { BlockMark } from "@legion/proof-editor";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import { api, documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, ArtifactBlock, GraphReferences, IssueDecisions } from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
-import { isDecisionEntry, withEntries } from "../issue/decision-entries";
+import {
+  type DecisionEntries,
+  isDecisionEntry,
+  outlineEntries,
+  withEntries,
+} from "../issue/decision-entries";
+import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
 /** What a stale block says when the reader rests on it. */
@@ -28,9 +34,9 @@ export interface ChangedSinceRead {
   readonly version: number;
 }
 
-/** The decisions view, which the margin's decision cards, the issue page and the Decisions tab read
- *  under the same key: the read with its `entries`, whichever release's server answered it
- *  (`withEntries`). */
+/** The decisions view, which today's page - its Decisions tab, the margin's decision cards and the
+ *  spec's marks - reads under one key: the read with its `entries`, whichever release's server
+ *  answered it (`withEntries`). */
 export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
   enabled,
   queryFn: async (): Promise<IssueDecisions> =>
@@ -39,12 +45,52 @@ export const issueDecisionsQuery = (issueKey: string, enabled: boolean) => ({
   queryKey: ["decisions", issueKey] as const,
 });
 
+/** The decisions view as the new issue page reads it, under a key of its own beside the whole
+ *  read's, so no partial answer stands under that one: its entries alone, each ask's entry that
+ *  no view draws by its own words without them (`decisions?outline=true`). Every reader on that
+ *  page reads it - the tree, the views, Keep and Change, the count of what waits, and the margin's
+ *  cards and the spec's marks once a document's editor is drawn - so the page reads the decisions
+ *  once. A server that does not know the option answers its whole read, whose entries it keeps
+ *  (`outlineEntries`). */
+export const issueDecisionsOutlineQuery = (issueKey: string, enabled: boolean) => ({
+  enabled,
+  queryFn: async (): Promise<DecisionEntries> =>
+    outlineEntries(await api.getIssueDecisionsOutline(issueKey), issueKey),
+  queryKey: ["decisions", issueKey, { outline: true }] as const,
+});
+
+/** The decisions view a reader shared by both pages reads: the outline on the new issue page
+ *  (`issueDecisionsOutlineQuery`), and the whole read on every other page (`issueDecisionsQuery`),
+ *  each answering the entries it reads. */
+export function pageDecisionsQuery(
+  issueKey: string,
+  enabled: boolean,
+  newPage: boolean
+): {
+  readonly enabled: boolean;
+  readonly queryFn: () => Promise<DecisionEntries>;
+  readonly queryKey: QueryKey;
+} {
+  return newPage
+    ? issueDecisionsOutlineQuery(issueKey, enabled)
+    : issueDecisionsQuery(issueKey, enabled);
+}
+
+/** The keys the decisions view stands under: the whole read's and the new issue page's outline's.
+ *  A Keep lands in each one the cache holds, and creates none (`keptDecisions`). */
+export function decisionsViewKeys(issueKey: string): readonly QueryKey[] {
+  return [
+    issueDecisionsQuery(issueKey, true).queryKey,
+    issueDecisionsOutlineQuery(issueKey, true).queryKey,
+  ];
+}
+
 /** Every spec block a stale link of any decision names, each once, in the order the read names
  *  them: the `shaped` links of the Decisions read's decisions (isDecisionEntry). A link is stale
  *  when its decision changed after it first linked the block and the block has not changed since
  *  (`DecisionLink.stale`). With `refKey`, only the blocks of that document, whose node ids open
- *  `<refKey>#`. */
-export function staleSpecBlocks(decisions: IssueDecisions | undefined, refKey?: string): string[] {
+ *  `<refKey>#`. Either shape of the read holds every link whole. */
+export function staleSpecBlocks(decisions: DecisionEntries | undefined, refKey?: string): string[] {
   const stale: string[] = [];
   for (const entry of decisions?.entries ?? []) {
     if (!isDecisionEntry(entry)) continue;
@@ -122,7 +168,8 @@ const NO_MARKS: readonly BlockMark[] = [];
  * version of the spec, marks each block a stale link names, and - when the person has read a
  * version - each block that changed since it, with the line naming their sections. Then it records
  * `shownVersion` as read. The read version is the one the visit opened on, so the marks stay for
- * the visit after the record moves it.
+ * the visit after the record moves it. On the new issue page the decisions are the outline the
+ * page already holds (`pageDecisionsQuery`), which holds every link.
  */
 export function useSpecMarks({
   artifact,
@@ -138,7 +185,9 @@ export function useSpecMarks({
   shownVersion: number | undefined;
 }): { changed: ChangedSinceRead | undefined; marks: readonly BlockMark[] } {
   const queryClient = useQueryClient();
-  const decisions = useQuery(issueDecisionsQuery(issueKey, enabled));
+  const decisions = useQuery(
+    pageDecisionsQuery(issueKey, enabled, useMarginDrawer() !== undefined)
+  );
   const readKey = ["document-read", artifact.id] as const;
   const read = useQuery({
     enabled,

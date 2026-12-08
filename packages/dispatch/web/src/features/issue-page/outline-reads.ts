@@ -3,7 +3,7 @@ import { useMemo } from "react";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { artifactBlocksQuery, issueCheckResultsQuery } from "../../api/queries";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../doc/spec-marks";
 import type { PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { useActReads } from "./act-reads";
@@ -159,7 +159,7 @@ function sixReads(key: string, reads: ViewReads) {
       bringsQuestions: false,
       line: "issue-decisions",
       message: STATE_LINES.issue_decisions_unreadable,
-      query: { ...issueDecisionsQuery(key, true), ...EVENT_FRESH },
+      query: { ...issueDecisionsOutlineQuery(key, true), ...EVENT_FRESH },
       sent: true,
     },
     {

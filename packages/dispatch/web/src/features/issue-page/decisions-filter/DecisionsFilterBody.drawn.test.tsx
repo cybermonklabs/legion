@@ -86,6 +86,8 @@ import type { DecisionsAsk } from "./decisions-parts";
 /** The page's line for an issue the view draws nothing for, which the slot hands the body. */
 const EMPTY_LINE = EMPTY_STATE_LINES.decisions;
 
+const OUTLINE = ["decisions", KEY, { outline: true }] as const;
+
 /** The key the Decisions view reads the comments of the document its decisions stand in under
  *  (`VIEW_READS`), the spec, where a Change lands. */
 const DECISIONS_COMMENTS = VIEW_READS.decisions({
@@ -339,7 +341,7 @@ function renderBody(
   });
   const answered = answeredAgo === undefined ? undefined : { updatedAt: Date.now() - answeredAgo };
   // The reads the page's tree is built from, under the keys it reads them by.
-  if (made !== null) client.setQueryData(["decisions", KEY], decisionsRead(made), answered);
+  if (made !== null) client.setQueryData(OUTLINE, decisionsRead(made), answered);
   if (asks !== null) client.setQueryData(["asks", KEY], asks, answered);
   // The comments as the Decisions view reads them: the spec's alone (`comments?artifact=<id>`,
   // `VIEW_READS`), the one document its decisions stand in, which holds every Change.
@@ -712,7 +714,7 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
 
   // The decisions read the mount starts never answers. Until it does, an issue with no open
   // question may be one whose decisions have not arrived, so no line says it holds nothing.
-  const getIssueDecisions = spyOn(api, "getIssueDecisions").mockReturnValue(
+  const getIssueDecisions = spyOn(api, "getIssueDecisionsOutline").mockReturnValue(
     Promise.withResolvers<never>().promise
   );
   try {
@@ -721,7 +723,7 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
     expect(getIssueDecisions).toHaveBeenCalledTimes(1);
     expect(cold.queryByText(EMPTY_LINE)).toBeNull();
     // Its answer, which holds no decision, comes into the cache, and the line is drawn.
-    await act(async () => cold.client.setQueryData(["decisions", KEY], decisionsRead([])));
+    await act(async () => cold.client.setQueryData(OUTLINE, decisionsRead([])));
     expect(cold.getByText(EMPTY_LINE)).toBeTruthy();
     cold.unmount();
   } finally {
@@ -739,7 +741,7 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
   // holds it. Enter asks once more; the read answers this time, and its decision is drawn with
   // the focus on its row: at no point is the focus left on the page's body.
   const made = [decision("first", { links: [shaped(specRef("s1"))] })];
-  const refused = spyOn(api, "getIssueDecisions").mockRejectedValue(
+  const refused = spyOn(api, "getIssueDecisionsOutline").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the store is not reachable" })
   );
   try {
@@ -758,7 +760,7 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
     refused.mockResolvedValue(decisionsRead(made));
     await user.keyboard("{Enter}");
     await waitFor(() => expect(failedLine(failed, "issue-decisions")).toBeNull());
-    expect(failed.client.getQueryData(["decisions", KEY])).toBeDefined();
+    expect(failed.client.getQueryData(OUTLINE)).toBeDefined();
     expect(refused).toHaveBeenCalledTimes(3);
     // The line is gone and the tree the page builds from that read does not hold its decision
     // yet: the tree holds the focus, in the list.
@@ -904,7 +906,9 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
   // the focus. The line leaves with the focus on its Retry once the read answers: the focus goes
   // to the next refused read's Retry, and from the last one to the tree, never to the page's
   // body.
-  const decisionsRefused = spyOn(api, "getIssueDecisions").mockRejectedValue(new Error("refused"));
+  const decisionsRefused = spyOn(api, "getIssueDecisionsOutline").mockRejectedValue(
+    new Error("refused")
+  );
   const asksRefused = spyOn(api, "listIssueAsks").mockRejectedValue(new Error("refused"));
   try {
     const both = renderBody(
@@ -952,7 +956,7 @@ test("a read refused after the tree took the focus gives that focus to its Retry
     const answer = Promise.withResolvers<never>();
     const spy =
       read === "issue-decisions"
-        ? spyOn(api, "getIssueDecisions").mockReturnValue(answer.promise)
+        ? spyOn(api, "getIssueDecisionsOutline").mockReturnValue(answer.promise)
         : spyOn(api, "listIssueAsks").mockReturnValue(answer.promise);
     try {
       const view =
@@ -997,7 +1001,7 @@ test("a refused read's run that ends with no new refusal draws no new alert, and
   for (const read of ["issue-decisions", "asks"] as const) {
     const spy =
       read === "issue-decisions"
-        ? spyOn(api, "getIssueDecisions").mockRejectedValue(new Error("refused"))
+        ? spyOn(api, "getIssueDecisionsOutline").mockRejectedValue(new Error("refused"))
         : spyOn(api, "listIssueAsks").mockRejectedValue(new Error("refused"));
     try {
       const view =
@@ -1013,7 +1017,7 @@ test("a refused read's run that ends with no new refusal draws no new alert, and
 
       // Enter on the Retry starts a run, which is held and then cancelled, under the key the
       // page reads the read by.
-      const queryKey = read === "issue-decisions" ? ["decisions", KEY] : ["asks", KEY];
+      const queryKey = read === "issue-decisions" ? OUTLINE : ["asks", KEY];
       spy.mockReturnValue(Promise.withResolvers<never>().promise);
       await user.keyboard("{Enter}");
       await waitFor(() => expect(retry?.getAttribute("aria-busy")).toBe("true"));
@@ -1208,7 +1212,7 @@ test("a decision that leaves the review list by no act of the reader keeps the f
   );
   const kept = renderBody(whole);
   await act(async () => rowOf(kept, D("second")).focus());
-  await act(async () => kept.client.setQueryData(["decisions", KEY], keptByBob));
+  await act(async () => kept.client.setQueryData(OUTLINE, keptByBob));
   await waitFor(() => expect(rowsOfPart(kept, "review")).toEqual([D("first")]));
   expect(rowsOfPart(kept, "yours")).toContain(D("second"));
   expect(
@@ -1223,7 +1227,7 @@ test("a decision that leaves the review list by no act of the reader keeps the f
   await act(async () => rowOf(replaced, D("second")).focus());
   await act(async () =>
     replaced.client.setQueryData(
-      ["decisions", KEY],
+      OUTLINE,
       decisionsRead(
         whole.made.map((made) =>
           made.block_id === "second" ? { ...made, replaced: true, waiting_review: false } : made
@@ -1260,7 +1264,7 @@ test("a decision that leaves the review list by no act of the reader keeps the f
       ).not.toBeNull()
     );
     expect(focusedRow(refused)).toBe(D("second"));
-    await act(async () => refused.client.setQueryData(["decisions", KEY], keptByBob));
+    await act(async () => refused.client.setQueryData(OUTLINE, keptByBob));
     await waitFor(() => expect(rowsOfPart(refused, "review")).toEqual([D("first")]));
     await waitFor(() => expect(focusedRow(refused)).toBe(D("second")));
   } finally {
@@ -1308,7 +1312,7 @@ test("an entry that moves to another part by no act of the reader keeps the focu
   expect(focusedRow(tied)).toBe(D("minor"));
   await act(async () =>
     tied.client.setQueryData(
-      ["decisions", KEY],
+      OUTLINE,
       decisionsRead(
         whole.made.map((made) =>
           made.block_id === "minor" ? { ...made, links: [shaped(specRef("s3"))] } : made
@@ -1329,7 +1333,7 @@ test("an entry that moves to another part by no act of the reader keeps the focu
 // review list holds rows, and asked nothing on an issue whose review list holds none.
 test("the view opened after the app's staleTime asks no read again, its rows' Keep and Change included", async () => {
   const names = [
-    "getIssueDecisions",
+    "getIssueDecisionsOutline",
     "listIssueAsks",
     "listComments",
     "getArtifactBlocks",
@@ -1345,7 +1349,12 @@ test("the view opened after the app's staleTime asks no read again, its rows' Ke
     await act(() => nextFrame());
     expect(
       Object.fromEntries(names.map((read, index) => [read, reads[index]?.mock.calls.length]))
-    ).toEqual({ getArtifactBlocks: 0, getIssueDecisions: 0, listComments: 0, listIssueAsks: 0 });
+    ).toEqual({
+      getArtifactBlocks: 0,
+      getIssueDecisionsOutline: 0,
+      listComments: 0,
+      listIssueAsks: 0,
+    });
     view.unmount();
   } finally {
     for (const read of reads) read.mockRestore();
@@ -1393,7 +1402,7 @@ test("a focused entry that another person deletes gives the focus to its neighbo
   ) => {
     await act(async () => {
       view.client.setQueryData(
-        ["decisions", KEY],
+        OUTLINE,
         decisionsRead(issue.made.filter((made) => made.block_id !== block))
       );
       view.again({ children: issue.children.filter((child) => child.id !== D(block)) });
@@ -1448,7 +1457,7 @@ test("a focused entry that another person deletes gives the focus to its neighbo
   // The focus is off every row, so what the deleted row's focus opened is let go: the same
   // decision read back draws as a row the reader is not on.
   await act(async () => {
-    alone.client.setQueryData(["decisions", KEY], decisionsRead(lone.made));
+    alone.client.setQueryData(OUTLINE, decisionsRead(lone.made));
     alone.again({ children: lone.children });
   });
   await waitFor(() => expect(rowOf(alone, D("first"))).toBeTruthy());
@@ -2149,7 +2158,7 @@ test("a list that holds only the foot gives the focus to the foot's control", as
       await user.tab();
       expect(document.activeElement).toBe(footControlOf(left));
     }
-    await act(async () => left.client.setQueryData(["decisions", KEY], tied));
+    await act(async () => left.client.setQueryData(OUTLINE, tied));
     await waitFor(() => expect(rowsOfPart(left, "review")).toEqual([D("minor")]));
     expect(footControlOf(left)).toBeNull();
     await waitFor(() =>
@@ -2174,7 +2183,7 @@ test("a list that holds only the foot gives the focus to the foot's control", as
 // after the page mounted. The body is drawn in the stage, as the page draws a view.
 test("a list that holds only the foot, opened by a link inside the app, gives its control the focus once the reads answer", async () => {
   const answer = Promise.withResolvers<IssueDecisions>();
-  const getIssueDecisions = spyOn(api, "getIssueDecisions").mockReturnValue(answer.promise);
+  const getIssueDecisions = spyOn(api, "getIssueDecisionsOutline").mockReturnValue(answer.promise);
   try {
     const view = renderBody({ ...FOOT_ONLY, made: null }, {}, { main: true, stage: true });
     // The foot is drawn from the tree, but until the read answers a row may yet come, so its
@@ -2361,7 +2370,7 @@ test("another person's answer stands under Your decisions with their name", () =
 test("a key with nowhere to go reports at the row it was pressed on", async () => {
   const user = userEvent.setup();
   // The decisions read the mount starts never answers.
-  const getIssueDecisions = spyOn(api, "getIssueDecisions").mockReturnValue(
+  const getIssueDecisions = spyOn(api, "getIssueDecisionsOutline").mockReturnValue(
     Promise.withResolvers<never>().promise
   );
   try {

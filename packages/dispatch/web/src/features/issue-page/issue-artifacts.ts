@@ -1,4 +1,5 @@
-import type { PageArtifact, PageIssue } from "./slot-props";
+import { isDocument } from "../../api/issue-cache";
+import type { PageArtifact, PageDocument, PageIssue } from "./slot-props";
 
 /**
  * Which artifact of the issue each node of the tree belongs to.
@@ -20,13 +21,14 @@ export function artifactsBySlug(
 
 /** One node's place in a document: the document itself, and the block of it the node is. */
 export interface NodeDocument {
-  readonly artifact: PageArtifact;
+  readonly artifact: PageDocument;
   readonly blockId: string;
 }
 
 /** The document `nodeId` is a block of, or `undefined` for a node that is no block: the issue
  *  itself, a comment, a message, an ask of its own, or a result. A document is no node of the
- *  tree (R3), so every node of one is a block of it. */
+ *  tree (R3), so every node of one is a block of it; a file or a picture holds no block, so a
+ *  slug that names one names no node's document. */
 export function documentOfNode(
   nodeId: string,
   bySlug: ReadonlyMap<string, PageArtifact>
@@ -34,5 +36,7 @@ export function documentOfNode(
   const cut = nodeId.indexOf("#b-");
   if (cut === -1) return undefined;
   const artifact = bySlug.get(nodeId.slice(0, cut));
-  return artifact === undefined ? undefined : { artifact, blockId: nodeId.slice(cut + 3) };
+  return artifact === undefined || !isDocument(artifact)
+    ? undefined
+    : { artifact, blockId: nodeId.slice(cut + 3) };
 }

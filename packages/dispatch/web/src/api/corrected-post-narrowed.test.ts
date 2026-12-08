@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type {
+  ArtifactBriefRow,
   AskThreadHeadsPage,
   CommentThreadHeadsPage,
   EventFeedMark,
@@ -199,13 +200,12 @@ test("a delete that renames a document's newest version renames it in the brief 
   const newest = holding(key, brief);
   markCorrectedPost(newest, renamed(13));
   const artifacts = newest.getQueryData<IssueBriefDetail>(key)?.artifacts ?? [];
-  expect<unknown>(
-    artifacts.map((artifact) => artifact.versions?.map((version) => version.summary))
-  ).toEqual(
+  // A document's newest version carries its name; a file's or a picture's carries its number alone.
+  const names = (artifact: ArtifactBriefRow) =>
+    artifact.kind === "doc" ? artifact.versions?.map((version) => version.summary) : undefined;
+  expect<unknown>(artifacts.map(names)).toEqual(
     (brief.artifacts ?? []).map((artifact) =>
-      artifact.id === id(6)
-        ? ['Accepted suggestion: "a" → "b"']
-        : artifact.versions?.map((version) => version.summary)
+      artifact.id === id(6) ? ['Accepted suggestion: "a" → "b"'] : names(artifact)
     )
   );
   const older = holding(key, brief);

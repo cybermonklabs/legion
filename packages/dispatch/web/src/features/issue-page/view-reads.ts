@@ -20,7 +20,7 @@ import {
 } from "../../api/queries";
 import type { MessageRead } from "../../api/types";
 import { decisionChangesQuery } from "../dashboard/useWaitingItems";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../doc/spec-marks";
 import type { IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { outlineItemRoute } from "./address-target";
@@ -32,7 +32,7 @@ import type { PageIssue } from "./slot-props";
 import { issueCommentsQuery, issueMessagesOutlineQuery, sends } from "./useIssueTree";
 
 /**
- * What each view of the new issue page reads on its first load (dispatch://INFRA-6679): for each
+ * What each view of the new issue page reads on its first load: for each
  * view of `PRESET_ORDER`, the query options of each read the issue's tree is built from
  * (`VIEW_READS`), from which every observer of those reads takes its key, so the tree, the view
  * row's counts, the read mark and the box share one request for each and no observer sends a
@@ -116,7 +116,7 @@ const wholeAsks = (key: string) =>
 const wholeCoverage = (key: string) =>
   readAs<ViewCoverage>(issueCoverageQuery(key), () => api.getIssueCoverage(key));
 
-/** The results as a view's first draw reads them (dispatch://INFRA-6679 K1). */
+/** The results as a view's first draw reads them. */
 const narrowedResults = (
   key: string,
   view: { readonly checkWords?: "none"; readonly results: "drawn" | "standing" }
@@ -225,7 +225,7 @@ const outlineMessages = (key: string) =>
     api.listIssueMessages(key, { outline: "true" })
   );
 
-/** Which of the tree's nodes the names read is asked for (dispatch://INFRA-6679 K5): the ones the
+/** Which of the tree's nodes the names read is asked for: the ones the
  *  view draws on its first draw (`drawn`), every node, as under a words filter (`every`), or
  *  none, as on a view that draws no row of the tree (`none`). */
 export type NamesRead = "drawn" | "every" | "none";
@@ -267,8 +267,7 @@ function countsReads(issue: ViewIssue): Omit<ViewQueries, "names"> {
 }
 
 /**
- * Each view's reads on its first load (dispatch://INFRA-6679's "Who reads what on each view"),
- * which keep its first draw exactly what it was before the cuts:
+ * Each view's reads on its first load, which keep its first draw exactly what it was before the cuts:
  *
  * - **Dashboard** and **Threads** read the counts alone, for the view row, and no names.
  * - **Conversation** reads the results with their standing fields alone and each check's words,
@@ -343,7 +342,7 @@ export function viewReads(issue: ViewIssue, address: ReadsAddress): ViewReads {
   const key = issue.key;
   const own = VIEW_READS[address.preset](issue);
   // A words filter matches on each node's words (`presets.ts`), so none of the reads whose words
-  // a match reads is narrowed under one, and every node is named (dispatch://INFRA-6679 K5).
+  // a match reads is narrowed under one, and every node is named.
   const reads: ViewQueries =
     address.filter.trim() === ""
       ? own
@@ -380,7 +379,10 @@ export function viewReads(issue: ViewIssue, address: ReadsAddress): ViewReads {
 function useChangeDocuments(
   issue: Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">
 ): readonly string[] {
-  const decisions = useQuery({ ...issueDecisionsQuery(issue.key, true), ...EVENT_FRESH }).data;
+  const decisions = useQuery({
+    ...issueDecisionsOutlineQuery(issue.key, true),
+    ...EVENT_FRESH,
+  }).data;
   const named = [...changeDocumentIds(issue, decisions)].join(" ");
   return useMemo(() => (named === "" ? [] : named.split(" ")), [named]);
 }
@@ -437,8 +439,7 @@ export function useViewReads(
 }
 
 /**
- * The press that turns a view on, as it sends that view's reads (dispatch://INFRA-6679's act
- * table, "a view holding narrowed reads | press …"): each read the view's first load sends
+ * The press that turns a view on, as it sends that view's reads: each read the view's first load sends
  * (`VIEW_READS`, at the view's own address, which a press goes to: no words filter and no item),
  * sent from the press handler itself, before the view is drawn, under the key and with the
  * freshness the view's tree reads it by (`EVENT_FRESH`), so a read the cache holds is sent no

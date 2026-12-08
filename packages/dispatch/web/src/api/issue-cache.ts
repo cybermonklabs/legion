@@ -7,7 +7,7 @@ import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } f
  *  the details' own row, so its approval carries the tree of its review reason. `A` is the shape
  *  the issue read lists its artifacts in, as `artifactAtAddress` takes it: the whole read's
  *  (`ArtifactWithTrees`, the default, so a caller that passes no issue reads that one) or the
- *  brief read's, which the new issue page holds (dispatch://INFRA-6679 K2). */
+ *  brief read's, which the new issue page holds. */
 export function primarySpec<A extends Pick<ArtifactWithTrees, "id"> = ArtifactWithTrees>(
   issue:
     | { readonly artifacts: readonly A[] | null; readonly primary_artifact_id: string }
@@ -61,13 +61,28 @@ export function artifactAtAddress<T extends Pick<Artifact, "kind" | "name" | "sl
   );
 }
 
+/** The members of `A`, the artifacts an issue read lists, that carry a document's fields: every
+ *  member of the whole read's, and of the brief read's the document, which answers a file or a
+ *  picture with what a page draws of it alone (`ArtifactFileBrief`), no owner's key among it. */
+export type DocumentOf<A> = Extract<A, { readonly issue_key: unknown }>;
+
+/** Whether `artifact`, one of an issue read's artifacts, is a document (kind `doc`). The brief
+ *  read answers a document with a document's fields and every other kind with what a page draws
+ *  of it alone, and the whole read answers every artifact whole, so a document holds a document's
+ *  fields in either: its approval, its owner's keys, its role and each version's time. */
+export function isDocument<A extends { readonly kind: string }>(
+  artifact: A
+): artifact is DocumentOf<A> {
+  return artifact.kind === "doc";
+}
+
 /**
  * Applies a PATCH response to the cached `IssueDetails` for its key. The response carries only
  * the `Issue` fields, so they are merged over the details-only fields until the next full fetch.
  * `route_status` is one of those, judged for the route the details were read with: a new route
  * clears it, its holder and its reason rather than wear the old route's, and the issue's own
- * event refetches them. The issue's brief read (`issueBriefQuery`, dispatch://INFRA-6679 K2) takes
- * the same merge and stays brief: its artifacts are its own, whatever the response carries.
+ * event refetches them. The issue's brief read (`issueBriefQuery`) takes the same merge and stays
+ * brief: its artifacts are its own, whatever the response carries.
  */
 export function mergeIssue(queryClient: QueryClient, next: Issue): void {
   queryClient.setQueryData<IssueDetails>(["issue", next.key], (current) => {

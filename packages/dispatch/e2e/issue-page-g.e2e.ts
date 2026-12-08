@@ -1,9 +1,10 @@
 /** @stack real the rows draw what the server stored and indexed - a document's blocks, the
  *  decisions read, a result, the one batched read of names - on the new page the reader's stored
  *  preference turns on */
-import type { Locator, Page } from "@playwright/test";
 
-import type { Actor, IssueDecisions } from "../web/src/api/types";
+import type { IssueDecisionsOutline } from "@legion/contracts";
+import type { Locator, Page } from "@playwright/test";
+import type { Actor } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -508,7 +509,7 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
       new RegExp(`/api/v1/issues/${seeded.key}/decisions(?:\\?|$)`, "u"),
       async (route) => {
         const response = await route.fetch();
-        const read = (await response.json()) as IssueDecisions;
+        const read: IssueDecisionsOutline = await response.json();
         const tied = (read.entries ?? []).find(
           (entry) => entry.document?.block_id === seeded.tiedOlder
         );

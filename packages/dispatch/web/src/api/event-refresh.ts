@@ -254,12 +254,22 @@ function pinnedRow(key: string): RefreshTarget {
   };
 }
 
-/** The brief read of issue `key` (`issueBriefQuery`, dispatch://INFRA-6679 K2): its detail with
- *  each artifact's newest version alone, which moves wherever the detail moves, so every rule that
- *  names the detail by its exact key (`["issue", key]`) names this read beside it. A rule that
- *  names the issue's reads by a prefix (`["issue"]`) reaches it already. */
+/** The brief read of issue `key` (`issueBriefQuery`): its detail with each document's newest
+ *  version alone and each file's and picture's identity alone, which moves wherever the detail
+ *  moves, so every rule that names the detail by its exact key (`["issue", key]`) names this read
+ *  beside it. A rule that names the issue's reads by a prefix (`["issue"]`) reaches it already. */
 function briefRead(key: string): RefreshTarget {
   return { exact: true, queryKey: ["issue", key, "brief"] };
+}
+
+/** The Decisions read of issue `key` in both its shapes, each by its exact key: the whole read
+ *  today's page holds (`issueDecisionsQuery`, `["decisions", key]`) and the outline the new issue
+ *  page holds (`issueDecisionsOutlineQuery`), which moves wherever the whole read moves. */
+function decisionsReads(key: string): RefreshTarget[] {
+  return [
+    { exact: true, queryKey: ["decisions", key] },
+    { exact: true, queryKey: ["decisions", key, { outline: true }] },
+  ];
 }
 
 /**
@@ -1580,7 +1590,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "decision.kept") {
     // A Keep moves one decision's row of the issue's Decisions view and nothing else: it writes
     // no document version, no ask and no issue field.
-    targets.push({ exact: true, queryKey: ["decisions", key] });
+    targets.push(...decisionsReads(key));
     return targets;
   }
 
@@ -1634,8 +1644,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       // version of the Verification document moves which checks there are: the two reads hang
       // under the issue's key but are named here, since the issue's own target is `exact`. Each
       // is named by its prefix, which reaches the narrowed reads beneath it too
-      // (`issueCoverageWithoutWordsQuery`, `issueResultsViewQuery`, `issueCheckResultsQuery`,
-      // dispatch://INFRA-6679 K1, K8) and no other read.
+      // (`issueCoverageWithoutWordsQuery`, `issueResultsViewQuery`, `issueCheckResultsQuery`)
+      // and no other read.
       { queryKey: ["issue", key, "coverage"] },
       { queryKey: ["issue", key, "results"] }
     );
@@ -1644,7 +1654,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       // The Decisions view reads every document of the issue - each one's decision blocks and
       // the spec nodes they shaped - and the event names its document by name alone, so every
       // version of the issue refreshes it. The query exists only while that tab is open.
-      targets.push({ exact: true, queryKey: ["decisions", key] });
+      targets.push(...decisionsReads(key));
     } else {
       // An uploaded document is an `attached_to` edge into its issue.
       targets.push(referencePanel(issueReference));
@@ -1677,7 +1687,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
-      { exact: true, queryKey: ["decisions", key] },
+      ...decisionsReads(key),
       issueSummaryOf(key, event),
       referencePanel(issueReference)
     );
@@ -1708,7 +1718,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // A retraction moves the same two reads: the result stays in both listings and stops counting
   // as evidence there, so a page that did not refetch would keep showing it as proof. Each
   // results read is named by its prefix, which reaches the narrowed reads beneath it too
-  // (`issueResultsViewQuery`, `issueCheckResultsQuery`, dispatch://INFRA-6679 K1).
+  // (`issueResultsViewQuery`, `issueCheckResultsQuery`).
   if (event.type === "result.recorded" || event.type === "result.retracted") {
     targets.push({ queryKey: ["issue", key, "results"] });
     if (event.payload.issue !== key) {
@@ -1731,7 +1741,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["asks", key] });
     // The view lists the spec's open questions beside the decisions, and a decision's turn is
     // its ask's.
-    targets.push({ exact: true, queryKey: ["decisions", key] });
+    targets.push(...decisionsReads(key));
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
     }

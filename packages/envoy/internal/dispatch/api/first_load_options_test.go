@@ -20,14 +20,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The first-load options of dispatch://INFRA-6679 (the plan's K1 to K8 and its step t2): query
-// options that narrow what the new issue page's views read on their first load. These are the
-// three tests its step t1 originally wrote against 6a3f3142, where no option exists yet. The
-// default-answer goldens now use the merged main pin 213d0c339d6b, on the same fixture seed:
+// The first-load options (the plan's K1 to K10): query options that narrow what the new issue
+// page's views read on their first load. The default-answer goldens are recorded at the pinned
+// main commit 760ef63cb3275ccd5313bbaeec84ff217fe790e9, on the same fixture seed:
 //
 //   - TestFirstLoadOptionsLeaveTheDefaultAnswer holds every default answer an option branches
 //     from to the bytes the base answered (R3). It passes at the base and must keep passing.
@@ -431,14 +433,15 @@ type firstLoadDefault struct {
 // firstLoadIssuePath is the issue's route with suffix.
 func firstLoadIssuePath(suffix string) string { return "/api/v1/issues/" + firstLoadIssue + suffix }
 
-// firstLoadDefaults are the twelve default answers, each with the query the page sends it with:
+// firstLoadDefaults are the thirteen default answers, each with the query the page sends it with:
 // the results; the issue read; agents; the events list as Threads pages it (threadEventsQuery,
 // limit=200&order=desc) and the head Conversation reads (IssueReadMark, limit=1&order=desc); the
 // comments list with no option and the comment thread page (listComments' shapedComments and
 // readCommentThreadPage branches); the messages list with no outline and the message thread page
 // (listIssueMessages' hydrateMessageThreads and readMessageThreadPage branches); the asks list
-// (state=all) and the ask thread page (thread=1); coverage. The thread pages' queries are the
-// ones thread-reads.ts sends through listCommentThreads, listMessageThreads and listAskThreads.
+// (state=all) and the ask thread page (thread=1); coverage; and the decisions read. The thread
+// pages' queries are the ones thread-reads.ts sends through listCommentThreads,
+// listMessageThreads and listAskThreads.
 var firstLoadDefaults = []firstLoadDefault{
 	{"results", firstLoadIssuePath("/results")},
 	{"issue", firstLoadIssuePath("")},
@@ -452,6 +455,7 @@ var firstLoadDefaults = []firstLoadDefault{
 	{"asks", firstLoadIssuePath("/asks?state=all")},
 	{"asks-threads", firstLoadIssuePath("/asks?limit=20&thread=1&order=activity")},
 	{"coverage", firstLoadIssuePath("/coverage")},
+	{"decisions", firstLoadIssuePath("/decisions")},
 }
 
 // firstLoadDefaultNamed is the default row of that name.
@@ -563,24 +567,27 @@ func firstLoadGoldenText(t *testing.T, target string, caller firstLoadCaller, an
 	return text.Bytes()
 }
 
-// TestFirstLoadOptionsLeaveTheDefaultAnswer is the compatibility control of dispatch://INFRA-6679
-// (R3): each of the twelve default answers an option branches from (firstLoadDefaults), read over
-// the seed as the page reads it (Dispatch-Trees: 1, as alice), answers what the base answered
-// (testdata/first_load/<name>.json): its status, its ETag, and its body, ordering, paging fields
-// and display trees included, every value that varies by run held as normalizeFirstLoad writes
-// it. Each is read twice, and the two answers must be the same bytes under the same ETag, so
-// what the golden holds is what the route answers on every read, the kept answer of the events
+// TestFirstLoadOptionsLeaveTheDefaultAnswer is the compatibility control of the first-load options
+// (R3): each of the thirteen default answers an option branches from (firstLoadDefaults), read
+// over the seed as the page reads it (Dispatch-Trees: 1, as alice), answers what the base
+// answered (testdata/first_load/<name>.json): its status, its ETag, and its body, ordering, paging
+// fields and display trees included, every value that varies by run held as normalizeFirstLoad
+// writes it. Each is read twice, and the two answers must be the same bytes under the same ETag,
+// so what the golden holds is what the route answers on every read, the kept answer of the events
 // feed and the comment list (listAnswers) included.
 //
 // The goldens testdata/first_load/<route>.json were recorded at the pinned main commit
-// 213d0c339d6b936cf04434e3537654369fa8be38, in an isolated git archive of that commit. A Go overlay
-// added only this unchanged fixture seed/test file and TestRecordFirstLoadDefaults, a recorder
-// that required two default reads to agree before writing firstLoadGoldenText's bytes:
+// 760ef63cb3275ccd5313bbaeec84ff217fe790e9, in an isolated git archive of that commit. A Go overlay
+// added only this unchanged fixture seed/test file and a recorder that required two default reads
+// to agree before writing firstLoadGoldenText's bytes: TestRecordFirstLoadDefaults for the first
+// twelve, which recorded the same bytes main 213d0c339d6b936cf04434e3537654369fa8be38 had, and
+// TestRecordFirstLoadDecisionsDefault for decisions.json, recorded twice to the same bytes:
 //
 //	go test -overlay=<seed-and-recorder.json> -count=1 -v -run '^TestRecordFirstLoadDefaults$' ./internal/dispatch/api/
+//	go test -overlay=<seed-and-recorder.json> -count=1 -v -run '^TestRecordFirstLoadDecisionsDefault$' ./internal/dispatch/api/
 //
-// No route implementation was overlaid. The recorder and its output are merge evidence, not a
-// recorder in this package: recording defaults from the modified handlers would compare the
+// No route implementation was overlaid. The recorders and their output are merge evidence, not
+// recorders in this package: recording defaults from the modified handlers would compare the
 // code with itself. A later main pin needs its own isolated recording on the same seed.
 func TestFirstLoadOptionsLeaveTheDefaultAnswer(t *testing.T) {
 	t.Parallel()
@@ -645,6 +652,7 @@ var firstLoadValidatorRows = []firstLoadValidatorRow{
 	{"agents", "/api/v1/agents?id=" + firstLoadPlanner + "&role=reviewer"},
 	{"asks", firstLoadIssuePath("/asks?state=all&words=none")},
 	{"coverage", firstLoadIssuePath("/coverage?words=none")},
+	{"decisions", firstLoadIssuePath("/decisions?outline=true")},
 }
 
 // TestFirstLoadOptionsKeepTheirValidators holds each option (firstLoadValidatorRows) to a key and
@@ -813,6 +821,8 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 		// K8: the counts-sized reads.
 		{name: "asks words=none", fixture: "asks.words-none", target: firstLoadIssuePath("/asks?state=all&words=none"), check: firstLoadAsksWithoutWords},
 		{name: "coverage words=none", fixture: "coverage.words-none", target: firstLoadIssuePath("/coverage?words=none"), check: firstLoadCoverageWithoutWords},
+		// K9: the decisions outline.
+		{name: "decisions outline=true", fixture: "decisions.outline", target: firstLoadIssuePath("/decisions?outline=true"), check: firstLoadDecisionsOutline},
 	}
 	// A bad value of each option.
 	for _, bad := range []struct{ name, target string }{
@@ -831,6 +841,8 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 		{"asks thread page replies=bogus", firstLoadIssuePath("/asks?limit=20&thread=1&order=activity&replies=bogus")},
 		{"asks words=bogus", firstLoadIssuePath("/asks?state=all&words=bogus")},
 		{"coverage words=bogus", firstLoadIssuePath("/coverage?words=bogus")},
+		{"decisions outline=bogus", firstLoadIssuePath("/decisions?outline=bogus")},
+		{"decisions outline named twice", firstLoadIssuePath("/decisions?outline=true&outline=true")},
 	} {
 		rows = append(rows, firstLoadOptionRow{name: "refused " + bad.name, target: bad.target, check: firstLoadRefused})
 	}
@@ -1067,8 +1079,9 @@ func firstLoadResultNamed(t *testing.T, check map[string]any, id string) map[str
 	return nil
 }
 
-// firstLoadBriefIssue is artifacts=brief's check (K2): the issue read with each artifact without
-// created_by, its versions its newest version alone with no authors, and version_count.
+// firstLoadBriefIssue is artifacts=brief's check (K2, K10): the issue read with each artifact as
+// firstLoadBriefArtifact makes it of the whole read's. The seed's artifacts are documents alone;
+// TestTheBriefIssueReadAnswersAFileAndAPictureWithWhatThePageDrawsAlone holds a file and a picture.
 func firstLoadBriefIssue(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
 	t.Helper()
 	if got.status != http.StatusOK {
@@ -1080,41 +1093,120 @@ func firstLoadBriefIssue(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
 	brief := make([]any, len(artifacts))
 	sawNotes := false
 	for index, artifact := range artifacts {
-		artifact := firstLoadCopy(artifact.(map[string]any))
-		versions := firstLoadArray(t, "versions", artifact["versions"])
+		artifact := firstLoadObject(t, "an artifact", artifact)
 		if artifact["id"] == w.notes {
 			sawNotes = true
 			approval, _ := artifact["approval"].(map[string]any)
-			if len(versions) != 13 || approval["state"] != "stale" {
+			if versions := firstLoadArray(t, "versions", artifact["versions"]); len(versions) != 13 || approval["state"] != "stale" {
 				t.Fatalf("the seed's notes.md holds %d versions and an approval %v, want 13 and a stale approval", len(versions), artifact["approval"])
 			}
 		}
-		newest := -1
-		for position, version := range versions {
-			number, _ := version.(map[string]any)["number"].(json.Number).Int64()
-			if newest < 0 {
-				newest = position
-				continue
-			}
-			held, _ := versions[newest].(map[string]any)["number"].(json.Number).Int64()
-			if number > held {
-				newest = position
-			}
-		}
-		delete(artifact, "created_by")
-		artifact["version_count"] = json.Number(strconv.Itoa(len(versions)))
-		if newest >= 0 {
-			version := firstLoadCopy(versions[newest].(map[string]any))
-			delete(version, "authors")
-			artifact["versions"] = []any{version}
-		}
-		brief[index] = artifact
+		brief[index] = firstLoadBriefArtifact(t, artifact)
 	}
 	if !sawNotes {
 		t.Fatalf("the issue read holds no notes.md (%s)", w.notes)
 	}
 	want["artifacts"] = brief
 	requireFirstLoadShape(t, firstLoadDecode(t, "the option's answer", got.body), want)
+}
+
+// firstLoadFileBriefFields are a file's and a picture's fields artifacts=brief keeps (K10), each
+// the whole read's, beside its newest version's number and version_count.
+var firstLoadFileBriefFields = []string{"id", "slug", "name", "kind", "primary"}
+
+// firstLoadBriefArtifact is artifact, of the whole issue read, as artifacts=brief answers it: a
+// document (kind doc) without created_by, its versions its newest version alone with no authors,
+// and version_count, how many versions the whole read lists (K2); a file or a picture with its
+// firstLoadFileBriefFields, its versions its newest version's number alone, and version_count
+// (K10).
+func firstLoadBriefArtifact(t *testing.T, artifact map[string]any) map[string]any {
+	t.Helper()
+	versions := firstLoadArray(t, "versions", artifact["versions"])
+	newest := -1
+	for position, version := range versions {
+		number, _ := version.(map[string]any)["number"].(json.Number).Int64()
+		if newest < 0 {
+			newest = position
+			continue
+		}
+		held, _ := versions[newest].(map[string]any)["number"].(json.Number).Int64()
+		if number > held {
+			newest = position
+		}
+	}
+	count := json.Number(strconv.Itoa(len(versions)))
+	if artifact["kind"] != "doc" {
+		brief := map[string]any{"version_count": count, "versions": []any{}}
+		for _, field := range firstLoadFileBriefFields {
+			brief[field] = artifact[field]
+		}
+		if newest >= 0 {
+			brief["versions"] = []any{map[string]any{"number": versions[newest].(map[string]any)["number"]}}
+		}
+		return brief
+	}
+	brief := firstLoadCopy(artifact)
+	delete(brief, "created_by")
+	brief["version_count"] = count
+	if newest >= 0 {
+		version := firstLoadCopy(versions[newest].(map[string]any))
+		delete(version, "authors")
+		brief["versions"] = []any{version}
+	}
+	return brief
+}
+
+// TestTheBriefIssueReadAnswersAFileAndAPictureWithWhatThePageDrawsAlone holds artifacts=brief to
+// firstLoadBriefArtifact on an issue that holds each kind of artifact, which the first-load seed
+// does not: its spec, a picture uploaded twice and a file. Each artifact of the brief read is the
+// whole read's as that rule makes it - the picture with its second version's number and a count
+// of two, the file with its first and a count of one, and neither with its hash, token, type,
+// size, project, session, address key or creation - and the answer holds to the operation's 200
+// schema in the committed /api/v1 document, a document and a file each to its own shape.
+func TestTheBriefIssueReadAnswersAFileAndAPictureWithWhatThePageDrawsAlone(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	issue := createInteractionIssue(t, handler, "TEST", "Files", "A spec")
+	path := "/api/v1/issues/" + issue.Key
+	uploadImage(t, handler, issue.Key, "diagram.png", "first pixels")
+	uploadImage(t, handler, issue.Key, "diagram.png", "second pixels")
+	if response := multipartRequest(t, handler, path+"/artifacts", map[string]string{"name": "page.html"}, "page.html", "text/html", []byte("<p>A page.</p>"), "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("upload page.html: status=%d body=%s", response.Code, response.Body.String())
+	}
+	awaitSettledDocuments(t, database)
+	read := func(target string) []byte {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		return response.Body.Bytes()
+	}
+	whole := firstLoadObject(t, "the issue read", firstLoadDecode(t, "the issue read", read(path)))
+	answer := read(path + "?artifacts=brief")
+	artifacts := firstLoadArray(t, "the issue's artifacts", whole["artifacts"])
+	kinds := map[string]int{}
+	brief := make([]any, len(artifacts))
+	for index, artifact := range artifacts {
+		artifact := firstLoadObject(t, "an artifact", artifact)
+		kind, _ := artifact["kind"].(string)
+		kinds[kind]++
+		brief[index] = firstLoadBriefArtifact(t, artifact)
+		if kind == "image" && fmt.Sprint(brief[index].(map[string]any)["version_count"]) != "2" {
+			t.Fatalf("the picture's whole read lists %v versions, want 2: its two uploads", artifact["versions"])
+		}
+	}
+	if !maps.Equal(kinds, map[string]int{"doc": 1, "image": 1, "file": 1}) {
+		t.Fatalf("the issue holds the artifacts %v, want its spec, the picture and the file", kinds)
+	}
+	want := firstLoadCopy(whole)
+	want["artifacts"] = brief
+	requireFirstLoadShape(t, firstLoadDecode(t, "the option's answer", answer), want)
+	body, err := jsonschema.UnmarshalJSON(bytes.NewReader(answer))
+	if err != nil {
+		t.Fatalf("read the brief answer: %v", err)
+	}
+	newFirstLoadContract(t).holdBody(t, path+"?artifacts=brief", body)
 }
 
 // firstLoadOutline is messages?outline=true's check (K3): unpaged, the threads person=in keeps
@@ -1612,6 +1704,53 @@ func firstLoadCoverageWithoutWords(t *testing.T, w *firstLoadWorld, got firstLoa
 		narrowed[index] = requirement
 	}
 	want["requirements"] = narrowed
+	requireFirstLoadShape(t, firstLoadDecode(t, "the option's answer", got.body), want)
+}
+
+// firstLoadEntryWords are an entry's words, which outline=true leaves out of an ask's entry that
+// shaped no spec node and holds no reading (K9).
+var firstLoadEntryWords = []string{"text", "text_tree", "question", "options", "answer", "answer_tree", "selected", "resolution", "declined_note"}
+
+// firstLoadDecisionsOutlineOf is the decisions read under outline=true as the default read whole
+// makes it (K9): its entries alone, no open_questions, document or decisions, in their order, each
+// whole but an ask's entry with no shaped link and no reading, which keeps every field but
+// firstLoadEntryWords and carries words_omitted: true. It answers too how many entries it left the
+// words of out.
+func firstLoadDecisionsOutlineOf(t *testing.T, whole map[string]any) (map[string]any, int) {
+	t.Helper()
+	entries := firstLoadArray(t, "the decisions read's entries", whole["entries"])
+	outlined := make([]any, len(entries))
+	omitted := 0
+	for index, entry := range entries {
+		entry := firstLoadCopy(firstLoadObject(t, "an entry", entry))
+		node, _ := entry["node"].(map[string]any)
+		if node["kind"] == "ask" && len(firstLoadArrayOr(entry["shaped"])) == 0 && len(firstLoadArrayOr(entry["readings"])) == 0 {
+			for _, field := range firstLoadEntryWords {
+				delete(entry, field)
+			}
+			entry["words_omitted"] = true
+			omitted++
+		}
+		outlined[index] = entry
+	}
+	return map[string]any{"entries": outlined}, omitted
+}
+
+// firstLoadDecisionsOutline is decisions?outline=true's check (K9): the default read's entries as
+// firstLoadDecisionsOutlineOf makes them. The seed's three entries are its asks - the open, the
+// answered and the declined one - none of which shaped a spec node or holds a reading, so each
+// comes without its words; TestTheDecisionsOutlineKeepsWholeEachEntryAViewDrawsByItsOwnWords holds
+// the entries that stay whole.
+func firstLoadDecisionsOutline(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
+	t.Helper()
+	if got.status != http.StatusOK {
+		t.Fatalf("answered %d %s, want 200", got.status, firstLoadAbbreviate(got.body))
+	}
+	whole := firstLoadObject(t, "the decisions read", w.decoded(t, firstLoadIssuePath("/decisions")))
+	want, omitted := firstLoadDecisionsOutlineOf(t, whole)
+	if omitted != 3 {
+		t.Fatalf("the seed's decisions read holds %d entries outline=true leaves the words of out, want its three asks", omitted)
+	}
 	requireFirstLoadShape(t, firstLoadDecode(t, "the option's answer", got.body), want)
 }
 

@@ -184,6 +184,7 @@ interface Stubs {
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
+  readonly getIssueDecisionsOutline: Mock<typeof api.getIssueDecisionsOutline>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly githubRest: Mock<typeof api.githubRest>;
@@ -236,6 +237,9 @@ beforeEach(() => {
       document: null,
       entries: [],
       open_questions: [],
+    }),
+    getIssueDecisionsOutline: spyOn(api, "getIssueDecisionsOutline").mockResolvedValue({
+      entries: [],
     }),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     getReferences: spyOn(api, "getReferences").mockResolvedValue({

@@ -25,7 +25,7 @@ import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { useIdentityBlock } from "./identity-block";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
-import type { PageArtifact, PageIssue } from "./slot-props";
+import type { PageDocument, PageIssue } from "./slot-props";
 import { type IssueHeaderWrites, statusPickOnly } from "./useIssueHeaderWrites";
 import { useIssuePalette } from "./useIssuePalette";
 import type { ViewRead } from "./view-reads";
@@ -91,7 +91,7 @@ export function IssueHeader({
   waitingCoverage,
   writes,
 }: {
-  documentArtifact: PageArtifact | undefined;
+  documentArtifact: PageDocument | undefined;
   isClosed: boolean;
   issue: PageIssue;
   /** Opens Details at the row whose editor `field` is, with that editor open. */

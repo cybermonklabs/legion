@@ -56,13 +56,15 @@ function stubMarginReads(): MarginReads {
 
 /** The decisions beside the issue's spec, answered empty: the margin reads them only while the
  *  spec is shown (`useMarginItems`' `showsDecisions`). */
-function stubDecisionsRead(): Mock<typeof api.getIssueDecisions> {
-  const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
-    decisions: [],
-    document: null,
-    entries: [],
-    open_questions: [],
-  });
+function stubDecisionsRead(outline = false) {
+  const read = outline
+    ? spyOn(api, "getIssueDecisionsOutline").mockResolvedValue({ entries: [] })
+    : spyOn(api, "getIssueDecisions").mockResolvedValue({
+        decisions: [],
+        document: null,
+        entries: [],
+        open_questions: [],
+      });
   const before = restore;
   restore = () => {
     before();
@@ -96,7 +98,7 @@ function renderMargin(client: QueryClient, inDrawer: MarginDrawer | undefined, s
 async function firstAnswers(
   client: QueryClient,
   reads: MarginReads,
-  decisions?: Mock<typeof api.getIssueDecisions>
+  decisions?: Mock<typeof api.getIssueDecisions> | Mock<typeof api.getIssueDecisionsOutline>
 ): Promise<void> {
   await waitFor(() => {
     for (const read of Object.values(reads)) expect(read).toHaveBeenCalledTimes(1);
@@ -123,7 +125,7 @@ test.each(BESIDE)(
   "in Details beside %s, a focus past 30 s sends no read of the margin's asks, comments or decisions",
   async (_beside, spec) => {
     const reads = stubMarginReads();
-    const decisions = spec === undefined ? undefined : stubDecisionsRead();
+    const decisions = spec === undefined ? undefined : stubDecisionsRead(true);
     const client = appClient();
     const view = renderMargin(client, drawer, spec);
     try {

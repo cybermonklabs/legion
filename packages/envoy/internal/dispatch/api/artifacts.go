@@ -2350,11 +2350,11 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 	}
 }
 
-// queueBriefArtifactDetails is queueArtifactDetails for the issue read under artifacts=brief
-// (dispatch://INFRA-6679 K2): each artifact's newest version alone, and how many versions it
-// holds into counts, by id, in one statement that reads no version row past the newest
-// (artifactNewestVersionsStatement), and every document's approval as queueArtifactDetails reads
-// it, which reads no version but the newest either (applyApprovals).
+// queueBriefArtifactDetails is queueArtifactDetails for the issue read under artifacts=brief:
+// each artifact's newest version alone, and how many versions it holds into counts, by id, in one
+// statement that reads no version row past the newest (artifactNewestVersionsStatement), and every
+// document's approval as queueArtifactDetails reads it, which reads no version but the newest
+// either (applyApprovals).
 func queueBriefArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, counts map[string]int) func() {
 	versions := map[string][]model.Version{}
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
@@ -2379,9 +2379,15 @@ func queueBriefArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*m
 	}
 }
 
-// artifactBriefRead is one artifact of the issue read under artifacts=brief (K2): artifactRead
-// without created_by, its versions its newest version alone (versionBrief), and version_count, how
-// many versions it holds, which a reader draws as v<N> where the whole read gives the list's length.
+// artifactBriefRow is one artifact of the issue read under artifacts=brief: a document as
+// artifactBriefRead answers it, or a file or a picture with what a page draws of it alone
+// (artifactFileBrief). The two tell apart by kind, doc against image or file.
+type artifactBriefRow = partRow[artifactBriefRead, artifactFileBrief]
+
+// artifactBriefRead is one document of the issue read under artifacts=brief: artifactRead without
+// created_by, its versions its newest version alone (versionBrief), and version_count, how many
+// versions it holds, which a reader draws as v<N> where the whole read gives the list's length. A
+// stale approval names its newest version and when it was written, which the version keeps.
 type artifactBriefRead struct {
 	ID           string                `json:"id"`
 	IssueKey     *string               `json:"issue_key"`
@@ -2390,7 +2396,7 @@ type artifactBriefRead struct {
 	RefKey       string                `json:"ref_key"`
 	Slug         string                `json:"slug"`
 	Name         string                `json:"name"`
-	Kind         string                `json:"kind"`
+	Kind         string                `json:"kind" enum:"doc"`
 	Primary      bool                  `json:"primary"`
 	Role         string                `json:"role,omitempty"`
 	CreatedAt    time.Time             `json:"created_at"`
@@ -2399,7 +2405,7 @@ type artifactBriefRead struct {
 	Approval     *artifactApprovalRead `json:"approval,omitempty"`
 }
 
-// versionBrief is a version of a brief artifact: model.Version without its authors.
+// versionBrief is a version of a brief document: model.Version without its authors.
 type versionBrief struct {
 	Number    int       `json:"number"`
 	Named     bool      `json:"named"`
@@ -2411,9 +2417,40 @@ type versionBrief struct {
 	Token     *string   `json:"token,omitempty"`
 }
 
+// artifactFileBrief is a file or a picture of the issue read under artifacts=brief: its id, slug,
+// name, kind and primary, which name it and address it, its newest version's number, the version
+// a reference to it names, and version_count, how many versions it holds, which Details' list of
+// files draws as v<N>. Its project, session, address key, role, creation, approval and every
+// version's other fields - its time, size, type, hash and token - are the whole read's alone.
+type artifactFileBrief struct {
+	ID           string              `json:"id"`
+	Slug         string              `json:"slug"`
+	Name         string              `json:"name"`
+	Kind         string              `json:"kind" enum:"image,file"`
+	Primary      bool                `json:"primary"`
+	Versions     []fileVersionNumber `json:"versions"`
+	VersionCount int                 `json:"version_count"`
+}
+
+// fileVersionNumber is the newest version of a brief file or picture: its number alone.
+type fileVersionNumber struct {
+	Number int `json:"number"`
+}
+
 // artifactBriefOf is artifact, read with its newest version alone (queueBriefArtifactDetails), as
-// artifacts=brief answers it, holding count versions.
-func artifactBriefOf(artifact artifactRead, count int) artifactBriefRead {
+// artifacts=brief answers it, holding count versions: a document as artifactBriefRead, and any
+// other artifact as artifactFileBrief.
+func artifactBriefOf(artifact artifactRead, count int) artifactBriefRow {
+	if artifact.Kind != "doc" {
+		file := artifactFileBrief{
+			ID: artifact.ID, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind, Primary: artifact.Primary,
+			Versions: make([]fileVersionNumber, len(artifact.Versions)), VersionCount: count,
+		}
+		for index := range artifact.Versions {
+			file.Versions[index] = fileVersionNumber{Number: artifact.Versions[index].Number}
+		}
+		return partOfRow[artifactBriefRead](file)
+	}
 	brief := artifactBriefRead{
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
@@ -2426,7 +2463,7 @@ func artifactBriefOf(artifact artifactRead, count int) artifactBriefRead {
 			Size: version.Size, MIME: version.MIME, SHA256: version.SHA256, Token: version.Token,
 		}
 	}
-	return brief
+	return wholeRow[artifactBriefRead, artifactFileBrief](brief)
 }
 
 // loadArtifactDetails sends queueArtifactDetails's statements as a batch of their own on q, for a

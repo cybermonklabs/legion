@@ -1,6 +1,6 @@
 import { type FocusEvent, type ReactNode, useMemo } from "react";
 
-import { primarySpec } from "../../api/issue-cache";
+import { isDocument, primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow } from "../../api/types";
 import { pageHairBorder } from "../../theme/classes";
 import {
@@ -143,6 +143,7 @@ function DecisionItem({
   palette: CardPalette;
 }): ReactNode {
   const documentId = decisionDocumentId(issue, decision);
+  const spec = primarySpec(issue);
   const source = textSourceOf("artifact", documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   const shown = useMemo(
@@ -168,7 +169,7 @@ function DecisionItem({
     },
     marks: textMarks,
     palette,
-    paths: cardPaths(issue.key, primarySpec(issue)),
+    paths: cardPaths(issue.key, spec !== undefined && isDocument(spec) ? spec : undefined),
     renderText: (text) => {
       // The card draws the decision's heading above the text, so neither the text's own heading
       // nor the plain block that names it is drawn again, as the margin leaves them out

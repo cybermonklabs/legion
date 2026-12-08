@@ -192,8 +192,9 @@ export function namedByNewPageR8(seed: DashboardSeed, method: string, sent: URL)
       return query === "artifacts=brief";
     case `${issue}/handoffs`:
     case `${issue}/legion`:
-    case `${issue}/decisions`:
       return query === "";
+    case `${issue}/decisions`:
+      return query === "outline=true";
     case `${issue}/results`:
       return query === "check_words=none&results=standing";
     case `${issue}/coverage`:

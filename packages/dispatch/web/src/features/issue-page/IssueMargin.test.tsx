@@ -1,5 +1,5 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
-import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
+import { type IssueBriefDetail, MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
 import {
   type InfiniteData,
   QueryClient,
@@ -25,8 +25,13 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { primarySpec } from "../../api/issue-cache";
-import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
+import { isDocument, primarySpec } from "../../api/issue-cache";
+import {
+  issueBriefQuery,
+  issueQuery,
+  referenceTargetsQuery,
+  userStateQuery,
+} from "../../api/queries";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
 import type {
   Actor,
@@ -109,10 +114,12 @@ import {
 import { Publisher, publishedNames } from "./projection-fixture";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
+import type { PageIssue } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
 import { firstUsableIn, usableControl } from "./usable-control";
 import { blockedByRefusal } from "./useIssueBlockedBy";
 import { type IssueHeaderWrites, useIssueHeaderWrites } from "./useIssueHeaderWrites";
+import { briefIssue } from "./view-reads-fixtures";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
@@ -276,12 +283,13 @@ function CachedIssue({
   return details === undefined ? null : children(details, state);
 }
 
-function Details({ issue, state }: { issue: IssueDetails; state: UserState | undefined }) {
+function Details({ issue, state }: { issue: PageIssue; state: UserState | undefined }) {
   const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
   const [editingField, setEditingField] = useState<IssueField | null>(null);
+  const spec = primarySpec(issue);
   return (
     <IssueMarginPanel
-      documentArtifact={primarySpec(issue)}
+      documentArtifact={spec !== undefined && isDocument(spec) ? spec : undefined}
       editingField={editingField}
       isClosed={issue.closed_at !== null}
       issue={issue}
@@ -7908,8 +7916,8 @@ function detailsPanel(): HTMLElement {
 
 /** Waits for Details' panel, then lets the reads its first draw sets off answer inside `act`,
  *  two frames and a task (`settleFocus`). The draw names the sessions and the roles it draws, whose
- *  rows the page reads in one request a task later (`GET /api/v1/agents?id=…`,
- *  dispatch://INFRA-6679 K4), and every name of them is drawn again as that read answers: a case
+ *  rows the page reads in one request a task later (`GET /api/v1/agents?id=…`),
+ *  and every name of them is drawn again as that read answers: a case
  *  that goes on before it has answered finds that redraw landing between its own acts. */
 async function firstReadsAnswered(): Promise<void> {
   await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
@@ -8494,35 +8502,81 @@ test("a stale approval moves no approval control", async () => {
   }
 });
 
-// dispatch://INFRA-6679 K2: the page reads the issue brief - each artifact with its newest
-// version alone and `version_count` - and Details' Files row, the one reader of the version
-// list, draws that count. Nothing in the opening reads the issue again.
-test("Details' Files row draws the version count the brief issue read gives, with no read of its own", async () => {
+// Files draws documents' version counts and the minimal image/file rows in its opening commit.
+// Its names and counts require no whole-issue read, before or after Details opens.
+test("Details' Files row draws the version count the brief issue read gives, with no read of its own", () => {
   const stub = stubIssueApi();
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
   const queryClient = detailsQueryClient();
-  const brief = {
-    ...issue,
+  const brief: IssueBriefDetail = {
+    ...briefIssue(issue),
     artifacts: [
       {
         ...specArtifact,
+        kind: "doc",
         name: "notes.md",
         slug: "notes-md",
         version_count: 13,
         versions: [{ created_at: "2026-09-09T00:00:00Z", named: false, number: 13, summary: null }],
       },
+      {
+        id: "picture",
+        slug: "diagram-png",
+        name: "diagram.png",
+        kind: "image",
+        primary: false,
+        version_count: 7,
+        versions: [{ number: 7 }],
+      },
+      {
+        id: "file",
+        slug: "report-html",
+        name: "report.html",
+        kind: "file",
+        primary: false,
+        version_count: 3,
+        versions: [{ number: 3 }],
+      },
     ],
   };
-  // The brief read's own shape, which the page hands every slot (`PageIssue`): the harness
-  // stands in for the page, so it writes it under the key the panel's cache reads.
-  queryClient.setQueryData(issueQuery("CORE-1").queryKey, brief as unknown as IssueDetails);
-  const { unmount } = renderDetails(undefined, OPEN_DRAWER, queryClient);
+  queryClient.setQueryData(issueBriefQuery("CORE-1").queryKey, brief);
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <ReferenceNamesProvider>
+            <MarginSlotProvider drawer={OPEN_DRAWER}>
+              <NoTooltips>
+                <Details issue={brief} state={undefined} />
+              </NoTooltips>
+            </MarginSlotProvider>
+          </ReferenceNamesProvider>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
   try {
-    const list = await screen.findByTestId("issue-files");
-    expect(within(list).getByRole("listitem").textContent).toContain("v13");
-    expect(stub.getIssue, "Details read the issue again").not.toHaveBeenCalled();
+    const list = screen.getByTestId("issue-files");
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringMatching(/notes\.md.*v13/u),
+      expect.stringMatching(/diagram\.png.*v7/u),
+      expect.stringMatching(/report\.html.*v3/u),
+    ]);
+    expect(
+      within(list)
+        .getByRole("link", { name: /diagram\.png/u })
+        .getAttribute("href")
+    ).toContain("diagram-png");
+    expect(
+      within(list)
+        .getByRole("link", { name: /report\.html/u })
+        .getAttribute("href")
+    ).toContain("report-html");
+    expect(stub.getIssue, "Details read the whole issue").not.toHaveBeenCalled();
+    expect(queryClient.getQueryData(issueQuery("CORE-1").queryKey)).toBeUndefined();
   } finally {
-    unmount();
+    view.unmount();
     getReferences.mockRestore();
     stub.restore();
   }

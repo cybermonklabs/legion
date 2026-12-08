@@ -677,6 +677,91 @@ func TestADecisionAPersonDecidedWaitsForNoReviewAndAnAgentsDoes(t *testing.T) {
 	}
 }
 
+// The Decisions read under outline=true answers every entry the default read answers, in its
+// order, and leaves the words out of an ask's entry alone, where no view draws that entry by its
+// own words: CORE-1's spec holds the ask bob answers, which shaped r1 (a1), a declined ask (a3)
+// and an open one (a4); asks.md holds an ask bob answers that shaped nothing, with a reading the
+// agent wrote under it (a5); the agent's choices.md holds a decision that shaped r2 (d1). The
+// answered ask that shaped a requirement, the ask that holds a reading and the agent's decision
+// stay whole, each with its words and its trees; the declined and the open ask come without their
+// words, marked words_omitted, every other field the default's (firstLoadDecisionsOutlineOf). Both
+// reads are made as the page makes them, with the trees.
+func TestTheDecisionsOutlineKeepsWholeEachEntryAViewDrawsByItsOwnWords(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	documents := deps.Docs.(*docs.Service)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", viewSpec)
+	if issue.Key != "CORE-1" {
+		t.Fatalf("the seeded issue is %s, want CORE-1, which the answered ask's shaped link names", issue.Key)
+	}
+	settleIssue(t, documents, issue.Key)
+	answered, declined, open := blockAskID(t, handler, issue.Key, "a1"), blockAskID(t, handler, issue.Key, "a3"), blockAskID(t, handler, issue.Key, "a4")
+	answerDecisionBlock(t, handler, answered, "bob", []string{"REST"}, viewAnswer, nil)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+declined+"/decline", map[string]any{"note": viewDeclineNote}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("alice declines a3: status=%d body=%s", response.Code, response.Body.String())
+	}
+	agentUploadAs(t, handler, issue.Key, "choices.md", ":::decision{#d1 shaped=\"dispatch://"+issue.Key+"/spec#b-r2\"}\n"+viewD1Words+"\n:::\n", nil)
+	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
+	uploadAs(t, handler, issue.Key, "asks.md", ":::ask{#a5 urgency=\"med\" multiple=\"false\"}\nHow many regions?\n\n- One: A single region\n- Two: Two regions\n:::\n", "alice")
+	settleIssue(t, documents, issue.Key)
+	regions := blockAskID(t, handler, issue.Key, "a5")
+	answerDecisionBlock(t, handler, regions, "bob", []string{"One"}, "One region until the cost is known.", nil)
+	asks := readDecisionDocument(t, database, issue.Key, "asks-md")
+	agentUploadAs(t, handler, issue.Key, "asks.md",
+		withAskReading(t, documentMarkdown(t, handler, asks.id), "a5", "g5", "The agent reads it as one region for now."), nil)
+	settleIssue(t, documents, issue.Key)
+
+	read := func(query string) map[string]any {
+		t.Helper()
+		target := "/api/v1/issues/" + issue.Key + "/decisions" + query
+		request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+		request.Header.Set("Dispatch-Trees", "1")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		return firstLoadObject(t, "GET "+target, firstLoadDecode(t, "GET "+target, response.Body.Bytes()))
+	}
+	whole := read("")
+	outline := read("?outline=true")
+	want, omitted := firstLoadDecisionsOutlineOf(t, whole)
+	requireFirstLoadShape(t, outline, want)
+	if omitted != 2 {
+		t.Errorf("outline=true left the words out of %d entries, want two: the declined and the open ask", omitted)
+	}
+	byNode := map[string]map[string]any{}
+	for _, entry := range firstLoadArray(t, "the outline's entries", outline["entries"]) {
+		entry := firstLoadObject(t, "an entry", entry)
+		node, _ := entry["node"].(map[string]any)
+		byNode[fmt.Sprint(node["kind"], ":", node["id"])] = entry
+	}
+	for _, want := range []struct {
+		what, node string
+		whole      bool
+	}{
+		{"the answered ask that shaped r1", graphstore.KindAsk + ":" + answered, true},
+		{"the answered ask that holds a reading", graphstore.KindAsk + ":" + regions, true},
+		{"the agent's decision", refs.BlockNodeKind + ":" + choices.address("d1"), true},
+		{"the declined ask", graphstore.KindAsk + ":" + declined, false},
+		{"the open ask", graphstore.KindAsk + ":" + open, false},
+	} {
+		entry, found := byNode[want.node]
+		_, worded := entry["text"]
+		_, treed := entry["text_tree"]
+		marked := entry["words_omitted"] == true
+		switch {
+		case !found:
+			t.Errorf("%s (%s) is no entry of the outline", want.what, want.node)
+		case want.whole && (!worded || !treed || marked):
+			t.Errorf("%s reads %s under outline=true, want it whole, with its words and their tree", want.what, firstLoadEncode(entry))
+		case !want.whole && (worded || treed || !marked):
+			t.Errorf("%s reads %s under outline=true, want it without its words, marked words_omitted", want.what, firstLoadEncode(entry))
+		}
+	}
+}
+
 // A reading's state of the store: the reading g2 is inserted by SQL, outside the server's write
 // path, with its part_of and no authored_by.
 func insertBareReading(t *testing.T, database *store.Store, address, parent string) {

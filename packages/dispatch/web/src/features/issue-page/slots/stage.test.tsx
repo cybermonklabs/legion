@@ -176,7 +176,7 @@ test("the stage takes the first thing a view says for each following of an addre
       "getComment",
       "getIssueCoverage",
       "getIssueCoverageWithoutWords",
-      "getIssueDecisions",
+      "getIssueDecisionsOutline",
       "getIssueReferences",
       "getIssueResults",
       "getNarrowedIssueResults",

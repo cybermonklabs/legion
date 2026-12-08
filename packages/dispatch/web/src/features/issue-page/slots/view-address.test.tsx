@@ -404,7 +404,7 @@ test("the results read holding no check and the Verification document's blocks r
 for (const [name, preset, body] of PLAN_AND_SPEC) {
   test(`the comments read refused, a comment named on the ${name} view's address draws the outline in its place, with the comments' line and the focus on its Retry`, async () => {
     answerVerificationReads();
-    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([]));
+    spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(decisionsRead([]));
     spyOn(api, "listComments").mockRejectedValue(REFUSED);
     const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset });
     await retryTakesFocus(

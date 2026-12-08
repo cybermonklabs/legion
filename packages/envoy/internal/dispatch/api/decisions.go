@@ -42,6 +42,8 @@ import (
 // node's text changed after the tie.
 // entries and open_questions stay. document and decisions go once no page of the release before
 // reads them (compat-objects).
+//
+// ?outline=true answers issueDecisionsOutline instead (decisionEntryRows).
 type issueDecisions struct {
 	Entries []decisionEntry `json:"entries"`
 	// kept for one release: compat-objects
@@ -51,9 +53,23 @@ type issueDecisions struct {
 	Decisions []model.Decision `json:"decisions"`
 }
 
+// issueDecisionsOutline is what GET /api/v1/issues/{key}/decisions answers under outline=true:
+// the entries alone, in the order and with the members issueDecisions' entries carry, each ask's
+// entry that no view draws by its own words without them (decisionEntryWordsOmitted). It carries
+// no open_questions, document or decisions: the pages that send the option read the entries
+// alone, and a page of the release before sends no option.
+type issueDecisionsOutline struct {
+	Entries []decisionEntryRow `json:"entries"`
+}
+
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
+		return
+	}
+	outline, err := queryOption("outline", r.URL.Query()["outline"], "true")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
@@ -61,8 +77,17 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	// answers, so a caller that asked for the trees is given each question's here too. The
 	// reader is nil for a caller that did not ask, and every call on it then does nothing.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	if outline != "" {
+		entries, _, err := s.readDecisionEntries(r.Context(), who, key, reader, true)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		reader.resolve()
+		WriteJSON(w, http.StatusOK, issueDecisionsOutline{Entries: decisionEntryRows(entries)})
+		return
+	}
 	answer := issueDecisions{OpenQuestions: []issueAskRow{}}
-	var err error
 	if answer.Entries, answer.Decisions, err = s.decisionEntries(r.Context(), who, key, reader); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

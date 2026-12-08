@@ -34,7 +34,7 @@ import {
   pageQuietText,
 } from "../../../theme/shell-classes";
 import { moveTheScroll } from "../../doc/readers-place";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
@@ -252,7 +252,7 @@ export function SpecFilterBody({
   const specBlocksQuery = artifactBlocksQuery(spec?.id ?? "");
   const resultsQuery = reads.results;
   const checksQuery = artifactBlocksQuery(verification?.id ?? "");
-  const decisionsQuery = issueDecisionsQuery(issue.key, true);
+  const decisionsQuery = issueDecisionsOutlineQuery(issue.key, true);
   const asksQuery = reads.asks;
   const coverageRead = useQuery(treeRead(coverageQuery));
   const specBlocksRead = useQuery(treeRead(specBlocksQuery));

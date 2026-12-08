@@ -195,6 +195,14 @@ export const MOVED_READS = [
     acts: ["plan-to-spec", "plan-to-verification", "plan-to-conversation"],
     replacement: undefined,
   },
+  {
+    id: "K9-decisions",
+    read: "legacy decisions members and duplicate unlinked ask words",
+    views: VIEWS,
+    old: (key: string) => `/api/v1/issues/${key}/decisions`,
+    acts: [] as readonly string[],
+    replacement: "The asks read supplies each question and answer; linked entries remain whole",
+  },
 ] as const;
 
 for (const moved of MOVED_READS) {

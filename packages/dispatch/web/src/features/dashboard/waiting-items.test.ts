@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { isDocument } from "../../api/issue-cache";
 import type {
   Comment,
   DecisionEntry,
@@ -12,6 +13,7 @@ import type {
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
+import type { PageDocument } from "../issue-page/slot-props";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
@@ -85,16 +87,16 @@ const MESSAGE = rowOf("The tiles read the results and the coverage.");
 const COMMENT = rowOf("Does the count drop as soon as I act?");
 const DAEMON = rowOf("Planning started.");
 const VERIFICATION_ID = ISSUE.verification_artifact_id;
-const VERIFICATION = (ISSUE.artifacts ?? []).find((artifact) => artifact.id === VERIFICATION_ID);
+const VERIFICATION = (ISSUE.artifacts ?? [])
+  .filter(isDocument)
+  .find((artifact) => artifact.id === VERIFICATION_ID);
 
 /** The issue read with the Verification document's approval as `approval` gives it. */
-function issueWithVerification(
-  approval: NonNullable<NonNullable<WaitingIssue["artifacts"]>[number]["approval"]>
-): WaitingIssue {
+function issueWithVerification(approval: NonNullable<PageDocument["approval"]>): WaitingIssue {
   return {
     ...ISSUE,
     artifacts: (ISSUE.artifacts ?? []).map((artifact) =>
-      artifact.id === VERIFICATION_ID ? { ...artifact, approval } : artifact
+      isDocument(artifact) && artifact.id === VERIFICATION_ID ? { ...artifact, approval } : artifact
     ),
   };
 }
@@ -133,7 +135,11 @@ const PLAN_REQUEST = requestOn([
 /** The issue read with no approval on any document, so it adds no item. */
 const ISSUE_WITHOUT_APPROVALS: WaitingIssue = {
   ...ISSUE,
-  artifacts: (ISSUE.artifacts ?? []).map(({ approval: _approval, ...artifact }) => artifact),
+  artifacts: (ISSUE.artifacts ?? []).map((artifact) => {
+    if (!isDocument(artifact)) return artifact;
+    const { approval: _approval, ...document } = artifact;
+    return document;
+  }),
 };
 
 /** The captured replies read holding `rows` alone, its `total` saying `total`. */

@@ -1,0 +1,233 @@
+{
+  "request": "GET /api/v1/issues/FLD-1/decisions",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": null,
+  "body": {
+    "entries": [
+      {
+        "node": {
+          "kind": "ask",
+          "id": "00000000-0000-4000-8000-000000000001"
+        },
+        "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000001",
+        "document": null,
+        "kind": "person",
+        "text": "Is one mark enough?",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Is one mark enough?"
+                }
+              ]
+            }
+          ]
+        },
+        "text_sha256": "0f409511487458add2bbd9ddde306d948a72145ccf5475deea928aec96e6fd12",
+        "question": "Is one mark enough?",
+        "options": [
+          {
+            "label": "Yes"
+          },
+          {
+            "label": "No"
+          }
+        ],
+        "urgency": "med",
+        "multiple": false,
+        "answer_state": "open",
+        "answer": null,
+        "selected": null,
+        "answered_by": null,
+        "answered_at": null,
+        "resolution": null,
+        "declined": false,
+        "declined_note": null,
+        "uncertainty": null,
+        "uncertainty_reason": null,
+        "decided_by": null,
+        "kept_by": null,
+        "kept_text_sum": null,
+        "replaced": false,
+        "kept": null,
+        "waiting_review": false,
+        "changed_version": 0,
+        "changed_at": null,
+        "shaped": [],
+        "from_ask": [],
+        "readings": []
+      },
+      {
+        "node": {
+          "kind": "ask",
+          "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000002",
+        "document": null,
+        "kind": "person",
+        "text": "Which day do we ship?",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which day do we ship?"
+                }
+              ]
+            }
+          ]
+        },
+        "text_sha256": "35d616aa8af3c13e62114736bf3a6a9911fc97ff00e588fa84a0e938b5c02222",
+        "question": "Which day do we ship?",
+        "options": [
+          {
+            "label": "Monday"
+          },
+          {
+            "label": "Tuesday"
+          }
+        ],
+        "urgency": "med",
+        "multiple": false,
+        "answer_state": "answered",
+        "answer": null,
+        "selected": [
+          "Monday"
+        ],
+        "answered_by": "alice",
+        "answered_at": "2000-01-01T00:00:01Z",
+        "resolution": null,
+        "declined": false,
+        "declined_note": null,
+        "uncertainty": null,
+        "uncertainty_reason": null,
+        "decided_by": {
+          "kind": "person",
+          "id": "alice"
+        },
+        "kept_by": null,
+        "kept_text_sum": null,
+        "replaced": false,
+        "kept": null,
+        "waiting_review": false,
+        "changed_version": 0,
+        "changed_at": null,
+        "shaped": [],
+        "from_ask": [],
+        "readings": []
+      },
+      {
+        "node": {
+          "kind": "ask",
+          "id": "00000000-0000-4000-8000-000000000003"
+        },
+        "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000003",
+        "document": null,
+        "kind": "declined",
+        "text": "Should the summary read be cut too?",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Should the summary read be cut too?"
+                }
+              ]
+            }
+          ]
+        },
+        "text_sha256": "16c17919d1ae0615abe2c18219a76814005f4a600aa881cee10f1571708b4a51",
+        "question": "Should the summary read be cut too?",
+        "options": [
+          {
+            "label": "Cut it"
+          },
+          {
+            "label": "Keep it"
+          }
+        ],
+        "urgency": "med",
+        "multiple": false,
+        "answer_state": "resolved",
+        "answer": null,
+        "selected": null,
+        "answered_by": null,
+        "answered_at": null,
+        "resolution": {
+          "kind": "declined",
+          "reason": "Not in this part.",
+          "dispatch_words": "The person chose not to answer this question. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed.",
+          "actor": {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          },
+          "at": "2000-01-01T00:00:02Z"
+        },
+        "declined": true,
+        "declined_note": "Not in this part.",
+        "uncertainty": null,
+        "uncertainty_reason": null,
+        "decided_by": null,
+        "kept_by": null,
+        "kept_text_sum": null,
+        "replaced": false,
+        "kept": null,
+        "waiting_review": false,
+        "changed_version": 0,
+        "changed_at": null,
+        "shaped": [],
+        "from_ask": [],
+        "readings": []
+      }
+    ],
+    "document": null,
+    "open_questions": [],
+    "decisions": [
+      {
+        "block_id": "",
+        "heading": "Which day do we ship?",
+        "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000002",
+        "text": "Which day do we ship?",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which day do we ship?"
+                }
+              ]
+            }
+          ]
+        },
+        "text_sha256": "35d616aa8af3c13e62114736bf3a6a9911fc97ff00e588fa84a0e938b5c02222",
+        "kind": "person",
+        "unsure": false,
+        "replaced": false,
+        "asks": [
+          "00000000-0000-4000-8000-000000000002"
+        ],
+        "links": [],
+        "changed_version": 0,
+        "changed_at": null,
+        "kept": null,
+        "waiting_review": false
+      }
+    ]
+  }
+}

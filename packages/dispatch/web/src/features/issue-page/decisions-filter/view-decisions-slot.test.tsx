@@ -17,7 +17,7 @@ import {
 import type { ArtifactBlock, Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
 import { type EventFreshness, useIsHuman } from "../../../hooks/useIsHuman";
 import { decision, KEY } from "../../decision-card/decision-fixture";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../../doc/spec-marks";
 import { answeredAsk } from "../../inbox/ask-card-fixture";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildDispatchReference } from "../../refs/routes";
@@ -208,7 +208,7 @@ function specHoldsWriteUp(): { mockRestore(): void } {
 test("a person's write-up of an answered question, named on the Decisions view's address, keeps the view, with the focus on the question's row", async () => {
   specHoldsWriteUp();
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(WRITE_UP);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(WRITE_UP);
   // The messages read, which answers last: with it every read is held, and the view has told the
   // stage whether its tree draws the write-up.
   const messagesOut = Promise.withResolvers<[]>();
@@ -241,7 +241,7 @@ test("a write-up's address waits for the asks read, which answers after the deci
   specHoldsWriteUp();
   const asksOut = Promise.withResolvers<IssueAskRow[]>();
   const asks = spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(WRITE_UP);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(WRITE_UP);
   try {
     const view = drawStage("#b-writeup");
     await waitFor(() =>
@@ -270,7 +270,7 @@ test("a write-up's address waits for the asks read, which answers after the deci
 test("a write-up's address under words its question does not hold draws the outline, with the focus on the write-up's row", async () => {
   specHoldsWriteUp();
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(WRITE_UP);
+  const decisions = spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(WRITE_UP);
   try {
     const view = drawStage("?q=flag#b-writeup");
     await waitFor(() =>
@@ -301,7 +301,7 @@ async function writeUpRowAfter(
 ): Promise<HTMLElement> {
   specHoldsWriteUp();
   const decisionsOut = Promise.withResolvers<typeof WRITE_UP>();
-  spyOn(api, "getIssueDecisions").mockReturnValue(decisionsOut.promise);
+  spyOn(api, "getIssueDecisionsOutline").mockReturnValue(decisionsOut.promise);
   const view = drawStage("?q=flag#b-writeup");
   await waitFor(() =>
     expect(drawnSlot(view), "the stage drew no view while the decisions read is out").toBe(
@@ -367,7 +367,7 @@ function askRow(id: string): string {
 // comment takes the focus.
 test("`j` on a row of the Decisions view, before it draws the outline's line for a comment the issue holds none of in its place, leaves the focus on that line", async () => {
   spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
-  spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([]));
+  spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(decisionsRead([]));
   const commentsOut = Promise.withResolvers<Comment[]>();
   spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
   const read = commentGone();
@@ -397,7 +397,7 @@ test("`j` on a row of the Decisions view, before it draws the outline's line for
 // focus.
 test("Enter on the Retry of the Decisions view's refused decisions read, before it draws the outline's line for a comment the issue holds none of in its place, leaves the focus on that line", async () => {
   const decisionsOut = Promise.withResolvers<IssueDecisions>();
-  spyOn(api, "getIssueDecisions")
+  spyOn(api, "getIssueDecisionsOutline")
     .mockRejectedValueOnce(REFUSED)
     .mockReturnValueOnce(decisionsOut.promise);
   const read = commentGone();
@@ -455,7 +455,7 @@ test("coming back to the outline from Decisions after the app's staleTime asks w
     { checks: [], issue: KEY, verification_artifact_id: "" },
     answered
   );
-  client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, decisionsRead([]), answered);
+  client.setQueryData(issueDecisionsOutlineQuery(KEY, true).queryKey, decisionsRead([]), answered);
   client.setQueryData(issueAsksQuery(KEY).queryKey, [], answered);
   // The issue holds two threads, so the outline draws rows.
   client.setQueryData(["comments", KEY], [...TWO_THREADS], answered);
@@ -584,7 +584,7 @@ test("a thread's read mark drawn after the app's staleTime asks the unread set n
 test("under the Decisions view and words, a fragment the browser changes under one key from a decision to a write-up the list draws no row for draws the outline, with the focus on the write-up's row", async () => {
   specHoldsWriteUp();
   spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
-  spyOn(api, "getIssueDecisions").mockResolvedValue({
+  spyOn(api, "getIssueDecisionsOutline").mockResolvedValue({
     ...WRITE_UP,
     entries: [entryOf(decision("d1")), ...(WRITE_UP.entries ?? [])],
   });
@@ -622,7 +622,7 @@ test("under the Decisions view and words, a fragment the browser changes under o
 // in the view's place, which says the comments could not be loaded, with the focus on its Retry,
 // as it did before the view was filled.
 test("the comments read refused, a comment named beside the Decisions view draws the outline in its place, with the comments' line and the focus on its Retry", async () => {
-  spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([]));
+  spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(decisionsRead([]));
   spyOn(api, "listComments").mockRejectedValue(REFUSED);
   const view = drawStage("?comment=reply-b");
   await retryTakesFocus(view, STATE_LINES.comments_unreadable, "the comment's address");
@@ -637,7 +637,7 @@ test("the comments read refused, a comment named beside the Decisions view draws
 // and no Retry. It draws the outline's names line over its list, after its own reads' lines, and
 // its Retry reads the names again.
 test("under the Decisions view, a failed names read draws the outline's names line over the list, and its Retry reads the names again", async () => {
-  spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([decision("d1")]));
+  spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(decisionsRead([decision("d1")]));
   // The stub `stubReads` set, which `spyOn` hands back: refused once, then its own answer.
   const names = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(REFUSED);
   const view = drawStage("");

@@ -3,8 +3,9 @@ import { useMemo, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type { DecisionEntry, IssueDecisions } from "../../api/types";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import type { DecisionEntry } from "../../api/types";
+import { decisionsViewKeys } from "../doc/spec-marks";
+import type { DecisionEntries } from "../issue/decision-entries";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
@@ -18,17 +19,18 @@ import type { CardChangeAct, CardKeepAct } from "./DecisionCard";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
 
 /**
- * Keep and Change on a decision of the decisions read's entries (`issueDecisionsQuery`), as the
- * card's caller hands them to it: the writes the Decisions tab makes, which its comments margin
- * and Dashboard make too (R19, R21).
+ * Keep and Change on a decision of the decisions read's entries, as the card's caller hands them
+ * to it: the writes the Decisions tab makes, which its comments margin and Dashboard make too
+ * (R19, R21).
  *
  * Keep is `POST /api/v1/artifacts/{id}/blocks/{block_id}/keep` on the decision's own block
  * (`decisionBlockId`) of the document it stands in, with the sum of the text the card showed, so
  * a decision the agent changed since is refused (`409 DECISION_CHANGED`) rather than agreed with.
  * Its answer is written over any read of the decisions still out, which was asked before the Keep
- * and would put the decision back as waiting (`replaceQueryData`); every card that reads the
- * decisions from that key settles with it (`keptDecisions`), two copies of one decision among
- * them.
+ * and would put the decision back as waiting (`replaceQueryData`), in each shape of the read the
+ * cache holds - the whole read and the new issue page's outline (`decisionsViewKeys`) - so every
+ * card that reads the decisions from either settles with it (`keptDecisions`), two copies of one
+ * decision among them.
  *
  * Change is a comment of the issue anchored to the decision's words in the document its block
  * stands in (`changeCommentInput`), as `DecisionActions.tsx` writes it: the send reads the
@@ -52,7 +54,7 @@ export function useDecisionWrites({
   name: string;
 }): { change: CardChangeAct | undefined; keep: CardKeepAct | undefined } {
   const queryClient = useQueryClient();
-  const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
+  const decisionsKeys = decisionsViewKeys(issueKey);
   // Read once per answer of the decisions read, which is when the decision is a new object.
   const quote = useMemo(() => anchorQuote(decision), [decision]);
   const blockId = decisionBlockId(decision);
@@ -65,13 +67,15 @@ export function useDecisionWrites({
     write: (input: { block: string; document: string }, bounds) =>
       api.keepDecision(input.document, input.block, decision.text_sha256, bounds),
     onSuccess: (kept) => {
-      if (kept === null) {
-        void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
-        return;
+      for (const queryKey of decisionsKeys) {
+        if (kept === null) {
+          void queryClient.invalidateQueries({ exact: true, queryKey });
+          continue;
+        }
+        replaceQueryData<DecisionEntries>(queryClient, queryKey, (view) =>
+          keptDecisions(view, kept, decision)
+        );
       }
-      replaceQueryData<IssueDecisions>(queryClient, decisionsKey, (view) =>
-        keptDecisions(view, kept, decision)
-      );
     },
   });
   const send = useKeyedWrite({

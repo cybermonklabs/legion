@@ -1563,10 +1563,11 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // a statement of its own for the listener's stored answer (storedRouteRoster), and a shared listener
 // fetch only when that answer is stale, so a routed issue's read is one round trip more.
 //
-// ?artifacts=brief (dispatch://INFRA-6679 K2) answers issueBriefDetail: the same read with each
-// artifact without its created_by and with its newest version alone, which carries no authors, and
-// version_count, how many versions it holds; batch 2 reads no version past the newest
-// (queueBriefArtifactDetails). Any other value is 400 INVALID_QUERY.
+// ?artifacts=brief answers issueBriefDetail: the same read with each document without its
+// created_by and with its newest version alone, which carries no authors, and version_count, how
+// many versions it holds, and each file and picture with its id, slug, name, kind, primary, newest
+// version's number and version_count alone (artifactBriefOf); batch 2 reads no version past the
+// newest (queueBriefArtifactDetails). Any other value is 400 INVALID_QUERY.
 func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -1661,10 +1662,10 @@ type issueDetail struct {
 }
 
 // issueBriefDetail is what GET /api/v1/issues/{key}?artifacts=brief answers: issueDetail with each
-// artifact artifactBriefRead.
+// artifact artifactBriefRow.
 type issueBriefDetail struct {
 	issueDetail
-	Artifacts []artifactBriefRead `json:"artifacts"`
+	Artifacts []artifactBriefRow `json:"artifacts"`
 }
 
 // briefIssueDetail is read, an issue's read under artifacts=brief, as that option answers it, each
@@ -1672,7 +1673,7 @@ type issueBriefDetail struct {
 func briefIssueDetail(read issueDetail, versionCounts map[string]int) issueBriefDetail {
 	brief := issueBriefDetail{issueDetail: read}
 	if read.Artifacts != nil {
-		brief.Artifacts = make([]artifactBriefRead, len(read.Artifacts))
+		brief.Artifacts = make([]artifactBriefRow, len(read.Artifacts))
 		for index, artifact := range read.Artifacts {
 			brief.Artifacts[index] = artifactBriefOf(artifact, versionCounts[artifact.ID])
 		}
@@ -1700,8 +1701,8 @@ type issuePullRequest struct {
 // runs (loadIssueWithProgress), and no second batch. pullRequest is GET /api/v1/issues/{key}'s:
 // getIssueV2 does not name it, since issueReadV2 carries no pull request
 // (dispatch://INFRA-4071/spec R2).
-// briefArtifacts is GET /api/v1/issues/{key}?artifacts=brief's alone (dispatch://INFRA-6679 K2):
-// the default read and GET /api/v2/issues/{key} read every version.
+// briefArtifacts is GET /api/v1/issues/{key}?artifacts=brief's alone: the default read and
+// GET /api/v2/issues/{key} read every version.
 type issueReadParts struct {
 	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
 	// briefArtifacts reads each artifact's newest version alone and how many it holds

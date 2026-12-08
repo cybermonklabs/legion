@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { api, type WriteBounds } from "../../api/client";
+import { isDocument } from "../../api/issue-cache";
 import { inboxQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
@@ -21,9 +22,9 @@ import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import type { CarriedBlockIds } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { pageDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
-import { isDecisionEntry } from "../issue/decision-entries";
+import { isDecisionEntry, wordsHeld } from "../issue/decision-entries";
 import {
   type ConversationPinKind,
   conversationItemId,
@@ -363,7 +364,7 @@ export function useMarginItems(
     /** Whether the margin sends its reads of the owner's whole comments and whole asks: true by
      *  default, as on every page; false observes both unsent, drawing whatever answer the cache
      *  holds - the one a view of the new issue page reads under the same key - while that page's
-     *  Details is shut and nothing calls for it (`useMarginSheet`, dispatch://INFRA-6679). */
+     *  Details is shut and nothing calls for it (`useMarginSheet`). */
     readonly readsWhole?: boolean;
   } = {}
 ) {
@@ -538,17 +539,23 @@ export function useMarginItems(
   // read (isDecisionEntry: an open or a declined ask is none) at every spec node its `shaped`
   // tuples reach (a replaced decision shaped nothing the spec says now), in the spec's order. Read
   // only once that spec is on screen, since the issue page keeps it mounted under the Conversation.
+  // The new issue page's outline of the read is the one its tree holds already, and holds every
+  // entry with a `shaped` tuple whole, so each card there draws as it does from the whole read.
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const decisionsView = useQuery({
-    ...issueDecisionsQuery(issueKey ?? "", showsDecisions),
+    ...pageDecisionsQuery(issueKey ?? "", showsDecisions, freshness !== undefined),
     ...freshness,
   });
-  const specRefKey = visibleArtifact?.ref_key;
+  // A brief read's file or picture names no address key; the spec is a document.
+  const specRefKey =
+    visibleArtifact !== undefined && isDocument(visibleArtifact)
+      ? visibleArtifact.ref_key
+      : undefined;
   const decisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
     const decisionItems = (decisionsView.data?.entries ?? []).flatMap((decision) => {
-      if (decision.replaced || !isDecisionEntry(decision)) return [];
+      if (!wordsHeld(decision) || decision.replaced || !isDecisionEntry(decision)) return [];
       // The spec nodes this entry shaped, each once: a node of the spec on screen, by its id.
       const nodes = new Map<string, string>();
       for (const link of decision.shaped ?? []) {

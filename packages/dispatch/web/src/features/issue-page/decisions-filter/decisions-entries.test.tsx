@@ -63,7 +63,8 @@ async function mountEntries(
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime } } });
   const given = { updatedAt: answeredAt };
-  if (decisions !== null) client.setQueryData(["decisions", KEY], decisions, given);
+  if (decisions !== null)
+    client.setQueryData(["decisions", KEY, { outline: true }], decisions, given);
   if (asks !== null) client.setQueryData(["asks", KEY], asks, given);
   // The comments as the Decisions view reads them: the spec's alone (`comments?artifact=<id>`,
   // `VIEW_READS`), the document its decisions stand in, which holds every Change.
@@ -212,7 +213,7 @@ test("the seam gives four parts from today's reads and makes no request", async 
     closing("a-late", { at: "2026-11-14T09:00:00Z", kind: "answered" }),
     closing("a-tie-mine", { at: tie, kind: "answered" }),
   ];
-  const getIssueDecisions = spyOn(api, "getIssueDecisions");
+  const getIssueDecisions = spyOn(api, "getIssueDecisionsOutline");
   const listIssueAsks = spyOn(api, "listIssueAsks");
   const listComments = spyOn(api, "listComments");
   // Any request at all, past the reads the page's tree makes.
@@ -267,7 +268,7 @@ test("the seam gives four parts from today's reads and makes no request", async 
 test("answers older than the app's staleTime are not read again as the seam mounts", async () => {
   const made = [decision("minor")];
   const names = [
-    "getIssueDecisions",
+    "getIssueDecisionsOutline",
     "listIssueAsks",
     "listComments",
     "getArtifactBlocks",
@@ -292,7 +293,7 @@ test("answers older than the app's staleTime are not read again as the seam moun
       Object.fromEntries(names.map((read, index) => [read, reads[index]?.mock.calls]))
     ).toEqual({
       getArtifactBlocks: [],
-      getIssueDecisions: [],
+      getIssueDecisionsOutline: [],
       listComments: [],
       listIssueAsks: [],
     });
@@ -352,9 +353,9 @@ test("an empty decisions member gives the questions alone and no error", async (
     {
       answer: noDecision,
       heldWhileOut: false,
-      queryKey: ["decisions", KEY],
+      queryKey: ["decisions", KEY, { outline: true }],
       mount: () => mountEntries(children, null),
-      read: "getIssueDecisions",
+      read: "getIssueDecisionsOutline",
     },
     {
       answer: [],
@@ -408,11 +409,11 @@ test("an empty decisions member gives the questions alone and no error", async (
       mount: () => mountEntries(children, null),
       other: "listIssueAsks",
       read: "issue-decisions",
-      request: "getIssueDecisions",
+      request: "getIssueDecisionsOutline",
     },
     {
       mount: () => mountEntries(children, noDecision, null),
-      other: "getIssueDecisions",
+      other: "getIssueDecisionsOutline",
       read: "asks",
       request: "listIssueAsks",
     },
@@ -449,7 +450,11 @@ test("an empty decisions member gives the questions alone and no error", async (
   // failed, the read still holds the answer it gave, which the view draws from, so it is not
   // unreadable, draws no line, and the reads still hold.
   const refetched = [
-    { queryKey: ["decisions", KEY], read: "issue-decisions", request: "getIssueDecisions" },
+    {
+      queryKey: ["decisions", KEY, { outline: true }],
+      read: "issue-decisions",
+      request: "getIssueDecisionsOutline",
+    },
     { queryKey: ["asks", KEY], read: "asks", request: "listIssueAsks" },
   ] as const;
   for (const { queryKey, read, request } of refetched) {

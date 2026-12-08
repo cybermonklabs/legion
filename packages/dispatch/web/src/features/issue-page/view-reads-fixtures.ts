@@ -1,5 +1,10 @@
 import { spyOn } from "bun:test";
-import type { IssueBriefDetail, IssueCoverageWordsOmitted } from "@legion/contracts";
+import type {
+  ArtifactBriefRow,
+  IssueBriefDetail,
+  IssueCoverageWordsOmitted,
+  Version,
+} from "@legion/contracts";
 
 import { api } from "../../api/client";
 import type { IssueCoverage, IssueDetails } from "../../api/types";
@@ -24,31 +29,47 @@ export interface TreeReadAnswers {
   readonly results?: unknown;
 }
 
-/** `details` as the brief issue read answers it (`GET /api/v1/issues/{key}?artifacts=brief`,
- *  dispatch://INFRA-6679 K2): each artifact without `created_by`, its `versions` holding its
- *  newest version alone with no `authors`, and `version_count`. What a case answers the new
- *  page's issue read with from a fixture of the whole read. */
+/** A whole issue fixture in the brief read's shape: documents keep their newest version without
+ *  authors; images and files keep only identity, the newest version number and the version count.
+ *  Handler-output tests independently hold this projection to the wire answer. */
 export function briefIssue(details: IssueDetails): IssueBriefDetail {
   return {
     ...details,
-    artifacts: (details.artifacts ?? []).map(
-      ({ created_by: _createdBy, versions, ...artifact }) => {
-        const newest = (versions ?? []).reduce<(typeof versions & {})[number] | undefined>(
-          (held, version) => (held === undefined || version.number > held.number ? version : held),
-          undefined
-        );
-        const { authors: _authors, ...brief } = newest ?? { authors: null };
+    artifacts: (details.artifacts ?? []).map((artifact): ArtifactBriefRow => {
+      const newest = (artifact.versions ?? []).reduce<Version | undefined>(
+        (held, version) => (held === undefined || version.number > held.number ? version : held),
+        undefined
+      );
+      if (artifact.kind === "image" || artifact.kind === "file") {
         return {
-          ...artifact,
-          version_count: versions?.length ?? 0,
-          versions: newest === undefined ? [] : [brief as Omit<typeof newest, "authors">],
+          id: artifact.id,
+          slug: artifact.slug,
+          name: artifact.name,
+          kind: artifact.kind,
+          primary: artifact.primary,
+          version_count: artifact.versions?.length ?? 0,
+          versions: newest === undefined ? [] : [{ number: newest.number }],
         };
       }
-    ),
+      if (artifact.kind !== "doc")
+        throw new Error(`Unknown fixture artifact kind: ${artifact.kind}`);
+      const { created_by: _creator, versions: _versions, ...document } = artifact;
+      const versions: Omit<Version, "authors">[] = [];
+      if (newest !== undefined) {
+        const { authors: _authors, ...version } = newest;
+        versions.push(version);
+      }
+      return {
+        ...document,
+        kind: "doc",
+        version_count: artifact.versions?.length ?? 0,
+        versions,
+      };
+    }),
   };
 }
 
-/** `coverage` as `coverage?words=none` answers it (dispatch://INFRA-6679 K8): each requirement
+/** `coverage` as `coverage?words=none` answers it: each requirement
  *  without `text` and `text_tree`, marked `words_omitted`. */
 export function coverageWithoutWords(coverage: IssueCoverage): IssueCoverageWordsOmitted {
   return {
@@ -88,13 +109,8 @@ export function spyTreeReads(answers: TreeReadAnswers = {}) {
     coverageWithoutWords: spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(
       coverage as never
     ),
-    decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(
-      (answers.decisions ?? {
-        decisions: [],
-        document: null,
-        entries: [],
-        open_questions: [],
-      }) as never
+    decisions: spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(
+      (answers.decisions ?? { entries: [] }) as never
     ),
     messages: spyOn(api, "listIssueMessages").mockResolvedValue((answers.messages ?? []) as never),
     narrowedResults: spyOn(api, "getNarrowedIssueResults").mockResolvedValue(results as never),

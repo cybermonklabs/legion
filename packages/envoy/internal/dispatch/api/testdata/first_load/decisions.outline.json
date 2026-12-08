@@ -1,0 +1,104 @@
+{
+  "request": "GET /api/v1/issues/FLD-1/decisions?outline=true",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": null,
+  "body": {
+    "entries": [
+      {
+        "node": {
+          "kind": "ask",
+          "id": "00000000-0000-4000-8000-000000000001"
+        },
+        "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000001",
+        "document": null,
+        "kind": "person",
+        "text_sha256": "0f409511487458add2bbd9ddde306d948a72145ccf5475deea928aec96e6fd12",
+        "urgency": "med",
+        "multiple": false,
+        "answer_state": "open",
+        "answered_by": null,
+        "answered_at": null,
+        "declined": false,
+        "uncertainty": null,
+        "uncertainty_reason": null,
+        "decided_by": null,
+        "kept_by": null,
+        "kept_text_sum": null,
+        "replaced": false,
+        "kept": null,
+        "waiting_review": false,
+        "changed_version": 0,
+        "changed_at": null,
+        "shaped": [],
+        "from_ask": [],
+        "readings": [],
+        "words_omitted": true
+      },
+      {
+        "node": {
+          "kind": "ask",
+          "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000002",
+        "document": null,
+        "kind": "person",
+        "text_sha256": "35d616aa8af3c13e62114736bf3a6a9911fc97ff00e588fa84a0e938b5c02222",
+        "urgency": "med",
+        "multiple": false,
+        "answer_state": "answered",
+        "answered_by": "alice",
+        "answered_at": "2000-01-01T00:00:01Z",
+        "declined": false,
+        "uncertainty": null,
+        "uncertainty_reason": null,
+        "decided_by": {
+          "kind": "person",
+          "id": "alice"
+        },
+        "kept_by": null,
+        "kept_text_sum": null,
+        "replaced": false,
+        "kept": null,
+        "waiting_review": false,
+        "changed_version": 0,
+        "changed_at": null,
+        "shaped": [],
+        "from_ask": [],
+        "readings": [],
+        "words_omitted": true
+      },
+      {
+        "node": {
+          "kind": "ask",
+          "id": "00000000-0000-4000-8000-000000000003"
+        },
+        "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000003",
+        "document": null,
+        "kind": "declined",
+        "text_sha256": "16c17919d1ae0615abe2c18219a76814005f4a600aa881cee10f1571708b4a51",
+        "urgency": "med",
+        "multiple": false,
+        "answer_state": "resolved",
+        "answered_by": null,
+        "answered_at": null,
+        "declined": true,
+        "uncertainty": null,
+        "uncertainty_reason": null,
+        "decided_by": null,
+        "kept_by": null,
+        "kept_text_sum": null,
+        "replaced": false,
+        "kept": null,
+        "waiting_review": false,
+        "changed_version": 0,
+        "changed_at": null,
+        "shaped": [],
+        "from_ask": [],
+        "readings": [],
+        "words_omitted": true
+      }
+    ]
+  }
+}

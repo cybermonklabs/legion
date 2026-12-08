@@ -225,9 +225,9 @@ function stubTreeReads(
       await answered("coverage");
       return { gaps: [], has_plan: true, issue: KEY, requirements: [], spec_artifact_id: "" };
     }),
-    spyOn(api, "getIssueDecisions").mockImplementation(async () => {
+    spyOn(api, "getIssueDecisionsOutline").mockImplementation(async () => {
       await answered("decisions");
-      return { decisions: [], document: null, entries: [], open_questions: [] };
+      return { entries: [] };
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");

@@ -1,4 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { IssueAskRow, IssueDecisionsOutline } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
@@ -37,6 +38,7 @@ import { ReferenceNamesProvider } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { shaped } from "./decisions-filter/decisions-fixtures";
+import { decisionsParts } from "./decisions-filter/decisions-parts";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
 import {
@@ -2129,12 +2131,7 @@ test("a person's decision is the answered ask's own node, which carries what it 
       requirement("r-shaped", "The requirement the person's decision claims."),
       requirement("r1", "The requirement the question in the spec raised."),
     ]),
-    decisions: {
-      decisions: [],
-      document: null,
-      entries: [...entries, entryOf(settling)],
-      open_questions: [],
-    },
+    decisions: { entries: [...entries, entryOf(settling)] },
     documents: [
       {
         artifactId: spec.id,
@@ -3011,12 +3008,7 @@ test("a Change is drawn under its decision, which then waits on its agent", () =
         requirements,
         spec_artifact_id: "98141a74-a34b-4cc1-b58c-57b6de4ed1f4",
       },
-      decisions: {
-        decisions: [],
-        document: null,
-        entries: [entryOf(reviewed, spec)],
-        open_questions: [],
-      },
+      decisions: { entries: [entryOf(reviewed, spec)] },
       documents: [{ artifactId: spec.id, blocks }],
       issue,
       viewer: "implementer",
@@ -4384,7 +4376,7 @@ function withFailingCheck(name: string): NonNullable<IssueTreeReads["results"]> 
   return answer as never;
 }
 
-// dispatch://INFRA-6679 (R2, K1, K3, K8): each view reads the tree's reads in the shape its first
+// Each view reads the tree's reads in the shape its first
 // draw needs, and the view row counts over that tree on every view. The narrowed answers are the
 // real handlers' (`testdata/first_load`), over one seeded issue whose checks pass, stand
 // retracted and out of date - and here one fails at its basis (`withFailingCheck`) - and whose
@@ -4457,4 +4449,44 @@ test("the view row's four signals over each view's narrowed reads are those of t
       `${view}'s reads give other signals than the whole reads`
     ).toEqual(signals);
   }
+});
+
+test("wordless decisions entries preserve asks-backed question, answer and decline rows", () => {
+  const issue: IssueDetails = { ...firstLoad<IssueDetails>("issue"), open_asks: [] };
+  const whole = firstLoad<IssueDecisions>("decisions");
+  const outline = firstLoad<IssueDecisionsOutline>("decisions.outline");
+  // Records normalize random ids separately. Join the asks to the entries by the unique question
+  // the unchanged seed wrote, not by another recording's normalized uuid.
+  const asks = firstLoad<IssueAskRow[]>("asks").map((ask) => {
+    const entry = whole.entries?.find((entry) => entry.question === ask.question);
+    if (entry === undefined) throw new Error(`No recorded entry for ${ask.question}`);
+    return { ...ask, id: entry.node.id };
+  });
+  const fullTree = buildIssueTree({ issue, asks, decisions: whole, viewer: "alice" });
+  const root = buildIssueTree({ issue, asks, decisions: outline, viewer: "alice" });
+  expect(root).toEqual(fullTree);
+  expect(outline.entries).toHaveLength(3);
+  expect(outline.entries?.every((entry) => "words_omitted" in entry)).toBe(true);
+  const questions = nodesInOrder(root).filter((node) => node.type === "ask");
+  expect(questions.map((node) => node.text).sort()).toEqual(
+    ["Is one mark enough?", "Should the summary read be cut too?", "Which day do we ship?"].sort()
+  );
+  expect(questions.find((node) => node.text === "Which day do we ship?")?.answer?.selected).toEqual(
+    ["Monday"]
+  );
+  expect(questions.find((node) => node.text === "Is one mark enough?")?.question).toBe(true);
+  const input = {
+    issueKey: issue.key,
+    asks,
+    root,
+    reader: "alice",
+    nodeIdOf: treeContext({ issue }).nodeIdOf,
+  };
+  const parts = decisionsParts({ ...input, decisions: outline });
+  expect(parts).toEqual(decisionsParts({ ...input, decisions: whole }));
+  expect(
+    [...parts.yours, ...parts.others].some(
+      (entry) => entry.kind === "ask" && entry.declined?.note === "Not in this part."
+    )
+  ).toBe(true);
 });

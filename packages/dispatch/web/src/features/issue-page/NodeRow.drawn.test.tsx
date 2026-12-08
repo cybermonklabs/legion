@@ -29,7 +29,7 @@ import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
 import { decision, KEY } from "../decision-card/decision-fixture";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../doc/spec-marks";
 import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -1347,7 +1347,7 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
     issue: KEY,
     verification_artifact_id: "",
   });
-  reads.setQueryData(["decisions", KEY], decisionsRead([made]));
+  reads.setQueryData(["decisions", KEY, { outline: true }], decisionsRead([made]));
   for (const queryKey of [
     ["asks", KEY],
     ["comments", KEY],
@@ -2401,7 +2401,7 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   ]) {
     queryClient.setQueryData(key, []);
   }
-  queryClient.setQueryData(issueDecisionsQuery(KEY, true).queryKey, decisionsRead([]));
+  queryClient.setQueryData(issueDecisionsOutlineQuery(KEY, true).queryKey, decisionsRead([]));
   const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>

@@ -1,6 +1,6 @@
 import { DESIGN_GATE_STEPS } from "@legion/contracts/legion-roles";
 
-import { primarySpec, roleDocument } from "../../api/issue-cache";
+import { isDocument, primarySpec, roleDocument } from "../../api/issue-cache";
 import type { ArtifactWithTrees, IssueDetails, Project } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 
@@ -9,19 +9,27 @@ type DesignGateStep = (typeof DESIGN_GATE_STEPS)[number];
 
 /** The document a design-gate step reviews, as the entry draws and links it: the fields the
  *  steps read of it, so an issue read that lists its artifacts without their authors - the new
- *  issue page's brief read (dispatch://INFRA-6679 K2) - names the step's document as the whole
- *  read does. */
+ *  issue page's brief read - names the step's document as the whole read does. */
 export type StepDocument = Pick<
   ArtifactWithTrees,
   "approval" | "id" | "issue_key" | "name" | "project" | "slug"
 >;
 
 /** The issue a step's document is read from: what `primarySpec` and `roleDocument` name it by,
- *  and what `isProjectRoot` judges, listing its artifacts in either read's shape. */
+ *  and what `isProjectRoot` judges, listing its artifacts in either read's shape: each document
+ *  with the fields the steps read, and each file and picture, which the brief read answers with
+ *  its identity alone and which no step reviews. */
 type GatedIssue = Pick<
   IssueDetails,
   "parent" | "plan_artifact_id" | "primary_artifact_id" | "project" | "verification_artifact_id"
-> & { readonly artifacts: readonly StepDocument[] | null };
+> & {
+  readonly artifacts:
+    | readonly (
+        | (StepDocument & Pick<ArtifactWithTrees, "kind">)
+        | Pick<ArtifactWithTrees, "id" | "kind">
+      )[]
+    | null;
+};
 
 /** What the page calls the document each design-gate step reviews: Dispatch's own name for that
  *  document, so a reader is told which document waits rather than the enumeration's word for the
@@ -44,12 +52,8 @@ export interface StepEntry {
 /** The document the issue holds for `step`, by the id the issue names for it, never by the
  *  document's role or name among `issue.artifacts`. */
 function stepDocument(issue: GatedIssue, step: DesignGateStep): StepDocument | undefined {
-  switch (step) {
-    case "spec":
-      return primarySpec(issue);
-    case "criteria":
-      return roleDocument(issue, "verification");
-  }
+  const document = step === "spec" ? primarySpec(issue) : roleDocument(issue, "verification");
+  return document !== undefined && isDocument(document) ? document : undefined;
 }
 
 /** Whether the issue is a root of its own project, the issue that stands in the design gate: it

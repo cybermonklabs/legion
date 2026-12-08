@@ -382,7 +382,8 @@ function renderTree(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  if (decisions !== undefined) client.setQueryData(["decisions", KEY], decisions);
+  if (decisions !== undefined)
+    client.setQueryData(["decisions", KEY, { outline: true }], decisions);
   const edited: (string | undefined)[] = [];
   const reads = { held: readsHeld, settled: readsSettled };
   const names = {
@@ -9321,7 +9322,7 @@ function seedBodyReads(
   ] as const) {
     client.setQueryData(issueResultsViewQuery(KEY, view).queryKey, { checks: [] } as never);
   }
-  client.setQueryData(["decisions", KEY], decisionsRead([]));
+  client.setQueryData(["decisions", KEY, { outline: true }], decisionsRead([]));
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(issueAsksWithoutWordsQuery(KEY).queryKey, []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
@@ -9567,7 +9568,7 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   seedBodyReads(client, { comments: [] });
   const reads = [
     spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
+    spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(decisionsRead([])),
     spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
     spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
     spyOn(api, "listComments").mockResolvedValue([] as never),

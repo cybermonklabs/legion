@@ -96,10 +96,14 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(referenceLinkRead{}):    "ReferenceLink",
 
 	// The rows of a narrowed list each whole or in part (partRow), whose generic Go names would
-	// render as PartRowOf and their two type arguments: each is named for the row it is.
-	reflect.TypeOf(checkResultRow{}):  "CheckResultRow",
-	reflect.TypeOf(commentReplyRow{}): "CommentReplyRow",
-	reflect.TypeOf(messageReplyRow{}): "MessageReplyRow",
+	// render as PartRowOf and their two type arguments: each is named for the row it is. A brief
+	// issue read's artifact is a document whole as that read answers one, or a file or a picture
+	// in part.
+	reflect.TypeOf(checkResultRow{}):   "CheckResultRow",
+	reflect.TypeOf(commentReplyRow{}):  "CommentReplyRow",
+	reflect.TypeOf(messageReplyRow{}):  "MessageReplyRow",
+	reflect.TypeOf(decisionEntryRow{}): "DecisionEntryRow",
+	reflect.TypeOf(artifactBriefRow{}): "ArtifactBriefRow",
 
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports

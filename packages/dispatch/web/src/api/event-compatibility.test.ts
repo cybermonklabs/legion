@@ -273,6 +273,7 @@ const issueReaders = (key: string): QueryKey[] => [
   handoffsQuery(key).queryKey,
   ["subscribers", key],
   ["decisions", key],
+  ["decisions", key, { outline: true }],
   myRepliesOwnerQuery({ issue: key }).queryKey,
   [...myRepliesKey, "dashboard", key],
   // The names of the references a page holds, one of them under the issue.

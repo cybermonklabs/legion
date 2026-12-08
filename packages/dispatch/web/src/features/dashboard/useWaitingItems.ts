@@ -3,6 +3,7 @@ import { type QueryKey, queryOptions, useQueries, useQuery } from "@tanstack/rea
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import { type DocumentOf, isDocument } from "../../api/issue-cache";
 import {
   issueBriefQuery,
   issueCoverageQuery,
@@ -16,15 +17,15 @@ import type {
   DecisionEntry,
   IssueAskRow,
   IssueCoverage,
-  IssueDecisions,
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionBlockId } from "../decision-card/change-anchor";
 import { approvalDocuments } from "../doc/form-refusals";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { pageDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
+import { type DecisionEntries, wordsHeld } from "../issue/decision-entries";
 import {
   type ChangeComment,
   changeDocumentIds,
@@ -65,8 +66,8 @@ import { EVENT_FRESH } from "../refs/reference-target";
  */
 
 /** The fields of the issue read the rule reads, in either read's shape (`PageIssue`): the brief
- *  read the new page holds lists each artifact with its newest version alone and its
- *  `version_count` (dispatch://INFRA-6679 K2), which is the version a stale approval names. */
+ *  read the new page holds lists each document with its newest version alone and its
+ *  `version_count`, which is the version a stale approval names. */
 export type WaitingIssue = Pick<
   PageIssue,
   "artifacts" | "key" | "primary_artifact_id" | "project" | "verification_artifact_id"
@@ -88,7 +89,9 @@ export interface WaitingReads {
   readonly issue: WaitingIssue | undefined;
   /** The issue's open asks (`asks?state=open`). */
   readonly asks: readonly IssueAskRow[] | undefined;
-  readonly decisions: IssueDecisions | undefined;
+  /** The decisions read, whole or the new issue page's outline (`DecisionEntries`): the rule reads
+   *  no ask's words of it, and an agent's decision is whole in either. */
+  readonly decisions: DecisionEntries | undefined;
   /** The comments of each document a decision a Change can be asked of stands in
    *  (`changeDocumentIds`, `comments?artifact=`), which hold the Changes, undefined until each of
    *  them has answered. No decision is an item until they answer, so no item is drawn that leaves
@@ -107,8 +110,9 @@ export interface WaitingReads {
  *  block id alone (`coverageStatements`). */
 export type WaitingCoverage = IssueCoverage | IssueCoverageWordsOmitted;
 
-/** A document of the issue read, in either read's shape (`WaitingIssue`). */
-type IssueDocument = NonNullable<WaitingIssue["artifacts"]>[number];
+/** A document of the issue read, in either read's shape (`WaitingIssue`): a stale approval is a
+ *  document's, never a file's or a picture's. */
+type IssueDocument = DocumentOf<NonNullable<WaitingIssue["artifacts"]>[number]>;
 
 /** What every item carries: the id the item is drawn under (an ask's id for a question and an
  *  approval request, the document's id for a stale approval, the decision's block id, the
@@ -222,13 +226,9 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
     ...new Set([issue?.primary_artifact_id, issue?.verification_artifact_id]),
   ].flatMap((id) => {
     const document = documents.find((one) => id !== "" && one.id === id);
-    const approval = document?.approval;
-    if (
-      document === undefined ||
-      approval?.state !== "stale" ||
-      approval.by?.id !== viewer ||
-      covered.has(document.id)
-    ) {
+    if (document === undefined || !isDocument(document)) return [];
+    const approval = document.approval;
+    if (approval?.state !== "stale" || approval.by?.id !== viewer || covered.has(document.id)) {
       return [];
     }
     const latest = document.versions?.find((version) => version.number === approval.latest_version);
@@ -250,6 +250,9 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
+        // An entry without its words is an ask's, which is no review's: an agent's decision is
+        // whole in either shape of the read.
+        if (!wordsHeld(decision)) return [];
         const block = decisionBlockId(decision) ?? decision.node.id;
         return inReviewList(decision, isStatement, changed.has(decision.ref)) &&
           !overtaken.has(block)
@@ -344,9 +347,10 @@ export interface WaitingView {
  * second time.
  *
  * `reads` says which issue read the items come from: `whole` (the default, `main`'s) the issue
- * with every version of every artifact, and `brief` the new page's read of it
- * (dispatch://INFRA-6679 K2), which holds every field this rule reads. A host passes `brief`
- * only where the page it is drawn on reads the issue so, and the two then share one read.
+ * with every version of every artifact, and `brief` the new page's read of it, which holds every
+ * field this rule reads. A host passes `brief` only where the page it is drawn on reads the issue
+ * so, and the two then share one read; the decisions then come from the page's outline of them
+ * (`pageDecisionsQuery`), and from the whole read otherwise.
  *
  * `coverageRead` is the read of the coverage the items come from: the whole coverage by default,
  * as on `main`. A host on the new page passes the read its view makes of it
@@ -375,7 +379,10 @@ export function useWaitingItems(
   }).data;
   const issue: WaitingIssue | undefined = reads === "brief" ? brief : whole;
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
+  const decisions = useQuery({
+    ...pageDecisionsQuery(issueKey, true, reads === "brief"),
+    ...EVENT_FRESH,
+  }).data;
   // The documents a Change of one of the decisions can be anchored in, whose comments hold them:
   // each document's own comments (`comments?artifact=<id>`), never the issue's whole list.
   const changeDocuments = useMemo(

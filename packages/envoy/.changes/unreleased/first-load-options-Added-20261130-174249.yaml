@@ -5,10 +5,15 @@ body: |-
   `check=<block id>` on `GET /api/v1/issues/{key}/results`; `artifacts=brief` on
   `GET /api/v1/issues/{key}`; `id=` and `role=` on `GET /api/v1/agents`; `fields=marks` on
   `GET /api/v1/issues/{key}/events`; `replies=heads` on the comments, messages and asks thread
-  pages; `outline=true` on `GET /api/v1/issues/{key}/messages`; and `words=none` on the asks list
-  and on coverage. Each answer under an option marks what it left out (`standing_only`,
-  `words_omitted`, `version_count`) and the server skips the work for it. A request without an
-  option gets the answer it got before.
+  pages; `outline=true` on `GET /api/v1/issues/{key}/messages` and
+  `GET /api/v1/issues/{key}/decisions`; and `words=none` on the asks list and on coverage.
+  The decisions outline answers entries alone. Ask entries with no shaped links or readings
+  omit their words, marked `words_omitted: true`; every block entry and linked ask stays whole.
+  Brief images and files carry only id, slug, name, kind, primary, version_count and the newest
+  version's number. Brief documents keep their approval and newest version's dates.
+  Each answer under an option marks what it left out (`standing_only`, `words_omitted`,
+  `version_count`) and the server skips the work for it. Each option is absent by default.
+  Requests without an option and all `/api/v2` answers are unchanged.
 time: 2026-11-30T17:42:49Z
 custom:
     Issue: first-load-options

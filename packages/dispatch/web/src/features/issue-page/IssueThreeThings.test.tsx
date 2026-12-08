@@ -968,7 +968,7 @@ function seededClient(): QueryClient {
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(issueCoverageQuery(KEY).queryKey, { requirements: [] } as never);
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
-  client.setQueryData(["decisions", KEY], decisionsRead([]));
+  client.setQueryData(["decisions", KEY, { outline: true }], decisionsRead([]));
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], []);
   client.setQueryData(["issue-messages", KEY], []);

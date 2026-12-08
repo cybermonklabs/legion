@@ -17,7 +17,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { MessageRead, ReferenceTarget } from "../../api/types";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { issueDecisionsOutlineQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { askQuery, commentQuery, EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
@@ -211,7 +211,7 @@ export function nodeReferences(nodes: readonly TreeNode[], declined: readonly Vi
 
 /**
  * The nodes `view` draws over the tree `root` before the reader acts, in and below the
- * viewport, at every width (dispatch://INFRA-6679 K5), which its names read is asked for: the
+ * viewport, at every width, which its names read is asked for: the
  * issue itself, whose words write its own key; on Conversation and Spec, whose head draws the
  * issue's three sentences, the spec's summary (`specSummary`), which neither draws as a row; and
  * every row the outline's first draw draws, read as `IssueTree` reads it: `treeRows` over the
@@ -258,7 +258,7 @@ export function drawnNodes(
 
 /**
  * The addresses the batched names read is given for the view of `reads` over the tree `root`
- * (dispatch://INFRA-6679 K5): those of the nodes it draws (`drawnNodes`) and of the declined
+ * are those of the nodes it draws (`drawnNodes`) and of the declined
  * asks among them, those of every node and every declined ask under a words filter, which
  * matches on each node's words and counts all four filters' kinds over the whole tree, and none
  * on a view that draws no row of the tree (`ViewReads.names`).
@@ -338,9 +338,9 @@ export const issueMessagesQuery = (key: string) =>
     queryFn: () => api.listIssueMessages(key),
   });
 
-/** The threads the outline draws (`listIssueMessages` with `outline: "true"`,
- *  dispatch://INFRA-6679 K3): those a person wrote in whose root the project's Legion daemon did
- *  not write, in the whole read's shape. Beneath the whole read's key, so every message event that
+/** The threads the outline draws (`listIssueMessages` with `outline: "true"`): those a person
+ *  wrote in whose root the project's Legion daemon did not write, in the whole read's shape.
+ *  Beneath the whole read's key, so every message event that
  *  refreshes `["issue-messages", key]` refreshes it, and never that key, so a reader of every
  *  message never draws this one's fewer threads. */
 export const issueMessagesOutlineQuery = (key: string) =>
@@ -373,7 +373,7 @@ function withItems<T>(
 /**
  * `results` with each check that `whole` holds taken whole in place of the view's row of it: the
  * per-check reads an act sent (`act-reads.tsx`), which hold that check's results with their words
- * where the view's read holds their standing fields alone (dispatch://INFRA-6679 K1). `results`
+ * where the view's read holds their standing fields alone. `results`
  * as it stands while no such read has answered, and none while it has not answered itself.
  */
 function withWholeChecks<
@@ -411,9 +411,9 @@ function checkAnswers(answers: readonly { readonly data: IssueTreeReads["results
  * decisions, the results, the issue's asks, and the blocks of the spec and of the plan and
  * Verification documents (`treeDocumentIds`) - ids, types and
  * attributes, never text, which is how a `serves` edge is held without reading a document the
- * reader has not opened (R20). Each is read in the shape its view's first draw needs
- * (dispatch://INFRA-6679): the results, the asks and the coverage whole or narrowed, under the
- * key that shape's own definition gives it, which every other observer of the view takes too.
+ * reader has not opened (R20). Each is read in the shape its view's first draw needs:
+ * the results, the asks and the coverage whole or narrowed, under the key that shape's own
+ * definition gives it, which every other observer of the view takes too.
  * The conversation's comments and messages are nodes of this tree too, its turns, and the
  * comments also say which decisions a person asked to change (`tree-drafts.ts`'s `treeDrafts`,
  * `decision-review.ts`): Conversation reads the whole comments and the messages its outline
@@ -449,9 +449,10 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   // Of the feed's rules (`api/event-refresh.ts`), these refresh the reads the tree is built from:
   // `["comments", key]` on a comment event and on a document's upload or new version;
   // `["asks", key]` on an ask event, a reply on an ask, a review of a document and a block
-  // repaired or found invalid; `["decisions", key]` on an ask event, a Keep and a document's new
-  // version; `["issue-messages", key]` on a message event; `["issue", key, "coverage"]` on a
-  // document's upload or new version; `["issue", key, "results"]` on those too, on a result
+  // repaired or found invalid; `["decisions", key, {outline: true}]` on an ask event, a Keep and
+  // a document's new version; `["issue-messages", key]` on a message event;
+  // `["issue", key, "coverage"]` on a document's upload or new version;
+  // `["issue", key, "results"]` on those too, on a result
   // recorded or retracted and on a pull request moved to another issue; `["artifact", id]`, a
   // prefix of the document's blocks read (`["artifact", id, "blocks"]`), on its new version, its
   // rename, removal or review, and an ask or comment in it; and a names read
@@ -470,7 +471,9 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   // A read the view does not send stands in observed and unsent (`sends`): nothing is read of it
   // and the tree takes nothing of it, whatever the cache holds under its key.
   const coverage = useQuery({ ...view.coverage, ...EVENT_FRESH });
-  const decisions = useQuery({ ...issueDecisionsQuery(key, true), ...EVENT_FRESH });
+  // The decisions' outline: each entry whole but an ask's that no view draws by its own words,
+  // whose words the asks read holds (`decisions?outline=true`).
+  const decisions = useQuery({ ...issueDecisionsOutlineQuery(key, true), ...EVENT_FRESH });
   const results = useQuery({ ...view.results, ...EVENT_FRESH });
   const asks = useQuery({ ...view.asks, ...EVENT_FRESH });
   // Under the keys the margin, the history and the focused row's facts read too, so a reader

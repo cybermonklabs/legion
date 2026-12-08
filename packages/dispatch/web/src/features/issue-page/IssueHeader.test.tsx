@@ -381,7 +381,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
   // does the count.
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getIssueDecisions").mockResolvedValue(
+    spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(
       decisionsRead([decision("d1")], issue.artifacts[0])
     ),
     spyOn(api, "getIssueCoverageWithoutWords"),

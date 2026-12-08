@@ -90,7 +90,7 @@ import {
   PROGRESS_NOUNS,
 } from "./page-words";
 import { ROW_LINK } from "./row-references";
-import type { PageArtifact, PageIssue } from "./slot-props";
+import type { PageDocument, PageIssue } from "./slot-props";
 import { firstUsable } from "./usable-control";
 import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
@@ -235,7 +235,7 @@ export function IssueMarginPanel({
   writes,
 }: {
   /** The issue's primary document, whose approval the Approval row draws. */
-  documentArtifact: PageArtifact | undefined;
+  documentArtifact: PageDocument | undefined;
   /** The Details drawer's `aside` the panel is placed in (`slots/details.tsx`), which a control
    *  elsewhere on the page sends its request for a row to, and which Add watches in the panel's
    *  place (`IssueAddMenu`); `null` while the panel is in none. */
@@ -995,9 +995,9 @@ export function IssueMarginPanel({
             >
               {artifacts.slice(0, filePages.drawn).map((artifact) => {
                 // How many versions the artifact holds, as the issue read the page made says it:
-                // the brief read's `version_count` (dispatch://INFRA-6679 K2), which counts them
-                // all where its `versions` holds the newest alone, and the length of the list a
-                // whole read holds, which carries no count.
+                // the brief read's `version_count`, which counts them all where its `versions`
+                // holds the newest alone (a file's and a picture's its number alone), and the
+                // length of the list a whole read holds, which carries no count.
                 const versions = artifact.version_count ?? artifact.versions?.length ?? 0;
                 return (
                   <li key={artifact.id}>

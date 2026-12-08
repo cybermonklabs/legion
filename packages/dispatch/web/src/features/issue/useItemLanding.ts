@@ -2,19 +2,25 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 
 import { ApiError, ambiguousItems } from "../../api/client";
+import { isDocument } from "../../api/issue-cache";
 import type { Artifact, IDCandidate } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
 import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
 
 /** A document an item's link lands on, as `documentItemPath` writes its address and the landing
- *  reads its kind: the fields of an artifact as either issue read lists it, so an issue read
+ *  reads its kind: the fields of a document as either issue read lists it, so an issue read
  *  without its artifacts' authors - the new issue page's brief read (dispatch://INFRA-6679 K2) -
  *  lands an item as the whole read does. */
 type LandingDocument = Pick<
   Artifact,
   "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
 >;
+
+/** An artifact an anchor can name, as either issue read lists it: a document, or a file or a
+ *  picture, whose id and kind are all the landing reads, since no item lands on one. The brief
+ *  read lists a file or a picture without a document's owner fields (`ArtifactFileBrief`). */
+type LandingArtifact = LandingDocument | Pick<Artifact, "id" | "kind">;
 
 /** The item routes: `/issues/KEY/asks|comments|messages/<id>`. */
 export type ItemRoute = Extract<IssueRoute, { id: string }>;
@@ -66,7 +72,7 @@ export function isItemRoute(route: IssueRoute): route is ItemRoute {
  */
 export function useItemLanding(
   route: IssueRoute,
-  issue: { readonly artifacts: readonly LandingDocument[] | null } | undefined
+  issue: { readonly artifacts: readonly LandingArtifact[] | null } | undefined
 ): ItemLanding | undefined {
   const address = isItemRoute(route) ? route : undefined;
   const short = address !== undefined && isIdPrefix(address.id) ? address : undefined;
@@ -177,7 +183,7 @@ export function useItemLanding(
     return { kind: "pending" };
   }
   const artifact = (issue.artifacts ?? []).find((candidate) => candidate.id === artifactID);
-  if (artifact === undefined || artifact.kind !== "doc") {
+  if (artifact === undefined || !isDocument(artifact)) {
     return { kind: "turn" };
   }
   return {

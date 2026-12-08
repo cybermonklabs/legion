@@ -1,4 +1,4 @@
-import type { Comment, DecisionEntry, IssueDecisions } from "../../api/types";
+import type { Comment, DecisionEntry } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   type DecisionDocuments,
@@ -7,7 +7,7 @@ import {
   decisionWords,
   flat,
 } from "../decision-card/change-anchor";
-import { isPersonDecision } from "../issue/decision-entries";
+import { type DecisionEntries, isPersonDecision, wordsHeld } from "../issue/decision-entries";
 import { postDeletion } from "../refs/post-marks";
 import type { DocumentBlocks } from "./issue-tree";
 
@@ -103,16 +103,16 @@ export function inReviewList(
  * stands in, a `decision` block whose `decided_by` names a person, and a section of the release
  * before that cites an ask - since what a person decided is theirs and every view places it as
  * its decider's, and no Change is written on it. Nor is an ask that is open or declined, which
- * decided nothing.
+ * decided nothing: no ask's entry is one, so none the outline answers without its words is.
  */
 function changeableByDocument(
   issue: DecisionDocuments,
-  decisions: Pick<IssueDecisions, "entries"> | undefined
+  decisions: DecisionEntries | undefined
 ): ReadonlyMap<string, readonly ChangedDecision[]> {
   const byDocument = new Map<string, ChangedDecision[]>();
   for (const row of decisions?.entries ?? []) {
-    const document =
-      row.node.kind === "ask" || isPersonDecision(row) ? undefined : decisionDocumentId(issue, row);
+    if (row.node.kind === "ask" || !wordsHeld(row) || isPersonDecision(row)) continue;
+    const document = decisionDocumentId(issue, row);
     if (document === undefined) continue;
     const held = byDocument.get(document);
     if (held === undefined) byDocument.set(document, [row]);
@@ -130,7 +130,7 @@ function changeableByDocument(
  */
 export function changeDocumentIds(
   issue: DecisionDocuments,
-  decisions: Pick<IssueDecisions, "entries"> | undefined
+  decisions: DecisionEntries | undefined
 ): ReadonlySet<string> {
   return new Set(changeableByDocument(issue, decisions).keys());
 }
@@ -152,7 +152,7 @@ export function changeDocumentIds(
  * older than the decision's words is no change and is not held.
  */
 export function decisionChangeComments(
-  decisions: Pick<IssueDecisions, "entries"> | undefined,
+  decisions: DecisionEntries | undefined,
   comments: readonly ChangeComment[] | undefined,
   issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined
@@ -236,7 +236,7 @@ function sectionsOf(
  * so a caller reads whatever else its read gave of it.
  */
 export function decisionChanges<Change extends ChangeComment>(
-  decisions: Pick<IssueDecisions, "entries"> | undefined,
+  decisions: DecisionEntries | undefined,
   comments: readonly Change[] | undefined,
   issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined,

@@ -2700,7 +2700,7 @@ function agentsThreadClient() {
   client.setQueryData(issueResultsViewQuery(KEY, { results: "standing" }).queryKey, {
     checks: [],
   } as never);
-  client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
+  client.setQueryData(["decisions", KEY, { outline: true }], { entries: [] });
   return { client, getIssueCoverage, names };
 }
 

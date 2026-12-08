@@ -269,7 +269,7 @@ export function stubReads(): { mockRestore(): void }[] {
   return [
     spyOn(api, "getIssueCoverage").mockResolvedValue(coverage),
     spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(coverage),
-    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
+    spyOn(api, "getIssueDecisionsOutline").mockResolvedValue(decisionsRead([])),
     spyOn(api, "getIssueResults").mockResolvedValue(results),
     spyOn(api, "getNarrowedIssueResults").mockResolvedValue(results as never),
     spyOn(api, "getIssueReferences").mockResolvedValue({ members: [], truncated: false }),

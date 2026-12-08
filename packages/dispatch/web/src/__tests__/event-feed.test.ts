@@ -43,6 +43,7 @@ import {
 } from "../api/queries";
 import { refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
+import { issueDecisionsOutlineQuery, issueDecisionsQuery } from "../features/doc/spec-marks";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
@@ -2009,7 +2010,7 @@ test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
-    // The new issue page's brief issue read moves with the issue read (dispatch://INFRA-6679 K2).
+    // The new issue page's brief issue read moves with the issue read.
     { exact: true, queryKey: ["issue", "CORE-1", "brief"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
@@ -2581,7 +2582,7 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
   }
 });
 
-// The narrowed reads of the issue page's first load (dispatch://INFRA-6679) each stand under a key
+// The narrowed reads of the issue page's first load each stand under a key
 // of their own beside their whole read, and every event that refreshes the whole read refreshes
 // them (`api/event-refresh.ts`), so a view drawn from one is as current as one drawn from the other.
 
@@ -2615,6 +2616,10 @@ const NARROWED_READS: readonly NarrowedRead[] = [
   { narrowed: [issueBriefQuery("CORE-9").queryKey], whole: issueQuery("CORE-9").queryKey },
   narrowedResults("CORE-1"),
   narrowedResults("CORE-9"),
+  {
+    narrowed: [issueDecisionsOutlineQuery("CORE-1", true).queryKey],
+    whole: issueDecisionsQuery("CORE-1", true).queryKey,
+  },
   {
     narrowed: [issueCoverageWithoutWordsQuery("CORE-1").queryKey],
     whole: issueCoverageQuery("CORE-1").queryKey,

@@ -21,10 +21,15 @@ import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { issueBriefQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
-import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
+import type { Agent, GraphReferences, IssueDetails, IssueReferenceSummary } from "../../api/types";
 import { MarginSlotProvider } from "../issue-page/margin-slot";
+import { briefIssue } from "../issue-page/view-reads-fixtures";
 import { refocus } from "../issue-page/window-focus-fixture";
-import { comment as commentFixture } from "../margin/margin-fixture";
+import {
+  comment as commentFixture,
+  issue as marginIssue,
+  specArtifact,
+} from "../margin/margin-fixture";
 import { agentsQuery } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
@@ -1097,60 +1102,77 @@ for (const [kind, route, title] of REGISTRY_REFERENCES) {
 
 // The new page names its own documents from its brief issue read. Today's page retains the
 // summary request even when a whole issue is cached.
-test("a document of an issue the new page holds the read of is named from that read, with no summary read", async () => {
-  const reads = spyReads();
-  const route: DispatchReferenceRoute = { key: "CORE-1", kind: "artifact", slug: "design" };
-  const held = {
-    artifacts: [
-      {
-        id: "doc-1",
-        kind: "doc",
-        name: "design.md",
-        primary: true,
-        slug: "design",
-        versions: [{ number: 1 }, { number: 3 }],
-      },
-    ],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Design decision",
-  };
-  const drawer = { open: false, page: undefined, setOpen: () => {}, setPage: () => {} };
-  const briefClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  briefClient.setQueryData(issueBriefQuery("CORE-1").queryKey, held as never);
-  const onNewPage = ({ children }: { children: ReactNode }) =>
-    createElement(
-      MemoryRouter,
-      { initialEntries: ["/issues/CORE-1/plan"] },
+test.each(["doc", "image", "file"] as const)(
+  "a %s of an issue the new page holds is named from its minimal held fields, with no summary read",
+  async (kind) => {
+    const reads = spyReads();
+    const route: DispatchReferenceRoute = { key: "CORE-1", kind: "artifact", slug: "design" };
+    const whole: IssueDetails = {
+      ...marginIssue,
+      artifacts: [
+        {
+          ...specArtifact,
+          id: "doc-1",
+          kind,
+          name: "design.md",
+          primary: kind === "doc",
+          slug: "design",
+          versions: [1, 3].map((number) => ({
+            authors: null,
+            created_at: "2026-09-09T00:00:00Z",
+            named: false,
+            number,
+            summary: null,
+          })),
+        },
+      ],
+      status: "in_progress",
+      title: "Design decision",
+    };
+    // What the brief read answers of it: a document's newest version alone, a file's or a
+    // picture's newest version number alone.
+    const held = briefIssue(whole);
+    const drawer = { open: false, page: undefined, setOpen: () => {}, setPage: () => {} };
+    const briefClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    briefClient.setQueryData(issueBriefQuery("CORE-1").queryKey, held);
+    const onNewPage = ({ children }: { children: ReactNode }) =>
       createElement(
-        QueryClientProvider,
-        { client: briefClient },
-        createElement(MarginSlotProvider, { children, drawer, drawsSlot: true })
-      )
+        MemoryRouter,
+        { initialEntries: ["/issues/CORE-1/plan"] },
+        createElement(
+          QueryClientProvider,
+          { client: briefClient },
+          createElement(MarginSlotProvider, { children, drawer, drawsSlot: true })
+        )
+      );
+    const newPage = renderHook(() => useReferenceTarget(route, { text: false }), {
+      wrapper: onNewPage,
+    });
+    await waitFor(() => expect(newPage.result.current.title).toBe("design.md"));
+    expect(newPage.result.current.missing).toBe(false);
+    // The held read's kind and newest version say what the reference draws: a picture's bytes
+    // route at version 3, and no picture for a document or another file.
+    expect(newPage.result.current.picture).toBe(
+      kind === "image" ? "/api/v1/issues/CORE-1/artifacts/design/versions/3" : undefined
     );
-  const newPage = renderHook(() => useReferenceTarget(route, { text: false }), {
-    wrapper: onNewPage,
-  });
-  await waitFor(() => expect(newPage.result.current.title).toBe("design.md"));
-  expect(newPage.result.current.missing).toBe(false);
-  newPage.unmount();
-  expect(
-    reads.getIssueSummary,
-    "the new page read the summary of its own document"
-  ).not.toHaveBeenCalled();
-  // Off the new page the same reference reads the summary, the issue read held or not.
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(issueQuery("CORE-1").queryKey, held as never);
-  const wrapper = ({ children }: { children: ReactNode }) =>
-    createElement(QueryClientProvider, { client: queryClient }, children);
-  const view = renderHook(() => useReferenceTarget(route, { text: false }), { wrapper });
-  await waitFor(() => expect(view.result.current.title).toBe("design.md"));
-  expect(reads.getIssueSummary).toHaveBeenCalledTimes(1);
-  view.unmount();
-});
+    newPage.unmount();
+    expect(
+      reads.getIssueSummary,
+      "the new page read the summary of its own document"
+    ).not.toHaveBeenCalled();
+    // Off the new page the same reference reads the summary, the issue read held or not.
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(issueQuery("CORE-1").queryKey, whole);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+    const view = renderHook(() => useReferenceTarget(route, { text: false }), { wrapper });
+    await waitFor(() => expect(view.result.current.title).toBe("design.md"));
+    expect(reads.getIssueSummary).toHaveBeenCalledTimes(1);
+    view.unmount();
+  }
+);
 
-// dispatch://INFRA-6679 K4: on the new issue page a reference to a role reads the holders of the
+// On the new issue page a reference to a role reads the holders of the
 // roles the page names (`GET /api/v1/agents?role=…`), not the whole registry, and the role is
 // known because a session that answer holds takes it.
 test("on the new issue page a role reference reads its holder from the page's read by role", async () => {

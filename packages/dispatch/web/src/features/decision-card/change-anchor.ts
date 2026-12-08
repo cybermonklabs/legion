@@ -7,9 +7,9 @@ import type {
   DecisionEntry,
   DecisionKeep,
   DisplayTree,
-  IssueDecisions,
   IssueDetails,
 } from "../../api/types";
+import type { DecisionEntries } from "../issue/decision-entries";
 import { decisionBlockOf, ownTree } from "../issue/decision-text";
 import { ownWords } from "../issue/decision-words";
 import { parseNodeReference } from "../refs/routes";
@@ -262,14 +262,16 @@ export function changeCommentInput(
   };
 }
 
-/** The decisions read `view` once a Keep of `decision`, of the text whose sum it holds, has landed
- *  (`kept`). The Keep is of the text the card showed, which the server took, so it applies to the
- *  entry of the decision's node that still holds that text. */
-export function keptDecisions(
-  view: IssueDecisions | undefined,
+/** The decisions read `view`, in either shape a page holds (`DecisionEntries`), once a Keep of
+ *  `decision`, of the text whose sum it holds, has landed (`kept`). The Keep is of the text the
+ *  card showed, which the server took, so it applies to the entry of the decision's node that
+ *  still holds that text, and leaves every other entry, and every member beside the entries, as it
+ *  was: an entry keeps its shape, and a view the cache does not hold stays unheld. */
+export function keptDecisions<V extends DecisionEntries>(
+  view: V | undefined,
   kept: DecisionKeep,
   decision: Pick<DecisionEntry, "ref" | "text_sha256">
-): IssueDecisions | undefined {
+): V | undefined {
   return view === undefined
     ? view
     : {

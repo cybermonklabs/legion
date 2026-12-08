@@ -11,7 +11,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// TestFirstLoadGoldensMatchTheirSchemas holds each answer of dispatch://INFRA-6679's first-load
+// TestFirstLoadGoldensMatchTheirSchemas holds each answer of the new issue page's first-load
 // reads to the 200 response schema its operation declares in the committed /api/v1 document
 // (OpenAPIDocumentPath), which TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites holds to the
 // emitter, so what the clients' rendered types say is what each route answers:
@@ -79,6 +79,7 @@ func TestFirstLoadGoldensMatchTheirSchemas(t *testing.T) {
 			issue("/asks?state=all"), issue("/asks?state=all&words=none"), issue("/asks?limit=20&thread=1&order=activity"),
 			issue("/asks?limit=20&thread=1&order=activity&replies=heads"),
 			issue("/coverage"), issue("/coverage?words=none"),
+			issue("/decisions"), issue("/decisions?outline=true"),
 		} {
 			t.Run(target, func(t *testing.T) {
 				answer := w.read(t, firstLoadPerson, target, nil)
@@ -121,14 +122,15 @@ func seedEmptyFirstLoadWorld(t *testing.T) *firstLoadWorld {
 }
 
 // firstLoadHoldsNoRow is whether answer, one of the empty world's, holds no row of what the read
-// lists: an empty list, or an object whose checks, requirements and threads are each empty where
-// it carries them. The issue read is an object that lists none of those, and holds no row either.
+// lists: an empty list, or an object whose checks, requirements, threads and entries are each
+// empty where it carries them. The issue read is an object that lists none of those, and holds no
+// row either.
 func firstLoadHoldsNoRow(answer any) bool {
 	switch answer := answer.(type) {
 	case []any:
 		return len(answer) == 0
 	case map[string]any:
-		for _, key := range []string{"checks", "requirements", "threads", "open_asks", "children"} {
+		for _, key := range []string{"checks", "requirements", "threads", "entries", "open_asks", "children"} {
 			if rows, held := answer[key].([]any); held && len(rows) != 0 {
 				return false
 			}

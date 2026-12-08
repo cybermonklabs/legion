@@ -17,6 +17,24 @@ cd packages/dispatch && grep -rnE '^\s*(export )?(interface|type) [A-Za-z]' web/
 A hit that is not an entry below, or not one of the classes below, is a shape that should be
 generated.
 
+## First-load response variants
+
+`GET /api/v1/issues/{key}/decisions?outline=true` answers the generated `IssueDecisionsOutline`: `entries` alone, without the legacy `document`, `open_questions` or `decisions` members.
+Each `DecisionEntryRow` is a whole `DecisionEntry` or a `DecisionEntryWordsOmitted`, marked `words_omitted: true`.
+Only an ask entry with no shaped link and no reading loses its words: `text`, `text_tree`, `question`, `options`, `answer`, `answer_tree`, `selected`, `resolution` and `declined_note`.
+Its identity, classification, standing, links and Keep fields remain.
+Every block entry and every ask entry with shaped links or readings stays whole, including the words the Spec column uses when the asks read holds no answer.
+The new page stores this answer under `["decisions", key, {outline: true}]`; the default read stays under `["decisions", key]`.
+An older server may ignore the option and answer its whole read; `outlineEntries` uses the existing `withEntries` conversion for that response.
+
+`GET /api/v1/issues/{key}?artifacts=brief` answers the generated `IssueBriefDetail`, whose `ArtifactBriefRow` is a document (`ArtifactBriefRead`, kind `doc`) or an image/file (`ArtifactFileBrief`, kind `image` or `file`).
+Documents keep the existing brief fields, approval and newest version's dates.
+Images and files keep only `id`, `slug`, `name`, `kind`, `primary`, `version_count` and `versions`, which holds the newest version's `number` alone.
+The Details Files row reads the name and version count from this answer without a whole-issue read.
+The held reference summary reads the same identity fields and newest version number.
+Neither option changes the no-option or `/api/v2` response.
+
+
 ## `web/src/api`
 
 - **`client.ts`'s transport** — `FetchImplementation`, `UploadImplementation`,
@@ -35,7 +53,7 @@ generated.
   `Body<"/api/v1/artifacts/{id}/reviews", "post">`, `ErrorCandidate` is the union of the
   candidate shapes a refusal carries, and `ReferenceSourceKind` is read off that route's own
   query schema. Each is derived from the document rather than declared beside it.
-- **`client.ts`'s projections of the first-load reads (dispatch://INFRA-6679)** —
+- **`client.ts`'s projections of the first-load reads** —
   `IssueResultsOptions` is `Pick<Query<"/api/v1/issues/{key}/results", "get">, …>`, the route's
   own `results`, `check_words` and `check`. `NarrowedResults<O>` is the generated
   `NarrowedCheckResults` with each check's `results` and `words_omitted` said per option, through

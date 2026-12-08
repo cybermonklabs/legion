@@ -44,7 +44,7 @@ import {
   NODE_TYPE_NAMES,
 } from "../page-words";
 import { RowText } from "../RowText";
-import type { PageArtifact } from "../slot-props";
+import type { PageDocument } from "../slot-props";
 import type { AskDeclined, DecisionChange, DecisionsEntry, NamedEntry } from "./decisions-parts";
 import { entryStanding } from "./entry-standing";
 
@@ -128,7 +128,7 @@ export function DecisionsRow({
   body: boolean;
   /** The document a decision's `decision` block stands in - the spec, or another document of the
    *  issue - which its Keep writes against. */
-  document?: PageArtifact;
+  document?: PageDocument;
   entry: DecisionsEntry | NamedEntry;
   focused: boolean;
   /** Whether the issue is closed, which Keep and Change are refused on. */

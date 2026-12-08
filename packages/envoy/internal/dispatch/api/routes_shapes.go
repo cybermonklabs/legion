@@ -243,7 +243,9 @@ type issueResultsQuery struct {
 type issueReadQuery struct {
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
-	// Artifacts, brief, answers each artifact with its newest version alone and version_count.
+	// Artifacts, brief, answers each document with its newest version alone and version_count, and
+	// each file and picture with its identity, name, kind, newest version's number and
+	// version_count alone.
 	Artifacts string `query:"artifacts" enum:"brief"`
 }
 
@@ -261,6 +263,13 @@ type issueCoverageQuery struct {
 	// Words, none, answers each requirement without its text and text_tree, marked
 	// words_omitted.
 	Words string `query:"words" enum:"none"`
+}
+
+// issueDecisionsQuery is GET /api/v1/issues/{key}/decisions's query.
+type issueDecisionsQuery struct {
+	// Outline, true, answers the entries alone, each ask's entry that shaped no spec node and holds
+	// no reading without its words, marked words_omitted.
+	Outline string `query:"outline" enum:"true"`
 }
 
 // deliveryPipelineQuery is GET /api/v1/delivery/pipeline's and GET /api/v2/delivery/pipeline's
