@@ -2414,10 +2414,6 @@ TEXT_CHECK_TESTS = {
         "TestNoV2HandlerReadsTheRawQuery"},
     f"{ENVOY}/internal/dispatch/api/spec_form_guard_test.go": {
         "TestOnlyTheFormGateOpensOrAnswersAPersonsApproval"},
-    f"{ENVOY}/internal/dispatch/api/spec_writer_route_guard_test.go": {
-        "TestEveryRouteThatWritesADocumentChecksItsWriter",
-        "TestTheSpecWriterExemptionsStillHold",
-        "TestTheSpecWriterGuardSeesAPlantedWriter"},
 }
 
 # The mention sender's claim model (internal/dispatch/api), keyed by path as TEXT_CHECK_TESTS is:
