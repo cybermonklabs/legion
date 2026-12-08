@@ -93,7 +93,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 		}, func(*intakeDelivery, intakeMessage) {})
 	holdClock := fakeIntakeClock()
 	durable.holdClock = holdClock
-	if !durable.takeHold(ctx) {
+	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	keepHoldRowLive(t, pool, durable.holder)
