@@ -33,9 +33,10 @@ type pendingResponse = wire.PendingResponse
 // limit reads the same operation's first page of 100 in the same order: an empty continuation
 // means that page is the complete list, answered 200 with no next_after; any other means more
 // than 100 records match, answered 409 PENDING_PAGING_REQUIRED with none of them, so the caller
-// pages rather than take 100 for the whole list. That read stops at the 101st visible record,
-// and a failed visibility read fails it, the unmarked answer as much as an explicit page. A read
-// of the records that failed because its caller went away first (context.Canceled) is 503
+// pages rather than take 100 for the whole list. That read stops at the 101st visible record
+// and keeps the complete method's member-kind, per-row visibility and context rules:
+// an unanswered row is left out, while a failed visibility read fails an explicit page.
+// A read of the records that failed because its caller went away first (context.Canceled) is 503
 // REQUEST_ENDED, writes no line and is counted cancelled, as a reread and a held read are: it
 // says nothing of the store. Any other failed read, one that passed the request bound
 // (context.DeadlineExceeded) on a store too slow to answer among them, is 500 INTERNAL and
@@ -75,7 +76,7 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 		next = &after
 	} else {
-		rows, beyond, err = s.deps.Machine.PendingPageForApprover(r.Context(), approver, states, requests.MaxPendingPage, "")
+		rows, beyond, err = s.deps.Machine.PendingProbeForApprover(r.Context(), approver, states)
 	}
 	if err != nil && errors.Is(r.Context().Err(), context.Canceled) {
 		answer.FromWriter(w).NoteCallerEnded()

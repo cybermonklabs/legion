@@ -481,8 +481,9 @@ func routes() []apiRoute {
 		// accumulated prefix. Without states the unique order is creation time then record id
 		// descending; selected states put pending before expired first.
 		// After without limit or a malformed or differently scoped cursor is 400 PAGE_INVALID.
-		// A failed visibility read fails an explicit page and the unmarked answer alike, never a
-		// successful truncation.
+		// A failed visibility read fails an explicit page, never a successful truncation. The
+		// unmarked answer keeps the complete list's rule: a row whose visibility Dispatch cannot
+		// answer for is left out of it, and the rest are listed.
 		{http.MethodGet, "/v1/pending", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).listPending))},
 		// Approve a pending machine login as the named person, who must type its code: the broker
 		// takes the person's name on the caller's word, from a listed service's ServiceAccount

@@ -5,14 +5,14 @@
 # must pass: corpus-seeded
 --- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
 +++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
-@@ -67,3 +67,3 @@
+@@ -68,3 +68,3 @@
 -		if limit == 0 || limit > requests.MaxPendingPage {
 +		if limit == 0 {
  			limit = requests.MaxPendingPage
  		}
 --- a/packages/envoy/internal/cipher/requests/pending_page.go
 +++ b/packages/envoy/internal/cipher/requests/pending_page.go
-@@ -104,3 +104,3 @@
+@@ -119,3 +119,3 @@
 -	if limit < 1 || limit > MaxPendingPage {
 +	if limit < 1 {
  		limit = MaxPendingPage

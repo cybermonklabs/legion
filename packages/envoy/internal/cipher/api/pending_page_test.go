@@ -392,10 +392,8 @@ func TestPendingCursorKeepsApproverAndFilters(t *testing.T) {
 		if status != http.StatusInternalServerError || decode[wireError](t, body).Code != "INTERNAL" {
 			t.Fatalf("visibility failure became a terminal page: %d %s", status, body)
 		}
-		status, body = pendingAnswer(t, private, testApprover, "")
-		if status != http.StatusInternalServerError || decode[wireError](t, body).Code != "INTERNAL" {
-			t.Fatalf("visibility failure became a complete unmarked answer: %d %s", status, body)
-		}
+		// Unmarked reads keep the complete method's rows whose visibility Dispatch need not answer for.
+		requireCompleteUnmarked(t, private, testApprover, "", publicIDs)
 	})
 	t.Run("group_anyone_and_other_approver_isolation", func(t *testing.T) {
 		directory := groupstest.New()

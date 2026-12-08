@@ -2220,7 +2220,8 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 
 // pendingRows shares record decoding and visibility with bounded pages. A scan
 // tracks every SQL candidate, even one whose signed body cannot be verified.
-// Explicit pages fail a visibility read rather than turn it into a false end.
+// Strict scans fail a visibility read rather than turn it into a false page end;
+// other scans follow the complete list's member-kind, per-row and context rules.
 func (m *Machine) pendingRows(ctx context.Context, login string, states PendingStates, query string, args []any, scan *pendingScan) ([]PendingSummary, error) {
 	approver := login
 	byState := states != (PendingStates{})
@@ -2286,7 +2287,7 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 	// nothing.
 	approves := true
 	if slices.ContainsFunc(reads, func(s seen) bool { return s.approverRow }) {
-		if scan == nil {
+		if scan == nil || !scan.strict {
 			approves = m.listApprovesSecrets(ctx, login, "pending")
 		} else {
 			approves, err = m.approvesSecrets(ctx, login)
@@ -2352,7 +2353,7 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 		}
 	}
 	_ = judging.Wait()
-	if scan != nil && ctx.Err() != nil {
+	if scan != nil && scan.strict && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	visible := out[:0]
@@ -2368,7 +2369,7 @@ func (m *Machine) pendingRows(ctx context.Context, login string, states PendingS
 		notify := insteadOf(i)
 		instead := notify != ""
 		listed, err := verdicts[i].listed, verdicts[i].err
-		if scan != nil && err != nil {
+		if scan != nil && scan.strict && err != nil {
 			return nil, err
 		}
 		switch {

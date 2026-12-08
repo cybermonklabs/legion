@@ -34,8 +34,9 @@ type pendingCursor struct {
 }
 
 type pendingScan struct {
-	last  pendingKey
-	count int
+	last   pendingKey
+	count  int
+	strict bool
 }
 
 // Separate first/after statements keep the range predicate reachable even in a
@@ -96,6 +97,20 @@ func pendingPageStatement(login string, groups []string, states PendingStates, k
 // rows before any visibility call. A failed visibility read fails the page.
 // PendingForApprover remains the complete in-process operation.
 func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, states PendingStates, limit int, after string) ([]PendingSummary, string, error) {
+	return m.pendingPageForApprover(ctx, approver, states, limit, after, true)
+}
+
+// PendingProbeForApprover reads the first bounded page for an unmarked list,
+// stopping at the 101st visible record to detect overflow. It follows
+// PendingForApprover's member-kind, per-row visibility and context rules so the
+// bound does not make a failed visibility read fail the whole unmarked list.
+func (m *Machine) PendingProbeForApprover(ctx context.Context, approver string, states PendingStates) ([]PendingSummary, string, error) {
+	return m.pendingPageForApprover(ctx, approver, states, MaxPendingPage, "", false)
+}
+
+// pendingPageForApprover shares page filling and scan counting; strict makes a
+// visibility failure fail an explicit page instead of following the complete list.
+func (m *Machine) pendingPageForApprover(ctx context.Context, approver string, states PendingStates, limit int, after string, strict bool) ([]PendingSummary, string, error) {
 	login := record.CanonicalLogin(approver)
 	key, err := decodePendingCursor(after, login, states)
 	if err != nil {
@@ -114,6 +129,7 @@ func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, s
 		batchSize := limit + 1 - len(visible)
 		query, args := pendingPageStatement(login, groups, states, key, batchSize)
 		scan := &pendingScan{}
+		scan.strict = strict
 		rows, err := m.pendingRows(ctx, login, states, query, args, scan)
 		if err != nil {
 			return nil, "", err

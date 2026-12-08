@@ -205,7 +205,7 @@ var pendingReaderContracts = []callerRow{
 	{
 		files: []string{"packages/envoy/internal/cipher/requests/pending_page.go"},
 		tests: []namedTest{goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters")},
-		why:   "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader and refuses failed visibility reads",
+		why:   "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader; explicit pages refuse failed visibility reads and the unmarked probe keeps the complete reader's per-row rules",
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/", `api/pending_page_test.go approval/page_test.go requests/frozen_corpus_test.go store/storetest/pending.go`),
