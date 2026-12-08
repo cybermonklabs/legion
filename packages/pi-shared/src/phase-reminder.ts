@@ -230,9 +230,9 @@ function roleUnheld(error: unknown): boolean {
 
 /**
  * The listener's answer that refuses the notice however often it is sent, with the status and the
- * code its body names (its `code`, else its `reason`), or undefined for every other failure: R7 of
- * dispatch://INFRA-8449. It is every 4xx but three: a 408 and the 429 `sender_rate_limited`, which
- * say "later" rather than "no", and the 404 of a role no live session holds (`roleUnheld`), which
+ * code its body names (its `code`, else its `reason`), or undefined for every other failure.
+ * It is every 4xx but three: a 408 and the 429 `sender_rate_limited`, which say "later" rather
+ * than "no", and the 404 of a role no live session holds (`roleUnheld`), which
  * keeps this reminder's own answer and which its one caller, `tellArchitect`, reads first. A 409
  * `stream_refused` is one: the stream refuses the notice itself however often it is sent. So is a
  * 400, a 401, a 403, any other 404 or 409, a 413, a 421, a 422, a 429 for anything but this
@@ -560,8 +560,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         return;
       }
       // The listener refuses this notice however often it is sent (`finalRefusal`): no later
-      // reminder of the run publishes it again, since a repeat could only meet the same answer
-      // (R7 of dispatch://INFRA-8449). The run's notice is settled, as one the architect took is:
+      // reminder of the run publishes it again, since a repeat could only meet the same answer.
+      // The run's notice is settled, as one the architect took is:
       // `reported` records that, for this run's key alone, since a run the worker's own turn ended
       // while the publish was in flight is not this one. One ERROR line names the answer.
       const refused = finalRefusal(error);

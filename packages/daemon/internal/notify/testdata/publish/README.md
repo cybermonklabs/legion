@@ -95,9 +95,9 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `503-stored-copy-unreadable-maybe-stored` | A publish stored for holder B and its stored message removed, the role then claimed by holder A, and the listener started again, which keeps no record of the forward to B. The stream is filled to its `ENVOY_STREAM_MAX_BYTES`, and the same key sent: each forward to A fails with no refusal, the stream being full. A second into the send, B's claim record is written back with `nats kv put` (the listener's own claim route refuses a takeover while the stream is full, since it first stores a takeover record there), and the forward to B meets the stream's duplicate verdict, which names the removed copy. |
 | `504-delivery-failed` | A stream at its `ENVOY_STREAM_MAX_BYTES` (1 MiB), filled with `nats pub`: every forward is refused as full until the 4 s window ends. |
 | `504-receipt-timeout` | The listener at `d05a4bb416e`, and a live, self-subscribed holder no process answers for, so no receipt comes. |
-| `409-stream-refused` | This checkout's committed listener, a registered live holder, and `ENVOY_NOTIFICATIONS` sealed through the JetStream update API before the forward. |
-| `503-keep-failed` | This checkout's committed listener with `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, an unclaimed role and a full stream; `PublishKept` asks for a keep and the stream refuses it as full. The answer has no `code`. |
-| `503-keep-failed-maybe-stored` | The same keep setting and `PublishKept`, against the three-server cluster with its followers stopped. The keep went out but its acknowledgement never arrived, so the 503 carries `code: maybe_stored`. A full stream's answered refusal alone cannot prove this unknown outcome. |
+| `409-stream-refused` | The producer listener described below, a registered live holder, and `ENVOY_NOTIFICATIONS` sealed through the JetStream update API before the forward. |
+| `503-keep-failed` | The same producer listener with `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, an unclaimed role and a full stream; `PublishKept` asks for a keep and the stream refuses it as full. The answer has no `code`. |
+| `503-keep-failed-maybe-stored` | The same producer's keep setting and `PublishKept`, against the three-server cluster with its followers stopped. The keep went out but its acknowledgement never arrived, so the 503 carries `code: maybe_stored`. A full stream's answered refusal alone cannot prove this unknown outcome. |
 
 `503-stored-copy-unreadable-maybe-stored` is `deliveredHeld`'s stored-copy 503 with
 `code: maybe_stored`, which follows a forward that failed with no refusal
@@ -132,18 +132,25 @@ cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/intern
 ```
 
 The fixtures for `409-stream-refused`, `503-keep-failed` and `503-keep-failed-maybe-stored`
-require the listener and capture program to come from the checkout's own commit.
-`capture.sh` makes them only when they are named, so the runs above make none of them.
-Run this from the repository root of a clean, committed checkout in a builds Job:
+need a producer whose listener writes those answers.
+The reader-only publisher checkout cannot produce them; it only reads the saved fixtures.
+Use a clean checkout of exactly `c06b521035b1ffa82e1833a7d34dd1851adacfe4`, the producer recorded in all three fixtures, or a clean checkout of `main` after the listener change merges.
+The listener and capture program must both come from that producer commit.
+`capture.sh` makes these answers only when they are named, so the runs above make none of them.
+Run the following from the recorded producer's repository root in a builds Job, with `READER_CHECKOUT` set to the checkout that will read the fixtures:
 
 ```sh
+: "${READER_CHECKOUT:?set it to the checkout that reads the captured fixtures}"
 export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT="$(mktemp -d "$TMPDIR/publish-answers.XXXXXX")"
-bash packages/daemon/internal/notify/testdata/publish/capture.sh HEAD 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored
-cp "$CAPTURE_OUT/409-stream-refused.json" "$CAPTURE_OUT/503-keep-failed.json" "$CAPTURE_OUT/503-keep-failed-maybe-stored.json" packages/daemon/internal/notify/testdata/publish/
+bash packages/daemon/internal/notify/testdata/publish/capture.sh c06b521035b1ffa82e1833a7d34dd1851adacfe4 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored
+cp "$CAPTURE_OUT/409-stream-refused.json" "$CAPTURE_OUT/503-keep-failed.json" "$CAPTURE_OUT/503-keep-failed-maybe-stored.json" "$READER_CHECKOUT/packages/daemon/internal/notify/testdata/publish/"
 ```
 
-It writes those three JSON files in `CAPTURE_OUT`; these requests need no separate gzipped body.
-The listener and capture program must come from the same commit for these answers.
+For a producer on `main` after the listener change merges, run the same command from that clean checkout and replace the listener argument with that checkout's commit.
+The three JSON files go in `CAPTURE_OUT`; these requests need no separate gzipped body.
+Each fixture records the actual producer: `listener` is the listener commit, `base` the capture-program commit, and `command` the command run.
+When reproducing the recorded producer's fixtures, normalize only the top-level `run` to `job/<capture-job>` and require every other field to match.
+When comparing a newer listener's captures, exclude only `listener`, `base`, `command` and `run`; keep every captured request and response field and byte string.
 `TestHTTPPublisherTellsTheConfirmedSendAnswersApart` reads them as `captured_409-stream-refused`, `captured_503-keep-failed` and `captured_503-keep-failed-maybe-stored`.
 `claimAnsweredStreamRefused` of `packages/pi-shared/src/legion-claim-core.test.ts` reads `409-stream-refused` too, as the listener's 409 to a role claim whose write the stream refused, which the claim boot reads by its code.
 A missing capture fails the row and prints the capture command; it never skips.
@@ -151,7 +158,7 @@ Without `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, the no-source-session rule a
 
 It takes the commit of the listener, and answer ids where it makes only those; with none it makes
 every answer of a listener that confirms a role message before it answers, which is every answer
-but `504-receipt-timeout` and the three of the checkout's own listener above, each of which it
+but `504-receipt-timeout` and the three answers that require the producer above, each of which it
 makes only when it is named. It builds `packages/envoy/cmd/listener` at that commit in a worktree
 of its own, `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1
 for the listeners at `1917c68` and `d05a4bb`), natscli v0.5.2, and, at the checkout's own commit,

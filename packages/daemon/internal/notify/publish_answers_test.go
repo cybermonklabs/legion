@@ -117,8 +117,10 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 504, fields: map[string]any{"reason": ReasonDeliveryFailed}},
 	"504-receipt-timeout": {listener: capturedReceiptListener, reading: readNotDelivered,
 		status: 504, fields: map[string]any{"reason": ReasonReceiptTimeout}},
-	// These answers are captured from the committed checkout itself (listener == base),
-	// rather than from one of the older releases above.
+	// These answers require a producer with the listener change: a clean checkout of
+	// c06b521035b1ffa82e1833a7d34dd1851adacfe4, or main after that change merges.
+	// Listener and capture program come from that same producer (listener == base).
+	// The reader-only publisher checkout reads the fixtures; it cannot produce these answers.
 	"409-stream-refused": {reading: readStreamRefused,
 		status: 409, fields: map[string]any{"code": "stream_refused"}, errorHas: "invalid operation on sealed stream"},
 	"503-keep-failed": {reading: readRetried, keep: true,

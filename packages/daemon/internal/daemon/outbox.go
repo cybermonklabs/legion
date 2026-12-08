@@ -485,9 +485,9 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 }
 
 // refusedForGood is the end of a role message's row on an answer the listener gives that message
-// however often it is sent (notify.FinalRefusal, R7 of dispatch://INFRA-8449): it logs one line at
-// ERROR with fields and says true, and the executor ends the row with no error, since a retry
-// could only repeat the refusal. The line is streamRefused, with the stream's reason, where the
+// however often it is sent (notify.FinalRefusal): it logs one line at ERROR with fields and says
+// true, and the executor ends the row with no error, since a retry could only repeat the refusal.
+// The line is streamRefused, with the stream's reason, where the
 // message bus stream refused the message itself (notify.ErrStreamRefused: a sealed stream, a
 // message past its maxima), which stands until an operator changes the stream; and refused, with
 // the answer's status and code and the error, for every other final refusal. For every other
@@ -2646,7 +2646,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // confirm in time (notify.ErrNotDelivered) is retried on the row's backoff as any failed publish
 // is. So is a holder the listener calls only unresponsive (notify.ErrHolderUnresponsive): its
 // session is past the listener's live window but still holds the role, so the message is kept for
-// it rather than dropped as a message to a role nobody holds (dispatch://INFRA-392).
+// it rather than dropped as a message to a role nobody holds.
 //
 // A role whose claim is released ends the row before the publish, with no wake (record.RoleMessage
 // says why). The claim is read from its machine's View, as wakeForDelivery reads it. One window is
@@ -3066,11 +3066,12 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // nothing marked: the ask is lost, not given, and the sweep's next reading of the round asks the
 // claim again (askRound). The round waits for every claim it asks until its bound, and a claim
 // the ask never reached has nothing to answer: a fresh session that has not claimed its topic yet
-// is the ordinary case, and a mark that counted such an ask as given held two issues' rounds for
-// hours on 2026-11-17. An ask the message bus stream refuses (notify.ErrStreamRefused), and every
-// other answer the listener gives it however often it is sent (notify.FinalRefusal: a holder that
-// does not advertise the delivery mode and a forward the listener's own NATS grant denies among
-// them), end the row the same way, with one ERROR line, since a retry could only repeat the
+// is the ordinary case. Marking an ask no session received as given would hold the round until
+// its bound, with no session able to answer it. An ask the message bus stream refuses
+// (notify.ErrStreamRefused), and every other answer the listener gives it however often it is
+// sent (notify.FinalRefusal: a holder that does not advertise the delivery mode and a forward the
+// listener's own NATS grant denies among them), end the row the same way, with one ERROR line,
+// since a retry could only repeat the
 // refusal, and the sweep's next reading of the round asks again. Every other failure of the
 // publish keeps the ordinary retry under the row's own key: a holder that did not confirm in time,
 // a holder the listener calls unresponsive, a 5xx, a transport error, a 408 and a 429

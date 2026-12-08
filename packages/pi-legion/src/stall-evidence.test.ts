@@ -153,7 +153,7 @@ test("a machine whose /proc cannot be read records that, never an empty tree", a
     // And the evidence says the same thing, rather than carrying no process at all.
     expect(stallProcessTree(scan)).toEqual({ read: false, reason: scan.reason });
     const record = stallEvidenceRecord(evidenceOf({ tree: stallProcessTree(scan) }), START, {
-      session: { kind: "phase-worker", role: "tester", tree: "INFRA-1000", issue: "INFRA-1274" },
+      session: { kind: "phase-worker", role: "tester", tree: "ACME-1000", issue: "ACME-1274" },
       claim: claimOf(),
     });
     expect(record.tree).toEqual({ read: false, reason: scan.reason });
@@ -171,13 +171,13 @@ test("the record names the tool, the digest, the start, the age and the real tre
   const tree = stallProcessTree(await readStallProcesses());
   const at = START + 65 * MINUTE;
   const record = stallEvidenceRecord(evidenceOf({ tree }), at, {
-    session: { kind: "phase-worker", role: "implementer", tree: "INFRA-1000", issue: "INFRA-1274" },
+    session: { kind: "phase-worker", role: "implementer", tree: "ACME-1000", issue: "ACME-1274" },
     claim: claimOf(),
   });
 
   expect(record.kind).toBe("evidence");
   expect(record.at).toBe(new Date(at).toISOString());
-  expect(record.issue).toBe("INFRA-1274");
+  expect(record.issue).toBe("ACME-1274");
   expect(record.role).toBe("implementer");
   expect(record.toolCallId).toBe("toolu_stuck");
   expect(record.tool).toBe("bash");

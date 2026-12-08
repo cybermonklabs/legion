@@ -30,8 +30,8 @@ import (
 )
 
 // Every outbox kind that publishes a role message on the daemon's own behalf meets each answer the
-// listener's publish route gives as R7 of dispatch://INFRA-8449 reads it: a 200 that stored the
-// message and a 202 that kept it end the row delivered; a 5xx, a 504 delivery_failed, a transport
+// listener's publish route gives: a 200 that stored the message and a 202 that kept it end the row
+// delivered; a 5xx, a 504 delivery_failed, a transport
 // error, a 408 and a 429 sender_rate_limited send the row again under its own key
 // (record.OutboxKey); a 404 that says no live session holds the role and nothing was kept keeps
 // the kind's own answer and ends no row with an ERROR; and a 409 stream_refused, like every other
@@ -247,7 +247,7 @@ func jsonBody(body string) func(bool, string) string {
 const streamRefusedBody = `{"code":"` + listenerwire.CodeStreamRefused + `","error":"envoy: the message bus stream refused the message, and refuses it however often it is sent: ` +
 	`bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream"}`
 
-// roleAnswers is the listener's answers in the order of R7 of dispatch://INFRA-8449's table.
+// roleAnswers lists the listener's answers and the end each daemon role-publishing flow gives them.
 var roleAnswers = []roleAnswer{
 	{name: "200_stored", status: http.StatusOK, end: endsDelivered},
 	{name: "202_kept", status: http.StatusAccepted, keptOnly: true, end: endsDelivered,
@@ -711,8 +711,8 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 		if len(publishes) != 2 {
 			t.Errorf("%s: the row was published %d times over two attempts, want twice, both under %q", want, len(publishes), key)
 		}
-		// settle logs each failed attempt that is no wait at ERROR, and R7 of
-		// dispatch://INFRA-8449 asks nothing of that line; a wait logs none.
+		// settle logs each failed attempt that is no wait at ERROR; that line is not a final
+		// refusal. A wait logs none.
 		allowed := `none but settle's "outbox row failed" for each failed attempt`
 		if end == waitsForAHolder {
 			allowed = "none"

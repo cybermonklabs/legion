@@ -108,7 +108,7 @@ function tellerRig(
     waits: [],
     envoy: true,
     transcriptWritable: true,
-    owed: owedNaming("legion-legion-infra-1274-architect"),
+    owed: owedNaming("legion-legion-acme-1274-architect"),
     asked: [],
     claim: "claim" in options ? options.claim : claimOf(),
     buildPublisher: undefined,
@@ -119,9 +119,13 @@ function tellerRig(
     if (failure !== undefined) throw failure;
     return state.publishAnswer;
   };
-  const ownPublisher = async (): Promise<EnvoyPublish | undefined> => {
+  const ownPublisher: StallTellerDeps["publisher"] = async (beforeSend) => {
     await state.buildPublisher?.();
-    return state.envoy ? publish : undefined;
+    if (!state.envoy) return undefined;
+    return (input) => {
+      beforeSend();
+      return publish(input);
+    };
   };
   const teller = createStallTeller({
     now: options.now ?? (() => START),
@@ -129,8 +133,8 @@ function tellerRig(
       options.session ?? {
         kind: "phase-worker",
         role: "implementer",
-        tree: "INFRA-1000",
-        issue: "INFRA-1274",
+        tree: "ACME-1000",
+        issue: "ACME-1274",
       },
     claim: () => state.claim,
     project: options.project ?? "legion",
@@ -165,12 +169,12 @@ function tellerRig(
   return Object.assign(state, { teller });
 }
 
-/** The daemon's owed answer for the implementer of INFRA-1274, naming `architect` as the
+/** The daemon's owed answer for the implementer of ACME-1274, naming `architect` as the
  * architect that owns its claim, or naming none when it is undefined. */
 function owedNaming(architect: string | undefined): LegionOwed {
   return {
     owes: true,
-    work: "the implementing phase of INFRA-1274",
+    work: "the implementing phase of ACME-1274",
     ...(architect === undefined ? {} : { architect }),
   };
 }
@@ -228,8 +232,8 @@ test("a phase worker's session tells the issue's own live architect, with the ev
   // architect the daemon names as the claim's owner, asked with the claim's own credential.
   expect(rig.published).toHaveLength(1);
   const notice = rig.published[0] as PublishInput;
-  expect(notice.topic).toBe("notifications.role.legion-legion-infra-1274-architect");
-  expect(notice.message).toContain("The implementer of INFRA-1274 has a `bash` call");
+  expect(notice.topic).toBe("notifications.role.legion-legion-acme-1274-architect");
+  expect(notice.message).toContain("The implementer of ACME-1274 has a `bash` call");
   expect(notice.message).toContain('command="sleep 100000" pty=true');
   expect(JSON.parse(notice.payload as string)).toEqual(written);
   expect(notice.idempotencyKey).toBe("legion-stall:toolu_stuck");
@@ -274,7 +278,7 @@ test("a notice whose claim changed while the publisher was built is not sent und
   };
   const telling = rig.teller.tellOverdue(evidenceOf());
   await building.promise;
-  rig.claim = claimOf({ issue: "INFRA-1275" });
+  rig.claim = claimOf({ issue: "ACME-1275" });
   built.resolve();
 
   expect(await telling).toEqual({ evidenceWritten: true, ownerTold: false });
@@ -292,7 +296,7 @@ test("a notice whose claim ends or changes before a re-send is not re-sent under
   for (const { claim, warning } of [
     { claim: undefined, warning: "legion: this session's claim ended before its owner was told" },
     {
-      claim: claimOf({ issue: "INFRA-1275" }),
+      claim: claimOf({ issue: "ACME-1275" }),
       warning: "legion: this session's claim changed before its owner was told",
     },
   ]) {
@@ -359,28 +363,28 @@ test("a phase worker falls back to the tree's architect, as the reminder does", 
   const unnamed = tellerRig();
   unnamed.owed = owedNaming(undefined);
   await unnamed.teller.tellOverdue(evidenceOf());
-  expect(unnamed.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
+  expect(unnamed.published[0]?.topic).toBe("notifications.role.legion-legion-acme-1000-architect");
   const silent = tellerRig();
   silent.owed = "the daemon is unreachable";
   await silent.teller.tellOverdue(evidenceOf());
-  expect(silent.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
+  expect(silent.published[0]?.topic).toBe("notifications.role.legion-legion-acme-1000-architect");
 });
 
 test("a phase worker on its tree's root issue tells that tree's architect too", async () => {
   const rig = tellerRig({
-    session: { kind: "phase-worker", role: "tester", tree: "INFRA-1000", issue: "INFRA-1000" },
-    claim: claimOf({ issue: "INFRA-1000", role: "tester" }),
+    session: { kind: "phase-worker", role: "tester", tree: "ACME-1000", issue: "ACME-1000" },
+    claim: claimOf({ issue: "ACME-1000", role: "tester" }),
   });
-  rig.owed = owedNaming("legion-legion-infra-1000-architect");
+  rig.owed = owedNaming("legion-legion-acme-1000-architect");
   await rig.teller.tellOverdue(evidenceOf());
-  expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
+  expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-acme-1000-architect");
 });
 
 /** A root architect's own session, on its root. */
 function rootArchitectRig(): TellerRig {
   return tellerRig({
-    session: { kind: "root-architect", tree: "INFRA-1000" },
-    claim: claimOf({ issue: "INFRA-1000", role: "architect", sessionID: "ses_root" }),
+    session: { kind: "root-architect", tree: "ACME-1000" },
+    claim: claimOf({ issue: "ACME-1000", role: "architect", sessionID: "ses_root" }),
   });
 }
 
@@ -399,7 +403,7 @@ test("a root architect's ladder that stops short tells the controller role", asy
   await rig.teller.tellStopped(callOf(), "the exit cap was reached");
   expect(rig.published).toHaveLength(1);
   expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-controller");
-  expect(rig.published[0]?.message).toContain("The architect of INFRA-1000");
+  expect(rig.published[0]?.message).toContain("The architect of ACME-1000");
   // The controller is told without a question of the daemon: only a phase worker's notice asks.
   expect(rig.asked).toEqual([]);
 });
@@ -422,7 +426,7 @@ test("the owner notice is kept", async () => {
   });
   await controller.teller.tellStopped(callOf(), "the exit cap was reached");
   for (const [rig, topic] of [
-    [architect, "notifications.role.legion-legion-infra-1274-architect"],
+    [architect, "notifications.role.legion-legion-acme-1274-architect"],
     [controller, "notifications.role.legion-legion-controller"],
   ] as const) {
     expect(rig.published).toHaveLength(1);
@@ -454,21 +458,21 @@ test("a session never publishes to the role its own session holds", async () => 
   // A sub-architect is a phase worker session whose claim is an architect's, so an answer naming
   // its own role as the owner would hand it its own message.
   const rig = tellerRig({
-    session: { kind: "phase-worker", role: "architect", tree: "INFRA-1000", issue: "INFRA-1300" },
-    claim: claimOf({ issue: "INFRA-1300", role: "architect", sessionID: "ses_sub" }),
+    session: { kind: "phase-worker", role: "architect", tree: "ACME-1000", issue: "ACME-1300" },
+    claim: claimOf({ issue: "ACME-1300", role: "architect", sessionID: "ses_sub" }),
   });
-  rig.owed = owedNaming("legion-legion-infra-1300-architect");
+  rig.owed = owedNaming("legion-legion-acme-1300-architect");
   await rig.teller.tellOverdue(evidenceOf());
-  expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
+  expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-acme-1000-architect");
 
   // A session whose claim is its tree's own architect holds the only architect role its notice
   // could reach, and is told nothing rather than handed its own message.
   expect(
     stallNoticeTopic({
-      session: { kind: "phase-worker", role: "architect", tree: "INFRA-1000", issue: "INFRA-1000" },
-      claim: claimOf({ issue: "INFRA-1000", role: "architect" }),
+      session: { kind: "phase-worker", role: "architect", tree: "ACME-1000", issue: "ACME-1000" },
+      claim: claimOf({ issue: "ACME-1000", role: "architect" }),
       project: "legion",
-      owner: "legion-legion-infra-1000-architect",
+      owner: "legion-legion-acme-1000-architect",
       notice: "overdue",
     })
   ).toEqual({
@@ -637,7 +641,7 @@ test("a publish no rule decides is sent again under its one key until the listen
       context: expect.objectContaining({
         attempt: 3,
         toolCallId: "toolu_stuck",
-        topic: "notifications.role.legion-legion-infra-1274-architect",
+        topic: "notifications.role.legion-legion-acme-1274-architect",
       }),
     },
   ]);
@@ -658,14 +662,14 @@ test("a 4xx refusal is final, and only a failure no rule decides is sent again",
     { status: 404, error: "no session holds the role", reason: "unclaimed" },
     {
       status: 404,
-      error: "role legion-legion-infra-1274-architect holder ses_former lapsed; claim retained",
+      error: "role legion-legion-acme-1274-architect holder ses_former lapsed; claim retained",
       reason: "holder_lapsed",
       holder: "ses_former",
       holder_state: "gone",
     },
     {
       status: 404,
-      error: "role legion-legion-infra-1274-architect holder ses_former lapsed; claim retained",
+      error: "role legion-legion-acme-1274-architect holder ses_former lapsed; claim retained",
       reason: "holder_lapsed",
       holder: "ses_former",
       holder_state: "unresponsive",
@@ -1246,7 +1250,7 @@ test("a credential wait cannot start an expired or obsolete notice request", asy
     {
       passMs: 0,
       open: [callOf()],
-      claim: claimOf({ issue: "INFRA-1275" }),
+      claim: claimOf({ issue: "ACME-1275" }),
       stop: "legion: this session's claim changed before its owner was told",
       level: "warnings",
     },

@@ -196,9 +196,9 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 // can take the prompt on the next attempt. A holder that does not advertise the delivery mode and a
 // forward the listener's own NATS grant denies are answers the listener gives the prompt however
 // often it is sent (notify.FinalRefusal, carried on the 403 as notify.ErrRefused): the row ends
-// with no retry (R7 of dispatch://INFRA-8449). A role with no live holder is a wait
-// while the hour after the row was made runs. Past that hour the row ends before it publishes, a
-// failure no retry repairs, which finishes the row with a message on the issue
+// with no retry. A role with no live holder is a wait while the hour after the row was made runs.
+// Past that hour the row ends before it publishes, a failure no retry repairs, which finishes
+// the row with a message on the issue
 // (keptRoleMessageEnded, permanentRefusal, finishRefused).
 func TestAHookPromptRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()

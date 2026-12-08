@@ -359,9 +359,9 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 // reason this daemon does not know — stays an ordinary failure.
 //
 // Every answer is also read by the one rule of which answers end a role message for good
-// (FinalRefusal, R7 of dispatch://INFRA-8449): each 4xx is final, the 409 stream_refused among
-// them, but a 408 and a 429 sender_rate_limited, which the same message sent again can pass; a
-// 5xx, a 504 and a 503 that carries the stream's words under another status are not. The final
+// (FinalRefusal): each 4xx is final, the 409 stream_refused among them, but a 408 and a 429
+// sender_rate_limited, which the same message sent again can pass; a 5xx, a 504 and a 503 that
+// carries the stream's words under another status are not. The final
 // refusal names the answer's status and the code its body names (its code, else its reason), which
 // the ERROR line that ends the row carries. The 404 that says no live session holds the role
 // keeps its caller's own answer (ErrNoHolder, ErrHolderUnresponsive), which
@@ -471,7 +471,7 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 		t.Run("captured_"+id, func(t *testing.T) {
 			fixture, body, err := publishfixture.Read(capturedAnswersDir, id)
 			if err != nil {
-				t.Fatalf("read captured %s: %v; from a clean committed checkout in a builds Job run: CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT=\"$TMPDIR/publish-answers\" bash packages/daemon/internal/notify/testdata/publish/capture.sh HEAD 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored; copy its JSON files into packages/daemon/internal/notify/testdata/publish/", id, err)
+				t.Fatalf("read captured %s: %v; in a builds Job, use a clean producer checkout of c06b521035b1ffa82e1833a7d34dd1851adacfe4 (or main after the listener change merges), not the reader-only publisher checkout; there run CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT=\"$TMPDIR/publish-answers\" bash packages/daemon/internal/notify/testdata/publish/capture.sh c06b521035b1ffa82e1833a7d34dd1851adacfe4 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored (use that main commit as the argument for a newer producer); copy its JSON files into the reader checkout's packages/daemon/internal/notify/testdata/publish/", id, err)
 			}
 			for _, problem := range capturedFixtureProblems(capturedAnswersDir, id) {
 				t.Error(problem)

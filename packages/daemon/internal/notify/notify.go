@@ -197,8 +197,8 @@ func (e ErrRefused) Error() string {
 const ReasonSenderRateLimited = "sender_rate_limited"
 
 // FinalRefusal is the one rule of the daemon for which answers of the listener end a role message
-// for good (R7 of dispatch://INFRA-8449), and the refusal it read, whose status and code the ERROR
-// line that ends the row names. It is final where err carries the listener's answer (ErrRefused)
+// for good, and returns the refusal it read, whose status and code the ERROR line that ends the
+// row names. It is final where err carries the listener's answer (ErrRefused)
 // with a 4xx status, a 409 stream_refused (ErrStreamRefused) among them, but for three: a 408, a
 // 429 sender_rate_limited (ReasonSenderRateLimited), and the 404 that says no live session holds
 // the role and nothing was kept (ErrNoHolder: the role unclaimed or its holder lapsed, which since

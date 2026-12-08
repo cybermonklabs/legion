@@ -197,12 +197,12 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // false: deliverNotice, the two through deliverHeld and controllerNotice hold their own row, and a
 // kept copy beside it would be a second keeper of one message; roleMessage's message is stale by
 // the time a role nobody holds is claimed; and updateAsk's round ends at its bound whether or not
-// the role answers. So whoever changes the rule for a topic with no holder must read all nine
-// executors, the three of this flow among them, not this function alone. All nine end the row
-// with one ERROR line on the stream's refusal (notify.ErrStreamRefused) and on every other answer
-// the listener gives the message however often it is sent (notify.FinalRefusal,
-// refusedForGood), a 403 capability or publish denial among them: a retry could only repeat the
-// refusal for ever.
+// the role answers. So whoever changes the rule for a topic with no holder must read all ten
+// flows over nine kinds, the three of this flow and roleMessage's conflict-notice flow among them,
+// not this function alone. All ten end the row with one ERROR line on the stream's refusal
+// (notify.ErrStreamRefused) and on every other answer the listener gives the message however often
+// it is sent (notify.FinalRefusal, refusedForGood), a 403 capability or publish denial among them:
+// a retry could only repeat the refusal for ever.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	wake, err := r.claimWakeOf(ctx, token)
 	if err != nil {

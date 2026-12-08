@@ -3,7 +3,7 @@
   "listener": "c06b521035b1ffa82e1833a7d34dd1851adacfe4",
   "base": "c06b521035b1ffa82e1833a7d34dd1851adacfe4",
   "command": "capture.sh c06b521035b1ffa82e1833a7d34dd1851adacfe4 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored",
-  "run": "job/infra-8449-capture-c06b52",
+  "run": "job/<capture-job>",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",

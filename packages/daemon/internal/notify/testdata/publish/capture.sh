@@ -15,11 +15,17 @@
 # answers, as the listener at 1917c68 gives them. Four answers are made only when they are named:
 # 504-receipt-timeout, the answer of an older listener, which waits for its holder's receipt; and
 # 409-stream-refused, 503-keep-failed and 503-keep-failed-maybe-stored, whose fixtures require the
-# listener and capture program to come from this checkout's own commit:
+# listener and capture program to come from the same producer commit. Use a clean checkout of
+# exactly c06b521035b1ffa82e1833a7d34dd1851adacfe4, or main after the listener change merges.
+# The reader-only publisher checkout reads the fixtures; it cannot produce these three answers.
 #
 #   capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
-#   capture.sh HEAD 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored
+#   capture.sh c06b521035b1ffa82e1833a7d34dd1851adacfe4 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored
+#
+# Run the last command from that exact producer checkout. For a newer producer on main after the
+# listener change merges, run from its clean checkout and give its commit as the listener argument.
+# Copy the resulting JSON files into the reader checkout, keeping the producer provenance.
 #
 # It is heavy work: it compiles the listener and runs up to five NATS servers and two listeners at
 # once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl and
@@ -54,6 +60,8 @@ set -euo pipefail
 usage() {
 	echo "usage: CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]" >&2
 	echo "  writes the fixtures to CAPTURE_OUT, else to fixtures/ in CAPTURE_WORK; copy them into testdata/publish after the run" >&2
+	echo "  409-stream-refused and the two 503-keep-failed answers need a clean producer checkout of c06b521035b1ffa82e1833a7d34dd1851adacfe4, or main after the listener change merges" >&2
+	echo "  run those captures from that producer with its own commit as the listener argument; the reader-only publisher checkout cannot produce them" >&2
 }
 
 die() {

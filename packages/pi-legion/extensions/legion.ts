@@ -293,11 +293,8 @@ export default function legionExtension(pi: PiApi): void {
   // at load: the reminder's thresholds, and the stall watch's grace over a call's own declared
   // deadline, its bound for a call no deadline judges, and the gap between its steps.
   const limits = stallLimits(process.env, logger, process.env.LEGION_ROLE);
-  // The Envoy listener this entry's own notices go to — the architect's reminder notice, and the
-  // stall watch's notice of a stuck call — built once and only when a notice is due: this entry
-  // reaches no listener of its own otherwise. Envoy off for the session leaves it undefined, and
-  // the reminder keeps coming without a notice. The build is kept as it starts, so two notices
-  // due together wait for one; a build that failed is dropped, and the next notice tries again.
+  // The phase reminder's Envoy listener, built lazily and once. Envoy off leaves it undefined,
+  // so the reminder keeps coming without a notice. A failed build is dropped for the next notice.
   let noticePublisher: Promise<EnvoyPublish | undefined> | undefined;
   const publisher = (): Promise<EnvoyPublish | undefined> => {
     noticePublisher ??= sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
@@ -315,6 +312,25 @@ export default function legionExtension(pi: PiApi): void {
         throw error;
       });
     return noticePublisher;
+  };
+  // A stall notice has its own one-attempt client. Its request guard runs after the credential
+  // wait, immediately before HTTP, so no stale or expired notice leaves during that wait.
+  const stallPublisher = async (beforeSend: () => void): Promise<EnvoyPublish | undefined> => {
+    const envoy = await sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
+      cwd: process.cwd(),
+      nats: false,
+      session: currentSessionID,
+    });
+    if (!envoy.enabled) return undefined;
+    return createEnvoyClient({
+      baseUrl: envoy.url,
+      credential: envoy.credential,
+      retry: false,
+      fetch: (input, init) => {
+        beforeSend();
+        return fetch(input, init);
+      },
+    }).publish;
   };
   const phaseReminder = createPhaseReminder({
     // Sends the reminder and returns nothing: Oh My Pi's `pi.sendMessage` resolves only once the
@@ -571,7 +587,7 @@ export default function legionExtension(pi: PiApi): void {
         claim: paneClaim,
         project: process.env.LEGION_PROJECT,
         readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
-        publisher,
+        publisher: stallPublisher,
         appendEntry: (customType, data) => pi.appendEntry(customType, data),
         openCalls,
         log: logger,
