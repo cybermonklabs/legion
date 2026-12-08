@@ -35,10 +35,16 @@
 // A resumed session starts with a transcript-neutral `initialize`; both starts hold prompts and
 // deliveries until ready.
 //
-// A new inbox client supplies the native user UUID. Before replaying a delivery, the bridge reads
-// this session's native transcript and checks that exact UUID. An existing user row is acknowledged
-// without another turn; an unwritten UUID is still delivered. A failed native read acknowledges
-// nothing. Claude Code preserves the input UUID in its native user row and replayed user frame.
+// A new inbox client supplies the native user UUID. At the first delivery that carries a UUID, the
+// bridge reads this session's native transcript from each project directory under the Claude
+// config directory, a link to one included. It keeps the user UUIDs of the first read that
+// succeeds, reads the transcript no more, and adds each UUID Claude Code echoes after. The read
+// runs apart from the bridge's loop, so the daemon, a stop and Claude Code's output are served
+// while it lasts; until it ends, each delivery with a UUID, and each delivery behind one, waits in
+// its place in the queue. An existing user row is acknowledged without another turn; an unwritten
+// UUID is still delivered. A failed native read acknowledges nothing and refuses each delivery
+// that waited for it, and the next delivery with a UUID reads the transcript again. Claude Code
+// preserves the input UUID in its native user row and replayed user frame.
 //
 // The inbox serves newline-delimited JSON. A delivery line has no kind.
 // LEGION_CLAUDE_INBOX_STOP advertises Stop only when it names the same socket as
@@ -51,7 +57,9 @@
 //     A reply with ok:true has outcome stopped, nothing, or not_taken. A stopped reply
 //     includes withdrawn, a possibly empty list of Dispatch message ids, not inbox ids.
 //     A stale or idle request returns nothing. If the stop does not settle within three
-//     seconds, the bridge returns not_taken. A refusal returns ok:false and error.
+//     seconds, the bridge returns not_taken. A stop whose turn ends while a delivery it may
+//     withdraw still waits for the transcript's read settles once that read ends, or returns
+//     not_taken if the same three seconds pass first. A refusal returns ok:false and error.
 //   - Each untaken delivery that the stop withdraws gets its own reply with ok:false
 //     and code:"withdrawn". A delivery the stop did not withdraw keeps its usual reply.
 //

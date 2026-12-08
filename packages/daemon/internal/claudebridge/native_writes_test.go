@@ -27,6 +27,17 @@ func nativeFixture(t *testing.T, text string) Config {
 	return Config{SessionID: "session", Env: []string{"CLAUDE_CONFIG_DIR=" + config}}
 }
 
+// deliverReconciled hands b d as Run's loop does, and then, as the loop takes it once the read
+// ends, the snapshot of the native transcript that d's UUID sent b to read (readNative).
+func deliverReconciled(t *testing.T, b *bridge, d delivery) {
+	t.Helper()
+	b.deliver(d)
+	if b.reading == nil {
+		t.Fatal("a delivery with a native UUID started no read of the native transcript")
+	}
+	b.reconciled(<-b.reading)
+}
+
 func TestNativeWritesIgnoresOnlyUnterminatedRows(t *testing.T) {
 	complete := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user"}}`
 	for _, row := range []struct {
@@ -71,7 +82,7 @@ func TestDispatchSendReconcilesCompleteNativeRowsWhileTheFinalRowIsBeingWritten(
 			cfg := nativeFixture(t, row.text)
 			bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
 			answer := make(chan InboxAnswer, 1)
-			bridge.deliver(delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
+			deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
 			if row.written {
 				select {
 				case got := <-answer:
@@ -102,7 +113,7 @@ func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testi
 	cfg := nativeFixture(t, `{"type":"user","uuid":"`+dispatchUUID+`","message":{"role":"user","content":"original words"}}`+"\n")
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
 	answer := make(chan InboxAnswer, 1)
-	bridge.deliver(delivery{id: "new-envelope-id", uuid: dispatchUUID, content: "envoy: a replay card with other text", answer: answer})
+	deliverReconciled(t, bridge, delivery{id: "new-envelope-id", uuid: dispatchUUID, content: "envoy: a replay card with other text", answer: answer})
 	if got := <-answer; !got.OK {
 		t.Fatal(got.Error)
 	}
@@ -115,7 +126,7 @@ func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowle
 	cfg := nativeFixture(t, `{"type":"user","uuid":"another-native-turn","message":{"role":"user","content":"same words"}}`+"\n")
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
 	answer := make(chan InboxAnswer, 1)
-	bridge.deliver(delivery{id: "envelope", uuid: dispatchUUID, content: "same words", answer: answer})
+	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "same words", answer: answer})
 	if len(bridge.queue) != 1 {
 		t.Fatal("an unwritten Send was suppressed by matching text")
 	}
@@ -140,7 +151,7 @@ func TestDispatchSendDoesNotSuppressOrInjectWhenNativeReconciliationFails(t *tes
 	cfg := nativeFixture(t, "{incomplete native row\n")
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
 	answer := make(chan InboxAnswer, 1)
-	bridge.deliver(delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
+	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
 	if got := <-answer; got.OK {
 		t.Fatal("an unreadable native transcript was acknowledged")
 	}
@@ -349,5 +360,187 @@ func TestDispatchSendReconciliationKeepsTheDeliveryOrderAndAnswersTheDaemon(t *t
 	first := strings.Index(recorded, `"text":"say the reconciled send"`)
 	if second := strings.Index(recorded, `"text":"say the later delivery"`); first < 0 || second < first {
 		t.Fatalf("Claude Code did not read the reconciled Send before the delivery after it:\n%s", recorded)
+	}
+}
+
+// A Send whose transcript read is still held when its Stop's turn ends stays the Stop's to
+// withdraw: once the transcript shows it unwritten, the Stop withdraws it and names it, and Claude
+// Code never reads it. A read that fails proves neither: the Send is refused, not withdrawn, and
+// the Stop names nothing.
+func TestDispatchSendReconciledAfterItsStopsTurnEndedIsTheStopsToWithdraw(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		rows      string
+		withdrawn bool
+	}{
+		{name: "unwritten", rows: nativeRow("another-native-turn"), withdrawn: true},
+		{name: "unreadable", rows: "{not a native row\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+			transcript := r.holdTranscript()
+			turn := r.beginStopPrompt(toolStop)
+			inbox := r.dialInbox()
+			inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say captured by the stop"})
+			reading := r.transcriptRead(transcript)
+			c := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			r.release("stop-result")
+			r.endPrompt("prompt", true)
+			finishTranscript(t, reading, row.rows)
+			if row.withdrawn {
+				inbox.deliveryAnswer("native", "withdrawn by a stop of turn "+turn, "withdrawn")
+				c.stopAnswer("stop", "stopped", "dispatch-native")
+			} else {
+				var got stopWireAnswer
+				inbox.readLine(&got)
+				if got.ID != "native" || got.OK || got.Code != "" || !strings.HasPrefix(got.Error, "cannot reconcile this delivery with the native transcript") {
+					t.Fatalf("the Send an unreadable transcript could not reconcile was answered %+v, want it refused", got)
+				}
+				c.stopAnswer("stop", "stopped")
+			}
+			r.quiet()
+			if r.state("after the transcript") || strings.Contains(r.recorded(), "say captured by the stop") {
+				t.Fatalf("Claude Code was given the Send its Stop captured:\n%s", r.recorded())
+			}
+		})
+	}
+}
+
+// A Stop captures only what was queued before it. A Send the transcript shows written while the
+// Stop's turn still runs leaves the capture, and a delivery that comes after the Stop is no
+// capture of it, whatever place the written Send held: it starts the next turn.
+func TestDispatchSendReconciledBeforeItsStopsTurnEndsLeavesALaterDeliveryToRun(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	transcript := r.holdTranscript()
+	turn := r.beginStopPrompt(toolStop)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say written before the restart"})
+	reading := r.transcriptRead(transcript)
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	finishTranscript(t, reading, nativeRow(dispatchUUID))
+	inbox.deliveryAnswer("native", "", "")
+	inbox.person("after", "dispatch-after", "say after the stop")
+	r.logged("Envoy delivery after waits")
+	r.release("stop-result")
+	c.stopAnswer("stop", "stopped")
+	r.endPrompt("prompt", true)
+	r.expect("agent_start", nil)
+	inbox.deliveryAnswer("after", "", "")
+	r.expect("agent_end", nil)
+	if recorded := r.recorded(); strings.Contains(recorded, "say written before the restart") || !strings.Contains(recorded, `"text":"say after the stop"`) {
+		t.Fatalf("Claude Code did not read only the delivery after the Stop:\n%s", recorded)
+	}
+}
+
+// A Stop whose turn ended keeps its three-second bound while the transcript's read decides what
+// it withdraws. The bound passing first answers it not_taken, as for a Stop no result answered in
+// time, and it withdraws nothing: the Send it captured runs once the transcript shows it unwritten.
+func TestDispatchSendReconciledPastItsStopsBoundIsNotTheStops(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	transcript := r.holdTranscript()
+	turn := r.beginStopPrompt(toolStop)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say kept past the bound"})
+	reading := r.transcriptRead(transcript)
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.endPrompt("prompt", true)
+	clock.raise(turnStopTimeout)
+	c.stopAnswer("stop", "not_taken")
+	finishTranscript(t, reading, nativeRow("another-native-turn"))
+	r.expect("agent_start", nil)
+	inbox.deliveryAnswer("native", "", "")
+	r.expect("agent_end", nil)
+	if !strings.Contains(r.recorded(), `"text":"say kept past the bound"`) {
+		t.Fatalf("Claude Code never read the Send a Stop past its bound left queued:\n%s", r.recorded())
+	}
+}
+
+// A Send still waiting for the transcript's read when the step of a daemon prompt ends is no step
+// of that prompt's turn, as a delivery still in flight is none (result): the turn ends there, with
+// the prompt's own prompt_result. Once the read shows the Send unwritten, it is Claude Code's next
+// user message, after the prompt, in a turn of its own that carries no prompt_result. Once the
+// read shows it written, it is acknowledged and starts nothing.
+func TestDispatchSendStillReconcilingAtAPromptsResultIsATurnOfItsOwn(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		rows    string
+		written bool
+	}{
+		{name: "unwritten", rows: nativeRow("another-native-turn")},
+		{name: "written", rows: nativeRow(dispatchUUID), written: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, "-p", "--resume", sessionID)
+			transcript := r.holdTranscript()
+			r.prompt("p1", "wait r1")
+			r.expect("agent_start", nil)
+			inbox := r.dialInbox()
+			inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say queued behind the prompt"})
+			reading := r.transcriptRead(transcript)
+			r.logged("Envoy delivery native waits for the next step")
+			r.release("r1")
+			r.endPrompt("p1", false)
+			if r.state("reconciling") {
+				t.Fatal("the prompt's turn still ran after its prompt_result")
+			}
+			r.quiet()
+			finishTranscript(t, reading, row.rows)
+			if !row.written {
+				r.expect("agent_start", nil)
+			}
+			if answer := inbox.answer(); answer != (InboxAnswer{ID: "native", OK: true}) {
+				t.Fatalf("the Send was answered %+v, want it taken", answer)
+			}
+			if !row.written {
+				r.expect("agent_end", nil)
+			}
+			r.quiet()
+			recorded := r.recorded()
+			prompt := strings.Index(recorded, `"text":"wait r1"`)
+			send := strings.Index(recorded, `"text":"say queued behind the prompt"`)
+			if prompt < 0 || (send < 0) != row.written || send >= 0 && send < prompt {
+				t.Fatalf("Claude Code read the prompt and the Send out of order, or read a written Send:\n%s", recorded)
+			}
+		})
+	}
+}
+
+// A daemon prompt that starts a turn while an earlier Stop still waits for the transcript's read
+// runs as any other turn. The earlier Stop settles against its own turn and what it captured, and
+// names that turn in its withdrawal; the later turn gets no interrupt and no step of the Send, and
+// ends with its own prompt_result.
+func TestDispatchSendReconciliationLeavesALaterPromptsTurnToItself(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	transcript := r.holdTranscript()
+	w := r.idleWatch()
+	first := r.startWatchedPrompt(w, toolStop)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say captured by the first stop"})
+	reading := r.transcriptRead(transcript)
+	c := r.requestStop("stop", first)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.endPrompt("prompt", true)
+	w.turnState("watch", false)
+	r.prompt("later", "wait later-result")
+	if later := w.turnState("watch", true); later == first {
+		t.Fatal("the later prompt's turn reused the stopped turn's id")
+	}
+	r.expect("agent_start", nil)
+	finishTranscript(t, reading, nativeRow("another-native-turn"))
+	inbox.deliveryAnswer("native", "withdrawn by a stop of turn "+first, "withdrawn")
+	c.stopAnswer("stop", "stopped", "dispatch-native")
+	r.release("later-result")
+	r.endPrompt("later", false)
+	w.turnState("watch", false)
+	r.quiet()
+	r.expectInterrupts(1)
+	if recorded := r.recorded(); strings.Contains(recorded, "say captured by the first stop") || !strings.Contains(recorded, `"text":"wait later-result"`) {
+		t.Fatalf("Claude Code did not read the later prompt alone:\n%s", recorded)
 	}
 }

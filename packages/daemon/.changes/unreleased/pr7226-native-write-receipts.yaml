@@ -3,6 +3,8 @@ body: |-
   The Claude Code bridge reuses each Send's native user-message identity across a stop and resume. A written Send is not submitted again, and an unwritten Send remains eligible for delivery.
   Claude Code wraps a Send that carries its own message UUID in a user-input command lifecycle; the bridge reads that lifecycle as the Send's own step, so the turn's result is shown and the next Send is delivered.
   To find a Send Claude Code already wrote, the bridge reads only newline-terminated transcript rows: an unfinished trailing row, which Claude Code may still be appending, neither blocks delivery nor hides earlier complete native turns, and a malformed complete row refuses reconciliation.
+  The bridge also reads a transcript in a project directory that is a link, as Claude Code's own transcript lookup does, and passes over a regular file, or a link to one, in the projects directory.
+  The bridge reads the native transcript apart from its event loop: while a long transcript is read, it still answers the daemon, sends a Stop's interrupt, forwards Claude Code's output and ends within its shutdown bound. A Send waiting for that read keeps its place ahead of later deliveries, and a Stop whose turn ends during the read withdraws a captured Send only once the transcript shows it unwritten, never one the transcript shows written, within the Stop's three-second bound.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226
