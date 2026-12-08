@@ -552,10 +552,10 @@ func openingFaults(opening string, read bool) []string {
 
 // Each opening sets exactly the entries LeftSettings marks as set in the opening message, each in
 // the form the list names and with the list's value for that opening, and no other name, and stops
-// a left transaction_timeout's timer just before its last statement (openingFaults). Two controls
-// show the comparison names each fault: a copy of OpenWrite without its SET LOCAL lock_timeout TO
-// DEFAULT, which must be named as missing, and a copy with a SET LOCAL of the first entry the list
-// marks exempt, which must be named as not marked.
+// a left transaction_timeout's timer (openingFaults). Two controls show the comparison names each
+// fault: a copy of OpenWrite without its SET LOCAL lock_timeout TO DEFAULT, which must be named as
+// missing, and a copy with a SET LOCAL of the first entry the list marks exempt, which must be
+// named as not marked.
 func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
 	const dropped = "SET LOCAL lock_timeout TO DEFAULT;\n"
 	exemptIndex := slices.IndexFunc(LeftSettings, func(setting LeftSetting) bool { return setting.Kind == Exempt && setting.Servers == "" })

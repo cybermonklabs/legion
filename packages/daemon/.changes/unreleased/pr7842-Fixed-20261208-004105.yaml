@@ -7,4 +7,4 @@ body: |-
     left timer ended the opening itself and the client opened a new connection.
 time: 2026-12-08T00:41:05Z
 custom:
-    Issue: INFRA-6369
+    Issue: pr7842

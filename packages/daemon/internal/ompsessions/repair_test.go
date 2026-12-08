@@ -955,8 +955,8 @@ const testMark = "/* left-setting-test */ "
 // also holds with a pause of 600 ms where its resets after openingHead begin, as a slow server runs
 // them (delayedOpening): its transaction stays on the connection the value was left on, reads the
 // reset value inside and leaves the left value after COMMIT. That case's control is the same pause
-// in the opening with its stop where the openings had it before, just before the last statement,
-// which the server ends during the pause, so the place of the stop is what holds. A server with no
+// in the opening with its stop after its resets, just before the last statement, which the server
+// ends during the pause, so the place of the stop is what holds. A server with no
 // transaction_timeout (PostgreSQL 16) has nothing to stop, and the test skips there.
 func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 	ctx := context.Background()
@@ -1055,7 +1055,7 @@ func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 						t.Logf("control: %v", err)
 					})
 					if !late {
-						t.Fatal("a pause where the resets begin that the old place of the stop survives proves nothing of the stop's place")
+						t.Fatal("a pause where the resets begin that a stop just before the last statement survives proves nothing of the stop's place")
 					}
 					raw := connectFor(t, dsn)
 					if _, err := raw.Exec(ctx, left); err != nil {
@@ -1102,7 +1102,7 @@ func delayedOpening(t *testing.T, opening string, pause time.Duration) string {
 }
 
 // stopBeforeLast is opening with its stop of the transaction_timeout timer moved to just before its
-// last statement, where the openings had it before: after every reset of the opening.
+// last statement: after every reset of the opening.
 func stopBeforeLast(t *testing.T, opening string) string {
 	t.Helper()
 	lines := strings.Split(openingWithout(t, opening, stopTransactionTimer), "\n")
