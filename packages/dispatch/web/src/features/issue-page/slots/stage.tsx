@@ -2,15 +2,15 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { focusIsLoose, focusOnDocument } from "../../shell/roving";
+import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
-import { abortOnReaderAct } from "../reader-acts";
+import { focusForFollowing, useDelayedFocus, useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { TAB_STOP_ROW } from "../tree-focus";
-import { BodySlot, ReaderActsWatch } from "./body";
+import { BodySlot } from "./body";
 import { FAILED_READ_RETRY, FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";
 import { ViewDashboardSlot } from "./view-dashboard";
@@ -89,19 +89,18 @@ export function StageSlot({
   );
   // The body and each view read the same following's acts, including after a slot replacement;
   // see the module doc of `components/focus-place.ts`.
-  const acts = useRef<AbortController | undefined>(undefined);
+  const acts = useFollowingReaderActs();
   const swapped = undrawn === following;
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
   return (
     <DocumentStages>
-      <ReaderActsWatch into={acts} key={following} />
       {View === undefined ? (
         <StageBox>
-          <BodySlot {...props} acts={acts} />
+          <BodySlot {...props} />
         </StageBox>
       ) : (
-        <ViewStage key={preset}>
+        <ViewStage acts={acts} key={preset}>
           <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
         </ViewStage>
       )}
@@ -112,8 +111,8 @@ export function StageSlot({
 /** What the stage hands the view it draws in place of the outline: the slot's own props, and
  *  how the view tells the stage whether its tree draws the node the address names. */
 export interface ViewSlotProps extends SlotProps {
-  /** The reader's acts since the address was followed (`ReaderActsWatch`, keyed on the
-   *  following): a controller their first act aborts, which a view's landing reads. */
+  /** The following's shared watch (`FollowingReaderActsProvider`); see the module doc of
+   *  `components/focus-place.ts`. */
   readonly acts?: RefObject<AbortController | undefined>;
   /**
    * Tells the stage whether the view's tree draws the node the address names (`drawn`). The
@@ -193,15 +192,20 @@ const SLOT_TREE = '[role="tree"]';
  * view, keyed on it, so a view turned on is a new one, which takes the focus once.
  */
 export function ViewStage({
+  acts: followingActs,
   box: given,
   children,
 }: {
+  /** The original following's permission for the opening take; see the module doc of
+   *  `components/focus-place.ts`. A later tree-focus take is its own request. */
+  acts?: RefObject<AbortController | undefined>;
   /** The box's element, for a caller that reads it too (`StageSlot`); else the stage's own. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
+  const watchFocus = useDelayedFocus();
   useEffect(() => {
     const stage = box.current;
     if (stage === null) return;
@@ -221,10 +225,16 @@ export function ViewStage({
     // Each take ends at the reader's next act, including its deferred placement and scroll;
     // see the module doc of `components/focus-place.ts`.
     let acts: AbortController;
+    let following: AbortSignal | undefined;
     const place = (to: HTMLElement): void => {
-      if (acts.signal.aborted) return;
-      if (bring) focusOn(to, acts.signal);
-      else to.focus({ preventScroll: true });
+      const signal = acts.signal;
+      if (signal.aborted) return;
+      focusForFollowing(following ?? signal, to, { preventScroll: true });
+      if (bring) {
+        requestAnimationFrame(() => {
+          if (!signal.aborted && document.activeElement === to) bringOnScreen(to);
+        });
+      }
     };
     // True once the focus is placed, or once something other than the view's tree holds it.
     // Nothing holds it on the page itself, or on an element that holds the stage
@@ -260,13 +270,14 @@ export function ViewStage({
     const drawn = new MutationObserver(() => {
       if (take()) drawn.disconnect();
     });
-    const watch = () => {
+    const watch = (original?: AbortSignal) => {
       drawn.disconnect();
-      acts?.abort();
-      acts = abortOnReaderAct(() => drawn.disconnect());
+      following = original;
+      acts = watchFocus(isPageMainFocus, original);
+      acts.signal.addEventListener("abort", () => drawn.disconnect(), { once: true });
       if (!take()) drawn.observe(stage, { childList: true, subtree: true });
     };
-    watch();
+    watch(followingActs?.current?.signal);
     // A focus on the tree itself, where it draws no tab-stop row, starts the take again,
     // whatever held the focus before outside the view: the chord's, or the stage's own once a
     // line left. A focus that moves onto the tree from inside the view - from its Retry, or a
@@ -288,7 +299,7 @@ export function ViewStage({
       stage.removeEventListener("focusin", treeFocused);
       for (const frame of ending) cancelAnimationFrame(frame);
     };
-  }, [box]);
+  }, [box, followingActs, watchFocus]);
   return <StageBox box={box}>{children}</StageBox>;
 }
 
@@ -332,13 +343,4 @@ function StageBox({
       </div>
     </FailedLineLeaves.Provider>
   );
-}
-
-/** Focuses `to` now and brings it on screen next frame while the take remains live;
- *  see the module doc of `components/focus-place.ts`. */
-function focusOn(to: HTMLElement, acts: AbortSignal): void {
-  to.focus({ preventScroll: true });
-  requestAnimationFrame(() => {
-    if (!acts.aborted && document.activeElement === to) bringOnScreen(to);
-  });
 }

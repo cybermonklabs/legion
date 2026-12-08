@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -24,10 +24,12 @@ import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
+import { focusPageMain } from "../../shell/roving";
 import type { OutlineRequest } from "../IssueTree";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
+import { framesByHand } from "../outline-fixtures";
 import { NO_FAILED_READS } from "../outline-reads";
 import { OutlineRequestProvider } from "../outline-request";
 import { KEY_REPORTS, PAGE_CHROME_ATTRIBUTE } from "../page-structure";
@@ -45,6 +47,7 @@ import {
 } from "../page-words";
 import { presetView } from "../presets";
 import { blockReads, Publisher, publishedNames } from "../projection-fixture";
+import { useFollowingReaderActs } from "../reader-acts";
 import { ViewStage } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import { targetNaming } from "../target-naming";
@@ -195,7 +198,7 @@ function Where(): ReactNode {
 function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
-    main.current?.focus();
+    focusPageMain(main.current);
   }, []);
   return (
     <main ref={main} tabIndex={-1}>
@@ -206,7 +209,7 @@ function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
 
 interface Drawn extends RenderResult {
   readonly client: QueryClient;
-  /** Draws the body again with other props, as the page does when its address moves. */
+  /** Draws the body again with other component props, without following a new router address. */
   readonly again: (props: BodyProps) => void;
 }
 
@@ -280,11 +283,25 @@ function publishedStatements(root: TreeNode): PublishedReferences {
   };
 }
 
+function FollowingBody({
+  inPage,
+  staged,
+  ...props
+}: ComponentProps<typeof DecisionsFilterBody> & {
+  readonly inPage: boolean;
+  readonly staged: boolean;
+}): ReactNode {
+  const addressActs = useFollowingReaderActs();
+  const body = <DecisionsFilterBody {...props} {...(inPage ? { addressActs } : {})} />;
+  return staged ? <ViewStage acts={addressActs}>{body}</ViewStage> : body;
+}
+
 /** The body over the issue whose tree holds `children`, with `asks`, `comments` and the
  *  decisions read of `made` as the cache holds them. `made` or `asks` null leaves that read out
  *  of the cache, as before it answers. It is drawn under the names store, with what the page
  *  publishes for the tree's statements published to it and handed to the body
- *  (`publishedStatements`), where a case gives nothing else, and with no names line. */
+ *  (`publishedStatements`), where a case gives nothing else, and with no names line.
+ *  The app-main and stage variants use the actual following's ref; the default body is standalone. */
 function renderBody(
   {
     asks = [],
@@ -367,10 +384,11 @@ function renderBody(
       view ??
       (grown === undefined ? decisionsView : presetView(tree, "decisions", "", new Set()).root);
     const list = drawn ? (
-      <DecisionsFilterBody
+      <FollowingBody
         artifacts={artifactsBySlug(issue)}
         emptyLine={EMPTY_LINE}
         holdsEscape={false}
+        inPage={main || stage}
         isClosed={isClosed}
         issue={issue}
         namesLine={NO_FAILED_READS}
@@ -379,11 +397,11 @@ function renderBody(
         {...(request === undefined ? {} : { request })}
         {...(reveal === undefined ? {} : { reveal })}
         root={tree}
+        staged={stage}
         view={shown}
       />
     ) : null;
-    const staged = stage ? <ViewStage>{list}</ViewStage> : list;
-    const held = main ? <PageChangeMain>{staged}</PageChangeMain> : staged;
+    const held = main ? <PageChangeMain>{list}</PageChangeMain> : list;
     return (
       <MemoryRouter>
         <AppProviders client={client}>
@@ -2204,6 +2222,39 @@ test("a list that holds only the foot, opened by a link inside the app with its 
   view.unmount();
 });
 
+test.each(["reader act", "unrelated focus loss"] as const)(
+  "a cached foot retake yields after a %s before its frame",
+  async (after) => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const frames = framesByHand();
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    let view: Drawn | undefined;
+    try {
+      view = renderBody(FOOT_ONLY, {}, { main: true, stage: true });
+      const main = view.getByRole("main");
+      expect(main, "the cached foot fixture did not reach the app's main focus").toHaveFocus();
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+        expect(document.body).toHaveFocus();
+      }
+      for (let frame = 0; frame < 3; frame += 1) await frames.run();
+      expect(document.activeElement, "the cached foot retake ignored the expired following").toBe(
+        after === "reader act" ? main : document.body
+      );
+    } finally {
+      view?.unmount();
+      elsewhere.remove();
+      frames.restore();
+    }
+  }
+);
+
 // The tester's F6: a Change sent on a decision is a comment anchored to its words. Once it is
 // in the comments read the decision says a change was asked for, leaves the review list for
 // the reader's own decisions, draws no Keep or Change, and draws what the reader asked under
@@ -2692,3 +2743,34 @@ test("a decision address whose row arrives after the reader's act and a live los
     read.mockRestore();
   }
 });
+
+test.each(["reader stays", "reader act"] as const)(
+  "a page request followed by a late Decisions address respects a %s",
+  async (after) => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    let request: OutlineRequest = { focusBranch: false, id: D("minor"), seq: 1 };
+    const view = renderBody(wholeIssue(), {}, { stage: true });
+    try {
+      expect(rowsOfPart(view, "agents")).toEqual([]);
+      view.again({ request });
+      await waitFor(() => expect(focusedRow(view)).toBe(D("minor")));
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+        request = { focusBranch: false, id: "q-open", seq: 2 };
+        view.again({ request });
+        await waitFor(() => expect(focusedRow(view)).toBe("q-open"));
+      }
+      view.again({ request, reveal: D("replaced") });
+      await waitFor(() =>
+        expect(
+          focusedRow(view),
+          "the page request changed its following's address permission"
+        ).toBe(after === "reader stays" ? D("replaced") : "q-open")
+      );
+      expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+    } finally {
+      view.unmount();
+      view.client.clear();
+    }
+  }
+);

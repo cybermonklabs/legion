@@ -53,8 +53,8 @@ import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
 import {
   type MarginDrawer,
-  type MarginDrawerPage,
   MarginSlotProvider,
+  useMarginDrawerState,
 } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { MarginColumn } from "./features/margin/MarginColumn";
@@ -88,6 +88,7 @@ import {
   useKeymap,
 } from "./features/shell/keymap";
 import { RailButton } from "./features/shell/RailButton";
+import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
@@ -609,23 +610,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // so does every move to another issue. Leaving the issue forgets it in the same render, so
   // coming back to it - by a link or by Back - finds it closed, as a load does.
   const detailsIssue = parseIssuePath(location.pathname)?.key;
-  const [detailsFor, setDetailsFor] = useState<string | undefined>(undefined);
-  if (detailsFor !== undefined && detailsFor !== detailsIssue) setDetailsFor(undefined);
-  // What the new page's root hands Details: its words and its address rule
-  // (`features/issue-page/drawer-page.ts`), so that this file imports neither.
-  const [drawerPage, setDrawerPage] = useState<MarginDrawerPage | undefined>(undefined);
-  const detailsDrawer = useMemo<MarginDrawer | undefined>(
-    () =>
-      issueFrame
-        ? {
-            open: detailsFor !== undefined && detailsFor === detailsIssue,
-            page: drawerPage,
-            setOpen: (open: boolean) => setDetailsFor(open ? detailsIssue : undefined),
-            setPage: setDrawerPage,
-          }
-        : undefined,
-    [detailsFor, detailsIssue, drawerPage, issueFrame]
-  );
+  const drawerState = useMarginDrawerState(detailsIssue);
+  const detailsDrawer = issueFrame ? drawerState : undefined;
   // The shell reserves a gutter for a rail only where that rail exists. The collapsed-margin
   // rail exists only where the route has a margin, so it is reserved from exactly the answer
   // `features/margin/Margin.tsx` renders from; two answers that disagree leave 80 px of
@@ -910,7 +896,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           id: "toggle-details",
           keys: "Shift+M",
           label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(!detailsDrawer.open),
+          run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
         },
   ]);
   const login = user.login;
@@ -983,7 +969,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     previousLocation.current = location.key;
     if (!pageChanged || !navigated) return;
     if (workspace.shown && hasPaneFocus()) return;
-    mainRef.current?.focus();
+    focusPageMain(mainRef.current);
   }, [location.key, pageIdentity, workspace.shown]);
 
   const navigation = (

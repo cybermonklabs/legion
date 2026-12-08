@@ -181,10 +181,12 @@ export interface DocumentCompose {
 
 /** A compose the margin shows the reader: a new one, or one whose document a newer selection-bar
  *  action had to wait on (`turnedAway`), or one held for the document the reader came back to.
- *  `seq` tells two showings of one document apart. */
+ * `seq` tells two showings of one document apart; `source` distinguishes a new reader request
+ * from the return of a compose already held for the document. */
 export interface ShownCompose {
   artifact: string;
   seq: number;
+  source: "reader" | "stored";
   turnedAway: boolean;
 }
 
@@ -393,10 +395,13 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   const bridgeWaiters = useRef(new Set<(bridge: DocumentBridge) => void>());
   // The composers on screen that hold a draft, by the name of the send that draft belongs to.
   const composers = useRef(new Map<string, ComposerBridge>());
-  const show = useCallback((artifact: string, turnedAway: boolean) => {
-    sequence.current += 1;
-    setShownCompose({ artifact, seq: sequence.current, turnedAway });
-  }, []);
+  const show = useCallback(
+    (artifact: string, turnedAway: boolean, source: ShownCompose["source"]) => {
+      sequence.current += 1;
+      setShownCompose({ artifact, seq: sequence.current, source, turnedAway });
+    },
+    []
+  );
   // Every change to a document's compose goes through here: the ref the callbacks read, and the
   // same map for the sheet to render. The number a compose opened under is kept past its Send,
   // which hands it to its held send: the composer the reader wrote in stays theirs through it,
@@ -599,7 +604,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         const held = store.get(sendKey);
         if (held !== undefined && held.status !== "refused") {
           if (markId !== undefined) removeMarkOf(artifact, markId);
-          show(artifact, true);
+          show(artifact, true, "reader");
           reject(new Error("the open composer's send is out"));
           return;
         }
@@ -623,7 +628,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         }
         sequence.current += 1;
         publishCompose(artifact, { open: { ...request, reject, resolve }, seq: sequence.current });
-        show(artifact, false);
+        show(artifact, false, "reader");
       }),
     [publishCompose, removeMarkOf, show, store, unsent]
   );
@@ -639,7 +644,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     },
     [publishCompose, removeMarkOf]
   );
-  const revealCompose = useCallback((artifact: string) => show(artifact, false), [show]);
+  const revealCompose = useCallback((artifact: string) => show(artifact, false, "stored"), [show]);
   const retypeCompose = useCallback(
     (artifact: string, kind: ComposerKind): string | undefined => {
       const compose = heldComposes.current.get(artifact);

@@ -30,6 +30,7 @@ import {
 import { holdFirstRequest } from "./editor";
 import { updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { seedReplyNesting } from "./issue-layout-seed";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import {
@@ -50,7 +51,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
+import { detailsRow, liveUpdateTakesTheParentLink, marginSlot } from "./issue-page-h";
 import {
   branchMoreRows,
   expectActivePreset,
@@ -954,6 +955,18 @@ test("a reply to a turn of the history that lands after a live update took away 
       await field.press("Enter");
       const send = await held;
       await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parent);
+      // The history reads this live change separately from the issue. Its entry and place
+      // keeping must land before the held reply's scroll baseline is measured.
+      const parentChange = (await getIssueEvents(seeded.key, { order: "desc" })).find(
+        (event) => event.type === "issue.updated"
+      );
+      if (parentChange === undefined)
+        throw new Error(`${seeded.key} recorded no issue.updated for the parent change`);
+      await expect(
+        marginSlot(page).locator(`[data-history-entry="event:${parentChange.id}"]`),
+        "the parent change has not landed in Details' separately read history"
+      ).toHaveCount(1);
+      await nextFrames(page);
       const offsets = await scrollOffsets(page);
       const before = await offsets();
       const moves = await watchLandingFocus(page);
@@ -2598,4 +2611,55 @@ test("a key of the reader's that drops the focused row from the view hands the f
       )
       .toBe(true);
   });
+});
+
+// WebKit: removing a focused control sends no focusout, before the writer's held frame resumes.
+// SLOW(>=2s): Reply's caret placement is held across a parent-link removal from the live feed.
+test("a held Reply caret yields after the reader moves to a parent link that a live update removes @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "WFR", name: "A delayed writer caret" });
+      const parent = await createIssue({ project: "WFR", title: "The reader's later place" });
+      const issue = await createIssue({
+        parent: parent.key,
+        project: "WFR",
+        title: "Reply waits for its frame",
+      });
+      const comment = await createComment(issue.key, {
+        body: "A comment whose Reply opens the line.",
+      });
+      return { comment: comment.id, key: issue.key, parent: parent.key };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectOpeningLanded(page);
+      await openDetails(page);
+      await focusRow(page, seeded.comment);
+      await nextFrames(page);
+      await holdFrames(page);
+      try {
+        await page.keyboard.press("r");
+        await expect(composerTarget(page)).toBeVisible();
+        expect(await heldFrameCount(page), "Reply queued no held frame").toBeGreaterThan(0);
+        const parent = detailsRow(page, "Parent").getByRole("link", {
+          exact: true,
+          name: seeded.parent,
+        });
+        await parent.focus();
+        await expect(parent).toBeFocused();
+        await page.keyboard.press("Shift");
+        await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parent);
+        const offsets = await scrollOffsets(page);
+        const before = await offsets();
+        await releaseFrames(page);
+        await nextFrames(page);
+        await expectStillOnBody(page, offsets, before, "the expired Reply caret placement resumed");
+      } finally {
+        await releaseFrames(page);
+      }
+    }
+  );
 });

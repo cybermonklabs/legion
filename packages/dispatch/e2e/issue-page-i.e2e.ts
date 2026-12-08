@@ -52,6 +52,7 @@ import {
 } from "./api";
 import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -75,7 +76,15 @@ import {
   SPINE_REQUIREMENTS,
   SPINE_SPEC,
 } from "./issue-layout-seed-text";
-import { filterRow, gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
+import {
+  detailsClose,
+  filterRow,
+  gotoIssue,
+  issuePage,
+  openDetails,
+  phase,
+  presetToggle,
+} from "./issue-page";
 import {
   DESKTOP,
   type DrawnRow,
@@ -95,6 +104,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   branchMoreIndents,
   branchMoreRows,
@@ -5143,6 +5153,62 @@ test("Tab from a row's editor stops at the references button of the node's own b
         "Tab from the statement's references button did not go past every other block's to the first tab stop after the editor's box"
       ).toBeFocused();
       await expect(editable, "Tab out of the editor's box did not end the editing").toHaveCount(0);
+    }
+  );
+});
+
+// WebKit: removing a focused control sends no focusout, before a chord's held frame resumes.
+// SLOW(>=2s): a view chord is held across a parent-link removal delivered by the live feed.
+test("a held Conversation chord yields after the reader moves to a parent link that a live update removes @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "VCH", name: "A delayed view chord" });
+      const parent = await createIssue({ project: "VCH", title: "The reader's later place" });
+      const issue = await createIssue({
+        parent: parent.key,
+        project: "VCH",
+        title: "Conversation waits for its frame",
+      });
+      await createComment(issue.key, { body: "A row for the chord to reach." });
+      return { key: issue.key, parent: parent.key };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}`);
+      await expect(
+        page.locator("[data-dashboard]"),
+        "the opening issue view is Dashboard"
+      ).toBeVisible();
+      await openDetails(page);
+      await detailsClose(page).focus();
+      await expect(detailsClose(page)).toBeFocused();
+      await nextFrames(page);
+      await holdFrames(page);
+      try {
+        await page.keyboard.press("t");
+        await page.keyboard.press("c");
+        await expect(page).toHaveURL(`/issues/${seeded.key}/conversation`);
+        expect(await heldFrameCount(page), "the view chord queued no held frame").toBeGreaterThan(
+          0
+        );
+        const parent = detailsRow(page, "Parent").getByRole("link", {
+          exact: true,
+          name: seeded.parent,
+        });
+        await parent.focus();
+        await expect(parent).toBeFocused();
+        await page.keyboard.press("Shift");
+        await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parent);
+        const offsets = await scrollOffsets(page);
+        const before = await offsets();
+        await releaseFrames(page);
+        await nextFrames(page);
+        await expectStillOnBody(page, offsets, before, "the expired Conversation chord resumed");
+      } finally {
+        await releaseFrames(page);
+      }
     }
   );
 });

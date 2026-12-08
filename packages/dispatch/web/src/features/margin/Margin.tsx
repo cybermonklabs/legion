@@ -71,17 +71,17 @@ export function Margin({
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth));
   };
-  // Each compose the margin shows - a new one, one a newer selection-bar action had to wait on,
-  // or one held for the document the reader came back to - is the reader's to see, so the rail
-  // opens for it; collapsing the rail with a compose open keeps it collapsed.
-  // In the new issue page's frame a closed Details opens for it the same way.
+  // Each new showing of a compose opens the rail; collapsing it while that compose is on
+  // screen keeps it collapsed. In the issue page's frame, a new reader request opens Details,
+  // while a stored compose's return preserves the following's explicit reader close.
   const { shownCompose } = useMargin();
   const handledCompose = useRef(shownCompose);
   useEffect(() => {
     if (shownCompose === handledCompose.current) return;
     handledCompose.current = shownCompose;
     if (shownCompose !== undefined && railShown) onCollapsedChange?.(false);
-    if (shownCompose !== undefined && drawer !== undefined && !drawer.open) drawer.setOpen(true);
+    if (shownCompose !== undefined && drawer !== undefined && !drawer.open)
+      drawer.setOpen(true, shownCompose.source === "reader" ? "reader" : "automatic");
   }, [drawer, onCollapsedChange, railShown, shownCompose]);
   // Opens Details for a picked card or an address's first card while its watch is live; see the
   // module doc of `components/focus-place.ts`.
@@ -99,7 +99,8 @@ export function Margin({
       addressActs.current?.signal.aborted !== true;
     handledCard.current = pickedCard;
     handledLanding.current = landedCard;
-    if ((picked || landed) && drawer !== undefined && !drawer.open) drawer.setOpen(true);
+    if ((picked || landed) && drawer !== undefined && !drawer.open)
+      drawer.setOpen(true, picked ? "reader" : "automatic");
   }, [addressActs, drawer, landedCard, pickedCard, routeMarked]);
 
   if (drawer !== undefined) {
@@ -271,7 +272,7 @@ function DetailsDrawer({
   // under it does not scroll, and Escape closes it and gives the focus back (`useDialog`).
   const sheet = useDialog<HTMLElement>({
     initialFocusRef: closeButton,
-    onClose: () => setOpenNow.current(false),
+    onClose: () => setOpenNow.current(false, "reader"),
     open: open && isPhoneViewport,
   });
   // An open dialog masks every global binding, `Shift+M` among them, so the sheet binds its own
@@ -288,7 +289,7 @@ function DetailsDrawer({
             id: "details.close",
             keys: "Shift+M",
             label: "Open or close Details",
-            run: () => setOpenNow.current(false),
+            run: () => setOpenNow.current(false, "reader"),
             when: () => document.activeElement?.closest('[role="dialog"]') === box.current,
           },
         ]
@@ -338,7 +339,7 @@ function DetailsDrawer({
       if (dialogOpen()) return;
       if (box.current?.querySelector('[role="menu"]') != null) return;
       event.preventDefault();
-      setOpenNow.current(false);
+      setOpenNow.current(false, "reader");
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => {
@@ -368,7 +369,7 @@ function DetailsDrawer({
         link.getAttribute("target") === null &&
         link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
       ) {
-        setOpenNow.current(false);
+        setOpenNow.current(false, "automatic");
       }
     };
     drawerBox.addEventListener("click", closeOnLink, true);
@@ -383,7 +384,7 @@ function DetailsDrawer({
           aria-hidden="true"
           className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
           data-testid="details-shade"
-          onClick={() => setOpen(false)}
+          onClick={() => setOpen(false, "reader")}
         />
       ) : null}
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal only applies while the phone's sheet is an open dialog */}
@@ -420,7 +421,7 @@ function DetailsDrawer({
             <button
               className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
               data-testid="details-close"
-              onClick={() => setOpen(false)}
+              onClick={() => setOpen(false, "reader")}
               ref={closeButton}
               type="button"
               {...page.chrome}

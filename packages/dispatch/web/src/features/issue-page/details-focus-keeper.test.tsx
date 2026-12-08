@@ -1165,7 +1165,7 @@ function NewPageRoot(): ReactNode {
   useFillMarginSlot(fillDetails);
   const drawer = useMarginDrawer();
   return (
-    <button onClick={() => drawer?.setOpen(true)} type="button">
+    <button onClick={() => drawer?.setOpen(true, "reader")} type="button">
       Open Details
     </button>
   );

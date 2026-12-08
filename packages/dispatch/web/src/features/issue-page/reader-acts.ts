@@ -1,3 +1,22 @@
+import {
+  createContext,
+  createElement,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
+
+import { watchFocusLeaving } from "../shell/roving";
+import { dialogOpenWithin } from "../shell/useDialog";
+import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { FAILED_READ_RETRY } from "./slots/failed-read-line";
+import { useFollowing } from "./slots/following";
+import { TAB_STOP_ROW } from "./tree-focus";
+
 /** A reader's own acts, any of which ends the page's own placing of the focus - the tree's
  *  (`IssueTree.tsx`), and the caret's in the row being edited (`useNodeEditing.ts`): a key, a
  *  press, a wheel and a touch. */
@@ -18,4 +37,120 @@ export function abortOnReaderAct(then?: () => void): AbortController {
     );
   }
   return acts;
+}
+
+/**
+ * Starts each delayed landing at its act and ends the previous one, or the last at unmount.
+ * `destination` names the act's stops beside its source; `focusForFollowing` marks placements
+ * by the same following. See `components/focus-place.ts`'s module doc. Its signal also ends it.
+ */
+export function useDelayedFocus(): (
+  destination: (into: Node) => boolean,
+  following?: AbortSignal
+) => AbortController {
+  const pending = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => pending.current?.abort(), []);
+  return useCallback((destination, following) => {
+    pending.current?.abort();
+    const source = document.activeElement;
+    const landing = abortOnReaderAct();
+    pending.current = landing;
+    const stop = watchFocusLeaving(
+      (into) =>
+        into === source || isFollowingFocus(following ?? landing.signal, into) || destination(into),
+      () => landing.abort()
+    );
+    landing.signal.addEventListener("abort", stop, { once: true });
+    if (following?.aborted === true) landing.abort();
+    else {
+      following?.addEventListener("abort", () => landing.abort(), {
+        once: true,
+        signal: landing.signal,
+      });
+    }
+    return landing;
+  }, []);
+}
+
+let focusingFollowing: AbortSignal | undefined;
+let followingTarget: HTMLElement | undefined;
+
+/** Marks a view's synchronous placement for its following's watch, without renewing permission;
+ * see the module doc of `components/focus-place.ts`. */
+export function focusForFollowing(
+  following: AbortSignal | undefined,
+  element: HTMLElement,
+  options?: FocusOptions
+): void {
+  const previousFollowing = focusingFollowing;
+  const previousTarget = followingTarget;
+  focusingFollowing = following;
+  followingTarget = element;
+  try {
+    element.focus(options);
+  } finally {
+    focusingFollowing = previousFollowing;
+    followingTarget = previousTarget;
+  }
+}
+
+function isFollowingFocus(following: AbortSignal | undefined, element: Node): boolean {
+  return following !== undefined && following === focusingFollowing && element === followingTarget;
+}
+
+type ReaderActs = RefObject<AbortController | undefined>;
+
+const FollowingReaderActs = createContext<ReaderActs | undefined>(undefined);
+
+/**
+ * One watch per following, above the issue read and shared by the stage and Details' portal.
+ * The shell's main stop, the stage's opening stop and Details' address stops belong to that
+ * navigation; see the module doc of `components/focus-place.ts`.
+ */
+export function FollowingReaderActsProvider({ children }: { children: ReactNode }): ReactNode {
+  const following = useFollowing();
+  const acts = useRef<AbortController | undefined>(undefined);
+  return createElement(
+    FollowingReaderActs.Provider,
+    { value: acts },
+    createElement(FollowingReaderActsWatch, { into: acts, key: following }),
+    children
+  );
+}
+
+/** Starts the keyed watch before the page's sibling layout effects read its ref. */
+function FollowingReaderActsWatch({ into }: { into: ReaderActs }): null {
+  const watch = useDelayedFocus();
+  useLayoutEffect(() => {
+    const landing = watch(
+      (into) =>
+        (into instanceof Element &&
+          into.matches(
+            `main, ${TAB_STOP_ROW}, [role="tree"], ${FAILED_READ_RETRY}, aside[${DETAILS_ATTRIBUTE}] [data-testid="details-close"], [data-testid="issue-history"], [data-details-row="collaborators"] button`
+          )) ||
+        detailsDialogOpeningFocus(into)
+    );
+    into.current = landing;
+    return () => landing.abort();
+  }, [into, watch]);
+  return null;
+}
+
+/** The following's watch, supplied before the issue read by `FollowingReaderActsProvider`. */
+export function useFollowingReaderActs(): ReaderActs {
+  const acts = useContext(FollowingReaderActs);
+  if (acts === undefined) throw new Error("the issue page has no following's reader-act watch");
+  return acts;
+}
+
+/** Details' own modal stop as `useDialog` opens it, before it registers the open dialog. */
+export function detailsDialogOpeningFocus(into: Node): boolean {
+  return (
+    into instanceof HTMLElement &&
+    into ===
+      document.querySelector(
+        `aside[${DETAILS_ATTRIBUTE}][role="dialog"][aria-modal="true"]:not([hidden])`
+      ) &&
+    !dialogOpenWithin([into])
+  );
 }

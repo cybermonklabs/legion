@@ -107,6 +107,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { DetailsSlot } from "./slots/details";
@@ -201,6 +202,7 @@ function filesRow(): HTMLElement {
 
 /** An open Details drawer, whose `setOpen` and `setPage` do nothing. */
 const OPEN_DRAWER: MarginDrawer = {
+  closedByReader: () => false,
   open: true,
   setOpen: () => undefined,
   setPage: () => undefined,
@@ -242,16 +244,18 @@ function renderDetails(
         <MarginProvider>
           <ReferenceNamesProvider>
             <MarginSlotProvider drawer={inDrawer}>
-              <NoTooltips>
-                <CachedIssue>
-                  {(details, state) => (
-                    <>
-                      {beside?.(details)}
-                      <Details issue={details} state={state} />
-                    </>
-                  )}
-                </CachedIssue>
-              </NoTooltips>
+              <FollowingReaderActsProvider>
+                <NoTooltips>
+                  <CachedIssue>
+                    {(details, state) => (
+                      <>
+                        {beside?.(details)}
+                        <Details issue={details} state={state} />
+                      </>
+                    )}
+                  </CachedIssue>
+                </NoTooltips>
+              </FollowingReaderActsProvider>
             </MarginSlotProvider>
           </ReferenceNamesProvider>
         </MarginProvider>
@@ -4969,7 +4973,9 @@ function renderDetailsDrawer(details: IssueDetails) {
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
               <div data-testid="sheet-body">
                 <MarginBody />
@@ -5926,7 +5932,9 @@ test("the margin's own cards are drawn only while a document's editor is on the 
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <MarginBody />
             <DocumentEditor />
           </MarginSlotProvider>
@@ -5980,7 +5988,9 @@ test("a request for the Labels row opens a closed Development in the drawer that
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
               <MarginBody />
             </aside>
@@ -6073,7 +6083,9 @@ function renderWithKeys(details: IssueDetails) {
           <IssueKeys />
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
-              <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+              <FollowingReaderActsProvider>
+                <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+              </FollowingReaderActsProvider>
               <MarginBody />
             </MarginSlotProvider>
           </MarginProvider>
@@ -6198,7 +6210,9 @@ test("with Details closed, l is on for the labels control, and off while its row
           <IssueKeys />
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
-              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              <FollowingReaderActsProvider>
+                <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              </FollowingReaderActsProvider>
               {/* Closed, as the drawer draws it (`Margin.tsx`): `hidden`, which a browser draws
                   as `display: none` and happy-dom draws as nothing at all. */}
               <aside hidden style={{ display: "none" }} {...{ [DETAILS_ATTRIBUTE]: "" }}>

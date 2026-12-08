@@ -23,6 +23,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
+import { focusPageMain } from "../../shell/roving";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
@@ -348,7 +349,7 @@ function renderBody(
                 <IssueScope />
                 <Place />
                 <Publisher published={names} />
-                <ViewStage>
+                <ViewStage {...(addressActs === undefined ? {} : { acts: addressActs })}>
                   <PlanFilterBody
                     {...(addressActs === undefined ? {} : { addressActs })}
                     artifacts={artifacts}
@@ -1709,7 +1710,7 @@ test("a Retry drawn while the element around the view holds the focus takes it",
   const root = issue([task("t1")]);
   const view = renderBody(root, { container: main, reads: { state: "waiting" } });
   try {
-    act(() => main.focus());
+    act(() => focusPageMain(main));
     expect(document.activeElement).toBe(main);
     view.redraw(root, failed([], "plan"));
     await settled();

@@ -188,10 +188,10 @@ export function VerificationFilterBody({
   view,
   whole,
 }: {
-  /** The reader's acts since they followed the address: a controller their first act aborts,
-   *  which the stage starts once for each following (`StageSlot`'s `ReaderActsWatch`) and the
-   *  landing reads, as the Spec view's does (`SpecFilterBody`'s `addressActs`). None where the
-   *  body is drawn without the stage, which then lands as where the reader made no act. */
+  /** The original following's shared watch, started above the issue read by
+   *  `FollowingReaderActsProvider` and passed through the stage. Its keyed watcher lays out
+   *  before the page and views; see the module doc of `components/focus-place.ts`.
+   *  Absent when this body is mounted without the page host. */
   addressActs?: RefObject<AbortController | undefined>;
   /** The node the address names (`named`, its id) and the call told whether the body draws a row
    *  of it with the reader's chip applied (`tell`), before the browser paints and again as what

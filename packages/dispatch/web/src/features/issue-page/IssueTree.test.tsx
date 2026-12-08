@@ -120,6 +120,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { EditorBox } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
@@ -9349,9 +9350,11 @@ test("the outline says the issue holds nothing only once the reads its nodes com
         <QueryClientProvider client={client}>
           <KeymapProvider>
             <MarginProvider>
-              <ProvidersSlot issue={issue} route={route}>
-                <BodySlot issue={issue} route={route} />
-              </ProvidersSlot>
+              <FollowingReaderActsProvider>
+                <ProvidersSlot issue={issue} route={route}>
+                  <BodySlot issue={issue} route={route} />
+                </ProvidersSlot>
+              </FollowingReaderActsProvider>
             </MarginProvider>
           </KeymapProvider>
         </QueryClientProvider>
@@ -9581,9 +9584,11 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
-            <ProvidersSlot issue={issue} route={route}>
-              {shown ? <BodySlot issue={issue} route={route} /> : null}
-            </ProvidersSlot>
+            <FollowingReaderActsProvider>
+              <ProvidersSlot issue={issue} route={route}>
+                {shown ? <BodySlot issue={issue} route={route} /> : null}
+              </ProvidersSlot>
+            </FollowingReaderActsProvider>
           </MarginProvider>
         </KeymapProvider>
       </QueryClientProvider>
@@ -9627,10 +9632,12 @@ function AddressedBody({
   held.navigate = useNavigate();
   const route = parseIssuePath(pathname, search) ?? ({ key: KEY, kind: "issue" } as const);
   return (
-    <ProvidersSlot issue={issue} route={route}>
-      <IssueScope />
-      <Slot issue={issue} route={route} />
-    </ProvidersSlot>
+    <FollowingReaderActsProvider>
+      <ProvidersSlot issue={issue} route={route}>
+        <IssueScope />
+        <Slot issue={issue} route={route} />
+      </ProvidersSlot>
+    </FollowingReaderActsProvider>
   );
 }
 

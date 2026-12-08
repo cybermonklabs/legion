@@ -80,6 +80,7 @@ import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./o
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 
@@ -784,7 +785,12 @@ function ShellDetails({ children, held }: { children: ReactNode; held: HeldDetai
   const [open, setOpen] = useState(true);
   held.open = open;
   held.setOpen = setOpen;
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return <MarginSlotProvider drawer={drawer}>{children}</MarginSlotProvider>;
 }
 
@@ -4964,7 +4970,12 @@ describe("the history is the issue's one timeline", () => {
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     queryClient.setQueryData(["agents"], []);
-    const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
+    const drawer: MarginDrawer = {
+      closedByReader: () => false,
+      open: true,
+      setOpen: () => undefined,
+      setPage: () => undefined,
+    };
     const issue = {
       artifacts: [],
       key: KEY,
@@ -4974,9 +4985,11 @@ describe("the history is the issue's one timeline", () => {
     const { unmount } = render(
       <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
         <QueryClientProvider client={queryClient}>
-          <MarginSlotProvider drawer={drawer}>
-            <DetailsHistory issue={issue} state={undefined} />
-          </MarginSlotProvider>
+          <FollowingReaderActsProvider>
+            <MarginSlotProvider drawer={drawer}>
+              <DetailsHistory issue={issue} state={undefined} />
+            </MarginSlotProvider>
+          </FollowingReaderActsProvider>
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -5596,14 +5609,21 @@ function DetailsAtAddress({ hold }: { hold: AddressHold }): ReactNode {
   hold.isOpen = open;
   hold.navigate = useNavigate();
   hold.open = setOpen;
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return (
-    <MarginSlotProvider drawer={drawer}>
-      <DetailsHistory
-        issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
-        state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
-      />
-    </MarginSlotProvider>
+    <FollowingReaderActsProvider>
+      <MarginSlotProvider drawer={drawer}>
+        <DetailsHistory
+          issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
+          state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+        />
+      </MarginSlotProvider>
+    </FollowingReaderActsProvider>
   );
 }
 

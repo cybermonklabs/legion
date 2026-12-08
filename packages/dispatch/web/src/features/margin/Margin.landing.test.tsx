@@ -246,7 +246,10 @@ function Details({
 }): ReactNode {
   const [open, setOpen] = useState(openAtLoad);
   const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
-  const drawer = useMemo<MarginDrawer>(() => ({ open, page, setOpen, setPage }), [open, page]);
+  const drawer = useMemo<MarginDrawer>(
+    () => ({ closedByReader: () => false, open, page, setOpen, setPage }),
+    [open, page]
+  );
   return (
     <MarginSlotProvider drawer={drawer} drawsSlot>
       <NewPageRoot fills={fills} />

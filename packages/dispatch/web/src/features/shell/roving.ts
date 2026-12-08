@@ -25,6 +25,26 @@ export function focusIsLoose(place: Element | null): boolean {
   return focusOnDocument() || (place !== null && document.activeElement?.contains(place) === true);
 }
 
+let focusingPageMain: HTMLElement | null = null;
+
+/** AppShell's page-change hand-off, distinguished from another focus on main;
+ * see the module doc of `components/focus-place.ts`. */
+export function focusPageMain(main: HTMLElement | null): void {
+  if (main === null) return;
+  const previous = focusingPageMain;
+  focusingPageMain = main;
+  try {
+    main.focus();
+  } finally {
+    focusingPageMain = previous;
+  }
+}
+
+/** Whether AppShell is synchronously placing its page-change focus on this exact element. */
+export function isPageMainFocus(element: Node): boolean {
+  return element === focusingPageMain;
+}
+
 /**
  * Watches whether the reader moves the focus out of a place: from the call on, the first focus
  * that lands on a node `stays` does not accept, or the first pointer press on one, calls `moved`

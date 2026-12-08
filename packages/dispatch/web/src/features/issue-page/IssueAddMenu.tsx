@@ -300,7 +300,7 @@ export function IssueAddMenu({
           const inHeader = control?.closest(ISSUE_HEADER) != null;
           const shut = control?.closest("[hidden]") != null;
           if (drawer !== undefined && (inHeader ? drawer.open : shut && !drawer.open)) {
-            drawer.setOpen(!inHeader);
+            drawer.setOpen(!inHeader, inHeader ? "automatic" : "reader");
             requestAnimationFrame(() => requestAnimationFrame(reach));
             return;
           }

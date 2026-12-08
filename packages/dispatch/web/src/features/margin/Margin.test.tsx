@@ -8,6 +8,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { RegisterRouteDocument } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
+import { nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -18,6 +19,8 @@ import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
 import { issueAsk } from "../inbox/inbox-fixture";
+import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
+import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
@@ -2657,3 +2660,69 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     listArtifactAsks.mockRestore();
   }
 });
+
+test.each(["reader request", "stored arrival"] as const)(
+  "after the reader closes Details, a compose's %s keeps its own opening behavior",
+  async (source) => {
+    const user = userEvent.setup();
+    const client = detailsDrawerClient();
+    const viewport = stubViewport(DESKTOP_WIDTH);
+    const fill: MarginFill = (content) => content;
+    const held: { cancel?: () => void; arrive?: () => void } = {};
+    function Composes(): ReactNode {
+      // Details mounts its composer through the page's fill, not directly in the drawer shell.
+      useFillMarginSlot(fill);
+      const { cancelCompose, composes, revealCompose } = useMargin();
+      held.arrive = () => revealCompose(markComposerAnchor.artifact);
+      held.cancel = () => {
+        const compose = composes.get(markComposerAnchor.artifact);
+        if (compose?.open !== undefined) cancelCompose(markComposerAnchor.artifact, compose.seq);
+      };
+      return <MarkComposerProbe />;
+    }
+    const view = render(
+      <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+        <QueryClientProvider client={client}>
+          <DetailsDrawerShell>
+            <Composes />
+          </DetailsDrawerShell>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Compose first" }));
+      const composer = await screen.findByRole("form", { name: "Comment composer" });
+      const field = within(composer).getByRole("textbox", { name: "Comment" });
+      await user.click(field);
+      await user.paste("Still the reader's draft");
+      const drawer = screen.getByTestId("desktop-margin-shell");
+      expect(drawer).not.toHaveAttribute("hidden");
+      await user.click(screen.getByTestId("details-close"));
+      expect(drawer, "the setup did not close Details").toHaveAttribute("hidden");
+      if (source === "reader request") {
+        await user.click(screen.getByRole("button", { name: "Compose second" }));
+        await act(nextFrame);
+        expect(drawer, "a new reader compose did not reopen Details").not.toHaveAttribute("hidden");
+        expect(
+          within(screen.getByRole("form", { name: "Comment composer" })).getByText("second")
+        ).toBeDefined();
+      } else {
+        act(() => held.arrive?.());
+        await act(nextFrame);
+        expect(drawer, "a stored compose arrival reopened reader-closed Details").toHaveAttribute(
+          "hidden"
+        );
+        expect(composer.isConnected, "the stored arrival lost the held composer").toBe(true);
+        expect(field).toHaveValue("Still the reader's draft");
+      }
+    } finally {
+      await act(async () => {
+        held.cancel?.();
+        await Promise.resolve();
+      });
+      view.unmount();
+      client.clear();
+      viewport();
+    }
+  }
+);

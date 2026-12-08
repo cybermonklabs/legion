@@ -48,7 +48,7 @@ import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
-import { abortOnReaderAct } from "./reader-acts";
+import { abortOnReaderAct, focusForFollowing } from "./reader-acts";
 import { FAILED_READ_RETRY, FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
@@ -847,7 +847,10 @@ export function IssueTree({
     const asked = landingAsked.current;
     if (asked?.row === row && !asked.signal.aborted) return;
     const landed = landingReport === undefined ? undefined : () => reportHere(landingReport);
-    landingAsked.current = { row, signal: landOnRow(row, onScreenHold, landed).signal };
+    landingAsked.current = {
+      row,
+      signal: landOnRow(row, onScreenHold, landed, addressActs?.current?.signal).signal,
+    };
   }, [
     addressActs,
     focusReveal,
@@ -1512,7 +1515,7 @@ export function landOnRow(
     if (!row.isConnected) return;
     const now = document.activeElement;
     if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
-    row.focus({ preventScroll: true });
+    focusForFollowing(acts, row, { preventScroll: true });
     if (row.contains(document.activeElement)) landed?.();
     bringOnScreen(row);
     holdInPlaceOf(row, held);

@@ -48,7 +48,7 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
-import { abortOnReaderAct } from "../reader-acts";
+import { abortOnReaderAct, focusForFollowing } from "../reader-acts";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
@@ -372,8 +372,9 @@ export function DecisionsFilterBody({
   useEffect(() => {
     if (wanted === undefined) return;
     setWanted(undefined);
-    rowOf(body.current, wanted)?.focus();
-  }, [wanted]);
+    const row = rowOf(body.current, wanted);
+    if (row !== null) focusForFollowing(addressActs?.current?.signal, row);
+  }, [addressActs, wanted]);
 
   // What the page asked for, each ask acted on once. The page holds what an outline or a view
   // took, so a view drawn again does not act on the last ask twice (`outline-request.tsx`).
@@ -408,7 +409,8 @@ export function DecisionsFilterBody({
     const row = rowOf(body.current, entry.node.id);
     if (row === null) return;
     taken.current = reveal;
-    if ((addressActs ?? opening).current?.signal.aborted !== true) row.focus();
+    if ((addressActs ?? opening).current?.signal.aborted !== true)
+      focusForFollowing((addressActs ?? opening).current?.signal, row);
   }, [addressActs, drawn, partOf, reveal, writeUps]);
   // Whether the list draws the node the address names, which the page is told
   // (`onRevealDrawn`), so that where it does not the outline is drawn in the view's place and
@@ -452,10 +454,10 @@ export function DecisionsFilterBody({
     const control = footControl.current;
     if (!readsHeld || control === null) return false;
     if (body.current?.querySelector(STOP_ROW) != null) return false;
-    control.focus();
+    focusForFollowing(addressActs?.current?.signal, control);
     footPlaced.current = document.activeElement === control;
     return true;
-  }, [readsHeld]);
+  }, [addressActs, readsHeld]);
   // The tree element takes the focus only to pass it on: to the list's tab stop, else to the
   // foot's control where `placeFoot` lets it take it. `t d` focuses the tree where it finds no
   // tab stop in it (`useIssueKeymap.ts`), and a list that holds only the foot has none. Where

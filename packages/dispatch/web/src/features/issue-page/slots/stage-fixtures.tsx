@@ -22,6 +22,7 @@ import { KeymapProvider } from "../../shell/KeymapProvider";
 import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import type { Preset } from "../page-words";
+import { FollowingReaderActsProvider } from "../reader-acts";
 import { FAILED_READ_RETRY } from "./failed-read-line";
 import { ProvidersSlot } from "./providers";
 import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
@@ -64,7 +65,7 @@ interface StageProps extends StageViews {
  *  page's root draws it (`IssueOutlinePage.tsx`): the route read from the address at every
  *  render, and the slots `filled` and `views` give where the case gives them. `held.navigate`
  *  moves the router, as a press of a view's control does. */
-function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
+export function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
   const { pathname, search } = useLocation();
   held.navigate = useNavigate();
   const route = parseIssuePath(pathname, search);
@@ -91,7 +92,9 @@ export function AppProviders({
     <QueryClientProvider client={client}>
       <KeymapProvider>
         <MarginProvider>
-          <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+          <FollowingReaderActsProvider>
+            <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+          </FollowingReaderActsProvider>
         </MarginProvider>
       </KeymapProvider>
     </QueryClientProvider>

@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -10,16 +10,20 @@ import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { controlBar } from "./chips-line";
 import { jump, onFakeClock } from "./fake-clock";
-import { answerAgentStates } from "./send-answers";
+import { nextFrame } from "./frames";
 import { installResizeObserver } from "./scroll-box";
+import { answerAgentStates } from "./send-answers";
+import { userOnFakeClock } from "./user";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
 // route). A module's first compile is not what a wait is for, and a load a row starts and ends
-// before lands in a later row as React's report of a suspended resource outside `act`. So the
-// three modules are loaded here, with the test file, and no row starts or waits for that load.
+// before lands in a later row as React's report of a suspended resource outside `act`. These
+// modules are loaded here, with the test file, and no row starts or waits for that load.
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
+import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
+import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
@@ -131,7 +135,8 @@ function renderShellAt(
   inbox: InboxRow[] = [],
   unreadThreads = 0,
   listedAgents: Agent[] = [],
-  at = "/issues/CORE-1/children"
+  at = "/issues/CORE-1/children",
+  readIssue: () => Promise<IssueDetails> = async () => issue
 ): QueryClient {
   setViewport(width);
   api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
@@ -182,7 +187,7 @@ function renderShellAt(
   api.getMyState = async () => ({
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
-  api.getIssue = async () => issue;
+  api.getIssue = readIssue;
   api.getInbox = async () => inbox;
   api.listProjects = async () => [
     {
@@ -562,16 +567,80 @@ test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focus
     expect(screen.getByTestId("sidebar-rail")).toBeTruthy();
     act(() => upload.focus());
     expect(upload).toHaveFocus();
-    fireEvent.keyDown(upload, { key: "S", shiftKey: true });
-    expect(screen.queryByTestId("sidebar-rail")).toBeNull();
-    sizes.resize();
-    expect(within(bar).queryByRole("button", { name: "Upload" })).toBeNull();
-    expect(within(bar).getByRole("button", { name: "More" })).toHaveFocus();
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      await user.keyboard("{Shift>}S{/Shift}");
+      expect(screen.queryByTestId("sidebar-rail")).toBeNull();
+      sizes.resize();
+      expect(within(bar).queryByRole("button", { name: "Upload" })).toBeNull();
+      expect(within(bar).getByRole("button", { name: "More" })).toHaveFocus();
+    });
     // The sidebar Shift+S showed reads what it lists; its answers land inside the row.
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   } finally {
     boxes.mockRestore();
     sizes.restore();
     window.localStorage.removeItem(sidebar);
+  }
+});
+
+test("Shift+M then Close before the issue read answers keeps the followed address from reopening Details", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<IssueDetails>();
+  let reads = 0;
+  const client = renderShellAt(
+    1440,
+    [],
+    0,
+    [],
+    "/issues/CORE-1/collaborators?issue_page=new",
+    () => {
+      reads += 1;
+      return answer.promise;
+    }
+  );
+  const outlineReads = [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
+    agents: [],
+    issue_key: issue.key,
+    legion_registry: "ok",
+    people: [],
+  });
+  try {
+    await screen.findByText("Loading issue…");
+    expect(reads, "the issue read was not held").toBeGreaterThan(0);
+    expect(screen.queryByTestId("issue-column")).toBeNull();
+    const drawer = screen.getByTestId("desktop-margin-shell");
+    expect(drawer).toHaveAttribute("hidden");
+    await user.keyboard("{Shift>}M{/Shift}");
+    expect(drawer, "Shift+M did not open Details before the read answered").not.toHaveAttribute(
+      "hidden"
+    );
+    await user.click(screen.getByTestId("details-close"));
+    expect(drawer, "Close did not close Details before the read answered").toHaveAttribute(
+      "hidden"
+    );
+    const reader = screen.getByRole("link", { name: "Skip to content" });
+    act(() => reader.focus());
+    expect(reader).toHaveFocus();
+    await act(async () => answer.resolve(issue));
+    await screen.findByTestId("issue-column");
+    await act(nextFrame);
+    await act(nextFrame);
+    expect(
+      document.activeElement,
+      "the held address reopened reader-closed Details and focused Close"
+    ).toBe(reader);
+    expect(drawer, "the held address reopened reader-closed Details").toHaveAttribute("hidden");
+  } finally {
+    cleanup();
+    client.clear();
+    collaborators.mockRestore();
+    for (const read of outlineReads) read.mockRestore();
   }
 });

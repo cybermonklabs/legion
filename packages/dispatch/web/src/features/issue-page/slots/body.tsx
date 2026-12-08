@@ -1,12 +1,4 @@
-import {
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-} from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -38,14 +30,14 @@ import { useOutlineRequest } from "../outline-request";
 import { KEY_REPORTS } from "../page-structure";
 import { ADDRESS_FALLBACK_WORDS, EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
-import { abortOnReaderAct } from "../reader-acts";
+import { useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { specSummary } from "../spec-summary";
 import { FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
 
 /** Filled by INFRA-1196 part G, "A node's row", then part I, "The outline". */
-export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNode {
+export function BodySlot({ issue, route }: SlotProps): ReactNode {
   // The outline: the issue's one tree as the Conversation view leaves it, folded to the
   // frontier, in place of the rows drawn with every branch open before it. The spec's summary
   // callout is no row of it: the Spec view draws it as the issue's three sentences.
@@ -102,8 +94,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   const request = useOutlineRequest();
   // Whether the reader has acted since they followed the address, after which the address's row
   // drawn after the act does nothing to the page (`IssueTree`'s `addressActs`).
-  const own = useRef<AbortController | undefined>(undefined);
-  const acts = given ?? own;
+  const acts = useFollowingReaderActs();
   // A press of the Retry of an item's failed read (`ItemReadFailed`) reads the item again, and
   // the line its read answers with - the item gone, or the several items a short id names - is
   // drawn in place of the failure, Retry with it, so the focus Retry held falls to the page's
@@ -150,7 +141,6 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
-      {given === undefined && <ReaderActsWatch into={own} key={following} />}
       {/* The outline's measure, the prototype's `#pane`: at most 1000 px, in the middle of the
           column. On a phone 4 px from the left edge and 10 px from the right, as the
           prototype's `#reading` is there, so the bullets keep the picture's place. Its
@@ -208,19 +198,6 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
       {panels}
     </NoTooltips>
   );
-}
-
-/**
- * Starts the following's reader-act controller in a layout effect, before a landing's passive
- * effect reads it; see the module doc of `components/focus-place.ts`.
- */
-export function ReaderActsWatch({ into }: { into: ReaderActs }): ReactNode {
-  useLayoutEffect(() => {
-    const watched = abortOnReaderAct();
-    into.current = watched;
-    return () => watched.abort();
-  }, [into]);
-  return null;
 }
 
 /**
@@ -294,13 +271,6 @@ function MatchList({
     </div>
   );
 }
-
-/** What the reader's first act since the address was followed aborts (`ReaderActsWatch`). */
-type ReaderActs = RefObject<AbortController | undefined>;
-
-/** The stage supplies its following's watch; a body drawn alone starts its own watch.
- *  See the module doc of `components/focus-place.ts`. */
-type BodySlotProps = SlotProps & { readonly acts?: ReaderActs };
 
 /** Whether an element drawn in the outline's place, `drawn`, takes the focus as it is drawn
  *  (`BodySlot`'s `takesFocus`). */

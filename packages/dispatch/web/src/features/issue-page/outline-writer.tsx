@@ -34,7 +34,7 @@ import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { isStatement } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { abortOnReaderAct } from "./reader-acts";
+import { abortOnReaderAct, useDelayedFocus } from "./reader-acts";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
@@ -350,7 +350,7 @@ export function OutlineWriterProvider({
         mayFocus: act === undefined ? asked.mayFocus : () => !act.signal.aborted,
         opensDetails,
       });
-      if (opensDetails) drawer.setOpen(true);
+      if (opensDetails) drawer.setOpen(true, "reader");
     },
     [asks.data, comments.data, drawer, messages.data, openAsks]
   );
@@ -358,6 +358,7 @@ export function OutlineWriterProvider({
   // before scheduling its own, and unmounting the provider cancels it so no frame of an unmounted
   // writer moves the focus.
   const focusFrame = useRef<number | undefined>(undefined);
+  const watchFocus = useDelayedFocus();
   useEffect(
     () => () => {
       if (focusFrame.current !== undefined) {
@@ -369,21 +370,25 @@ export function OutlineWriterProvider({
   );
   const focus = useCallback(() => {
     if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
+    const landing = watchFocus((into) => into instanceof Element && into.matches(COMPOSER_FIELD));
     // The field that is drawn: the line keeps its write field mounted, hidden, while it edits a
     // comment (`IssueComposer.tsx`), and a hidden field takes no caret.
     const place = (left: number) => {
       focusFrame.current = undefined;
+      if (landing.signal.aborted) return;
       const field = [...document.querySelectorAll<HTMLTextAreaElement>(COMPOSER_FIELD)].find(
         (one) => one.closest("[hidden]") === null
       );
       if (field !== undefined) {
+        landing.abort();
         field.focus({ preventScroll: true });
         return;
       }
       if (left > 0) focusFrame.current = requestAnimationFrame(() => place(left - 1));
+      else landing.abort();
     };
     focusFrame.current = requestAnimationFrame(() => place(DRAWING_FRAMES));
-  }, []);
+  }, [watchFocus]);
   const replyTo = useCallback(
     (item: ReplyItem | StatementItem) => {
       // While a send of the line's own is out, a Reply is refused: the reply it was sent with is
@@ -493,7 +498,6 @@ export function OutlineWriterProvider({
     setEditing(undefined);
     setStatement(undefined);
   }, [sendKey, setReply, store]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `setReply` is the setter `useHeldReplyTo` hands back from `useState`, one function for the provider's life, which the rule cannot see through the hook
   const writeOnIssue = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
     const line = { setAnswer, setEditing, setReply, setStatement };

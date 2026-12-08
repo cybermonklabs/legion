@@ -9396,3 +9396,182 @@ test("a link in the Reviews dialog, pressed at ?issue_page=new with the setting 
     await alice.close();
   }
 });
+
+for (const address of ["collaborators", "activity"] as const) {
+  // WebKit: a late margin disclosure must not run the phone modal's focus and scroll frames.
+  // SLOW(>=2s): sign in at phone width and hold the issue read across a real reader key act.
+  test(`a phone /${address} address answered after the reader acts keeps Details inactive and preserves the shell focus @webkit`, async ({
+    browser,
+  }) => {
+    await phase(
+      browser,
+      async () => {
+        await createProject({ key: "PHAD", name: "Phone address focus" });
+        return createIssue({
+          project: "PHAD",
+          title: `A late phone ${address} address cannot own the focus`,
+        });
+      },
+      async (page, issue) => {
+        await page.setViewportSize(PHONE);
+        const readPath = `/api/v1/issues/${issue.key}`;
+        const first = await holdFirstRequest(page, new RegExp(`${readPath}(?:\\?.*)?$`), {
+          method: "GET",
+        });
+        await page.goto(`/issues/${issue.key}/${address}`);
+        await expect(issuePage(page)).toHaveCount(1);
+        const held = await first.held;
+        expect(new URL(held.request().url()).pathname, "the held read names another issue").toBe(
+          readPath
+        );
+        expect(held.request().method()).toBe("GET");
+        await expect(
+          page.getByTestId("issue-column"),
+          "the held issue read already drew its pane"
+        ).toHaveCount(0);
+        const details = marginShell(page);
+        await expect(details).toHaveCount(1);
+        await expect(details, "the row is not driving the phone dialog host").toHaveAttribute(
+          "role",
+          "dialog"
+        );
+        await expect(details).toBeHidden();
+        const reader = page
+          .getByTestId("app-shell")
+          .getByRole("link", { exact: true, name: "Skip to content" });
+        await expect(reader).toHaveCount(1);
+        await expect(reader).toHaveAttribute("href", "#main-content");
+        await reader.focus();
+        await expect(reader).toBeFocused();
+        await expect(reader).toBeVisible();
+        // This shell link persists while the issue's loading line is replaced by its pane.
+        await page.keyboard.press("ArrowRight");
+        await expect(reader, "the reader's key left their persistent shell control").toBeFocused();
+        await nextFrames(page);
+
+        const activation = await details.evaluateHandle((drawer) => {
+          const state = { activated: false };
+          const observer = new MutationObserver((changes) => {
+            if (
+              drawer.getAttribute("aria-modal") === "true" ||
+              changes.some(
+                (change) => change.attributeName === "aria-modal" && change.oldValue === "true"
+              )
+            ) {
+              state.activated = true;
+            }
+          });
+          observer.observe(drawer, {
+            attributeFilter: ["aria-modal"],
+            attributeOldValue: true,
+            attributes: true,
+          });
+          return { disconnect: () => observer.disconnect(), state };
+        });
+        try {
+          const offsets = await scrollOffsets(page);
+          const before = await offsets();
+          const answered = page.waitForResponse(
+            (response) =>
+              new URL(response.url()).pathname === readPath && response.request().method() === "GET"
+          );
+          await held.continue();
+          const response = await answered;
+          expect(response.ok(), `the held issue read answered ${response.status()}`).toBe(true);
+          await issueRead(page);
+          await nextFrames(page);
+          expect(
+            await activation.evaluate((watch) => watch.state.activated),
+            "the expired address activated the phone Details modal"
+          ).toBe(false);
+          await expect(details, "the expired address opened the phone drawer").toBeHidden();
+          await expect(details).not.toHaveAttribute("aria-modal", "true");
+          await expect(reader, "the late address took the reader's shell focus").toBeFocused();
+          await nextFrames(page);
+          await expect(details, "the late address opened its modal a frame later").toBeHidden();
+          await expect(reader, "the late address took focus a frame later").toBeFocused();
+          expect(await offsets(), "the late phone address scrolled the page").toEqual(before);
+          expect(
+            await activation.evaluate((watch) => watch.state.activated),
+            "the late address briefly activated its modal"
+          ).toBe(false);
+        } finally {
+          await activation.evaluate((watch) => watch.disconnect());
+          await activation.dispose();
+        }
+      }
+    );
+  });
+}
+
+// WebKit: the followed link can leave without focusout; see components/focus-place.ts's module doc.
+// SLOW(>=2s): cache an issue, then follow real in-app links away and back to its collaborators.
+test("a cached Collaborators address followed back through real in-app links keeps its own focus and position @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "CBC", name: "Cached collaborators" });
+      const other = await createIssue({ project: "CBC", title: "The other issue" });
+      const target = await createIssue({
+        parent: other.key,
+        project: "CBC",
+        title: "The cached collaborators issue",
+      });
+      const back = await createComment(other.key, {
+        body: `[Return to cached collaborators](/issues/${target.key}/collaborators)`,
+      });
+      return { back: back.id, key: target.key, other: other.key };
+    },
+    async (page, seeded) => {
+      await page.setViewportSize(DESKTOP);
+      await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
+      const collaborators = marginShell(page).getByRole("button", {
+        exact: true,
+        name: PROPERTY_LABELS.collaborators,
+      });
+      await expect(collaborators, "the first visit did not reach Collaborators").toBeFocused();
+      await nextFrames(page);
+      await page.evaluate(() => {
+        window.__stayed = true;
+      });
+      const parent = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
+        exact: true,
+        name: seeded.other,
+      });
+      await expect(parent).toHaveCount(1);
+      await parent.click();
+      await expect(page).toHaveURL(`/issues/${seeded.other}`);
+      await expect(page.locator("[data-dashboard]")).toBeVisible();
+      await presetToggle(page, "conversation").click();
+      await expect(page).toHaveURL(`/issues/${seeded.other}/conversation`);
+      await expectIssuePageDrawn(page);
+      const back = nodeRow(page, seeded.back).locator(
+        `a[href$="/issues/${seeded.key}/collaborators"]`
+      );
+      await expect(back, "the API-seeded return link was not drawn").toHaveCount(1);
+      await expect(back).toBeVisible();
+      expect(
+        await page.evaluate(() => window.__stayed === true),
+        "leaving B reloaded the page"
+      ).toBe(true);
+      await back.click();
+      await expect(page).toHaveURL(`/issues/${seeded.key}/collaborators`);
+      expect(
+        await page.evaluate(() => window.__stayed === true),
+        "returning to B lost its cache"
+      ).toBe(true);
+      await nextFrames(page);
+      await expect(
+        collaborators,
+        "the cached in-app collaborators address lost its own focus"
+      ).toBeFocused();
+      await expect
+        .poll(() => whollyInHistoryView(collaborators), {
+          message: "the cached collaborators control was not wholly in Details' view",
+        })
+        .toBe(true);
+    }
+  );
+});
