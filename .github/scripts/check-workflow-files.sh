@@ -15,14 +15,18 @@
 #   2. a file above 500,000 bytes, GitHub's own cap, which is the same fault with the consequence
 #      named, because such a file starts no run whatever this check says;
 #   3. a file that is not valid YAML, which GitHub reads no further than either;
-#   4. two keys of one mapping that are equal after upper-casing. GitHub's parsers refuse both a
-#      repeated key and a key differing only in case (actions/languageservices'
+#   4. two keys of one mapping that are equal after upper-casing, and a mapping key written as an
+#      alias, repeating a key or not. GitHub's parsers refuse both a repeated key and a key
+#      differing only in case (actions/languageservices'
 #      `is already defined` errors, https://github.com/actions/languageservices/blob/00d83b8521a6a179cc55ce9c93f5564035de0c5c/workflow-parser/src/templates/template-reader.ts#L212
 #      and #L359, actions/runner
-#      TemplateReader.cs with StringComparer.OrdinalIgnoreCase), while the YAML layer passes them
-#      through on purpose (yaml-object-reader.ts parses with uniqueKeys: false). A load cannot find
-#      it — yaml.safe_load keeps the last of a repeated key and reports nothing — so this walks the
-#      composed nodes instead;
+#      TemplateReader.cs with StringComparer.OrdinalIgnoreCase), and actions/languageservices'
+#      parser, published as @actions/workflow-parser 0.3.61, refuses any mapping key written as an
+#      alias (`Unexpected value 'undefined'`), while the YAML layer passes them through on purpose
+#      (yaml-object-reader.ts parses with uniqueKeys: false). A load cannot find either —
+#      yaml.safe_load keeps the last of a repeated key and reads an alias as the key its anchor
+#      names — so this walks the composed nodes instead, and names the line each such key is
+#      written on;
 #   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
@@ -141,7 +145,8 @@
 set -euo pipefail
 
 # The repeated-key test is workflow_paths.repeated_keys, the same one the loader every filter
-# check reads the changes job's filters and the workflows with runs, imported from beside this
+# check reads the changes job's filters and the workflows with runs, and a key's line and alias
+# are workflow_paths.KeyMarkLoader's record of them (key_mark), each imported from beside this
 # script's own file: a test fixture links only this script in, and the link leads back to the
 # module CI runs. Rule 7 is postgres_service_steps.py and rule 10 is bun_test_steps.py, both
 # imported from there the same way, and rule 7 reads its command line from the
@@ -162,8 +167,8 @@ from pathlib import Path
 import yaml
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
-                            one_line, repeated_keys, scalar)
+from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, KeyMarkLoader, events,
+                            key_mark, mapping_get, one_line, repeated_keys, scalar)
 
 WORKFLOWS = Path(".github/workflows")
 SUFFIXES = {".yaml", ".yml"}
@@ -230,10 +235,11 @@ def limits(path: Path) -> str:
 
 def composed(path: Path) -> tuple[object, object]:
     """The file's YAML node tree, or the error that stopped it. Cached, since a callee is read once
-    however many jobs call it."""
+    however many jobs call it. KeyMarkLoader composes it, so each mapping records the line each of
+    its keys is written on and the alias it is written as, which rule 4 reads."""
     if path not in nodes:
         try:
-            nodes[path] = (yaml.compose(path.read_text()), None)
+            nodes[path] = (yaml.compose(path.read_text(), Loader=KeyMarkLoader), None)
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
             nodes[path] = (None, error)
     return nodes[path]
@@ -255,8 +261,11 @@ def loaded(path: Path) -> object:
 
 def check_folded_keys(path: Path, root: object) -> None:
     """Every mapping reachable from the document, sequences included: two keys equal after
-    upper-casing are two keys GitHub's parser reads as one, and it refuses the file. Each node is
-    visited once, so a mapping an alias repeats is reported once and a recursive alias ends."""
+    upper-casing are two keys GitHub's parser reads as one, and it refuses the file; and a key
+    written as an alias, repeating a key or not, which it refuses too. Each node is visited once,
+    so a mapping an alias repeats is reported once and a recursive alias ends. Each offending key
+    is reported once, at the line it is written on (KeyMarkLoader's record: a key written as an
+    alias is the node its anchor composed, which carries only the anchor's line)."""
     stack = [root]
     seen: set[int] = set()
     while stack:
@@ -265,17 +274,35 @@ def check_folded_keys(path: Path, root: object) -> None:
             continue
         seen.add(id(node))
         if isinstance(node, yaml.MappingNode):
-            for first, name in repeated_keys(node, lambda key: key.value.upper()):
-                line = name.start_mark.line + 1
-                problem(
-                    path,
-                    f"{path}:{line}: the mapping key '{name.value}' is the key "
-                    f"'{first.value}' of line {first.start_mark.line + 1} again after "
-                    f"upper-casing. GitHub's workflow parser compares keys without regard "
-                    f"to case and refuses the file, while YAML keeps the last of the two "
-                    f"and reports nothing." + limits(path),
-                    line=line,
-                )
+            first_of = {repeat: first for first, repeat in repeated_keys(node, lambda key: key.value.upper())}
+            for position, (name, _) in enumerate(node.value):
+                mark, alias = key_mark(node, position)
+                first = first_of.get(position)
+                if alias is None and first is None:
+                    continue
+                key = f"the mapping key '{name.value}'" if isinstance(name, yaml.ScalarNode) else "a mapping key"
+                if first is not None:
+                    again = f"'{node.value[first][0].value}' of line {key_mark(node, first)[0].line + 1} again"
+                if alias is not None and first is not None:
+                    said = (
+                        f"{key}, written as the alias *{alias}, is the key {again}. GitHub's workflow "
+                        f"parser refuses a mapping key written as an alias, while YAML keeps the last "
+                        f"of the two and reports nothing."
+                    )
+                elif alias is not None:
+                    said = (
+                        f"{key} is written as the alias *{alias}. GitHub's workflow parser refuses a "
+                        f"mapping key written as an alias, while YAML reads it as the key its anchor "
+                        f"names."
+                    )
+                else:
+                    said = (
+                        f"{key} is the key {again} after upper-casing. GitHub's workflow parser "
+                        f"compares keys without regard to case and refuses the file, while YAML keeps "
+                        f"the last of the two and reports nothing."
+                    )
+                line = mark.line + 1
+                problem(path, f"{path}:{line}: {said}" + limits(path), line=line)
             for name, value in node.value:
                 if not isinstance(name, yaml.ScalarNode):
                     stack.append(name)
@@ -865,9 +892,10 @@ kept = (
 )
 print(
     f"all {len(targets)} workflow files under {WORKFLOWS} are within {LIMIT:,} bytes and GitHub's "
-    f"{GITHUB_CAP:,}-byte cap, parse as YAML, repeat no mapping key after upper-casing, call "
-    f"at most {CALL_LIMIT} unique reusable workflows, set JOB_TIMEOUT_MINUTES and "
-    f"STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service on "
+    f"{GITHUB_CAP:,}-byte cap, parse as YAML, repeat no mapping key after upper-casing, write no "
+    f"mapping key as an alias, call at most {CALL_LIMIT} unique reusable workflows, set "
+    f"JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start "
+    f"every Postgres service on "
     f"{SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
     f"every scope it declares, write one condition in a job's name and in every `if:` beside it, "
     f"and {kept}"
