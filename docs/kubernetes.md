@@ -2221,11 +2221,15 @@ the way back of `0058_catch_up_cursor`, the last paragraph of its header, sets t
 
 A store migration has no down file: what undoes it at a rollback is its way back, which an operator runs.
 Each migration's way back is written once, in its own file under `packages/daemon/internal/store/migrations`, as the last paragraph of its header: the SQL to run, each line behind `-- `, its last line ending with `;`.
-A header whose last paragraph says the migration "carries no way back" has no SQL to run at a rollback.
+A header whose last paragraph says the migration "carries no way back" supplies no required rollback SQL.
+Its earlier prose can still describe optional manual cleanup.
+The command below does not print that optional cleanup as a way back.
 A rollback past such a migration can still cost something, such as a restore of the database from a backup, or rest on another migration's way back that undoes it, and its header's paragraphs are the one place where that is written, so read the header of each migration the command prints as carrying no way back too; many older headers say only that the migration carries no way back.
 The paragraphs above a way back say what it does and what it costs, and an inner comment of the block (`-- -- Block A: …`) marks a part that runs only in some rollbacks.
 `migrations.WayBack` reads a header the same way, and `TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone` holds every migration to one or the other.
-This guide and `docs/rollbacks/` copy no way back and list no migration: a release's section gives only what no migration file holds, such as a step that is not SQL or SQL of the release that belongs to no migration.
+This guide and `docs/rollbacks/` keep no shared migration inventory and copy no migration-owned rollback SQL.
+A release's section supplies supplemental steps, such as a non-SQL action or SQL that belongs to no migration.
+A required atomic group names its members without copying their SQL.
 
 **Which ways back.**
 A rollback runs the way back of each migration that the store recorded (`schema_version`) and that the target release's `packages/daemon/internal/store/migrations` does not hold.
@@ -2280,10 +2284,19 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 4. Where the command printed the way back of `20261204000400_tree_run` and not that of `20261201223437_done_by_checks`, add block A of the way back of `20261201223437_done_by_checks` to what it printed, once for each project, at the place of `20261201223437` in that order, which `select version from schema_version order by applied_at desc, version desc` shows.
    The release the rollback goes to then holds that migration but none of the code that writes the rows its block A takes out, as [Rolling back the release that closes an issue when its checks pass](rollbacks/20261201223437_done_by_checks.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) says.
 
-5. Run each way back the command printed, and the block A of step 4 where it applies, one at a time, in that order, each under `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) says.
+5. Run each way back the command printed, and the block A of step 4 where it applies, in that order.
+   Use `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) says.
+   Run them separately unless their procedure requires a grouped transaction.
+   The [saved-workspace procedure](rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace) requires one transaction for its selected group blocks, not separate executions.
+   Follow its full-crossing and partial-crossing conditions.
+   Complete any prerequisite ways back before that group, as their headers require.
+   Keep the other ways back in their printed order.
    A way back that holds `<PROJECT>` runs once for each project that rolls back, with `<PROJECT>` that project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
    A part that an inner comment marks runs only where that comment says.
-   Where a statement fails, `ON_ERROR_STOP` stops `psql` there: fix what the error names, as the paragraphs above that way back say, and run that way back again before the next one.
+   Where a statement fails, `ON_ERROR_STOP` stops `psql` there.
+   Fix what the error names, as the paragraphs above that way back say, before continuing.
+   Rerun a failed grouped transaction from its beginning, not from the statement that failed.
+   Rerun an ungrouped way back before the next one.
 
 6. Take the steps that come after the ways back: those that each printed migration's header, and its file `docs/rollbacks/<migration>.md` where one exists, ask for after its way back, such as issues of a saved list to set back to `todo`, and those of each such release that no migration holds, which its section gives, such as a key to take out of `legion.yaml`.
 

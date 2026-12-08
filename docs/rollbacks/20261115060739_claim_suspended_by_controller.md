@@ -27,7 +27,7 @@ The controller's `controller_notice` row of a run of provider errors stays, and 
 
 **The earlier release does not hold an agent that the controller suspended, unless you move its suspension to the operator.**
 An earlier release keeps an agent suspended against its own rules only when the operator suspended it (`suspended_by = 'operator'`, supervise's `RuleHolds` and the repair in `admit.go`), and it treats every other suspended agent as one the daemon itself suspended, which its rules start again.
-To keep each such agent suspended through the rollback, the way back in the header of `20261115060739_claim_suspended_by_controller.up.sql` hands each suspension the controller holds to the operator.
+To keep each such agent suspended through the rollback, the way back in the header of `20261126110259_merge_holds_changed.up.sql` hands each suspension the controller holds to the operator.
 
 Each agent whose suspension moved then stays suspended until the operator resumes it with `legion claims resume`, or the controller starts it in a new session with `fresh_session`: the earlier release gives the controller no `resume_agent`.
 Leave the statement out, and the earlier release treats each such agent as one the daemon suspended, which its rules start again.

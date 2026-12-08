@@ -4,7 +4,10 @@
 -- role and the empty issue and tree together, so neither a controller claim on an issue nor a
 -- workflow claim on none is ever stored.
 --
--- It carries no way back.
+-- It carries no way back. An unavoidable image rollback after controller: daemon must follow
+-- docs/kubernetes.md, "Daemon-launched controller", "Rolling back the image", with every
+-- configuration, boot, registration, retirement and exact-token cleanup check it requires.
+-- That conditional operator procedure is not an automatic rollback statement.
 alter table claims drop constraint claims_role_check;
 alter table claims add constraint claims_role_check check (role in (
   'architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger', 'controller'));

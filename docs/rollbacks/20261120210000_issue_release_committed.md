@@ -19,7 +19,10 @@ A release before the workspace check also deleted its saved bundles from `worksp
 
 The database needs no restore for this step.
 This release's migrations change no table the earlier release reads, beyond one: `20261101201850_claim_suspended_by_released.up.sql` only widens the `claims_suspended_by_check` constraint to allow `released`, which the earlier release never writes, and `20261123050533_idle_release_keeps_no_workspace.up.sql` drops `workspace_bundles`, whose way back is run first ([Rolling back the release that keeps no saved workspace](20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace)).
-So a later upgrade back to this release needs no migration of its own, and the `schema_version` rows are left as they are.
+The data-only idle-release ways back keep the `schema_version` rows for `20261101201850_claim_suspended_by_released`, `20261111001612_issue_release_kind` and `20261126001514_pod_release_give_ups`.
+A later upgrade does not rerun those migrations.
+When a rollback also crosses all four saved-workspace migrations, their ways back delete all four version rows.
+A later upgrade reapplies those forward migrations, as [Rolling back the release that keeps no saved workspace](20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace) describes.
 Nothing in the namespace is deleted for this rollback: a released issue has no Sandbox and no pod, and a resumed one has the pod this release gave it, which the earlier release treats as any other issue pod.
 
 An Envoy listener rolled back on its own, with this daemon left in place, stops two of the wakes: the daemon then releases no pod that has a live claim, and a claim already released wakes only on a daemon task or notice, a CI settlement or its backstop.
