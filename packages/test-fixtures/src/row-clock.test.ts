@@ -101,6 +101,8 @@ const EARLIER_ROW_WORK_MS = 2_000;
 const PROCESS_SPAN_MS = CHILD_LIMIT_MS + 1_000;
 /** Each process form gets one larger row and one ordinary row, plus time to start Bun. */
 const LARGER_CHILD_BOUND_MS = 2 * (LARGER_ROW_LIMIT_MS + CHILD_LIMIT_MS) + ROW_MARGIN_MS;
+/** Must exceed LARGER_CHILD_BOUND_MS so a stalled child fails at its own bound. */
+const LARGER_ROW_GUARD_MS = 80_000;
 
 test(
   "a larger row limit governs sync and async processes, counts earlier work, and restores the file clock",
@@ -182,7 +184,7 @@ for (const [kind, spawn] of [["sync", spawnWithin], ["async", spawnWithinAsync]]
     expect(output).toMatch(/^ 4 pass$/m);
     expect(output).toMatch(/^ 0 fail$/m);
   },
-  LARGER_CHILD_BOUND_MS + ROW_MARGIN_MS
+  LARGER_ROW_GUARD_MS
 );
 
 /** The limit the child below states: a process on that clock gets 200 ms past ROW_MARGIN_MS. */
@@ -262,7 +264,8 @@ test(${JSON.stringify(LATER_ROW)}, async () => {
 /** Without fileLimit, A's clock leaves at most 300 ms for a process. */
 const NO_FILE_LIMIT_MS = ROW_MARGIN_MS + 300;
 const INDEPENDENT_PROCESS_BOUND_MS = 2_000;
-const INDEPENDENT_PROCESS_MS = 400;
+/** C's process: 100 ms past the most A's clock leaves, so C fails if it inherits A's clock. */
+const INDEPENDENT_PROCESS_MS = NO_FILE_LIMIT_MS - ROW_MARGIN_MS + 100;
 /**
  * The child command's guard, which C runs on: its two processes' own bounds, one after the other,
  * and ROW_MARGIN_MS.

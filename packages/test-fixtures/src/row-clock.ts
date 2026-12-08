@@ -39,7 +39,6 @@ const callbackClocks = new AsyncLocalStorage<ClockScope>();
 /** The running row's fileLimit clock, used outside a live callback scope. */
 let fileClock: Clock | undefined;
 
-/** Skips completed callback scopes, falling back to the file clock when no live scope remains. */
 function currentClock(): Clock | undefined {
   let scope = callbackClocks.getStore();
   while (scope?.ended) scope = scope.parent;
