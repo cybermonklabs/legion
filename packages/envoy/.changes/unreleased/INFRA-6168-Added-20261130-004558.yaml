@@ -89,6 +89,8 @@ body: |-
   edits and repeated retirements. The first-retirement lookup keeps the bounded owner-index read
   for both issue-owned and project-owned documents. The blocked-by candidate lookup gives its
   JSON containment parameter an explicit text type, so its body plans independently too.
+  Pre-mortem conversion creates the destination lens before it appends the document-to-lens
+  `moved_to` relation.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168

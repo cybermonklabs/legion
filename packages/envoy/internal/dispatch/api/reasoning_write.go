@@ -387,11 +387,11 @@ const (
 )
 
 // reasoningPointer is one request's write of one pointer tuple out of a node that stands under
-// the issue issue names: a lens's has_kind or triggered_by, a requirement's constrained_by, a
-// risk's prevented_by, or the moved_to from a document the pre-mortem conversion retires to its
-// lens. action is pointerAppend, pointerRetract or pointerRetarget. pointer is the tuple the write
-// names, dated and signed by the write and at graphstore.NoEvent: the one it appends, the one it
-// retracts, or, for a retarget, the one the node holds now, which moves to toKind and toID.
+// the issue issue names: a lens's has_kind or triggered_by, a requirement's constrained_by, or a
+// risk's prevented_by. action is pointerAppend, pointerRetract or pointerRetarget. pointer is the
+// tuple the write names, dated and signed by the write and at graphstore.NoEvent: the one it
+// appends, the one it retracts, or, for a retarget, the one the node holds now, which moves to
+// toKind and toID.
 // farEnds are the far ends the route found under the issue, each named by the address the request
 // gave, which the write reads again under the issue's owner lock (refuseGoneFarEnds): the lens of a
 // triggered_by and the constraint of a constrained_by.
@@ -404,9 +404,9 @@ type reasoningPointer struct {
 }
 
 // writeReasoningPointer is the one write path of a pointer tuple a request appends, retracts or
-// retargets out of a lens, a risk or a requirement block, and of the moved_to the pre-mortem
-// conversion appends out of the document it retires (retireConvertedDocument), in the caller's
-// transaction. It takes the issue's owner lock first (lockIssueOwner), which a caller that asserts
+// retargets out of a lens, a risk or a requirement block, in the caller's transaction. The
+// pre-mortem conversion's moved_to is written with its destination lens by writeReasoningNodes.
+// It takes the issue's owner lock first (lockIssueOwner), which a caller that asserts
 // a prevented_by holds already (lockReasoningOwners), and reads the node the tuple goes out of
 // again under it: one a write took gone since the route found it is 409 NODE_GONE
 // (refuseGoneNode), as a gone parent is for writeReasoningNodes, and a far end of farEnds a write
