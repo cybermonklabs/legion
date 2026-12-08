@@ -444,6 +444,18 @@ jobs:
       # for those, so it runs here, on every change, and only here: the test job's bun test of
       # scripts/e2e/lib leaves this file out. It runs `go build` of natsversion's natsfloor
       # (nats-image.test.ts), so it stays after the go-notices restore above.
+      - name: Diagnose the natsfloor build for the load experiment
+        working-directory: packages/envoy
+        run: |
+          cache=$(go env GOCACHE)
+          echo "GOCACHE $cache holds $(du -sk "$cache" 2>/dev/null | cut -f1) KB before the build"
+          TIMEFORMAT='natsfloor build: real %R s, user %U s, sys %S s'
+          time go build -v -o "$RUNNER_TEMP/natsfloor-diag" ./natsversion/cmd/natsfloor 2> "$RUNNER_TEMP/natsfloor-packages.txt"
+          echo "packages built: $(wc -l < "$RUNNER_TEMP/natsfloor-packages.txt")"
+          echo "of them in the standard library: $(awk -F/ '$1 !~ /[.]/' "$RUNNER_TEMP/natsfloor-packages.txt" | wc -l)"
+          cat "$RUNNER_TEMP/natsfloor-packages.txt"
+          echo "GOCACHE holds $(du -sk "$cache" | cut -f1) KB after the build"
+
       - name: Check every NATS server a script starts or installs is one the floor takes
         run: .github/scripts/harness-pool.sh start nats-image-test .github/scripts/bun_test_run.py scripts-e2e-lib-nats-image bun test scripts/e2e/lib/nats-image.test.ts
 
