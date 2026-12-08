@@ -1,0 +1,126 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# keep
+ALONE = [
+    "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses",
+    "TestAWriteIsEmbeddedOnItsNotification",
+    "TestReserveTokensSharesItsBudgetAcrossConnections",
+    "TestScanPassReturnsWhenThePendingRowsFallDue",
+    "TestTheIdentityStepsRunOnceTheQueueFirstEmbeds",
+]
+
+go_library(
+    name = "embedqueue",
+    srcs = [
+        "active.go",
+        "canary.go",
+        "claim.go",
+        "counts.go",
+        "coverage.go",
+        "queue.go",
+        "testhooks.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/embedqueue",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "embedqueue_test",
+    timeout = "long",  # keep
+    srcs = [
+        "active_test.go",
+        "call_bound_test.go",
+        "coverage_counts_test.go",
+        "coverage_embedder_change_test.go",
+        "coverage_foreign_rows_test.go",
+        "coverage_main_statement_test.go",
+        "coverage_oracle_test.go",
+        "coverage_reads_test.go",
+        "coverage_rows_test.go",
+        "coverage_scale_test.go",
+        "coverage_sources_test.go",
+        "coverage_stale_statistics_test.go",
+        "coverage_test.go",
+        "coverage_visibility_test.go",
+        "limits_test.go",
+        "nothingtoembed_test.go",
+        "pace_claim_test.go",
+        "queue_test.go",
+        "recount_gap_draw_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
+        "//:files_docs_all",  # keep
+        "//docs/site:all_files",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//skills:tree",  # keep
+    ],
+    embed = [":embedqueue"],
+    embedsrcs = [
+        "testdata/main_coverage_query.sql",
+        "testdata/main_route_coverage_settings.sql",
+        "testdata/main_route_coverage_statement.sql",
+    ],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embed/embedtest",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "embedqueue_alone_test",
+    of = "embedqueue_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+        "-test.parallel=1",
+    ],
+    tags = ["exclusive"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/main_coverage_query.sql",
+        "testdata/main_route_coverage_settings.sql",
+        "testdata/main_route_coverage_statement.sql",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
