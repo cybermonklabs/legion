@@ -749,8 +749,12 @@ type RequestRuleResume struct {
 // second queue moves to the first, so a role whose message Envoy keeps an hour is not woken
 // behind a restart's backlog. It writes nothing to the store: the daemon persists the mark before
 // it posts this, and posts it before the start it belongs to, so the launch that start raises
-// joins the first queue. A claim in any state may be marked, and the mark decides nothing else,
-// so every state takes it and none moves.
+// joins the first queue. A claim in any state may be marked. A claim the idle release suspended
+// (StateSuspended with SuspendedByReleased) is also woken into the message queue, to launching or
+// failed (messageMarked, wakeOwedRelease), unless an idle release, the issue's departure from the
+// workflow or a queued start row already owns its wake (Deps.MayWakeReleasedMessage), or it
+// records a session it does not hold; a wake the store fails is tried again at the probe
+// interval. Every other claim takes the mark and does not move.
 type MessageMarked struct {
 	Claim claim.Token
 	At    time.Time
