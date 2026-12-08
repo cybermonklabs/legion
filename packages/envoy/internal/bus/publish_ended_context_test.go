@@ -269,7 +269,8 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 // span of time decides.
 func TestACancelAfterThePublishCutsOnlyAForwardsFlush(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	client, err := ConnectOwningStream([]string{proxy.URL()})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -288,7 +289,23 @@ func TestACancelAfterThePublishCutsOnlyAForwardsFlush(t *testing.T) {
 	if err := publishThenCancel(client.publishConfirmed); err != nil {
 		t.Fatalf("a publish whose caller cancelled after it was made = %v, want nil: the cancel cut its flush", err)
 	}
-	if err := publishThenCancel(client.publishForwardConfirmed); !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotSent) {
-		t.Fatalf("a forward whose caller cancelled after its publish = %v, want the cancel's error, not ErrNotSent", err)
+	proxy.FreezeServerReplies()
+	answer := make(chan error, 1)
+	t.Cleanup(func() {
+		proxy.Restore()
+		testwait.Receive(t, "the forward's flush worker to join", answer)
+	})
+	go func() { answer <- publishThenCancel(client.publishForwardConfirmed) }()
+	observer, stop := context.WithTimeout(testwait.Context(t), time.Second)
+	defer stop()
+	select {
+	case err := <-answer:
+		// Leave the answer for cleanup, which also joins a broken, uncancelled flush.
+		answer <- err
+		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotSent) {
+			t.Fatalf("forward-cancel: a forward whose caller cancelled after its publish = %v, want the cancel's error, not ErrNotSent", err)
+		}
+	case <-observer.Done():
+		t.Fatal("forward-cancel: the cancellation did not end the forward's flush while replies stayed frozen")
 	}
 }

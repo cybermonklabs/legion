@@ -83,13 +83,12 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // confirmPublished judge. It is a parameter so a test can make the server's answer arrive before
 // publish returns, which is the case the state read before it exists for.
 //
-// The publish and the flush each take nats.go's connection lock first, and the flush starts its
-// timer only once it holds the lock when no window clock is set and the publish is no forward's. A
-// window clock, or a forward's flush, starts the flush timeout before the lock. The calls
-// themselves can still wait for the attempt (readWithin).
+// Native publish and flush calls take nats.go's connection lock before their own bounds.
+// Generic core sends retain that exposure. Stored-forward startup runs the complete
+// operation under its own ownership bound (forwardStartup), including direct state reads.
 //
-// Both reads of conn's state wait for nats.go's connection lock, which nats.go holds through a
-// reconnect's dial and handshake, so each is made within ctx (observeWithin). A read before the
+// Generic core sends bound both state reads with observeWithin: NATS holds its lock
+// through a reconnect's dial and handshake. A read before the
 // publish that has not answered when ctx ends is a send made while nats.go reconnects conn: nothing
 // is published, and the error is ErrReconnecting with ctx's error, as a wait for the connection
 // that ctx ended gives (ensureConnWithContext). A read after the flush that has not answered is
@@ -111,25 +110,29 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 	return c.publishConfirmedCut(ctx, conn, msg, publish, false)
 }
 
-// publishForwardConfirmed is publishConfirmed for a forward alone (StartRequestStoredTo), whose
-// caller sends it again under the same Nats-Msg-Id until the stream stores it, so the stream's
-// duplicate window keeps it to one copy: a cancel of ctx that lands after the publish ends its
-// flush at once, with the cancel's error, and the role lane's stop is not held for the window's
-// rest.
+// publishForwardConfirmed runs inside forwardStartup's bounded worker. Its reads
+// use observe directly rather than adding readWithin workers, and its flush also
+// ends on cancellation. The outer owner bounds entry to every native operation.
 func (c *Client) publishForwardConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	return c.publishConfirmedCut(ctx, conn, msg, publish, true)
 }
 
-// publishConfirmedCut is publishConfirmed whose flush a cancel of ctx also ends where cut is true
-// (publishForwardConfirmed).
+// publishConfirmedCut uses the forward worker's outer bound and a cancellable flush
+// where cut is true. Generic core sends keep their individually bounded state reads.
 func (c *Client) publishConfirmedCut(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error, cut bool) error {
 	deadline, _ := ctx.Deadline()
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
-	before, answered := observeWithin(ctx, conn)
-	if !answered {
-		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
+	var before connState
+	if cut {
+		before = observe(conn)
+	} else {
+		var answered bool
+		before, answered = observeWithin(ctx, conn)
+		if !answered {
+			return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
+		}
 	}
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
@@ -166,8 +169,14 @@ func (c *Client) confirmFlushedCut(ctx context.Context, conn *nats.Conn, subject
 	if remaining <= 0 {
 		return errWindowElapsed(subject)
 	}
+	if cut {
+		c.forwardStepForTest("flush", nil, nil)
+	}
 	if err := c.flushWithinCut(ctx, conn, remaining, cut); err != nil {
 		return fmt.Errorf("bus: flush publish to %q: %w", subject, err)
+	}
+	if cut {
+		return confirmedAcross(subject, before, observe(conn))
 	}
 	return confirmPublished(ctx, conn, subject, before)
 }

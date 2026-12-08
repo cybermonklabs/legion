@@ -663,6 +663,14 @@ type Client struct {
 	// export_test.go) to hold the flush until the connection it would flush is gone, the
 	// interleaving a flush begun after the connection turned reconnecting has.
 	beforeRequestFlush func()
+	// forwardStep is nil outside tests. Stored-forward rows use it to place native calls
+	// behind a held connection lock and to observe ownership transfers.
+	forwardStep func(stage string, msg *nats.Msg, replies *nats.Subscription)
+	// forwardMu protects startup ownership and the entered publishes abandoned by callers.
+	// Only those orphans delay admission; normal starts never hold a gate across a flush.
+	forwardMu         sync.Mutex
+	forwardOrphans    int
+	forwardOrphanDone chan struct{}
 	// beforeRequestWait, when not nil, runs on a Request's wait for its answer each time the wait
 	// is about to sleep, with the channel whose close is the loss the wait answers: the end of the
 	// life its window pinned (window.request). It is nil outside tests: a test sets it
@@ -4222,28 +4230,18 @@ func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, i
 	if err != nil {
 		return nil, err
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
-		return nil, notSent(err)
-	}
-	conn := c.Connection()
-	life := lifeOf(conn).current()
-	inbox := conn.NewInbox()
-	replies, err := conn.SubscribeSync(inbox)
-	if err != nil {
-		return nil, notSent(err)
-	}
 	forward := &nats.Msg{
 		Subject: subject,
-		Reply:   inbox,
 		Data:    data,
 		Header:  nats.Header{nats.MsgIdHdr: []string{msgID}},
 	}
-	err = c.publishForwardConfirmed(ctx, conn, forward, conn.PublishMsg)
-	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		endReplies(replies, false)
-		return nil, err
+	if err := c.awaitForwardAdmission(ctx, forward); err != nil {
+		return nil, notSent(err)
 	}
-	return &PendingForward{replies: replies, life: life, window: ctx, caller: ctx, unconfirmed: err}, nil
+	if err := c.ensureConnWithContext(ctx); err != nil {
+		return nil, notSent(err)
+	}
+	return c.startForward(ctx, c.Connection(), forward)
 }
 
 // PendingForward is a forward StartRequestStoredTo or StartRequestStoredWithin published, whose

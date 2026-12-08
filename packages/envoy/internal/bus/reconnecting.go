@@ -392,8 +392,8 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 //
 // It is the one rule for every read of a connection's state that a caller's ctx bounds: Bounded's
 // and BoundedOn's (awaitConnected, endedUnsent), the client's wait for a connection
-// (ensureConnWithContext), a core publish's reads before and after its send (publishConfirmed,
-// confirmPublished), a window request's read before its send, which its own deadline bounds
+// (ensureConnWithContext), a generic core publish's reads before and after its send
+// (publishConfirmed, confirmPublished), a window request's read before its send, which its own deadline bounds
 // (window.observeToSend), a request's read of the connection it watches for a loss
 // (watchConnectionWithin: requestConfirmed, RequestCore, RequestOnConnection), and the read that
 // names a request's error (namedOn).
@@ -417,10 +417,10 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 //     (window.request) and its probe's flush (window.Probe), and legacy JetStream writes other
 //     than sendStored's publishes under nats.Context. A send left running could still go out
 //     after its caller was told it did not;
-//   - the subscribe of a request's reply inbox (requestConfirmedOn, RequestCore, window.request,
-//     StartRequestStoredTo), the status listener a request of the client's own registers before
-//     it on a connection nothing follows yet (lifeOf), and the unsubscribe of one a reply answered
-//     (endReplies);
+//   - the subscribe of a request's reply inbox (requestConfirmedOn, RequestCore, window.request),
+//     the status listener such a request registers before it (lifeOf), and the unsubscribe
+//     of one a reply answered (endReplies). Stored-forward startup instead owns these
+//     calls in one bounded worker (forwardStartup), whose state reads use observe directly;
 //   - a legacy JetStream read or stored publish with no context that can end (namedRead,
 //     sendStored), including its read of the connection's state (namedOn);
 //   - SubOK, CoreSubOK and a recovery's subscriptionsHealthy, which hold no lock of the client's

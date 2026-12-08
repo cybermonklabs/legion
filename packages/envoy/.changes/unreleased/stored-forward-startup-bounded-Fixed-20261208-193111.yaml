@@ -1,0 +1,5 @@
+kind: Fixed
+body: Stored-forward startup returns when its context ends, even while NATS holds its connection lock. Cancellation before publishing reports that nothing was sent; cancellation after publishing begins preserves the possibly-stored outcome and keeps later forwards behind the unfinished publish.
+time: 2026-12-08T19:31:11Z
+custom:
+    Issue: stored-forward-startup-bounded
