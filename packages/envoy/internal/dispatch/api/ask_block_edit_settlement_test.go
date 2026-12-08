@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -619,7 +618,7 @@ func removeBlockAsABrowserDoes(t *testing.T, documentService *docs.Service, arti
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		kept := make([]*pmdoc.Node, 0, len(tree.Children))
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id == blockID {
+			if child.ID() == blockID {
 				continue
 			}
 			kept = append(kept, child)
@@ -927,15 +926,15 @@ func askBlockListAttrs(t *testing.T, database *store.Store, artifactID string) s
 	var walk func(*pmdoc.Node)
 	walk = func(node *pmdoc.Node) {
 		if node.Type == "bullet_list" {
-			keys := make([]string, 0, len(node.Attrs))
-			for name := range node.Attrs {
-				if name == pmdoc.BlockIDAttr {
-					continue
-				}
-				keys = append(keys, fmt.Sprintf("%s=%v", name, node.Attrs[name]))
+			list, _ := node.Attrs.Core.(pmdoc.BulletListAttrs)
+			switch spread, held := list.Spread.Get(); {
+			case held:
+				attrs = fmt.Sprintf("spread=%t", spread)
+			case list.Spread.Present():
+				attrs = "spread=<nil>"
+			default:
+				attrs = ""
 			}
-			sort.Strings(keys)
-			attrs = strings.Join(keys, " ")
 			return
 		}
 		for _, child := range node.Children {
@@ -1089,7 +1088,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	t.Cleanup(peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "decision" {
+			if child.ID() != "decision" {
 				continue
 			}
 			child.Children[0].Children = nil
@@ -1143,7 +1142,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	// the request's own would hold that reading too.
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "decision" {
+			if child.ID() != "decision" {
 				continue
 			}
 			child.Children[0].Children = nil
