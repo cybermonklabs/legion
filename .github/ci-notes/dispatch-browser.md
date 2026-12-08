@@ -1870,12 +1870,16 @@ setup-bun 1 s, Post checkout 1 s, Complete job 1 s.
 
 One step carries a budget of its own: "Reading one, the rows", which calls
 .github/scripts/dispatch-browser-run-reads.sh and so waits on gh-read.sh's ladder. The
-ladder bounds that wait rather than measuring it - three attempts, each bounded by
-`timeout 30`, with waits of 10 s and 20 s between them - and a bound takes no 15 per cent.
-The read is paginated, so gh-read.sh can read no answer of its own: after an attempt that
-exits 1 it reads GitHub's rate_limit route, bounded by its own `timeout 30`. So each attempt
-takes up to 30 + 30 s, and the ladder 3 x 60 + 10 + 20 = 210 s at most. The step's own work
-has a measured maximum of 4 s; it now also runs
+ladder bounds transient failures rather than measuring them: up to three attempts, each bounded
+by `timeout 30`, with waits of 10 s and 20 s between them. A bound takes no 15 per cent.
+The paginated read supplies no selected response for a rate-limit decision. An unclassified
+attempt that exits 1 still reads GitHub's rate_limit route, bounded by its own `timeout 30`.
+Separately, the failed trace's validated final response supplies permanent-answer evidence.
+A known permanent refusal stops before a budget probe, ladder pause or restart.
+The helper returns 77, which this reader converts to its existing status 1 and one contextual
+error, without an output file. A headerless secondary limit still retains the transient ladder.
+Thus 30 + 30 s per attempt and 3 x 60 + 10 + 20 = 210 s remain transient upper bounds.
+The step's own work in the historical sample has a measured maximum of 4 s. It also runs
 packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists (1.1 MB for the
 full lane's 1,617 rows at four legs; each leg lists the whole selection and its own rows, so at
 six legs and 2,255 rows about 2.1 MB), measured at 0.02 to 0.08 s on the development box over
@@ -1892,6 +1896,13 @@ step that would have to wait past them fails by name instead, and a re-run after
 reads the jobs again. A secondary rate limit is not waited for on this read: GitHub names its
 wait in the answer's retry-after, which a paginated read leaves unread, so it is one of the
 ladder's failed attempts.
+
+The killed-wrapper fixture in dispatch-browser-run-reads.test.sh captures the browser wrapper
+as the timeout stand-in's direct PPID. Its opted-in branch runs the real timeout/helper child,
+joins it through stderr forwarding and cleanup, then kills that captured wrapper before status
+recording. Ordinary calls exec the real timeout. This stages missing status after gh completion,
+not arbitrary wrapper death during gh. The quiet third stderr is empty, while the paired case
+keeps its own 503. Failed staging remains diagnostic 70. Production `timeout 30` is unchanged.
 
 So by the rule in this file's head the job's budget is the sum of its step budgets, that
 one step's 240 s, plus the measured maximum of every step without one: 40 s less reading

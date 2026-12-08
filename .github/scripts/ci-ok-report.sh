@@ -37,11 +37,11 @@
 # budget for the hour ran out at 07:21Z. So a group whose base, the merge group's parent commit,
 # is not the tip of the queue's branch posts nothing here: its run's ci-ok job reaches the verdict
 # at the end of the run and holds a failing one until the group is the front (ci-ok-hold.sh, whose
-# header measures the groups a failing verdict concluded behind the front still built), so the
-# group counts as building until the verdict can take it out. That tip is read once, and only on
-# a run this job's result would decide; a read GitHub refuses three times leaves the group
-# treated as the front and the post made, as every other refusal here prefers the failing
-# verdict.
+# header measures the groups a failing verdict concluded behind the front still built).
+# The group counts as building until the verdict can take it out. Its tip is read once,
+# only on a run this job's result would decide. A read refused at every helper attempt
+# leaves the group treated as the front and the failing post made. Permanent refusals stop
+# at once, while transient attempts can exhaust the ladder. The post policy stays the same.
 #
 # The post carries the external_id ci-ok-post:<this run's id>, which is the marker
 # ci-ok-reconcile.sh looks for: that step rewrites a ci-ok check run whose external_id carries
@@ -65,6 +65,10 @@
 # holds that reading, and ci-ok.sh reads such a job as cancelled when the ci-ok job reaches this
 # run's verdict at the end of it. A read GitHub refuses leaves the failure a failure and the
 # post is made, as every other refusal here prefers the failing verdict.
+# A permanent shutdown read returns status 77 plus its exact resource, not a killed-job name.
+# This report resets _RUNNER_SHUTDOWN_REFUSED_ROUTE, stores only that resource, and passes it
+# explicitly to its one ci-ok.sh child. That child suppresses only the matching refused read.
+# Transient failures retain the child's second observation. No successful result is cached.
 #
 # A decided run is read once before the post, so the check's summary names every job's result: the
 # run's jobs route (the latest attempt's, as GitHub lists them), where a job GitHub shows
@@ -147,13 +151,12 @@ if ! jq -e 'type == "object" and (.result | type == "string")' <<<"$CHANGES" >/d
 fi
 
 # Whether this run's group is the front of the queue: true when the queue's branch is at the
-# group's base, so no group stands in front of it, and when GitHub refuses that read three times,
-# which leaves the post as it was before this read existed. It sets tip for the line that says why
-# nothing went up.
+# group's base, so no group stands in front of it, and when the helper cannot read that tip.
+# It sets tip for the line that says why nothing went up. A refusal preserves the failing post.
 tip=
 front_of_queue() {
   if ! tip=$(gh_read gh api "repos/$GITHUB_REPOSITORY/git/ref/${BASE_REF#refs/}" --jq .object.sha); then
-    echo "::warning::GitHub refused the tip of $BASE_REF three times, so this group may stand behind the front of the queue; the failing ci-ok goes up all the same, as every other refusal here prefers the failing verdict"
+    echo "::warning::GitHub could not read the tip of $BASE_REF at every attempt gh-read.sh made, so this group is treated as the front for its failing verdict."
     return 0
   fi
   [ "$tip" = "$BASE_SHA" ]
@@ -180,11 +183,19 @@ fi
 # reaches this step at all — the steps after the kill are skipped, as the `Apply` step of the
 # job in runner-shutdown.sh's header was — so the case that reaches it is `changes`, whose
 # result the reporting job is handed; both are read the same way all the same.
+# Drop an inherited export attribute too. Only the explicit verdict invocation receives it.
+unset _RUNNER_SHUTDOWN_REFUSED_ROUTE
+_RUNNER_SHUTDOWN_REFUSED_ROUTE=
 shutdown_killed() { # shutdown_killed <job>: true when that job's failure was a runner shutdown
-  local kills
-  # A refused read is not a kill: runner_shutdown_kills has warned, and the failure stands.
-  kills=$(runner_shutdown_kills "$1") || return 1
-  [ -n "$kills" ]
+  local kills status
+  # Only successful output is a killed-job list. Status 77 carries private route metadata.
+  if kills=$(runner_shutdown_kills "$1"); then
+    [ -n "$kills" ]
+  else
+    status=$?
+    [ "$status" -ne 77 ] || _RUNNER_SHUTDOWN_REFUSED_ROUTE=$kills
+    return 1
+  fi
 }
 decided_job=$JOB
 decided_by=
@@ -272,6 +283,7 @@ trap 'rm -f "$summary"' EXIT
 status=0
 verdict=$(NEEDS=$needs EVENT=$EVENT SELECTED_BY=$selected_by ALWAYS_RUN=$always_run \
   PULL_REQUEST_ONLY=$pull_request_only MERGE_GROUP_ONLY=$merge_group_only \
+  _RUNNER_SHUTDOWN_REFUSED_ROUTE=$_RUNNER_SHUTDOWN_REFUSED_ROUTE \
   "$script_dir/ci-ok.sh" 2>&1) || status=$?
 echo "$verdict"
 if [ "$status" -eq 0 ]; then

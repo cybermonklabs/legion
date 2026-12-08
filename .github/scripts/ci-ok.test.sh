@@ -45,8 +45,16 @@ mkdir "$work/bin"
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 set -euo pipefail
+echo "\$*" >> "$work/calls"
+# Route-pairing variant: replay unchanged captured SDK bytes for this counted consumer route.
+refusal() {
+  if [ "\${GH_DEBUG:-}" = api ]; then cat "\$1" >&2
+  else tail -n 1 "\$1" >&2; fi
+  exit 1
+}
 case "\$*" in
   *"/commits/abc123/check-runs"*)
+    if [ -e "$work/check-permanent" ]; then refusal "$script_dir/testdata/gh-read/api-404.stderr"; fi
     if [ ! -e "$work/check-runs" ]; then echo "HTTP 502" >&2; exit 1; fi
     cat "$work/check-runs" ;;
   *"/check-runs/"*"/annotations"*)
@@ -58,6 +66,7 @@ case "\$*" in
           id=\${id%%/*} ;;
       esac
     done
+    if [ -e "$work/annotation-permanent" ]; then refusal "$script_dir/testdata/gh-read/api-403.stderr"; fi
     if [ -e "$work/annotations.\$id" ]; then
       jq -r 'select(.annotation_level == "failure") | .message' "$work/annotations.\$id"
     fi ;;
@@ -72,7 +81,7 @@ chmod +x "$work/bin/gh"
 # written this way carries none and its failure is read as a failure.
 check_runs() {
   local spec name run n=0
-  rm -f "$work/check-runs" "$work"/annotations.*
+  rm -f "$work/check-runs" "$work"/annotations.* "$work/check-permanent" "$work/annotation-permanent" "$work/calls"
   for spec in "$@"; do
     name=${spec%%=*}
     run=${spec#*=}
@@ -681,6 +690,23 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   check_runs changes lint "$leg" "${leg% (leg 1)} (leg 2)"
   run_real_classes "$caller" success
   check "passes" "$(is "$status" 0)"
+done
+
+for resource in check-run annotation; do
+  echo "case: a permanent $resource refusal cannot turn a failed job into a pass"
+  check_runs typecheck
+  annotations typecheck 'The runner has received a shutdown signal.' 'Process completed with exit code 143.'
+  if [ "$resource" = check-run ]; then touch "$work/check-permanent"
+  else touch "$work/annotation-permanent"; fi
+  run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+  check "verdict remains failure with status 1" "$(is "$status" 1)"
+  check "unread evidence is not a killed job" "$(contains "$out" '^typecheck: failure (selected')"
+  check "one check-runs request" "$(is "$(grep -c '/commits/abc123/check-runs' "$work/calls" || true)" 1)"
+  if [ "$resource" = annotation ]; then
+    check "one refused annotations request" "$(is "$(grep -c '/check-runs/0/annotations' "$work/calls" || true)" 1)"
+  else
+    check "no annotations after metadata refusal" "$(is "$(grep -c '/annotations' "$work/calls" || true)" 0)"
+  fi
 done
 
 echo "case: GitHub refuses the check runs of this head"

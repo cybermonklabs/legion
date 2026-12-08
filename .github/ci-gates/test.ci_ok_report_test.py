@@ -16,4 +16,7 @@ GATE = harness("ci_ok_report_test", "Test ci-ok's report and the check-run post 
     (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok-report.sh#$script_dir/ci-ok-classes.sh` reads the classes "
                                     "through it, and the harness's class cases run it"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "ci-ok-classes.sh runs it"),
+    (f"{SCRIPTS}/testdata/gh-read/api-404.stderr", "the harness replays permanent tip and shutdown metadata refusals"),
+    (f"{SCRIPTS}/testdata/gh-read/api-403.stderr", "the harness replays a permanent shutdown annotation refusal"),
+    (f"{SCRIPTS}/testdata/gh-read/check-run-post.stderr", "the harness replays the permanent POST response"),
 ])

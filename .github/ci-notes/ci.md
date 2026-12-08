@@ -2582,8 +2582,10 @@ Two workflows make it:
   - `lead` decides whether this approval runs the suites or follows the approval-time run
     already at this head: the earliest older run of this workflow at the same head whose ci-ok is
     still open or passed (`.github/scripts/large-pr-lanes.sh lead`). So one approval-time run at
-    a time tests a head, unless GitHub refuses `lead`'s read, and later approvals of it, a third
-    as much as a second, conclude as that run does. Two runs at once would meet in ci.yaml's
+    a time tests a head, unless transient refusals exhaust `lead`'s read ladder, and later
+    approvals of it, a third as much as a second, conclude as that run does. A known permanent
+    refusal fails `lead` without writing either decision or making a diagnostic re-read.
+    Two runs at once would meet in ci.yaml's
     concurrency group, which on this event is the merge commit (`ci-<sha>`), and in
     ci-image-build.yaml's workflow-level group for each image, keyed the same way: GitHub keeps one running
     and one pending run per group, and a third arrival cancels the pending one, whatever
@@ -2614,6 +2616,10 @@ Two workflows make it:
     the ci-ok of the run it follows (`.github/scripts/large-pr-lanes.sh hold`). A run that ends
     with no verdict fails it, and so does a caller that never starts, five minutes after `lead`
     ended, so a broken or cancelled run never holds the head pending until the job's timeout.
+    Every hold retry boundary consumes gh_read status 77 before another request or pause.
+    The initial jobs read, caller refresh, earlier-run selection and followed-job polling
+    fail with the non-reading `remedy -`. Exhausted transient reads retain their existing
+    outer observation, and successful unfinished results retain normal polling.
 
 What an approval's run runs beside a merge group's. The jobs and steps of ci.yaml's tree that
 test the event, read at this head: dispatch-two-builds-same runs on both
@@ -4865,14 +4871,57 @@ A force-cancel that fails leaves a warning rather than a red job: the run it nam
 completed between the list and the call, and an act that reclaims nothing is no failure of
 the run it runs in.
 
-The act reads its run list through .github/scripts/gh-read.sh's gh_read, three attempts, so a
-refusal GitHub lifts by itself is read again: merge-group run 45467602844 (pull request #5331's
-second group) went red whole when that list answered HTTP 500 once, in job 138706588845. A list
-still refused after the three attempts fails the job as before. That is the whole of the
-protection, on purpose: from 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90
-failed, and cancel-started succeeded in all 90, so the act's refusals are not told apart by
-status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
-ladder, and a read still refused there ends its job red with nothing cancelled.
+The act reads its run list through .github/scripts/gh-read.sh's gh_read, with up to three
+attempts for transient failures. A known permanent answer stops before a rate probe or retry.
+A refusal GitHub lifts by itself is read again: merge-group run 45467602844 (pull request
+#5331's second group) went red whole when that list answered HTTP 500 once, in job 138706588845.
+A list still refused when the helper stops fails the job as before. From 2026-11-24T22:00Z to
+2026-11-27, 1,212 merge-group runs ran, 90 failed, and cancel-started succeeded in all 90.
+That historical sample does not measure the new classifier. The removal act of
+.github/workflows/merge-group-removed.yaml uses the same helper and ends UNKNOWN with no cancel
+when a read fails.
+
+The sourced helper returns 0 for success, 77 for a known permanent refusal, 75 for a terminal
+rate/deadline failure, and 1 for unknown failure or an exhausted transient ladder.
+Only a failed complete command with the final gh marker returns 77.
+A handled internal gh failure keeps the wrapped command's success 0.
+The helper classifies HTTP response evidence. Caller loops consume 77 at their retry boundary,
+not by parsing HTTP text again. Terminal-only callers keep their existing failing, warning or
+UNKNOWN outcomes.
+
+Both api and run-list commands are traced under gh_read. Single-response metadata and a
+validated final response from a failed multi-request trace can establish a permanent answer.
+The reused inline SDK parser needs Python 3.9 or later on that failed multi-request path.
+Only a validated empty intermediate redirect can lead to another frame.
+Outgoing headers and bodies are not response evidence, including under `--silent`.
+Paginated and newly traced run-list calls keep their original unread-budget representation
+for rate decisions. A permanent marker takes precedence before that representation can probe.
+The marker applies throughout the wrapped command, including a nested wait if used.
+Completed gh calls own it sequentially, and the last completed gh clears or sets it.
+Run-list stderr is buffered until gh ends, then gh's own lines are forwarded without the trace.
+
+The production inventory has 27 physical gh_read sites in ten scripts:
+
+| Script under `.github/scripts/` | Sites | Disposition |
+| --- | ---: | --- |
+| cancel-started-act.sh | 6 | Started-list assignment exposes 77, removal ends UNKNOWN with status 1, report ends UNKNOWN with status 3 |
+| ci-ok-hold.sh | 2 | Unread creation keeps its fallback, failed refs end the hold |
+| ci-ok-reconcile.sh | 2 | Warns and continues, remembers only eligible IDs whose PATCH returned 77 |
+| ci-ok-report.sh | 2 | Keeps failing-post policy, forwards one scoped shutdown refusal to its child |
+| large-pr-lanes.sh | 6 | Readers preserve 77 to every retry boundary, terminal CLI branches return 1 |
+| post-check-run.sh | 1 | Refused POST still ends with status 1 |
+| priority-conflicts.sh | 2 | Unread priority page ends with status 1 before fetch |
+| runner-shutdown.sh | 1 | One private reader serves both resources and propagates 77 plus exact resource |
+| dispatch-browser-run-reads.sh | 1 | Any failed helper result remains reader status 1 with no output file |
+| dispatch-worker-image.sh | 4 | Refused reads end with status 1, including after its own dispatch, with no redispatch |
+
+ci-ok.sh is the indirect shutdown consumer. One report action resets
+`_RUNNER_SHUTDOWN_REFUSED_ROUTE`, stores only a shutdown reader's status 77 payload, and passes it only
+to that report's ci-ok.sh child. The child suppresses only that exact request.
+The report never treats a nonzero payload as killed-job names. Transient failures still get
+the child's existing second observation. Successful shutdown evidence is not cached.
+Reconciliation likewise remembers no ineligible row, successful PATCH or transient failure.
+Its process-local refusal set prevents only a repeated qualifying PATCH after status 77.
 
 ## What the cancel-started job checks out
 
@@ -5020,8 +5069,8 @@ exactly the case it runs, so it is the job's last step there and the job's check
 the moment it ends; that reconcile would only set a posted ci-ok of this head to failure, which
 every ci-ok a report step posts already is. Its own timeout-minutes, 175, lets a run created
 moments before it hold for nearly the whole age, 170 minutes, and for its last pause and read, whose
-ladder is 30 s, then three attempts and their pauses, two minutes; the verdict and reconcile steps
-carry 10 each, the whole job's limit before this step, so their wait for a spent API budget is
+transient ladder allows three 30-second attempts and pauses of 10 s and 20 s, at most two minutes.
+The verdict and reconcile steps carry 10 minutes each, so their wait for a spent API budget is
 as long as it was.
 
 ## Why every other ci-ok on this head is set to this job's conclusion

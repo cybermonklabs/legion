@@ -11,4 +11,6 @@ GATE = harness("ci_ok_test", "Test ci-ok's verdict", f"{SCRIPTS}/ci-ok.test.sh",
     (f"{SCRIPTS}/ci-ok-classes.jq", "`.github/scripts/ci-ok-classes.sh#ci-ok-classes.jq` is the program it runs"),
     (".github/workflows/*.yaml",
      "`.github/scripts/ci-ok.test.sh#gate_facts` reads ci.yaml and the file each caller of a job split into legs calls"),
+    (f"{SCRIPTS}/testdata/gh-read/api-404.stderr", "the harness replays a permanent check-runs refusal"),
+    (f"{SCRIPTS}/testdata/gh-read/api-403.stderr", "the harness replays a permanent annotations refusal"),
 ])

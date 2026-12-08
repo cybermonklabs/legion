@@ -6,4 +6,5 @@ GATE = harness("priority_conflicts_test", "Test the priority pull request confli
     (f"{SCRIPTS}/merge-group-entries.sh", "`.github/scripts/priority-conflicts.sh#$script_dir/merge-group-entries.sh` runs it for a merge group's pull requests"),
     (EDITED_MIGRATIONS_BASE, "`.github/scripts/merge-group-entries.sh#$script_dir/edited-migrations-base.sh` runs it for a merge group's range"),
     (f"{SCRIPTS}/fetch-depth-if-shallow.sh", "the base script fetches main through it"),
+    (f"{SCRIPTS}/testdata/gh-read/graphql-not-found-remaining-zero.stderr", "the harness replays all-NOT_FOUND and an explicitly labelled header variant"),
 ])

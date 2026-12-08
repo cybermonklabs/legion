@@ -55,11 +55,12 @@
 #   * the group is CI_OK_HOLD_AGE_SECONDS old, counted from its run's creation, and still held
 #     behind the front. Main's merge_queue rule assumes a check failed when it has not concluded
 #     180 minutes into the group (check_response_timeout_minutes); the age, 170 minutes, leaves
-#     the last pause, the last read's three attempts and the job's conclusion inside that. The
-#     run's creation time is read rather than the queue commit's time, which is no clock of the
-#     group: on three runs created at 2026-11-23T06:00:26Z to 06:00:28Z the head commit's time was
-#     74.6 to 83.7 minutes earlier. When GitHub refuses that read, the hold counts from its own
-#     start instead, with CI_OK_HOLD_RUN_SECONDS taken off the age: the longest run measured.
+#     the last pause, the last read's maximum of three attempts and the job's conclusion inside
+#     that. The run's creation time is read rather than the queue commit's time, which is no
+#     clock of the group: on three runs created at 2026-11-23T06:00:26Z to 06:00:28Z the head
+#     commit's time was 74.6 to 83.7 minutes earlier. When GitHub refuses that read, the hold counts
+#     from its own start instead, with CI_OK_HOLD_RUN_SECONDS taken off the age: the longest run
+#     measured.
 #
 # What it costs: the ci-ok job's ubuntu-24.04-arm runner while it waits. Over those 8 failures the
 # runners would have waited 122 minutes in all: 3.9 to 19.4 minutes for each of the six failed

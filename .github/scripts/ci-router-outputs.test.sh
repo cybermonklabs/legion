@@ -983,6 +983,93 @@ running() { sed -n 's/=true$//p' <<<"$1"; }
 # cases below read each step's `if:` through the `with:` that ci.yaml's calling job passes, as
 # GitHub would, so a list that skipped a matched harness, or ran an unmatched one, fails here by
 # step name.
+echo "case: a gh-read capture fixture alone selects its actual consumer steps"
+# This inventory precedes the dependency declarations it guards. Each path is evaluated with
+# the generated filters and the workflow's actual quantifier, then through the caller's real
+# with: inputs and ci_router_outputs.py --steps test. No fixture verdict is forced true.
+fixture_rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$repo" "$filters" <<'PY'
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+import yaml
+from workflow_paths import PathsFilter
+
+repo, filters_path = Path(sys.argv[1]), Path(sys.argv[2])
+inventory = {
+    "gh-run-list-404.stderr": [],
+    "api-401.stderr": ["dispatch_worker_image_test"],
+    "api-403.stderr": ["ci_ok_test", "ci_ok_report_test", "dispatch_worker_image_test"],
+    "api-404.stderr": ["gh_read_test", "large_pr_lanes_test", "ci_ok_report_test",
+                       "ci_ok_test", "dispatch_browser_run_reads_test", "dispatch_worker_image_test"],
+    "api-410.stderr": ["dispatch_worker_image_test"],
+    "api-502.stderr": ["dispatch_worker_image_test"],
+    "check-run-patch.stderr": ["ci_ok_reconcile_test"],
+    "check-run-post.stderr": ["ci_ok_report_test"],
+    "label-post.stderr": ["large_pr_lanes_test"],
+    "label-delete.stderr": ["large_pr_lanes_test"],
+    "graphql-not-found-remaining-zero.stderr": ["priority_conflicts_test"],
+    "run-list-runs-403.stderr": ["cancel_started_act_test"],
+    "run-list-runs-404.stderr": ["cancel_started_act_test"],
+    "run-list-lookup-404.stderr": ["cancel_started_act_test"],
+    "pages-json-404-slurp.stderr": ["dispatch_browser_run_reads_test"],
+    "logs-empty302-404.stderr": ["cancel_started_act_test"],
+}
+fixture_dir = repo / ".github/scripts/testdata/gh-read"
+print("capture inventory names every committed trace\t" +
+      str(set(inventory) == {p.name for p in fixture_dir.glob("*.stderr")}).lower())
+workflow = repo / ".github/workflows/ci.yaml"
+document = yaml.safe_load(workflow.read_text())
+filter_step = next(s for s in document["jobs"]["changes"]["steps"] if s.get("id") == "filter")
+quantifier = filter_step["with"].get("predicate-quantifier", "some")
+print("uses the workflow some-with-excludes setting\t" + str(quantifier == "some-with-excludes").lower())
+filter_text = filters_path.read_text()
+print("uses computed filters, not fail-open filters\t" +
+      str(filter_text.startswith("# Every filter of .github/workflows/ci.yaml's changes job, computed by ")).lower())
+filters = yaml.safe_load(filter_text)
+called = repo / document["jobs"]["test"]["uses"].removeprefix("./")
+steps = yaml.safe_load(called.read_text())["jobs"]["test"]["steps"]
+names = {}
+for step in steps:
+    for gate in re.findall(r"""'\"([a-z0-9_]+)\"'""", str(step.get("if", ""))):
+        names.setdefault(gate, []).append(step["name"])
+for member, consumers in inventory.items():
+    path = f".github/scripts/testdata/gh-read/{member}"
+    verdicts = {name: PathsFilter(patterns, quantifier).covers(path)
+                for name, patterns in filters.items()}
+    args = [str(repo / ".github/scripts/ci_router_outputs.py"), str(workflow),
+            "--filters", str(filters_path), "--event", "merge_group", "--run-attempt", "1",
+            "--verdicts", "false"]
+    for name, selected in verdicts.items():
+        if selected:
+            args += ["--verdict", f"{name}=true"]
+    def evaluate(extra):
+        result = subprocess.run(args + extra, check=True, text=True, capture_output=True)
+        return dict(line.rsplit("=", 1) for line in result.stdout.splitlines())
+    outputs = evaluate([])
+    chosen = evaluate(["--steps", "test"])
+    expected = set(consumers) | {"gh_read_test"}
+    for consumer in sorted(expected):
+        print(f"{member}: computed filter selects {consumer}\t{str(verdicts.get(consumer, False)).lower()}")
+        wanted = names.get(consumer, [])
+        print(f"{member}: called workflow selects {consumer}\t" +
+              str(bool(wanted) and all(chosen.get(name) == "true" for name in wanted)).lower())
+    print(f"{member}: parent test filter and output selected\t" +
+          str(verdicts.get("test") and outputs.get("test") == "true").lower())
+    print(f"{member}: matched_filters is an actual list\t" +
+          str(outputs.get("matched_filters") != "all" and
+              isinstance(json.loads(outputs["matched_filters"]), list)).lower())
+    if member == "gh-run-list-404.stderr":
+        print("original run-list fixture does not select browser reads\t" +
+              str(not verdicts.get("dispatch_browser_run_reads_test") and
+                  all(chosen.get(name) == "false" for name in names["dispatch_browser_run_reads_test"])).lower())
+PY
+)
+while IFS=$'\t' read -r description actual; do
+  check "$description" "$actual"
+done <<<"$fixture_rows"
+
 echo "case: the test job's step gates are read out of the one list"
 none=$(steps --event pull_request --verdicts false --verdict test=true)
 gated=$(grep -c . <<<"$none" || true)

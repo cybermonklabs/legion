@@ -64,7 +64,12 @@ case "\$*" in
     run=\${run%%/jobs*}
     [ ! -e "$work/jobs.\$run.body" ] || body="$work/jobs.\$run.body"
     ;;
-  *"/actions/jobs/"*"/logs"*) route=logs ;;
+    # The captured log topology has one initial request and one redirected target.
+    # Record both on success bait as well, so a restarted read cannot hide either hop.
+  *"/actions/jobs/"*"/logs"*)
+    route=logs
+    echo 'GET log-initial' >> "$work/calls"
+    echo 'GET log-target' >> "$work/calls" ;;
   *force-cancel*)
     route=cancel
     id=\$*
@@ -82,7 +87,13 @@ count=\$((\$(cat "$work/\$route.count" 2> /dev/null || echo 0) + 1))
 echo "\$count" > "$work/\$route.count"
 refuse=\$(cat "$work/\$route.refuse" 2> /dev/null || echo 0)
 if [ "\$refuse" = always ] || [ "\$count" -le "\$refuse" ]; then
-  cat "$work/\$route.words" >&2
+  if [ -e "$work/\$route.capture" ]; then
+    capture=\$(cat "$work/\$route.capture")
+    if [ "\${GH_DEBUG:-}" = api ]; then cat "\$capture" >&2
+    else tail -n 1 "\$capture" >&2; fi
+  else
+    cat "$work/\$route.words" >&2
+  fi
   exit 1
 fi
 filter='' include='' escapes='' previous=''
@@ -165,7 +176,7 @@ chmod +x "$work/bin/set-refs" "$work/bin/sleep" "$work/bin/git"
 # fresh: a case's stand-in GitHub, with no refusal, no answer and no call behind it, and a bare
 # repository with no branch.
 fresh() {
-  rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body \
+  rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body "$work"/*.capture \
     "$work/posts" "$work/out" "$work/pause.refs" "$work/budget" "$work/budget-limit"
   : > "$work/calls"
   rm -rf "$work/cache"
@@ -173,6 +184,11 @@ fresh() {
 }
 # refuses <route> <how many|always> <gh's words>: how that route is refused.
 refuses() { printf '%s\n' "$2" > "$work/$1.refuse"; printf '%s\n' "$3" > "$work/$1.words"; }
+# Route-pairing variant: unchanged captured SDK response, then per-route success bait.
+refuses_capture() {
+  printf '%s\n' "$2" > "$work/$1.refuse"
+  printf '%s\n' "$script_dir/testdata/gh-read/$3.stderr" > "$work/$1.capture"
+}
 # answers <route> <body>: what that route says when it is not refused.
 answers() { printf '%s\n' "$2" > "$work/$1.body"; }
 calls() { grep -c -- "$1" "$work/calls" || true; }
@@ -235,6 +251,16 @@ run_started
 check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
 check "gh-read.sh made its three attempts" "$(is "$(reads runs)" 3)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
+
+for capture in run-list-runs-404 run-list-runs-403; do
+  echo "case: started list permanent refusal never cancels ($capture)"
+  fresh
+  answers runs "$merge_group_runs"
+  refuses_capture runs 1 "$capture"
+  run_started
+  check "bare assignment exposes permanent status 77" "$(is "$status" 77)"
+  check "one list, zero cancels and probes" "$(is "$(reads runs)|$(calls force-cancel)|$(calls rate_limit)" '1|0|0')"
+done
 
 # A webhook cancel: a deployment can run a service that receives GitHub's merge_group webhook and
 # force-cancels these runs before either act does, and both acts run whether or not one does.
@@ -388,6 +414,16 @@ check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$sta
 check "it says UNKNOWN: read refused, naming the list and the branch" \
   "$(contains "$out" "^::error::UNKNOWN: read refused: the list of ci.yaml merge-group runs of $removed_ref")"
 check "it reads no refs and cancels nothing" "$(is "$(calls 'git ls-remote')/$(calls force-cancel)" 0/0)"
+
+echo "case: removal list permanent refusal ends UNKNOWN"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+refuses_capture runs 1 run-list-runs-404
+run_removed
+check "UNKNOWN with status 1 after one list and before refs or cancels" \
+  "$(is "$status|$(reads runs)|$(calls 'git ls-remote')|$(calls force-cancel)|$(calls rate_limit)" '1|1|0|0|0')"
+check "names the refused list" "$(contains "$out" '^::error::UNKNOWN: read refused: the list')"
 
 echo "case: removed: REMOVED_REF not a queue branch"
 fresh
@@ -629,6 +665,24 @@ run_report "$since"
 check "it is UNKNOWN" "$(is "$status" 3)"
 check "it names read 3 and GitHub's 404" \
   "$(contains "$out" '^UNKNOWN: read 3 (.*) refused: HTTP 404: workflow merge-group-removed.yaml not found on the default branch')"
+
+echo "case: report read 3 permanent refusal ends UNKNOWN without re-observation"
+one_cancel
+refuses_capture cancellers 1 run-list-lookup-404
+run_report "$since"
+check "UNKNOWN with status 3, one read 3, no budget probe" "$(is "$status|$(reads cancellers)|$(calls rate_limit)" '3|1|0')"
+check "keeps gh's own last diagnostic" \
+  "$(contains "$out" '^UNKNOWN: read 3 (.*) refused: HTTP 404: workflow ci.yaml not found on the default branch ')"
+
+echo "case: report read 4 log permanent refusal ends UNKNOWN after one redirect"
+one_cancel
+refuses_capture logs 1 logs-empty302-404
+run_report "$since"
+check "UNKNOWN with status 3 with one command and one request per hop" \
+  "$(is "$status|$(reads logs)|$(calls 'GET log-initial')|$(calls 'GET log-target')|$(calls rate_limit)" '3|1|1|1|0')"
+check "the failed log is not stored as successful" \
+  "$(is "$(find "$work/cache" -name '*.log' | wc -l | tr -d ' ')" 0)"
+check "keeps gh's last log diagnostic" "$(contains "$out" '^UNKNOWN: read 4 (.*) refused: gh: Not Found (HTTP 404)$')"
 
 echo "case: report: read 4 refused"
 one_cancel
