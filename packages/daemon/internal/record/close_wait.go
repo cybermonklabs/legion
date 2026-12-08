@@ -54,15 +54,16 @@ type CloseWait struct {
 	// Beneath and OpenChildren are CloseFacts' own: each issue beneath, and each open child, that
 	// holds the close.
 	Beneath, OpenChildren []string
-	// Checks is each check whose state at the newest merge is not a pass, with its state and
-	// Dispatch's reason, in the order of the Verification document.
+	// Checks is each check whose counted state for the recorded merge is not a pass, with its
+	// state and Dispatch's reason, in the order of the Verification document.
 	Checks []CheckWait
 	// Unapproved says that a check was removed or reworded since the Verification document's
 	// approved version. A block that only gains subject, program or both, where the approved
 	// block held neither, is not reworded. Any other change of them is.
 	Unapproved bool
-	// Unread says that the close has no read it can decide on: no read, a failed read, a read
-	// before the newest entry into verifying, or a read that names another merge for a check.
+	// Unread says that the close has no usable answer: no read, a failed or undecodable answer,
+	// a read before the newest entry into verifying, or a check whose basis does not count for
+	// the recorded merge (checkAtNewestMerge).
 	Unread bool
 	// Production is the first reason the production term holds, or "" when it does not hold.
 	Production string
@@ -171,10 +172,9 @@ const (
 //
 //   - Beneath and OpenChildren are taken as the facts give them.
 //   - The read counts only where it answered and began after the issue's newest entry into
-//     verifying. Each check counts only where the read holds the newest merge for its class
-//     (checkAtNewestMerge). A check that does not makes the read Unread and is not listed, since
-//     its state is of another merge. Each check that counts and does not pass is listed with its
-//     state (CloseCheckOf).
+//     verifying. Each check's basis must count for the recorded merge under its class's rule
+//     (checkAtNewestMerge). A check with no counted basis makes the read Unread and is not listed.
+//     Each check that counts and does not pass is listed with its state (CloseCheckOf).
 //   - Unapproved compares the approved version's check blocks with the current ones
 //     (unapprovedSince).
 //   - The production term reads every check of the issue's generation (productionTerm).
