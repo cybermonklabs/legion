@@ -630,6 +630,21 @@ def changes(args):
     (into / f"job-{job_id}.log").write_bytes(log.read_bytes())
 
 
+def job_result(args):
+    """job-result <run dir> <name> <result JSON>: replace only that job's status and conclusion."""
+    directory, name, result = Path(args[0]), args[1], json.loads(args[2])
+    for path in sorted(directory.glob("jobs-page-*.json")):
+        page = json.loads(path.read_text())
+        for job in page["jobs"]:
+            if job["name"] == name:
+                for field in ("status", "conclusion"):
+                    if field in result:
+                        job[field] = result[field]
+                    else:
+                        job.pop(field, None)
+        path.write_text(json.dumps(page))
+
+
 def run_fields(directory, **fields):
     """The run.json and every job of the jobs pages of a collected run, with the fields set."""
     run = json.loads((directory / "run.json").read_text())
@@ -746,7 +761,8 @@ COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "dr
             "seed-tests": seed_tests, "synth": synth, "col": col, "store-run-inside": store_run_inside,
             "add-reading": add_reading, "rows-from": rows_from, "row-with": row_with, "margins": margins,
             "reading-delta": reading_delta, "span-run": span_run, "stock-figures": stock_figures, "drop-job": drop_job,
-            "changes": changes, "rerun": rerun, "set-head": set_head, "kept-cases": kept_cases, "section": section}
+            "changes": changes, "job-result": job_result, "rerun": rerun, "set-head": set_head,
+            "kept-cases": kept_cases, "section": section}
 COMMANDS[sys.argv[1]](sys.argv[2:])
 EOF
 tools() { python3 "$work/tools.py" "$@"; }
@@ -2047,6 +2063,62 @@ check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" \
   --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0" --after "$work/cuts/h1-nolog" "${m5k_cuts[@]:8}"
 refuses_naming "with cut A's after re-run holding no log, check exits 2 naming the cut and that run" \
   "^database_cost.py check: cut A: $work/cuts/h1-nolog/run-2 holds no job log"
+
+echo "M5k: report and check refuse failed, unfinished or incomplete measured jobs before accepting a cut verdict"
+while read -r consumer side attempt result status conclusion; do
+  before="$work/cuts/h0" after="$work/cuts/h1"
+  into="$work/cuts/m5k-result-$side-$attempt"
+  if [ "$side" = before ]; then
+    cp -R "$before" "$into"
+    before=$into
+  else
+    cp -R "$after" "$into"
+    after=$into
+  fi
+  tools job-result "$into/run-$attempt" "$job71" "$result"
+  result_cuts=(--cut A packages/envoy/internal/dispatch/store "$job71" --before "$before" --after "$after"
+               "${m5k_cuts[@]:8}")
+  if [ "$consumer" = report ]; then
+    reader report --into "$work/cuts/h0/run-1" --users "$work/users-m5k.txt" --run 9000000011 \
+      --repo "$repo" "${result_cuts[@]}"
+  else
+    check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${result_cuts[@]}"
+  fi
+  refuses_naming "$consumer refuses cut A with $side attempt $attempt status $status and conclusion $conclusion" \
+    "^database_cost.py $consumer: cut A: its $side side's run 9000000011 attempt $attempt: job envoy-go-race / envoy-go-race \(leg 5\) \(id 71\) has status $status and conclusion $conclusion\."
+  if [ "$consumer" = report ]; then
+    check "$consumer emits no cut A verdict from that job" "$(lacks "$out" '^| A |')"
+  fi
+done <<'EOF'
+report before 1 {"status":"completed","conclusion":"failure"} 'completed' 'failure'
+check after 2 {"status":"in_progress","conclusion":"success"} 'in_progress' 'success'
+report before 2 {"conclusion":"success"} None 'success'
+check after 1 {"status":"completed"} 'completed' None
+EOF
+
+REPORT_RUN=9000000011 report_of "$work/cuts/m5k-result-before-1/run-1" "$work/users-m5k.txt" "$work/m5k-failed-diagnostic.md"
+check "a diagnostic report without cuts retains the failed job's package elapsed time" \
+  "$(is "$(tools col "$work/m5k-failed-diagnostic.md" "Each binary" "elapsed s" package packages/envoy/internal/dispatch/store)" "100.03")"
+
+echo "M5k: a successful measured job qualifies despite a failed workflow and unrelated changes job"
+cp -R "$work/cuts/h0" "$work/cuts/m5k-unrelated-before"
+cp -R "$work/cuts/h1" "$work/cuts/m5k-unrelated-after"
+for side in before after; do
+  for attempt in 1 2; do
+    into="$work/cuts/m5k-unrelated-$side/run-$attempt"
+    tools job-result "$into" changes '{"status":"completed","conclusion":"failure"}'
+    jq '.status = "completed" | .conclusion = "failure"' "$into/run.json" >"$work/m5k-failed-run.json"
+    cp "$work/m5k-failed-run.json" "$into/run.json"
+  done
+done
+unrelated_cuts=(--cut A packages/envoy/internal/dispatch/store "$job71"
+                --before "$work/cuts/m5k-unrelated-before" --after "$work/cuts/m5k-unrelated-after"
+                "${m5k_cuts[@]:8}")
+REPORT_RUN=9000000011 report_of "$work/cuts/h0/run-1" "$work/users-m5k.txt" "$work/m5k-unrelated.md" "${unrelated_cuts[@]}"
+check "report keeps the same cut times and verdicts when only unrelated jobs and workflows failed" \
+  "$(is "$(tools keys "$work/m5k-unrelated.md" Cuts 13)" "$(tools keys "$work/m5k.md" Cuts 13)")"
+check_of "$work/m5k-unrelated.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${unrelated_cuts[@]}"
+check "check accepts those successful measured jobs" "$(is "$code" 0)"
 
 echo "M5k: check holds each side of a cut to two distinct attempts of one head; report takes one run a side as a preview"
 check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" \

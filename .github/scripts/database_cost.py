@@ -214,6 +214,11 @@ at <sha> Merge <head> into <base>` line that actions/checkout prints in each job
 runs. report and check fail, naming the cut, when a run holds no log, a log holds no such line, the
 logs of one run name two tips, or the cut's runs name more than one tip, each run listed with its
 tip.
+Each selected job must have status `completed` and conclusion `success`, including for a preview.
+report and check refuse any other or missing value before they produce a cut verdict.
+The refusal names the cut, side, run, attempt, job, status and conclusion.
+A failed workflow or unrelated job does not disqualify a successful selected job.
+Diagnostic reports without cuts still read failed and unfinished jobs.
 A cut that `--wal-trial <name>` names is a WAL trial, whose record is each side's log: for each
 run of each side, the cut job's own service log over its tests (as above), and each binary of the
 cut's package in that job with each of its servers' log during its window and the number of other
@@ -1066,6 +1071,7 @@ class Job:
         self.name = str(raw.get("name"))
         self.plan = plan
         self.suite = plan.suite
+        self.status = raw.get("status")
         self.conclusion = raw.get("conclusion")
         self.steps = [step for step in (raw.get("steps") or []) if isinstance(step, dict)]
         self.started = parse_time(raw.get("started_at"))
@@ -3134,6 +3140,10 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
                 job = next((job for job in run.jobs if job.name == job_name), None)
                 if job is None:
                     raise Failure(f"{directory} holds no job named {job_name}")
+                if job.status != "completed" or job.conclusion != "success":
+                    raise Failure(f"cut {name}: its {side} side's run {run.run_id} attempt {run.attempt}: "
+                                  f"job {job.name} (id {job.id}) has status {job.status!r} and conclusion {job.conclusion!r}. "
+                                  "A measured job must have status 'completed' and conclusion 'success'.")
                 executions = [ex for ex in run.executions if ex.job is job and ex.package == package and ex.case is None]
                 if not executions or any(ex.elapsed is None for ex in executions):
                     raise Failure(f"{directory}: job {job_name} holds no whole execution of {package_dir}")

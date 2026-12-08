@@ -91,7 +91,7 @@ They name the service through `BROKER_TEST_DATABASE_URL`, and the server that pr
 That variable is the one place the server's address is written, and the step's priorities tests take it from there too.
 So the job's figure has one line per server, and the two are never added together.
 
-Each line holds the server's WAL insertion position, `wal_insert_lsn`, the logical end of the log, which `pg-counters` reads with `pg_current_wal_insert_lsn()` (PostgreSQL's "Backup Control Functions": https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-ADMIN-BACKUP).
+Each line holds the server's WAL insertion position, `wal_insert_lsn`, the logical end of the log, which `pg-counters` reads with `pg_current_wal_insert_lsn()` ([PostgreSQL's "Backup Control Functions"](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-ADMIN-BACKUP)).
 The difference of the two positions of one run of the server is the bytes of log the whole server wrote over the job's tests: the job's own service log, which `database_cost.py` lists for each job with a Postgres service.
 It overlaps every binary window of the job, so the reader adds it to none of them, and adds no two windows together.
 A reading with no position (a run from before the readers took it), a null position (a server in recovery), two readings of different runs of the server and a position that went back are each `not read`, never 0.
@@ -104,3 +104,12 @@ Every binary window still needs its server's WAL readings, including windows on 
 The two steps only measure: each runs with `continue-on-error: true` and `timeout-minutes: 1`, `pg-counters` has its own bound of 10 s, and the script exits 0 whatever it read.
 Each job's `timeout-minutes` and `JOB_TIMEOUT_MINUTES` include their two minutes.
 They change no test, no test's selection and no server setting.
+
+## Which jobs qualify for a cut
+
+`database_cost.py report --cut` and `check --cut` require every selected job to have status `completed` and conclusion `success`.
+This applies to every attempt on both sides, including a report that previews one run per side.
+The reader refuses any other or missing value before it produces a cut verdict.
+The error names the cut, side, run, attempt, job, status and conclusion.
+A failed workflow or unrelated job does not disqualify a successful selected job.
+Collection and diagnostic reports without cuts still retain failed and unfinished jobs.
