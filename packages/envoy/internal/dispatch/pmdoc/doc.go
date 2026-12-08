@@ -48,7 +48,7 @@
 // the browser row of each markdown parity family whose shapes the corpus holds
 // (seven of the eight) read the same file through
 // packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts, and none of the three
-// keeps a copy of a shape but for two, each of which the table cannot hold:
+// keeps a copy of a shape but for three, each of which the table cannot hold:
 //
 //   - writer_spelling_test.go spells its rows itself - corpus blocks among
 //     them, and the bodies two deleted browser rows wrote - because what
@@ -63,6 +63,13 @@
 //     generator's writing parse refuses such a document outright, as the document
 //     service does. A Conversation body is drawn by the read-only engine instead,
 //     so no corpus file can hold them.
+//   - packages/dispatch/e2e/header-only-table.e2e.ts keeps two tables with a
+//     short body row, as packages/proof-editor/tests/live-headless-parity.test.ts
+//     does without a browser, because Go's parse pads a short row and the browser
+//     engine reads it as written, while TestParseMatchesMilkdownForFixtures and
+//     TestRenderParseRoundTrip hold every corpus file to the engine's parse. A
+//     priority's description, which the editor loads with setMarkdown, holds
+//     them as written.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in

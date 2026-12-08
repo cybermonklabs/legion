@@ -15,4 +15,8 @@
 -- database adds the column after rank_order, where a deployed one adds it: both hold the
 -- columns of projects in one order, the order asof's projects shadow answers them in
 -- (asof.TestEveryShadowAnswersEveryColumnOfItsTable). No migration before it names the column.
+-- The smallest whole second at which one attempt at this lock was granted in at least 90% of
+-- the times of each sample of the production database's locks (96.4% and 93.9%); the lock
+-- test's heldTableWaits gives the samples and their waits.
+set local lock_timeout = '16s';
 alter table projects add column closing_since timestamptz;

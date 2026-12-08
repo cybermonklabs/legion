@@ -1273,6 +1273,94 @@ func TestCensusAdmitsTheMeaningArmIndexesAtAnyTableSize(t *testing.T) {
 	}
 }
 
+// The census a deploy takes before the two migrations of a project's delivery-rank setting and the
+// row security of their table admits all three and finds none touching projects, whose reads
+// production's serving release holds almost always, so a migration that locks projects above a
+// reader's ACCESS SHARE waits behind them
+// (TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects). Over production's
+// database (openBeforeTheRankOrderSetting, first false), holding projects, the census of the whole
+// embedded set, under the options store.Census gives (pgmigrate.CensusOptions{}), holds exactly
+// those three pending (the table, the carry and the policy), none refused, and no table any pending
+// entry touches is projects. The first text of 20261201141645, an ALTER TABLE of projects, touches
+// it.
+func TestCensusAdmitsTheProjectRankOrderMigrationsTouchingNoProjects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openBeforeTheRankOrderSetting(t, false)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice'), ('WEB', 'Web', 'bob')
+	`); err != nil {
+		t.Fatalf("create the projects: %v", err)
+	}
+	report, err := census(ctx, store.Pool.Config().ConnString(), migrationFiles, pgmigrate.CensusOptions{})
+	if err != nil {
+		t.Fatalf("census: %v", err)
+	}
+	text := reportText(report)
+	var pending []int
+	for _, entry := range report.Pending {
+		pending = append(pending, entry.Migration.Version)
+		if len(entry.Refusals) != 0 {
+			t.Errorf("the census refuses %s: %q; report:\n%s", entry.Migration.Name, entry.Refusals, text)
+		}
+		for _, table := range entry.Tables {
+			if table.Name == "projects" {
+				t.Errorf("%s touches projects (%+v), want no lock on it above ACCESS SHARE; report:\n%s", entry.Migration.Name, table, text)
+			}
+		}
+	}
+	if want := []int{rankOrderVersion, rankOrderCarryVersion, rankOrderPolicyVersion}; !slices.Equal(pending, want) {
+		t.Fatalf("the census holds %v pending, want exactly %v; report:\n%s", pending, want, text)
+	}
+}
+
+// The carry of the old column's request keys, 20261206082611, leaves a later pending migration of
+// its release the exemptions of the census. A statement that names a relation of pg_catalog takes
+// every table-size exemption, a concurrent index build's among them, from each pending migration
+// after it (pgmigrate's takesLaterExemptions), so a carry gated on a read of pg_attribute would
+// have a later concurrent index build on a table above the limit refused, and the deploy stopped
+// on it; its gate reads messages instead. Over a database at the version before the carry
+// (migrationBefore), the census at a limit of one byte reads the embedded set through the carry
+// and, after it, a marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS on embeddings written
+// here at 20261206082612: the carry is pending before it, and the index build is admitted with no
+// refusal. Only those two entries are read, never the verdict of the whole set, for the reason
+// TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives: at that limit the
+// carry's own insert is refused for the size of message_send_request_keys.
+func TestTheSendRequestKeysCarryLeavesALaterConcurrentIndexItsExemption(t *testing.T) {
+	t.Parallel()
+	const carry, later = 20261206082611, 20261206082612
+	set := migrationsThrough(t, carry)
+	set["migrations/20261206082612_embeddings_kind_after_carry.up.sql"] = &fstest.MapFile{Data: []byte(
+		"-- pgmigrate:non-transactional\ncreate index concurrently if not exists embeddings_kind_after_carry on embeddings (kind);\n")}
+	set["migrations/20261206082612_embeddings_kind_after_carry.census.sql"] = &fstest.MapFile{Data: []byte("select 0;\n")}
+	store := openMigratedTestStore(t, migrationBefore(t, carry))
+	report, err := census(context.Background(), store.Pool.Config().ConnString(), set, pgmigrate.CensusOptions{TableLimit: 1})
+	if err != nil {
+		t.Fatalf("census: %v", err)
+	}
+	carryAt, laterAt := -1, -1
+	for i, entry := range report.Pending {
+		switch entry.Migration.Version {
+		case carry:
+			carryAt = i
+		case later:
+			laterAt = i
+		}
+	}
+	if carryAt < 0 || laterAt < carryAt {
+		t.Fatalf("the carry is pending at %d and the later index build at %d, want both pending and the carry first; report:\n%s",
+			carryAt, laterAt, reportText(report))
+	}
+	entry := report.Pending[laterAt]
+	if len(entry.Tables) != 1 || entry.Tables[0].Name != "embeddings" || !entry.Tables[0].Exists || entry.Tables[0].Bytes <= 1 {
+		t.Fatalf("%s touches %+v, want embeddings alone above the 1-byte limit; report:\n%s", entry.Migration.Name, entry.Tables, reportText(report))
+	}
+	if len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+		t.Fatalf("%s after the carry at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+			entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+	}
+}
+
 // btreeGinVersion is one create extension that names no table, so the census admits it at any size
 // of every table: with the limit at one byte, its entry holds no table and no refusal, and its census
 // counts 0. The database is at 20261121060636, so every migration from 20261121130000 to

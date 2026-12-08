@@ -10,7 +10,7 @@
 -- delivery_run_jobs_changed, delivery_session_groups_changed and delivery_settings_changed), so a
 -- request's write of a session group, a group's members or the delivery settings writes its row
 -- under the request role. delivery_changes has row security
--- (20261128165638_row_security_repositories), and its policy passes a row that names no repository
+-- (20261128165823_row_security_delivery_changes), and its policy passes a row that names no repository
 -- only to an open viewer. A session group and the delivery settings name no repository, so, run as
 -- its invoker, the function's insert failed the policy's WITH CHECK (42501) for a limited member,
 -- whose viewer is never open, and her write of a group or of the settings answered 404 with every
@@ -66,7 +66,12 @@
 -- and api's TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller makes each group
 -- route, the settings and a project's create as a limited member.
 --
--- It names no role, so it comes before 20261206113100_dispatch_app_role.
+-- It names no role, so it comes before 20261207104634_dispatch_app_role.
+
+-- The smallest whole second at which one attempt at this lock was granted in at least 90% of the
+-- times of each sample of the production database's locks (96.4% and 93.9%); the lock test's
+-- heldTableWaits gives the samples and their waits.
+set local lock_timeout = '16s';
 
 create or replace function public.delivery_change_log(p_kind text, p_run_kind text, p_repo text, p_ref text, p_old timestamptz, p_new timestamptz)
 returns void language plpgsql security definer set search_path = pg_catalog, public as $$

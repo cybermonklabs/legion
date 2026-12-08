@@ -96,6 +96,7 @@
     "react-dom": "catalog:",
     "react-router-dom": "^6",
     "remark-frontmatter": "^5.0.0",
+    "shiki": "4.5.0",
     "tailwindcss": "^4.3.3"
   }
 }

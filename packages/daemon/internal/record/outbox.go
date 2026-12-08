@@ -170,11 +170,13 @@ const (
 // root behind it, and on the board lane it would wait behind a notice that waits as long as its
 // architect holds no role, while the news it sends is owed to every holder of the tree. It also
 // runs the read of an issue's checks for the judge of its close (close_read), a read of Dispatch
-// that writes nothing there and must not wait behind such a notice either, and the read of whether
-// a closed issue's work merged (merge_read), which reads Dispatch and GitHub and applies what it
-// read as a fact, as the close read does. The document that says
-// what the close waits for (close_wait_publish) is a write of the issue's Dispatch row, so it runs
-// on the board lane among the issue's other writes, ahead of the status write of its close.
+// that writes nothing there and must not wait behind such a notice either. The close read also
+// reads GitHub's merged pull request where the issue's merge snapshot is not complete
+// (Merge.Complete), and applies it as a fact. It also runs the read of whether a closed issue's
+// work merged (merge_read), which reads Dispatch and GitHub and applies what it read as a fact, as
+// the close read does. The document that says what the close waits for (close_wait_publish) is a
+// write of the issue's Dispatch row, so it runs on the board lane among the issue's other writes,
+// ahead of the status write of its close.
 // The record lane runs the writes of the records of the issue's work — each step's record and the
 // rating a retro gave the plan (step_record), and the plan of each run (plan_record) — on a lane of
 // their own, so a Dispatch that is slow to take a record, or one that backs a record off until it
@@ -1707,11 +1709,10 @@ type SuperviseRequest struct {
 	// the outbox fences it on the open check and its look (the row acts only while the check is
 	// open at that look with the look open) instead of on the generation and the lingering tree.
 	CheckLook int `json:"checkLook,omitempty"`
-	// CheckOpenedAt is the check instance the look belongs to (ProductionCheck.OpenedAt, its ID):
-	// a later merge of the same issue replaces the check and counts its looks from one again, so a
-	// start row of the replaced check's look 1 would otherwise act on the new check's. The outbox
-	// finishes a start without acting when the issue's check is not the one it names; zero names
-	// no instance (a row queued before the field) and is not fenced.
+	// CheckOpenedAt identifies the check the look belongs to (ProductionCheck.OpenedAt).
+	// Each merge's check counts its looks from one. The outbox only starts the look of the
+	// check this row identifies. A zero opening is from a release before the field and
+	// can identify only the newest check at generation zero.
 	CheckOpenedAt time.Time `json:"checkOpenedAt,omitzero"`
 	// LookID is the secret look id of the look a start of a look starts (CheckLook): the id the
 	// check recorded for that look (ProductionCheck.LookID), which the start's Task gives the
@@ -2665,13 +2666,12 @@ type MergeReadAnswer struct {
 // production any more.
 //
 // Look is the look the check stood at when the wake was named, so a row left over from an earlier
-// look starts nothing; OpenedAt is the check instance it was named for
-// (ProductionCheck.OpenedAt), since a later merge of the same issue replaces the check and counts
-// its looks from one again — zero names no instance and is not fenced. WakeAt is the wake the row
-// was queued for (ProductionCheck.WakeAt, at the microsecond), so a row whose wake the check no
-// longer records, the one a failure between looks moved, starts nothing either; zero, a row a
-// release before this field queued, is not fenced. Reason is what the wake is, for the look's
-// wake and the log: the agent's own wake, or the retry of a look nobody reported.
+// look starts nothing. OpenedAt identifies the check, since each merge's check counts
+// its looks from one. A zero opening can identify only the newest check at generation zero.
+// WakeAt is when the row was queued to run (ProductionCheck.WakeAt, at the microsecond).
+// A wake the check no longer records starts nothing, such as one a failure between looks
+// moved. A zero wake, from a release before the field, is not fenced by time. Reason names
+// the cause in the task and log: an agent's requested wake or a retry of a silent look.
 type CheckWakeDue struct {
 	Look     int       `json:"look"`
 	OpenedAt time.Time `json:"openedAt,omitzero"`
@@ -2683,9 +2683,9 @@ func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }
 
 // CheckLook is a look's bound: due at the look's wake plus the look bound, it ends look Look of
 // the issue's production check as a pending report would, when the look is still open then.
-// OpenedAt is the check instance the look is of (ProductionCheck.OpenedAt): a later merge of the
-// same issue replaces the check and counts its looks from one again, and a bound row of the
-// replaced check's look must not end the new check's; zero names no instance and is not fenced.
+// OpenedAt identifies the check whose look ends. A look bound from one merge must not end a
+// look of another check just because its number matches. A zero opening can identify only
+// the newest check at generation zero.
 type CheckLook struct {
 	Look     int       `json:"look"`
 	OpenedAt time.Time `json:"openedAt,omitzero"`
@@ -2695,7 +2695,11 @@ func (CheckLook) OutboxKind() OutboxKind { return OutboxKindCheckLook }
 
 // CheckBound is the whole check's bound, due at its bound_at: it starts the check's last look, or
 // defers while a look is open.
-type CheckBound struct{}
+type CheckBound struct {
+	// OpenedAt identifies the check whose whole-check bound is due. A zero opening from the
+	// release before reads as the issue's newest check.
+	OpenedAt time.Time `json:"openedAt,omitzero"`
+}
 
 func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
 

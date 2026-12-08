@@ -501,15 +501,23 @@ jobs:
       - name: Test the citation check, then check every citation under .github is a token whose file holds its name
         run: .github/scripts/harness-pool.sh start ci-citations bash -c '.github/scripts/ci-citations.test.sh && .github/scripts/ci_citations.py'
 
-      # Dispatch's server reaches Envoy only through the module's public packages: golangci-lint, at
-      # the version `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, with
-      # packages/envoy/.golangci-boundaries.yml, refuses a new import of a package under
-      # packages/envoy/internal and a new use of the bus client's raw NATS handles there, and this
-      # step blocks. It runs where the notices step runs, after the go-notices restore, since its go
-      # commands write the module cache that restore names. A plain step after every pooled command
-      # is queued, so it runs while the pool works, and before the quality report is queued, so the
-      # two never run at once: both install golangci-lint into one directory and run it, and a
-      # second golangci-lint started while one runs fails.
+      # Dispatch's server reaches Envoy only through the module's public packages, and each Dispatch
+      # package imports only what its module note allows: golangci-lint, at the version
+      # `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, with
+      # packages/envoy/.golangci-boundaries.yml, over the packages of
+      # packages/envoy/internal/dispatch/tables/lint-packages.txt, refuses a new import of a package
+      # under packages/envoy/internal, a new use of the bus client's raw NATS handles and a new import
+      # that the module order refuses, and this step blocks. Before that lint, dispatch-modules holds
+      # the committed rules, list and baseline to the module notes (`check`, or `check --exact` where
+      # .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
+      # same golangci-lint (`prove`). The step records each of those commands' statuses and fails at
+      # its end when any failed; the version read, the install and the mode script fail it at once.
+      # It runs where the notices step runs, after the go-notices restore, since its go commands
+      # write the module cache that restore names. A plain step after every pooled command is
+      # queued, so it runs while the pool works, and before the quality report is queued, so the
+      # two never run at once: both install golangci-lint into one directory and run it (this step
+      # runs it for `prove` and then for the lint, one after the other), and a second golangci-lint
+      # started while one runs fails.
       # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       # why: .github/ci-notes/ci-job-lint.md#why-the-boundary-step-ends-before-the-quality-report-starts
       - name: Dispatch reaches Envoy through public packages
@@ -518,8 +526,16 @@ jobs:
         run: |
           version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
           [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
-          GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
-          "$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" run -c .golangci-boundaries.yml ./internal/dispatch/... ./cmd/dispatch/...
+          golangci_dir="$RUNNER_TEMP/quality-cache/golangci-lint-$version"
+          GOBIN="$golangci_dir" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+          golangci="$golangci_dir/golangci-lint"
+          mode=$(../../.github/scripts/dispatch-modules-mode.sh)
+          status=0
+          go run ./cmd/dispatch-modules $mode || status=1
+          go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
+          patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
+          if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+          exit "$status"
 
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       # A plain step after the go-notices restore, which runs while the pool works: it writes only

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -237,6 +238,11 @@ func (w *actorAnswerWorld) document(t *testing.T, owner, name, content string) u
 	return decodeBody[uploadedArtifact](t, w.writeT(t, http.MethodPost, owner+"/artifacts", map[string]any{"name": name, "content": content, "precondition": uploadBaseNamed(t, w.handler, owner+"/artifacts", name)}, http.StatusCreated))
 }
 
+// searchHitRoutes are the routes whose answer is a page of search hits. target reads each at
+// searchMaxLimit, and the GET probe holds each answer to every hit it counts
+// (requireWholeSearchPage).
+var searchHitRoutes = map[string]bool{"/api/v1/search": true, "/api/v1/search/results": true, "/api/v2/search-results": true}
+
 func (w *actorAnswerWorld) target(t *testing.T, route string, login string) string {
 	t.Helper()
 	drive, ok := readRowDrives["GET "+route]
@@ -250,6 +256,12 @@ func (w *actorAnswerWorld) target(t *testing.T, route string, login string) stri
 	target = strings.ReplaceAll(target, "repo=acme/widgets", "repo=acme/infra")
 	if strings.Contains(route, "/search") {
 		target = strings.ReplaceAll(target, "q=drive", "q=lantern")
+	}
+	if searchHitRoutes[route] {
+		// The probe inspects every hit, whatever its rank or its place in the order, so it reads
+		// them on one page of the largest limit; a world whose hits outgrow that page fails
+		// requireWholeSearchPage.
+		target += "&limit=" + strconv.Itoa(searchMaxLimit)
 	}
 	if strings.Contains(route, "/reference-targets") {
 		target = strings.Split(target, "?")[0] + "?ref=" + url.QueryEscape("dispatch://"+w.issue+"/comment/"+w.values["comment"])

@@ -143,6 +143,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"repo_projects":                  {RowSecurityProject, reasonOwnProject},
 	"architecture_sources":           {RowSecurityProject, reasonOwnProject},
 	"spec_sources":                   {RowSecurityProject, reasonOwnProject},
+	"project_rank_orders":            {RowSecurityProject, "its project_key owns the delivery-rank setting; deliveryrank.Load, API project reads and the past-time shadow read under the caller's viewer; the project create inserts its own new row as owner because that viewer predates the project"},
 	"project_controllers":            {RowSecurityProject, reasonOwnProject},
 	"architecture_snapshots":         {RowSecurityProject, reasonOwnProject},
 	"components":                     {RowSecurityProject, reasonOwnProject},
@@ -194,7 +195,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 		"from a write of issue_role_holders, which passes the same rule (20261206113005)"},
 	"search_text_versions_spec": {RowSecurityIssue, "the issue its id names, under the row security of issues: the keyword fill's mark of an issue version " +
 		"of search_text_versions (kind 'issue'), written on the system pool (textversions' sweepNarrowQuery) and read by a request only beside " +
-		"the version row it marks (store.TextVersionSearch) (20261206113005)"},
+		"the version row it marks (store.TextVersionSearch) (20261206113007)"},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -278,6 +279,11 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"message_block_state":         {RowSecurityThroughMessage, reasonThroughMessage},
 	"message_block_refs":          {RowSecurityThroughMessage, reasonThroughMessage},
 	"user_agent_thread_dismissed": {RowSecurityThroughMessage, reasonThroughMessage},
+	"message_send_request_keys": {RowSecurityThroughMessage, "the message it names (message_id), under the row security of messages: " +
+		"a direct Send's request key, which a request inserts under its viewer in the write batch that inserts the message (api's createStoredMessage) " +
+		"and reads under its viewer only for the messages of the viewer's own that the agent conversation reads have just read under it " +
+		"(api's sendRequestKeys), and a read at a cut reads beside the messages shadow (asof.CutReadTables); the carry " +
+		"(20261206082611) writes it as the owner, and no write changes or deletes a row after its insert (20261206113030)"},
 
 	// PB: a comment or a message.
 	"post_body_history": {RowSecurityCommentOrMessage, "the comment or the message it names, whichever is set, under its own row security"},
@@ -365,7 +371,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_deploys": {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible), as the deploy it names: it holds the repository " +
 		"in lower case (delivery's attributePullRequest), which dispatch_repo_visible lower-cases too, so its rule is every deploy of that repository's; " +
 		"the delivery reads join it beside a pull request they read under row security (pullRequestShipJoin, earlierPullRequests), and only the " +
-		"reconcile's attribution writes it (20261206113005)"},
+		"reconcile's attribution writes it (20261206113006)"},
 
 	// SR: search records.
 	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +
@@ -430,6 +436,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"refs_grammar_owed":               {RowSecurityNone, reasonMachinery},
 	"refs_forms_owed":                 {RowSecurityNone, reasonMachinery},
 	"refs_decisions_forms_owed":       {RowSecurityNone, reasonMachinery},
+	"refs_store_forms_owed":           {RowSecurityNone, reasonMachinery},
 	"refs_decisions_forms_seed_owed":  {RowSecurityNone, reasonMachinery},
 	"doc_compaction_owed":             {RowSecurityNone, reasonMachinery},
 	"doc_settlements_pending":         {RowSecurityNone, reasonMachinery},

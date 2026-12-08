@@ -246,9 +246,9 @@ var sessionTitleCensus = map[string]titleCensusReview{
 		reads:   "the fill's origin-title statement declaration",
 		answers: []titleCensusAnswer{{answer: "none", reason: titleWhyFill}},
 	},
-	"internal/dispatch/store/migrations/20261128165637_row_security_sessions.up.sql migration sql session_titles#2": {
+	"internal/dispatch/store/migrations/20261128165808_row_security_session_titles.up.sql migration sql session_titles#2": {
 		reads:   "the CREATE POLICY statement, separate from ALTER TABLE",
-		answers: []titleCensusAnswer{{answer: "none", reason: "it states session_titles' policy and answers no reader (internal/dispatch/store/migrations/20261128165637_row_security_sessions.up.sql)"}},
+		answers: []titleCensusAnswer{{answer: "none", reason: "it states session_titles' policy and answers no reader (internal/dispatch/store/migrations/20261128165808_row_security_session_titles.up.sql)"}},
 	},
 	"internal/dispatch/store/migrations/20261117100015_events_session_titles.up.sql migration sql events origin session_title#2": {
 		reads:   "the CREATE TRIGGER predicate, separate from the function declaration",
@@ -604,9 +604,9 @@ var sessionTitleCensus = map[string]titleCensusReview{
 		reads:   "the inserted event's title, which events_session_title upserts",
 		answers: []titleCensusAnswer{{answer: "none", reason: titleWhyTrigger + " (internal/dispatch/store/migrations/20261117100015_events_session_titles.up.sql)"}},
 	},
-	"internal/dispatch/store/migrations/20261128165637_row_security_sessions.up.sql migration sql session_titles#1": {
+	"internal/dispatch/store/migrations/20261128165808_row_security_session_titles.up.sql migration sql session_titles#1": {
 		reads:   "session_titles' row security and its policy",
-		answers: []titleCensusAnswer{{answer: "none", reason: "it turns on the table's row security and states its policy, the session rule every request-role read of it meets, and answers no reader (internal/dispatch/store/migrations/20261128165637_row_security_sessions.up.sql)"}},
+		answers: []titleCensusAnswer{{answer: "none", reason: "it turns on the table's row security and states its policy, the session rule every request-role read of it meets, and answers no reader (internal/dispatch/store/migrations/20261128165808_row_security_session_titles.up.sql)"}},
 	},
 	"internal/dispatch/store/migrations/20261202060310_events_session_title_owner.up.sql migration sql session_titles#1": {
 		reads:   "events_session_title's upsert",

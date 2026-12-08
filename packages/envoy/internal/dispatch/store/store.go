@@ -222,8 +222,8 @@ func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
 
 // OpenRequestPoolAsOwnerForTest is OpenRequestPoolForTest with no role: the same wrapper, which
 // sends the same viewer settings, on connections that run as the login that owns the tables, so
-// the functions that read the settings read them while no policy is met. It is for one test alone,
-// whose baseline server answers as Dispatch did before row security
+// the functions that read the settings read them while no policy is met. It is for the tests whose
+// baseline server answers as Dispatch did before row security
 // (storetest.RequestAsOwner, plan D1); nothing that serves calls it.
 func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asOwnerForTest, testRequestPoolSize(system))
@@ -413,6 +413,21 @@ func (s *Store) Migrate(ctx context.Context) error {
 // through it (cmd/dispatch's supertag node tests).
 func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateThrough(ctx, migrationFiles, version)
+}
+
+// MigrateSet is Migrate over set, a directory laid out as the embedded one (its files under
+// migrations/), in place of the embedded set. Tests leave a store as a release whose migrations
+// differ from this tree's left it through it, and a later Migrate applies this tree's set over it,
+// as the next release's boot does over that deployment (storetest's OpenAtSendRequestKeyColumn,
+// OpenAtQuestionMapRevisionsPending and OpenAtQuestionMapRevisionsFirstText).
+func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
+	return s.migrate(ctx, set)
+}
+
+// Migrations is the embedded directory Migrate applies, its files under migrations/, for a test
+// that builds such a set from it (MigrateSet).
+func Migrations() fs.FS {
+	return migrationFiles
 }
 
 // MigrationText is the whole text of the embedded forward migration numbered version, comments

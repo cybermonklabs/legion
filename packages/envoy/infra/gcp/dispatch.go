@@ -317,7 +317,7 @@ type DispatchArgs struct {
 	// legion-status: a write of its status, the removal of its legion label, and a move that leaves
 	// it under no labelled issue, but for the status write of the architect of an issue above. Set
 	// it only once the four conditions of the setting's row hold
-	// (packages/envoy/cmd/dispatch/settings.go). Unset renders nothing, so a deployment that
+	// (packages/envoy/cmd/dispatch/settings_legion.go). Unset renders nothing, so a deployment that
 	// leaves it unset renders what it always rendered.
 	LegionStatusScope bool `pulumi:"legionStatusScope,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
@@ -1738,13 +1738,13 @@ func newDispatchOriginList(input string, entries []string, googleSignIn bool, ta
 
 // refuseDispatchTrustedProxyRanges judges trustedProxyRanges, which every mode that runs the app
 // takes, whatever else is set, as Dispatch's own reading of DISPATCH_TRUSTED_PROXY_RANGES judges
-// each entry (parseTrustedProxyRanges in packages/envoy/cmd/dispatch/main.go), by the one check
-// both read, netaddr.TrustedRange, so no pod is rendered with a list its boot refuses: each entry
-// must be a CIDR netip.ParsePrefix takes, but no IPv4-mapped IPv6 prefix, which no peer's address
-// is ever inside, since Dispatch reads each peer's address as the IPv4 address it holds; written
-// as the network it names, so the setting trusts what it says; with a prefix longer than /0:
-// 0.0.0.0/0 or ::/0 would trust every peer's X-Forwarded-For, and any caller would pick the
-// address it is logged and rate limited by. Each refusal is a core.InputError naming the input,
+// each entry (parseTrustedProxyRanges in packages/envoy/cmd/dispatch/boot_config_features.go), by
+// the one check both read, netaddr.TrustedRange, so no pod is rendered with a list its boot
+// refuses: each entry must be a CIDR netip.ParsePrefix takes, but no IPv4-mapped IPv6 prefix, which
+// no peer's address is ever inside, since Dispatch reads each peer's address as the IPv4 address it
+// holds; written as the network it names, so the setting trusts what it says; with a prefix longer
+// than /0: 0.0.0.0/0 or ::/0 would trust every peer's X-Forwarded-For, and any caller would pick
+// the address it is logged and rate limited by. Each refusal is a core.InputError naming the input,
 // whose message names the entry by its index; dispatchSeededInput has refused a seed in any entry
 // already, so a refusal may quote one.
 func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {

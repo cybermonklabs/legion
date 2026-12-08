@@ -5,7 +5,8 @@
 --
 -- Class I: a row of issue_sessions says that a session acted on an issue and when it first did,
 -- content of that issue's project, so it passes where the issue it names passes the project rule
--- (dispatch_issue_visible), as each class I table of 20261128165630_row_security_issue_rows does.
+-- (dispatch_issue_visible), as each class I table's own migration (20261128165654 to
+-- 20261128165703) does.
 -- The table gets row security, not forced, and one policy named viewer, for all commands and to
 -- public, whose USING and WITH CHECK are the same three arms: the statement does not run as the
 -- request role (dispatch_request_role), or the viewer is open while no project is private (the R5
@@ -55,7 +56,7 @@
 -- policy, and its writes fire the triggers, for which the functions write the rows they wrote
 -- before.
 --
--- It names no role, so it comes before 20261206113100_dispatch_app_role.
+-- It names no role, so it comes before 20261207104634_dispatch_app_role.
 
 alter table public.issue_sessions enable row level security;
 create policy viewer on public.issue_sessions for all to public

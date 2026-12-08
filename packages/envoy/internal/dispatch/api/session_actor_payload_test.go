@@ -12,7 +12,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -245,6 +247,12 @@ func putActorPayloadSite(parent map[string]any, path []string, value any) {
 // Real message retries carry a deleted quote and reduce its actor only for bob.
 // Targeted comment frames keep their original quote but still reduce T's actor
 // and author; the unreachable quote-title path has its own sourced table reason.
+// One credential list decides which sessions a reader may learn of, whether a person is tied to
+// it or not (plan v120's rd-session-sight-copies, deliverymask.Readers.ownSight): the listener's
+// list while a stored answer of it has not expired, else the token list. The listener lists
+// neither recipient with projects, so each recipient's token list, which names rlsHush and
+// rlsOpen, is its list: the credential limit covers rlsHush for both, and the person each is tied
+// to alone decides, alice seeing T and bob not.
 func TestAFrameQuotesADeletedPostAsItsReadersSightAllows(t *testing.T) {
 	t.Parallel()
 	var failSends atomic.Bool
@@ -261,6 +269,9 @@ func TestAFrameQuotesADeletedPostAsItsReadersSightAllows(t *testing.T) {
 	for session, login := range map[string]string{sightSeen: rlsMember, sightMoving: rlsOwner} {
 		if _, err := w.database.Pool.Exec(t.Context(), `insert into session_owners (session_id,login) values ($1,$2)`, session, login); err != nil {
 			t.Fatal(err)
+		}
+		if err := access.RecordTokenProjects(t.Context(), w.database.Pool, session, []string{rlsHush, rlsOpen}, time.Now().Add(time.Hour)); err != nil {
+			t.Fatalf("record %s's token list: %v", session, err)
 		}
 	}
 	commentParent := titledSessionComment(t, w.rlsServer, w.issue, sightHidden, sightHiddenTitle, "The comment block quoted in a frame.")

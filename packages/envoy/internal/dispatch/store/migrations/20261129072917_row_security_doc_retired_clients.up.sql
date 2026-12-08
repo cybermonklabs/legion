@@ -2,7 +2,8 @@
 --
 -- Class D: doc_retired_clients (20261128234500), the clients of a document's history that a
 -- rebuild replaced, through the document it names (artifact_id), via dispatch_artifact_visible,
--- as every other row of a document (20261128165631_row_security_documents). The document service
+-- as every other row of a document (its table's own class D migration, 20261128165710 to
+-- 20261128165727). The document service
 -- writes and reads it as the owner (docs.rebuildUpload, docs.readRetiredClients), so the policy
 -- holds any request-role read or write to the document's viewer.
 --

@@ -22,19 +22,19 @@ const (
 
 // projectTypes are the events of a project's create and update, which carry the project, and
 // defaultAssigneeTypes the event of its default assignee's change: the events of a project's own
-// settings that projectsShadow reads. The predicate of the partial index events_project_setting
-// names exactly projectSettingTypes, in this order, so that the planner can prove that the index
-// serves each read of them, which names one of the two lists (the owner lookups
-// dispatch_project_settings_at and dispatch_project_default_assignee_at, migration
-// 20261129182417): a change here needs a new index and new lookups.
+// settings that projectsShadow and projectRankOrdersShadow read. The predicate of the partial
+// index events_project_setting names exactly projectSettingTypes, in this order, so that the
+// planner can prove that the index serves each read of them, which names one of the two lists
+// (the owner lookups dispatch_project_settings_at and dispatch_project_default_assignee_at,
+// migration 20261129182417): a change here needs a new index and new lookups.
 var (
 	projectTypes         = []string{"project.created", "project.updated"}
 	defaultAssigneeTypes = []string{"settings.project_default_assignee.updated"}
 	projectSettingTypes  = slices.Concat(projectTypes, defaultAssigneeTypes)
 )
 
-// ProjectSettingTypes are the event types projectsShadow reads a project's settings from, in the
-// order of the predicate of events_project_setting.
+// ProjectSettingTypes are the event types projectsShadow and projectRankOrdersShadow read a
+// project's settings from, in the order of the predicate of events_project_setting.
 func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 
 // projectsShadow is decision 2's projects: each project created at or before the cut.
@@ -59,9 +59,6 @@ func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 //     the setting appends project.updated with the row, api/project_proven_sessions.go), false in
 //     a payload written before the column existed, when no project had it on; else the present
 //     value when no such event is later than the cut; else false.
-//   - rank_order: the newest project.created or project.updated at the cut, if it carries the
-//     setting. Older payloads omit it. If the event has no setting, or there is no event at the
-//     cut, use the present value when no such event is later than the cut, else null.
 //   - owner, visibility, closing_since, closing_seen_at, private_since, slack_channels and
 //     slack_channels_changed_at: the row's, as they stand now. They govern project access, which
 //     tokens can list a project, the form a project's messages are stored in, and where its
@@ -108,14 +105,42 @@ func projectsShadow(cut string) string {
 				case when x.newest is not null then coalesce((x.newest->>'proven_sessions')::boolean, false) end,
 				case when not x.later then p.proven_sessions else false end)
 			from ` + settings + `) as proven_sessions,
-		(select coalesce(x.newest->>'rank_order',
-				case when not x.later then p.rank_order end)
-			from ` + settings + `) as rank_order,
 		p.closing_since as closing_since,
 		p.closing_seen_at as closing_seen_at,
 		p.private_since as private_since
 	from public.projects p
 	where p.created_at <= ` + cut
+}
+
+// projectRankOrdersShadow is decision 2's project_rank_orders: the row of each project created at
+// or before the cut that has a row now, or whose newest project.created or project.updated at the
+// cut carries the setting. A project with no row, or a row that holds null, reads priority_first
+// (deliveryrank.SettingColumn). The create writes each project's row, holding null
+// (api/projects.go), no route writes a setting into it, and no event records a write of the
+// table, but each project.created and project.updated carries the setting as SettingColumn read
+// it in the transaction that appended the event (api/projects.go, api/owner.go's loadProject).
+//   - project_key: the project's key.
+//   - rank_order: the newest project.created or project.updated at the cut, if it carries the
+//     setting. Older payloads omit it. If the event has no setting, or there is no event at the
+//     cut, use the present row's value when no such event is later than the cut. Otherwise the
+//     setting is unknown, and reads null, so the project reads priority_first.
+//
+// An event that carries priority_first gives the project that value, though its row may have held
+// null or been missing then: the event carries what SettingColumn read, and such a project reads
+// priority_first through SettingColumn either way. The rows come from projects, so a row whose key
+// names no project (the table has no foreign key) has no row here; no read joins it, since
+// deliveryrank.SettingJoin reads the table from a project. The project and setting rows read
+// under the caller's row security. The lateral owner lookup dispatch_project_settings_at reads
+// each visible project's newest event and whether a later one exists; events_project_setting
+// serves those probes, as it serves the projects shadow.
+func projectRankOrdersShadow(cut string) string {
+	return `select p.key as project_key,
+		coalesce(newest.newest->>'rank_order',
+			case when not newest.later then r.rank_order end) as rank_order
+	from public.projects p
+	left join public.project_rank_orders r on r.project_key = p.key
+	cross join lateral public.dispatch_project_settings_at(p.key, ` + projectDefaultRepoBegan + `, ` + cut + `) newest
+	where p.created_at <= ` + cut + ` and (r.project_key is not null or newest.newest->>'rank_order' is not null)`
 }
 
 // priorityTuplesShadow is each tuple written at or before the cut. The log is append-only, and

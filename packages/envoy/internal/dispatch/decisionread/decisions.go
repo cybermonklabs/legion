@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Node names one node Decisions reads: Kind and ID as graph_nodes keys it. A `decision` block
@@ -60,11 +61,12 @@ func TextSum(text string) string {
 // project/party access, not author reservation. The request-role transaction enforces the latter
 // independently, including when those author predicates are removed in the regression control.
 //
-// A node is read as a decision when it is a live block node of the `decision` supertag, or an ask
-// node with an `asks` row. A caller lists as decisions the asks a person answered; an ask in any
-// other answer state reads the same way, and the Decisions read takes the links of an open and a
-// declined ask from here too. Any other node, and a node the store does not hold, is left out
-// with no log (isDecision): the Keep reads the node at whatever block it was posted for.
+// A node is read as a decision when it is a block node of the `decision` supertag the store holds
+// present, at any state but gone (the spec's R12), or an ask node with an `asks` row.
+// A caller lists as decisions the asks a person answered; an ask in any other answer state reads
+// the same way, and the Decisions read takes the links of an open and a declined ask from here
+// too. Any other node, and a node the store does not hold, is left out with no log (isDecision):
+// the Keep reads the node at whatever block it was posted for.
 //
 // Each decision answers:
 //
@@ -212,8 +214,8 @@ func markStale(ctx context.Context, q graphstore.Queryer, versions *walker, deci
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select w.n, (select max(v.number) from artifact_versions v
-		             where v.artifact_id = w.artifact_id::uuid and v.created_at <= w.at)
+		select w.n, (select max(v.number) from (select w.artifact_id::uuid as artifact_id offset 0) document
+		             join artifact_versions v on v.artifact_id = document.artifact_id where v.created_at <= w.at)
 		from unnest($1::text[], $2::timestamptz[]) with ordinality as w (artifact_id, at, n)
 	`, documents, times)
 	if err != nil {
@@ -294,12 +296,14 @@ func nodesRead() string {
 	        where g.kind = '` + refs.BlockNodeKind + `' and k.artifact_id = doc.id and k.block_id = place.block_id)
 	from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 	join graph_nodes g on g.kind = w.kind and g.id = w.id and ` + refs.VisibleRow("g", "$3") + `
-	left join asks q on g.kind = '` + graphstore.KindAsk + `'
-		and q.id = case when g.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then g.id::uuid end
+	left join lateral (select ` + store.CanonicalUUID("g.id") + ` as id offset 0) ask_address on true
+	left join asks q on g.kind = '` + graphstore.KindAsk + `' and q.id = ask_address.id
 	left join lateral (
 		select a.* from artifacts a where g.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
 		union all
-		select a.* from artifacts a where g.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(g.id, '#', 1)
+		select a.* from (select split_part(g.id, '#', 1) as ref_key offset 0) addressed
+		join artifacts a on a.ref_key = addressed.ref_key
+		where g.kind = '` + refs.BlockNodeKind + `'
 	) doc on true
 	left join lateral (
 		select b.artifact_id, b.block_id, b.changed_version from document_blocks b
@@ -430,7 +434,10 @@ func readLinks(ctx context.Context, q graphstore.Queryer, who model.Actor, kinds
 		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
 		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+refs.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 		) s
-		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
+		left join lateral (
+			select d.* from (select split_part(s.to_id, '#', 1) as ref_key offset 0) addressed
+			join artifacts d on d.ref_key = addressed.ref_key
+		) doc on true
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version
@@ -506,11 +513,11 @@ func textChangedAfterTie(link model.DecisionLink) bool {
 	return link.TextChangedAt.After(link.CreatedAt)
 }
 
-// isDecision reports whether node is read as a decision: an ask node with an `asks` row, or a live
-// block node of the `decision` supertag.
+// isDecision reports whether node is read as a decision: an ask node with an `asks` row, or a block
+// node of the `decision` supertag present at any state but gone (the spec's R12).
 func (node heldNode) isDecision() bool {
 	return node.kind == graphstore.KindAsk && node.question != nil ||
-		node.kind == refs.BlockNodeKind && node.supertag == refs.DecisionSupertag && node.state == graphstore.StateLive
+		node.kind == refs.BlockNodeKind && node.supertag == refs.DecisionSupertag && node.state != graphstore.StateGone
 }
 
 // decision is node, a decision (isDecision), in model.Decision's shape, with the values it holds

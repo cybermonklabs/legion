@@ -21,6 +21,10 @@ import (
 const actorCopySeeing = "ses_actor_copy_seeing"
 const actorCopyNarrow = "ses_actor_copy_narrow"
 
+// actorCopyListed is the reader whose listener list decides what its own copy tells of another
+// session.
+const actorCopyListed = "ses_actor_copy_listed"
+
 func copySessionActor() model.Actor {
 	return model.Actor{Kind: "session", ID: subjectHidden,
 		Origin: &model.ActorOrigin{SessionTitle: subjectTitle, Host: "hidden.example", Machine: "hidden-machine", Cwd: "/work/hidden", Tmux: "hidden", Pane: "2"},
@@ -241,6 +245,56 @@ func TestOutboxCopiesReduceOnlySessionsTheirReaderCannotSee(t *testing.T) {
 				}
 				requireActorStored(t, w.database, event)
 			}
+		})
+	}
+}
+
+// TestASessionsOwnCopyShowsASessionByItsCredentialListTiedOrNot: a session's own copy carries
+// another session's whole actor only where the reader may be shown each private project that
+// session acted in (access.SessionSeesProjectClause), whether a person is tied to the reader or
+// not. That clause reads the listener's list while its answer has not expired, else the recorded
+// token list, the one list that also decides which private keys the copy carries. subjectHidden
+// acted in PRIV alone and replies to an ask on T-1, of the public TT, that the reader follows.
+// Where the listener lists the reader without PRIV, the reader reads subjectHidden by kind and id
+// alone: tied to nobody though its token list names PRIV, and tied to alice, who sees PRIV. Where
+// the listener lists PRIV for the reader, it reads subjectHidden's whole actor: tied to nobody with
+// no token list, and tied to alice.
+func TestASessionsOwnCopyShowsASessionByItsCredentialListTiedOrNot(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// tied ties the reader to alice, a full member whom PRIV's list names.
+		tied bool
+		// listed is the listener's fresh list of the reader's projects; token is the reader's
+		// recorded token list, none where nil.
+		listed string
+		token  []string
+		hidden bool
+	}{
+		{name: "an_untied_session_listed_without_PRIV_reads_a_PRIV_session_by_kind_and_id_though_its_token_lists_PRIV",
+			listed: `["TT"]`, token: []string{subjectPriv, "TT"}, hidden: true},
+		{name: "an_untied_session_listed_with_PRIV_and_no_token_list_reads_a_PRIV_sessions_whole_actor",
+			listed: `["` + subjectPriv + `", "TT"]`},
+		{name: "a_session_tied_to_a_person_who_sees_PRIV_listed_without_PRIV_reads_a_PRIV_session_by_kind_and_id",
+			tied: true, listed: `["TT"]`, hidden: true},
+		{name: "a_session_tied_to_a_person_who_sees_PRIV_listed_with_PRIV_reads_a_PRIV_sessions_whole_actor",
+			tied: true, listed: `["` + subjectPriv + `", "TT"]`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newSubjectWorld(t, nil)
+			if row.tied {
+				withholdExec(t, w.database, `insert into session_owners (session_id, login) values ('`+actorCopyListed+`', 'alice')`)
+			}
+			if row.token != nil {
+				recordTokenList(t, w.database, actorCopyListed, row.token...)
+			}
+			listenerRecordListing(t, w.database, actorCopyListed, row.listed, false)
+			event := actorCopyReply(t, w.database, w.broker, "T-1", copySessionActor(), actorCopyListed)
+			for _, item := range actorCopyItems(t, w.scan(t), event, onTheSubjectOf(actorCopyListed)) {
+				requireActorCopy(t, item, event, row.hidden, false)
+			}
+			requireActorStored(t, w.database, event)
 		})
 	}
 }

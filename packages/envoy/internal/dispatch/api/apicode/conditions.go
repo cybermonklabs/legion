@@ -85,6 +85,14 @@ var (
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
+// The conditions of an earlier page of an agent's conversation.
+var (
+	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
+	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
+	HistoryUnanswered     = Condition{"session did not answer with a valid history page"}
+	HistoryUnavailable    = Condition{"agent history relay unavailable"}
+)
+
 // The conditions of what the object a request's path names is, where the route serves another.
 var (
 	// DocumentOfIssue is an issue's document on a route of a project document's comments, asks,
@@ -761,6 +769,18 @@ var (
 	// /api/v2/search-records/{id}/opened-hits): the record's caller kind and id, as the search's
 	// access-log line named them, are not those of the caller that reports the hit.
 	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
+)
+
+// The conditions of who may see a node a write makes.
+var (
+	// VisibilityNotAdmittedForKind is a write that names a visibility the kind of node it writes
+	// does not take: `author` on a comment (POST /api/v2/issues/{key}/comments and
+	// /api/v2/artifacts/{id}/comments), since not every read of a comment binds the visibility
+	// predicate.
+	VisibilityNotAdmittedForKind = Condition{"visibility not admitted for the kind"}
+	// AuthorProvedByNobody is a write that keeps a node for its author, from a credential that
+	// proves no author: the deployment's shared agent bearer.
+	AuthorProvedByNobody = Condition{"author proved by nobody"}
 )
 
 // The conditions of what a deployment configures.

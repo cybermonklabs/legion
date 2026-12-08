@@ -930,7 +930,7 @@ var indexDisposition = map[string]indexUse{
 			}), "dispatch_pull_request_heads_merged_from", groupGRepo, groupGBranch)},
 	}},
 	// main's first deploy of a shipped pull request's repository (20261203080541), found by
-	// dispatch_repository_first_deploy (F2, 20261206113005) given the repository of the deploy the
+	// dispatch_repository_first_deploy (F2, 20261206113007) given the repository of the deploy the
 	// read joined under row security.
 	"deploys_repository_deployed": {group: "G", readers: []indexReader{
 		{at: "delivery/deploy_attribution.go const pullRequestShipColumns (ListPullRequestsInWindow and each read of a shipped pull request)", form: indexFormOwnerLookup,
@@ -955,7 +955,10 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"events_outbox_fresh": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	"events_outbox_owner": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
-	"events_outbox_retry": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
+	// main's partial index of the interaction nodes of the going POST that are not gone (migration
+	// 20261122230407): its predicate calls ->> (jsonb_object_field_text), which is not leakproof.
+	"graph_nodes_interaction_live": {group: "H", systemOnly: "the going sweep's read of the runs past the hour whose rows are gone (api/going.go goingRowlessRuns, from maintenancePass) and the graph census's backfill of gone runs (graphcensus/backfill.go, graphstore.RowlessRunSQL) read it, each on the system store; no request read binds its source literal"},
+	"events_outbox_retry":          {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	// The Legion facts consumer's partial index of an issue's status-bearing events: its predicate
 	// calls textlike and ->>, neither leakproof.
 	"events_issue_status_marks": {group: "H", systemOnly: "no request read keys it: the Legion facts consumer's read of the status marks of its trees' issues (legion/metrics/population.go readStatusMarks, which metrics.ReadIssues and metrics.ReadProject run from legionfacts.Run) reads it on the system pool"},
@@ -1174,7 +1177,7 @@ var (
 	// groupADuplicateArguments bind duplicateScoreQuery as the near-copy gate binds it for a new
 	// issue of GINX titled with groupAWord.
 	groupADuplicateArguments = []any{groupAProject, []string{groupAWord}, []float64{2.5}, []string{}, 0.5,
-		duplicateHeadlineOptions, "The " + groupAWord + " survey"}
+		"The " + groupAWord + " survey"}
 )
 
 // sessionAnswersDestinationArm is sessionanswers' destination arm as its query writes it
@@ -1559,7 +1562,9 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 
 // plainIndexConditions is plan D6's second list, group I: every statement of the request
 // packages' SQL whose condition applies like, ilike, ~, @>, ?, ?|, ?&, ->>, a cast to text or a
-// concatenation of a column to a column a plain index of a table with a policy keys on, keyed
+// concatenation of a column to a column a plain index of a table with a policy keys on, or compares
+// such a column with a function PostgreSQL holds leaky (split_part, lower, substr, concat, format
+// and the rest of functionOfAnotherColumn's list) of another relation's column, keyed
 // "<package>/<file> <function> #<ordinal>" (a package-level statement's function is "var <name>" or
 // "const <name>"). Each takes F1 or F2, or keeps a plain index of its table as it stands through
 // another condition, with an EXPLAIN in production's collation, or says why it needs none. A
@@ -1571,6 +1576,21 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 // requireSearchAtACutWindowTestsKeyed), and refs/graph.go loadAskNodes' edit lookup, which compared
 // `e.payload->>'id'` with the ask's id, reads events_ask_payload_id through an owner lookup (F2,
 // group D).
+//
+// F1 moves the function off the indexed column, but that alone does not keep the index: a key
+// compared with a leaky function of another relation's column - `a.ref_key = split_part(x.id,
+// '#', 1)`, as a correlated sub-select's condition or a join's - is held leaky as a whole under row
+// security, so the planner tests it in a filter after the table's policy, over a sequential scan
+// or a hash join of every row (measured as dispatch_app on 5,000 documents, INFRA-6168). The
+// function stands behind `offset 0` instead, in a sub-select of its own that the read joins by
+// two columns - `(select split_part(x.id, '#', 1) as ref_key offset 0) addressed join artifacts a
+// on a.ref_key = addressed.ref_key`, correlated or as a join's left side - which plans as an Index
+// Cond on the key; so does a function of parameters alone, which reads no row's column. A cast of
+// another relation's column (`a.id = x.id::uuid`, `t.from_id = (x.id)::text`), and a `case ...
+// then x.id::uuid end` of one, are held leaky the same way and keep the key only behind `offset 0`
+// too: `left join lateral (select case ... end as id offset 0) addressed on true left join
+// artifacts a on a.id = addressed.id` plans an Index Cond on artifacts_pkey, where the case in the
+// join's own condition plans no index path at all (castOfAnotherRelationsColumn).
 var plainIndexConditions = map[string]plainIndexCondition{
 	"api/write_advice.go var yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
@@ -1580,6 +1600,9 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"refs/documents.go DocumentIsCited #2":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/excerpts.go const staleExcerptDocumentsQuery #1":            {form: indexFormSystem, why: "the stale-excerpt walk's list of the documents it owes (refs.MarkStaleExcerpts), which only the excerpt reconciliation's first pass of each process runs, in batches on the system store (docs/reference_excerpts.go markStaleExcerpts); no request reads through it"},
+	"refs/excerpts.go var driftedExcerptsAtQuery #1":                  {form: indexFormSystem, why: "the reference-excerpt reconciliation's list of the documents that owe excerpts (refs.DriftedExcerptsAt), which docs/reference_excerpts.go reads on the docs service's system store (s.store.Pool), as it reads staleExcerptDocumentsQuery; no request reads through it"},
+	"refs/excerpts.go var driftedExcerptsAtQuery #2":                  {form: indexFormSystem, why: "the reference-excerpt reconciliation's list of the documents that owe excerpts (refs.DriftedExcerptsAt), which docs/reference_excerpts.go reads on the docs service's system store (s.store.Pool), as it reads staleExcerptDocumentsQuery; no request reads through it"},
+	"refs/excerpts.go var driftedExcerptsAtQuery #3":                  {form: indexFormSystem, why: "the reference-excerpt reconciliation's list of the documents that owe excerpts (refs.DriftedExcerptsAt), which docs/reference_excerpts.go reads on the docs service's system store (s.store.Pool), as it reads staleExcerptDocumentsQuery; no request reads through it"},
 	"refs/rebuild.go sweepOrphans #1":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #2":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #3":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
@@ -1628,7 +1651,7 @@ func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *store.St
 
 // requestSQLPackages are the packages, under internal/dispatch, whose SQL a request runs on the
 // request store: the api package and the packages its handlers read through on s.deps.Store.
-var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue"}
+var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue", "decisionread"}
 
 // productionCollation is the collation of production's Dispatch database, which a pattern
 // condition's index use depends on: datcollate en_US.UTF8 under the libc provider, read from
@@ -1784,6 +1807,15 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 			}
 		}
 		t.Logf("the search of the request packages' SQL found %d conditions of group I", len(found))
+	})
+	t.Run("project_rank_orders_at_a_cut_uses_the_project_settings_lookup", func(t *testing.T) {
+		// This plain index is outside the sensitive-index inventory. Main added a settings
+		// shadow for the new table; it has the same F2 disposition as the projects shadow:
+		// visible project rows first, then their events through the owner lookup.
+		explain := withLookup(groupDAtCut(`select r.project_key, r.rank_order from project_rank_orders r order by r.project_key`),
+			"dispatch_project_settings_at", groupCProject, groupACut, groupACut)
+		requireIndexKept(t, database, "events_project_setting", sensitiveIndex{table: "events"},
+			"asof/shadows_settings.go projectRankOrdersShadow", indexFormOwnerLookup, explain, "")
 	})
 	t.Run("a_graph_read_while_one_project_is_private", func(t *testing.T) {
 		requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate(t, database)
@@ -1961,10 +1993,17 @@ func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 // graphReadsFixture is privateGraphFixture with groupCRows mentions from documents to comments and
 // as many to issues, each document n mentioning comment n and issue n, so refs, the arm of
 // graph_edge_links every node kind meets, holds rows to weigh; with each comment n written on
-// document n and replying to block b1 of comment n, and every issue but the first a child of the
-// first, so the partial indexes the arms out of a comment and out of an issue may read
-// (comments_artifact_id, comments_replies_to_block, issues_parent_key) hold every row rather than
-// none, which an empty index's read costs nothing to whatever condition it is read by.
+// document n and replying to block b1 of comment n, and every issue n but the first a child of
+// issue n/2 (rounded down), so the partial indexes the arms out of a comment and out of an issue
+// may read (comments_artifact_id, comments_replies_to_block, issues_parent_key) hold every row
+// rather than none, which an empty index's read costs nothing to whatever condition it is read by.
+// The parents are many, as production's are: an inbound read compares the far end with its id as a
+// value read once before the read (refs.readEdgeRows), which the planner sizes by the column's
+// distinct values: the fewer parents parent_key holds, the more rows of issues the planner sizes a
+// read into one issue by parent_key at, up to every row, where it scans issues whole. Here the
+// issues hold groupCRows/2 parents, groupCTextEnd has one child, issue groupCRows, and each issue's
+// chain to the first halves its number at each link, so the tree is about log2(groupCRows) links
+// deep, within the depth no write may pass (refs.IssueDepthCap).
 // graphReadsFilled is every table it writes groupCRows rows of or more.
 var (
 	graphReadsFixture = append(slices.Clone(privateGraphFixture[:len(privateGraphFixture)-1]),
@@ -2011,7 +2050,7 @@ var (
 			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'shaped',
 			       'block', '%[1]s/doc/sheet-' || n || '#b1', now(), '{}'::jsonb, 0
 			from generate_series(1, %[2]d) n`, groupCProject, groupCRows/2),
-		`update issues set parent_key = '`+groupCIssue+`' where project_key = '`+groupCProject+`' and key <> '`+groupCIssue+`'`,
+		`update issues set parent_key = '`+groupCProject+`-' || (number / 2) where project_key = '`+groupCProject+`' and key <> '`+groupCIssue+`'`,
 		`analyze issues`,
 		privateGraphFixture[len(privateGraphFixture)-1])
 	graphReadsFilled = []string{"issues", "artifacts", "asks", "comments", "messages", "ask_followers", "comment_blocks",
@@ -2408,13 +2447,26 @@ func plainIndexColumns(t *testing.T, database *store.Store) map[string]bool {
 // of the second is qualified, which leaves out an update's assignment (`set node_address = $4 ||
 // '#' || p.block_id`), and its concatenation must name a column (concatenatesAColumn): one of
 // literals and parameters alone calls textcat on no column of any row, which PostgreSQL holds
-// leakproof, so it leaves the compared column's index in use.
+// leakproof, so it leaves the compared column's index in use. And a column compared with a
+// function PostgreSQL holds leaky over another relation's column (functionOfAnotherColumn, the
+// column on the left of the comparison): one of parameters alone names no column of any row, and
+// one behind `offset 0` is compared with a column of its own sub-select, so neither matches. And a
+// column compared with a cast of another relation's column (castOfAnotherColumn: to a type other
+// than text, which castOnTheRightSide reads, or a parenthesised one to text) or with a case whose
+// branch casts one (caseOfAnotherColumn), on the right of the comparison: a cast of a parameter
+// alone names no column, and one behind `offset 0` is compared with its sub-select's column.
 var (
-	sqlStatementShape      = regexp.MustCompile(`(?is)\b(select|update|delete|insert|where|join)\b`)
-	appliedToColumn        = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(not\s+like\b|like\b|ilike\b|~\*|!~\*?|~|@>|\?\|\s|\?&\s|\?\s*'|->>\s*'[^']*'\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|\bis\b)|::\s*text\b\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|~))`)
-	castOnTheRightSide     = regexp.MustCompile(`(?i)(?:=|<>|!=)\s*(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*::\s*text\b`)
-	concatenatedOnTheLeft  = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*\|\|(?:\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*\|\|)*\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*(?:=|<>|!=|\bin\b)`)
-	concatenatedOnTheRight = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*([^,;\n=<>!()]*?\|\|\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*))`)
+	sqlStatementShape       = regexp.MustCompile(`(?is)\b(select|update|delete|insert|where|join)\b`)
+	appliedToColumn         = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(not\s+like\b|like\b|ilike\b|~\*|!~\*?|~|@>|\?\|\s|\?&\s|\?\s*'|->>\s*'[^']*'\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|\bis\b)|::\s*text\b\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|~))`)
+	castOnTheRightSide      = regexp.MustCompile(`(?i)(?:=|<>|!=)\s*(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*::\s*text\b`)
+	concatenatedOnTheLeft   = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*\|\|(?:\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*\|\|)*\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*(?:=|<>|!=|\bin\b)`)
+	concatenatedOnTheRight  = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*([^,;\n=<>!()]*?\|\|\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*))`)
+	functionOfAnotherColumn = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*(?:any\s*\(\s*)?\b(?:split_part|lower|upper|substr|substring|left|right|btrim|ltrim|rtrim|replace|regexp_replace|concat|concat_ws|format|md5)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)`)
+	castOfAnotherColumn     = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*(?:\(\s*[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*\)\s*::\s*(?:text|uuid|int|integer|bigint|smallint|numeric|jsonb|json|timestamptz|timestamp|date|boolean)|[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*::\s*(?:uuid|int|integer|bigint|smallint|numeric|jsonb|json|timestamptz|timestamp|date|boolean))\b`)
+	caseOfAnotherColumn     = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*case\b[^;]*?\bthen\s+\(?\s*[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*\)?\s*::\s*[a-z_][a-z0-9_]*`)
+	// qualifiedColumn is a column named with its relation, as an argument of a function of
+	// another relation's column names it.
+	qualifiedColumn = regexp.MustCompile(`(?i)\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\b`)
 	// sqlLiteral and sqlWord are a quoted literal and a word of a run of SQL, which
 	// concatenatesAColumn reads; a word after `$` or `::` is a parameter's number or a type.
 	sqlLiteral = regexp.MustCompile(`'[^']*'`)
@@ -2433,6 +2485,93 @@ func concatenatesAColumn(run string) bool {
 		}
 	}
 	return false
+}
+
+// functionOfAnotherRelationsColumn is each match of functionOfAnotherColumn in text whose
+// function's arguments name a column of a relation (qualifiedColumn, quoted literals left out), the
+// compared column at index 2 as every other shape's match holds it.
+func functionOfAnotherRelationsColumn(text string) [][]string {
+	var matches [][]string
+	for _, match := range functionOfAnotherColumn.FindAllStringSubmatch(text, -1) {
+		if qualifiedColumn.MatchString(sqlLiteral.ReplaceAllString(match[3], "''")) {
+			matches = append(matches, match)
+		}
+	}
+	return matches
+}
+
+// TestTheGroupISearchFindsAKeyComparedWithAFunctionOfAnotherRelationsColumn holds the shape
+// functionOfAnotherRelationsColumn finds to the forms measured as dispatch_app (INFRA-6168): a
+// correlated sub-select (A) and a join (B) that compare artifacts.ref_key with split_part of
+// another relation's column read artifacts with no Index Cond and are found; the same key compared
+// with the function behind `offset 0` (C, correlated; E, a join) and with a function of parameters
+// alone plan an Index Cond on artifacts_ref_key_key and are not.
+func TestTheGroupISearchFindsAKeyComparedWithAFunctionOfAnotherRelationsColumn(t *testing.T) {
+	t.Parallel()
+	for _, planted := range []struct {
+		name, sql string
+		found     bool
+	}{
+		{"A, a correlated sub-select", `select (select a.id::text from artifacts a where a.ref_key = split_part(x.id, '#', 1)) from unnest($1::text[]) x(id)`, true},
+		{"B, a join", `select a.id from unnest($1::text[]) x(id) left join artifacts a on a.ref_key = split_part(x.id, '#', 1)`, true},
+		{"C, behind offset 0 in a correlated sub-select", `select (select a.id::text from (select split_part(x.id, '#', 1) as ref_key offset 0) addressed
+			join artifacts a on a.ref_key = addressed.ref_key) from unnest($1::text[]) x(id)`, false},
+		{"E, behind offset 0 as a join's left side", `select a.id from (select split_part(x.id, '#', 1) as ref_key from unnest($1::text[]) x(id) offset 0) addressed
+			left join artifacts a on a.ref_key = addressed.ref_key`, false},
+		{"a function of parameters alone", `select a.id from artifacts a where a.ref_key = split_part($1, '#', 1)`, false},
+	} {
+		matches := functionOfAnotherRelationsColumn(planted.sql)
+		if found := len(matches) > 0; found != planted.found {
+			t.Errorf("%s: the search found %q, want found=%t", planted.name, matches, planted.found)
+		}
+		for _, match := range matches {
+			if match[2] != "ref_key" {
+				t.Errorf("%s: the search names the compared column %q, want ref_key", planted.name, match[2])
+			}
+		}
+	}
+}
+
+// castOfAnotherRelationsColumn is each match of castOfAnotherColumn and caseOfAnotherColumn in
+// text, the compared column at index 2 as every other shape's match holds it.
+func castOfAnotherRelationsColumn(text string) [][]string {
+	return append(castOfAnotherColumn.FindAllStringSubmatch(text, -1), caseOfAnotherColumn.FindAllStringSubmatch(text, -1)...)
+}
+
+// TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn holds the cast and case
+// shapes castOfAnotherRelationsColumn finds to the forms measured as dispatch_app (INFRA-6168): a
+// key compared with a cast (F) or a case (G, a join; H, a correlated sub-select) of another
+// relation's column reads artifacts with no Index Cond and is found; the case behind `offset 0`
+// (K), a cast of a parameter alone and a case of parameters alone plan an Index Cond on
+// artifacts_pkey and are not.
+func TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn(t *testing.T) {
+	t.Parallel()
+	const uuidForm = `'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`
+	for _, planted := range []struct {
+		name, sql string
+		// column is the compared column the search names, empty where it must find nothing.
+		column string
+	}{
+		{"F, a cast in a join", `select a.id from unnest($1::text[]) x(id) left join artifacts a on a.id = x.id::uuid`, "id"},
+		{"G, a case in a join", `select a.id from unnest($1::text[]) x(id) left join artifacts a on a.id = case when x.id ~ ` + uuidForm + ` then x.id::uuid end`, "id"},
+		{"H, a case in a correlated sub-select", `select (select a.ref_key from artifacts a where a.id = case when x.id ~ ` + uuidForm + ` then x.id::uuid end) from unnest($1::text[]) x(id)`, "id"},
+		{"a parenthesised cast to text", `select 1 from unnest($1::uuid[]) x(id) join graph_tuples t on t.from_id = (x.id)::text`, "from_id"},
+		{"K, the case behind offset 0", `select a.id from unnest($1::text[]) x(id)
+			left join lateral (select case when x.id ~ ` + uuidForm + ` then x.id::uuid end as id offset 0) addressed on true
+			left join artifacts a on a.id = addressed.id`, ""},
+		{"a cast of a parameter alone", `select a.ref_key from artifacts a where a.id = $1::uuid`, ""},
+		{"a case of parameters alone", `select a.ref_key from artifacts a where a.id = case when $1 ~ ` + uuidForm + ` then $1::uuid end`, ""},
+	} {
+		matches := castOfAnotherRelationsColumn(planted.sql)
+		if found := len(matches) > 0; found != (planted.column != "") {
+			t.Errorf("%s: the search found %q, want found=%t", planted.name, matches, planted.column != "")
+		}
+		for _, match := range matches {
+			if match[2] != planted.column {
+				t.Errorf("%s: the search names the compared column %q, want %s", planted.name, match[2], planted.column)
+			}
+		}
+	}
 }
 
 // plainIndexCondition site is one statement of group I the search found.
@@ -2478,6 +2617,8 @@ func plainIndexConditionSites(t *testing.T, columns map[string]bool) []plainInde
 								matches = append(matches, match)
 							}
 						}
+						matches = append(matches, functionOfAnotherRelationsColumn(text)...)
+						matches = append(matches, castOfAnotherRelationsColumn(text)...)
 						for _, match := range matches {
 							if !columns[strings.ToLower(match[2])] {
 								continue

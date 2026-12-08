@@ -247,7 +247,9 @@ func TestEverySessionActorAnswerIsCovered(t *testing.T) {
 		public := map[string][]byte{}
 		for _, route := range slices.Sorted(maps.Keys(routes)) {
 			for index, target := range w.targets(t, route, rlsOwner) {
-				public[fmt.Sprintf("%s#%d", route, index)] = w.asOK(t, rlsOwner, http.MethodGet, target, nil, http.StatusOK).Body.Bytes()
+				body := w.asOK(t, rlsOwner, http.MethodGet, target, nil, http.StatusOK).Body.Bytes()
+				requireWholeSearchPage(t, route, "the public baseline ("+rlsOwner+")", body)
+				public[fmt.Sprintf("%s#%d", route, index)] = body
 			}
 		}
 		w.hush(t)
@@ -272,6 +274,8 @@ func TestEverySessionActorAnswerIsCovered(t *testing.T) {
 						}
 						bob := w.asOK(t, rlsMember, http.MethodGet, bobTarget, nil, http.StatusOK).Body.Bytes()
 						alice := w.asOK(t, rlsOwner, http.MethodGet, aliceTarget, nil, http.StatusOK).Body.Bytes()
+						requireWholeSearchPage(t, route, rlsMember, bob)
+						requireWholeSearchPage(t, route, rlsOwner, alice)
 						expected := actorExpectations(actorObjectsOfT(t, public[fmt.Sprintf("%s#%d", route, index)], routes[route]))
 						checkActorPair(t, "GET "+aliceTarget, bob, alice, routes[route], expected, witnessed)
 					})
@@ -299,6 +303,34 @@ func TestEverySessionActorAnswerIsCovered(t *testing.T) {
 		}
 		t.Logf("%d of %d probed occurrences were never witnessed", missing, probed)
 	})
+}
+
+// requireWholeSearchPage fails t unless raw, viewer's answer to a route of searchHitRoutes, holds
+// on its page every hit its total counts: results on /api/v1, items on /api/v2. The probe inspects
+// every hit, whatever its rank or its place in the order, so it reads each such route on one page
+// (actorAnswerWorld.target), and a world whose hits outgrow that page fails here rather than
+// leaving a hit unread. It checks nothing on any other route.
+func requireWholeSearchPage(t *testing.T, route, viewer string, raw []byte) {
+	t.Helper()
+	if !searchHitRoutes[route] {
+		return
+	}
+	var answer struct {
+		Results []json.RawMessage `json:"results"`
+		Items   []json.RawMessage `json:"items"`
+		Total   int               `json:"total"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatalf("GET %s as %s: decode the search answer: %v", route, viewer, err)
+	}
+	held := len(answer.Results)
+	if strings.HasPrefix(route, "/api/v2/") {
+		held = len(answer.Items)
+	}
+	if held != answer.Total {
+		t.Fatalf("GET %s as %s: the page holds %d hits, the total counts %d; the probe reads every hit, on one page of at most %d (searchMaxLimit)",
+			route, viewer, held, answer.Total, searchMaxLimit)
+	}
 }
 
 // actorWitnesses is each exact occurrence, method route status path and target, at which

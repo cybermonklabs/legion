@@ -1,85 +1,29 @@
 name: CodeQL
 
-# CodeQL code scanning, as GitHub's starter workflow for advanced setup writes it
-# (actions/starter-workflows, code-scanning/codeql.yml): a pull request to main, a push to main and
-# one scheduled run a week. Its one difference from those triggers: a draft is not analysed until
-# it is marked ready (the paragraph on drafts below says why). The repository is public, so GitHub
-# charges nothing for it.
+# CodeQL scans the published main branch on pushes and on the weekly schedule.
+# Pull requests and merge groups run no analysis. Findings arrive after merge.
+# why: .github/ci-notes/codeql.md#why-only-main-is-scanned
 #
-# GitHub's default setup for code scanning is off for this repository since 2026-11-05, so this
-# workflow is the repository's code scanning: every analysis below uploads its results, and the
-# alerts of `main` are what the push run writes. While default setup was still on, each analysis
-# ran and then failed to upload, because GitHub refuses results from an advanced configuration
-# while default setup owns a repository's code scanning. That is history: a red check here now is
-# an ordinary failure, read in its own log.
-#
-# What is analysed, and why those languages (counted over the tracked tree):
-#   * go - the packages of packages/daemon and packages/envoy, which go.work binds, of
-#     packages/envoy/infra, which packages/envoy/infra/go.work binds to packages/envoy, and of
-#     tools, which tools/go.work binds (the step "Extract the Go code for CodeQL" runs each);
-#   * javascript-typescript - 1,068 .ts, 304 .tsx and 4 .js files under packages/, docs/site and
-#     scripts/; CodeQL analyses both languages under this one name;
-#   * python - 8 .py files: the CI checks' engine (.github/scripts/ci_filter_coverage.py,
-#     ci_job_reads.py, ci_images.py, workflow_paths.py), two e2e helpers under scripts/e2e/lib and
-#     two media scripts under docs/site/media. Few, but each one runs in CI or in a release path;
-#   * actions - every workflow under .github/workflows and the 11 composite `action.yml` files,
-#     which run with this repository's tokens.
-# The repository's shell scripts (179 .sh) and SQL migrations (403 .sql) have no CodeQL language,
-# so no analysis here covers them. All four are analysed in one job (the job's comment says why
-# and how each language's results still land in a configuration of their own).
-#
-# Every non-draft pull request starts an analysis, documentation-only ones included, and that is
-# why this trigger carries no `paths-ignore`. The code-scanning rule on the ruleset of `main` holds
-# a pull request until CodeQL has reported on it, so a pull request the workflow skipped was held
-# for an analysis that never came: measured on 2026-11-09, a scratch pull request changing one
-# Markdown file was blocked with no CodeQL check run at all, while the same rule let through a pull
-# request that changed a file carrying an open alert. The cost is one run for each
-# documentation-only change, 4 to 9 minutes as measured on 2026-11-08. The `push` and `schedule`
-# triggers below carry no such list either, so `main`'s own alerts are unaffected.
-#
-# A draft is analysed when it is marked ready, not on each push. A push to a draft still starts a
-# run (opened, synchronize and reopened, GitHub's default types, are three of the trigger's four),
-# but the analyze job's `if:` skips `Analyze`, so no step of it runs and no result uploads.
-# Marking the draft ready sends ready_for_review, the fourth type, which the default leaves out:
-# it starts a run at the same SHA, with no push, and that run analyses the head. Without the `if:`,
-# each push to a draft would run the whole analysis, on a head that cannot merge while it is a
-# draft: the pull-request job takes about 16 minutes at the median. A draft's author gets no CodeQL
-# result until the pull request is ready.
-#
-# No `merge_group` trigger, though GitHub's documentation adds one. A pull request that adds a
-# high-severity finding is held by GitHub's own code-scanning rule on the ruleset of `main`
-# (Settings, then Rules, then Rulesets), which reads the alerts of the pull request's own
-# analysis; that rule is no status check of this workflow, so nothing here has to report on a
-# queued group, and a scan of the group would analyse the same code a second time. The trigger is
-# reserved in any case: .github/scripts/ci_workflow_rules.py's check_one_merge_group_workflow
-# allows it on ci.yaml alone, because a POSTed ci-ok joins the first check suite at that commit
-# and a second merge-group workflow can take that suite.
+# Shell and SQL have no analyzer here.
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
     # Weekly, off the hour: a cron on the hour queues behind everyone else's.
     - cron: '17 4 * * 2'
 
-# A newer push to a pull request cancels its older analysis, waiting or running, as ci.yaml's
-# group does and for the same reason: the older head's alerts answer for code the pull request no
-# longer has. On push and on the schedule the key is the ref, refs/heads/main, with the default
-# queue and no cancellation: the running analysis finishes, one run waits, and a newer push
-# replaces the waiting one, so main's alerts end at its newest commit.
+# Let analyses finish so main's alerts end at its newest commit.
 concurrency:
-  group: codeql-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions: {}
 
 jobs:
   # One job for all four languages, where there was one job for each. Every CodeQL job pays the
   # action's own REST requests to this repository's GITHUB_TOKEN budget whatever it analyses:
-  # feature flags, the run and its workflow, repository properties, the Actions caches, the pull
-  # request's diff, and a status report from each step. One job pays them once. Each language's
+  # feature flags, the run and its workflow, repository properties, the Actions caches, and a
+  # status report from each step. One job pays them once. Each language's
   # results still go up as an analysis of their own: analyze writes one SARIF file per language
   # and uploads none, and an upload-sarif step per language sends that file with the category and
   # the matrix value the language's own job sent, so main's alerts stay in the four
@@ -87,8 +31,6 @@ jobs:
   # language job left the other three uploaded.
   analyze:
     name: Analyze
-    # Skipped on a draft pull request; the header says why.
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     # The starter workflow's least permissions: security-events: write uploads the results,
@@ -121,12 +63,10 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # The Go module cache (GOMODCACHE, ~/go/pkg/mod), restored before init and the extraction,
-      # so the extractor's package load reads the modules a push to main saved rather than
-      # fetching each one again. The key holds the Go version and a hash of every go.work, go.mod
-      # and go.sum, taken here, before any go command can add a checksum to one. When it misses,
-      # restore-keys give the newest entry of the same Go version, and the load fetches only what
-      # that entry lacks.
+      # Restore the Go module cache before init and extraction. The key holds the runner,
+      # Go version and module-file hash, computed before Go can add a checksum.
+      # A miss can restore an older entry for the same Go version. Extraction fetches
+      # the modules that entry lacks.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the Go module cache
         id: gomod
@@ -211,12 +151,10 @@ jobs:
       # The module cache, saved by a push to main alone and only when the restore missed its exact
       # key, under the key the restore computed. A hashFiles() here would hash the go.sum files
       # after the extraction, which may have added a checksum to one, and save under a key no
-      # restore asks for (check-ci-filters.sh's rule 11 says how go-envoy-infra's did). A pull
-      # request and the schedule write nothing, so no pull request's modules fill the Actions cache
-      # budget or reach another run's restore. It runs before the analysis, so a failed analysis
-      # still keeps the modules the extraction fetched. The step before it deletes the module zips,
-      # as ci-caches.yaml's fills do: a zip does not compress, and the extractor reads a module's
-      # tree, not its zip. gomod-superseded then deletes the entries the new one supersedes.
+      # restore asks for (check-ci-filters.sh's rule 11 says how go-envoy-infra's did).
+      # The schedule writes no cache. Saving before analysis keeps fetched modules even if
+      # analysis fails. The preceding step removes module zips, which the extractor does not
+      # read and which do not compress. gomod-superseded deletes entries the new save replaces.
       - name: Save the Go module cache
         id: gomod-save
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true' }}
@@ -227,20 +165,13 @@ jobs:
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         # It writes one SARIF file a language to its default output, ../results, and sends none.
-        # On a pull request it runs CodeQL's diff-informed queries with no input here: the pinned
-        # action's diff_informed_queries flag defaults to true (src/feature-flags.ts), and this
-        # repository's feature flags leave it unset. It reads the pull request's diff, limits the
-        # queries that support it to the changed lines, and analyses in full where it cannot use
-        # the whole diff, as at 300 changed files or more (src/diff-informed-analysis-utils.ts).
-        # A push and the schedule analyse in full.
         with:
           upload: never
       # One upload a language, each with the category and the matrix value its own job sent
       # (upload-sarif sends `matrix` as the analysis's environment), so each lands in the
       # configuration main already holds for it. The file names are CodeQL's language names.
-      # wait-for-processing: false, because the wait is a poll of the SARIF's status on this
-      # repository's token, and the code-scanning rule of main's ruleset already waits for the
-      # processed results before a pull request can merge.
+      # wait-for-processing: false avoids polling the SARIF status through this repository's
+      # token. No pull request or merge group waits for these post-merge results.
       - name: Upload the actions results
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:

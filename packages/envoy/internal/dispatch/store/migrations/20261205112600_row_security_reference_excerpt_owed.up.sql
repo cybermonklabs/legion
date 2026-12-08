@@ -3,7 +3,7 @@
 -- Class D: reference_excerpt_owed (20261205112557), the version at which a document owes every
 -- mention it writes an excerpt, in one row, through the document it names (artifact_id), via
 -- dispatch_artifact_visible, as reference_excerpt_freshness (20261204150511) and every other row of
--- a document (20261128165631_row_security_documents). A request reads and writes it under its
+-- a document (its table's own class D migration, 20261128165710 to 20261128165727). A request reads and writes it under its
 -- viewer in three places: a version write's read phase reads whether the document is owed whole
 -- (refs.ExcerptsMoved), the references routes' stored excerpts read it for each citing document
 -- they serve (refs.StoredExcerpts, which joins that document under artifacts' policy, so it reads
@@ -34,7 +34,7 @@
 -- refused, and the census answers 0. Rollback is an image rollback: the release before this one
 -- runs as the owner and meets no policy.
 --
--- It names no role, so it comes before 20261206113100_dispatch_app_role.
+-- It names no role, so it comes before 20261207104634_dispatch_app_role.
 
 alter table public.reference_excerpt_owed enable row level security;
 create policy viewer on public.reference_excerpt_owed for all to public

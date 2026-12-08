@@ -107,13 +107,22 @@ var cutReadsPerWindow = map[string]float64{"issue": 21.6, "document": 17.8, "com
 //
 // Measured on this corpus, the same in each of 30 runs under each plan of graph_nodes in builds
 // Jobs on PostgreSQL 18.7: 3,481 blocks for the issue arm, 6,674 for the document arm, 6,403 for
-// the comment arm, 3,797 for the ask arm and 3,975 for the message arm; and 3,481, 6,674, 6,413,
-// 3,798 and 3,979 in CI's envoy-go-race-api on PostgreSQL 18.6. Each bound is the arm's larger
-// measure of the two servers, with nothing on it, since the walk did not move from run to run on
-// either server: the bound is the smallest that holds every measured run. A change of the corpus,
-// of the walk's plan or of the server that moves a walk changes it on purpose and must set the
-// bound again from new runs, as a change of the window limit must set cutReadsChecked again.
-var cutReadsWalk = map[string]float64{"issue": 3481, "document": 6674, "comment": 6413, "ask": 3798, "message": 3979}
+// the comment arm, 3,797 for the ask arm and 3,975 for the message arm. In CI's envoy-go-race-api
+// on its arm64 runners, on the image
+// pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+// (PostgreSQL 18.6), main read 3,481, 6,674, 6,413, 3,798 and 3,979 in 4 jobs (146378034533,
+// 146379452253, 146386019030 and 146462724435), and a build of pull request 6138 read 6,416 for
+// the comment arm and 3,976 for the message arm, the other arms the same, in 7 jobs. Outside CI,
+// on the same image run on amd64 in a Legion issue pod, main and pull request 6138 each read
+// 3,481, 6,674, 6,416, 3,798 and 3,976, in 8 runs, 4 of them -race builds. The comment and message
+// walks sum to 10,392 on every server and build: the machine moves 3 blocks of the scan between
+// the two arms. The walk did not move from run to run on any one server and build, so each bound
+// is the arm's largest measured run, with nothing on it, 6,416 for the comment arm and 3,979 for
+// the message arm among them: the bound is the smallest that holds every measured run. A change of
+// the corpus, of the walk's plan or of the server that moves a walk changes it on purpose and must
+// set the bound again from new runs, as a change of the window limit must set cutReadsChecked
+// again.
+var cutReadsWalk = map[string]float64{"issue": 3481, "document": 6674, "comment": 6416, "ask": 3798, "message": 3979}
 
 // cutReadsChecked is the windows each meaning arm checks on the corpus of
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent, where every window of the project
@@ -265,7 +274,8 @@ var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 16.3, "documen
 // no plan of graph_nodes moves it. Measured on this corpus, the same in each of 30 runs under each
 // plan of graph_nodes in builds Jobs on PostgreSQL 18.7: 5,779 blocks for the comment arm and 5,938
 // for the document arm; and 5,777 and 5,936 in CI's envoy-go-race-api on PostgreSQL 18.6. Each
-// bound is the arm's larger measure of the two servers, with nothing on it, as cutReadsWalk's are.
+// bound is the arm's larger measure of the two servers, with nothing on it: the smallest that holds
+// every measured run, as cutReadsWalk's are.
 var cutReadsChangedIssueWalk = map[string]float64{"comment": 5779, "document": 5938}
 
 // cutReadsChangedIssueChecked is the windows the comment and document arms check on the corpus of

@@ -261,10 +261,11 @@ func windowReviewsUnread(t *testing.T, r *WindowReconcile, repo string, number i
 	return unread
 }
 
-// A refresh reads approvals before the queue. A rate limit at acme/widgets' queue read then stops
-// the refresh after #7's approval was read, and acme/gadgets' #8, which the refresh never reached,
-// reads as unknown until a complete pass reads it. Negative control: reading the queue first meets
-// the rate limit before #7's read, and leaves #8 an approval no writer gave rather than unknown.
+// A refresh reads approvals before the queue. A rate limit at acme/widgets' queue read then ends
+// acme/widgets' reads after #7's approval was read, and acme/gadgets, on the same installation, has
+// its read of #8 held by that limit before it is sent, so #8 reads as unknown until a complete pass
+// reads it. Negative control: reading the queue first meets the rate limit before #7's read, and
+// leaves #8 an approval no writer gave rather than unknown.
 func TestARateLimitedQueueReadLeavesUnreachedApprovalsUnread(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/gadgets"}

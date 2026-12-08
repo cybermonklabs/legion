@@ -206,16 +206,19 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"refs_decisions_forms_owe_inserted_comment_block_refs": invoker,
 	"refs_decisions_forms_owe_inserted_message_block_refs": invoker,
 	"refs_decisions_forms_owe_inserted_ask_block_refs":     invoker,
-	"dispatch_pull_request_heads_in_repo":                  definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
-	"dispatch_document_version_event":                      definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
-	"dispatch_decision_actor_relations":                    definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
-	"dispatch_graph_author":                                invoker,
+	// main's relay of refs_forms_owed into refs_store_forms_owed (20261206140100) reads only the
+	// deleted sources and writes that class N queue, as the decisions relay does.
+	"refs_store_forms_relay":              invoker,
+	"dispatch_pull_request_heads_in_repo": definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
+	"dispatch_document_version_event":     definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
+	"dispatch_decision_actor_relations":   definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
+	"dispatch_graph_author":               invoker,
 	// Main's mirror of issue_role_holders by session (20261203183106) writes the session set's row
 	// of the row its invoker wrote, under issue_role_session_holders' policy, which is that row's
 	// rule (20261206113005).
 	"role_holders_mirror": invoker,
 	// The owner lookups of main's reads through deploys_repository_deployed, events_issue_parent
-	// and events_issue_blocked_by (20261206113005, 20261206113010).
+	// and events_issue_blocked_by (20261206113007, 20261206113010).
 	"dispatch_repository_first_deploy": definer("delivery's pullRequestShipColumns: the first deploy of the repository of a deploy its caller read under row security, through deploys_repository_deployed by lower(repo), which the request role cannot read by; every deploy of that repository passes the read deploy's rule, and it writes nothing and answers one time"),
 	"dispatch_issues_naming_parent":    definer("an issue's children at a cut (asof.IssuesNamingParent): reads events_issue_parent by ->> and the cut, which the request role cannot read by, applies events' own policy to each event, and answers issue keys alone, which the statement reads under row security"),
 	"dispatch_issues_naming_blocker":   definer("the issues an issue blocks at a cut (asof.IssuesNamingBlocker): reads events_issue_blocked_by by -> containment and the cut, which the request role cannot read by, applies events' own policy to each event, and answers issue keys alone, which the statement reads under row security"),
@@ -543,6 +546,9 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// role including a request write as dispatch_app.
 	"document_search_items_queue": invoker,
 	"issues_search_items_queue":   invoker,
+	// main's 20261203165018 gives this function the owner bump of a message as well: it calls
+	// question_owner_bump with its own row's issue keys alone, which dispatch_app may call
+	// (20261207104634_dispatch_app_role) and which runs as its owner.
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
 
@@ -583,14 +589,14 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issue_components_issue_resolved": definer("the deferred constraint triggers on issue_components (issue_components_issue_resolved, issue_components_issue_resolved_moved), at the commit: it calls issue_resolved_recompute for the inserted, deleted or moved attachment row's own issue keys, a row the writer was allowed to write, and reads no table itself, so the recompute it calls runs as the owner whatever the writer sees; it returns nothing"),
 
 	// The question map's kept revisions (20261203165018), whose four bumps and ten trigger
-	// functions 20261206023400 replaces as security definer. A request's write fires the triggers,
+	// functions 20261206023403 replaces as security definer. A request's write fires the triggers,
 	// and as their invoker each bump read, deleted and inserted the rows of its key under the
 	// writer's row security, and the graph trigger functions read the rows that name the keys a write
 	// moves under it too.
-	"question_document_bump":               definer("the question map's trigger functions call it for each document a write names, a request's write among them, and as its invoker it read no row of a document the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the document it is given, as the owner, at most 17 of each (20261206023400), and returns nothing"),
-	"question_owner_bump":                  definer("the question map's trigger functions call it for each owner, an issue or a document no issue owns, a write names, a request's write among them, and as its invoker it read no row of an owner the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the owner it is given, as the owner, at most 17 of each (20261206023400), and returns nothing"),
-	"question_project_bump":                definer("the triggers of projects and project_access call it for each project a write names, a request's write among them, and as its invoker it read no row of a project the writer does not see, such as one whose access list the write takes the writer off, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the project it is given, as the owner, at most 17 of each (20261206023400), and returns nothing"),
-	"question_version_bump":                definer("the trigger of artifact_versions calls it for each version slot a write leaves or takes, a request's write among them, and as its invoker it read no row of a document the writer does not see, so it summed that key's rows as none and wrote a stamp below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the version it is given, as the owner, at most 17 of each (20261206023400), and returns nothing"),
+	"question_document_bump":               definer("the question map's trigger functions call it for each document a write names, a request's write among them, and as its invoker it read no row of a document the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the document it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"question_owner_bump":                  definer("the question map's trigger functions call it for each owner, an issue or a document no issue owns, a write names, a request's write among them, and as its invoker it read no row of an owner the writer does not see, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the owner it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"question_project_bump":                definer("the triggers of projects and project_access call it for each project a write names, a request's write among them, and as its invoker it read no row of a project the writer does not see, such as one whose access list the write takes the writer off, so it summed that key's rows as none and wrote a revision below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the project it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
+	"question_version_bump":                definer("the trigger of artifact_versions calls it for each version slot a write leaves or takes, a request's write among them, and as its invoker it read no row of a document the writer does not see, so it summed that key's rows as none and wrote a stamp below the one it replaced, or its insert met the policy's WITH CHECK; it reads and writes only the rows of the version it is given, as the owner, at most 17 of each (20261206023403), and returns nothing"),
 	"artifact_versions_question_revisions": definer("artifact_versions' two triggers (artifact_versions_question_revisions_written, artifact_versions_question_revisions_changed): it calls question_document_bump and question_version_bump with the old and new row's own artifact_id and number, a row the writer was allowed to write, and reads no table itself, so the bumps it calls write as the owner; it returns nothing"),
 	"artifacts_question_revisions":         definer("artifacts' three triggers (artifacts_question_revisions_inserted, artifacts_question_revisions_changed, artifacts_question_revisions_deleted): it calls question_document_bump and question_owner_bump with the old and new row's own id and issue_key, a row the writer was allowed to write, and reads no table itself, so the bumps it calls write as the owner; it returns nothing"),
 	"asks_question_revisions":              definer("asks' two triggers (asks_question_revisions_written, asks_question_revisions_changed): it calls question_document_bump and question_owner_bump with the old and new row's own documents (its block's, its anchor's, its owner's) and issue_key, a row the writer was allowed to write, and reads no table itself, so the bumps it calls write as the owner; it returns nothing"),
@@ -598,7 +604,6 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"document_blocks_question_revisions":   definer("document_blocks' three triggers (document_blocks_question_revisions_inserted, document_blocks_question_revisions_changed, document_blocks_question_revisions_deleted): it calls question_document_bump with the old and new row's own artifact_id, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner; it returns nothing"),
 	"graph_nodes_question_revisions":       definer("graph_nodes' three triggers (graph_nodes_question_revisions_inserted, graph_nodes_question_revisions_changed, graph_nodes_question_revisions_deleted): for each side of the written node it reads, by a key at most one row holds (the node's kind and id, which the writer was allowed to write), the artifact, ask, comment or message the node stands for, which as its invoker it read under the writer's row security, and calls question_document_bump and question_owner_bump with that row's keys; it reads every such row as the owner and returns nothing"),
 	"graph_tuples_question_revisions":      definer("graph_tuples' three triggers (graph_tuples_question_revisions_inserted, graph_tuples_question_revisions_changed, graph_tuples_question_revisions_deleted): it reads the document_blocks rows that hold the copy tuple's from node, the old and new row's own from_kind and from_id, which as its invoker it read under the writer's row security, so a document a raw rename left holding that address in a project the writer does not see kept its revision, and calls question_document_bump for each; it reads those rows as the owner and returns nothing"),
-	"messages_question_revisions":          definer("messages' two triggers (messages_question_revisions_changed, messages_question_revisions_deleted): it calls question_owner_bump with the old and new row's own issue_key, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner; it returns nothing"),
 	"project_access_question_revisions":    definer("project_access' two triggers (project_access_question_revisions_written, project_access_question_revisions_changed): it calls question_project_bump with the old and new row's own project_key, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner whatever the write leaves the writer seeing; it returns nothing"),
 	"projects_question_revisions":          definer("projects' trigger (projects_question_revisions_changed), after a change of a project's owner or visibility: it calls question_project_bump with the old and new row's own key, a row the writer was allowed to write, and reads no table itself, so the bump it calls writes as the owner whatever the write leaves the writer seeing; it returns nothing"),
 }
@@ -743,7 +748,7 @@ func readsOnly(answers string) string {
 //
 // The rules that the policies call are here, since the read login runs every policy, and so are
 // the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
-// table loses PUBLIC's EXECUTE in 20261206113100_dispatch_app_role instead (ownerRunWriters in
+// table loses PUBLIC's EXECUTE in 20261207104634_dispatch_app_role instead (ownerRunWriters in
 // request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
 // function that runs as its invoker calls it under the request role.
 var reviewedPublicCalls = map[string]string{
@@ -809,7 +814,7 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_document_version_event":     readsOnly("the id of the event of a visible document version, with its document's policy checked"),
 	"dispatch_decision_actor_relations":   readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),
 	// The lookups of main's reads through deploys_repository_deployed, events_issue_parent and
-	// events_issue_blocked_by (20261206113005, 20261206113010).
+	// events_issue_blocked_by (20261206113007, 20261206113010).
 	"dispatch_repository_first_deploy": readsOnly("the first deployed_at of a repository's deploys"),
 	"dispatch_issues_naming_parent":    readsOnly("the keys of the issues whose whole-issue events at or before a cut name a parent, each event passing events' policy"),
 	"dispatch_issues_naming_blocker":   readsOnly("the keys of the issues whose whole-issue events at or before a cut name a target in blocked_by, each event passing events' policy"),

@@ -16,7 +16,7 @@
 -- (store.RewriteRenamedRepositories) moves it to a repository's new name, as the owner.
 --
 -- Its rule is the repository rule, dispatch_repo_visible(repo), or the rule of its pull request,
--- dispatch_pull_request_visible(repo, number) (20261201042846_row_security_pull_request_reads),
+-- dispatch_pull_request_visible(repo, number) (20261201042846_row_security_commit_pull_reads),
 -- and it guards every read of the request role. A write a request makes of it that the rule could
 -- refuse or hide runs as the owner, since a write's own bookkeeping row never refuses that write:
 --   - The issue write owes the read of the pull request of a link the caller wrote, which may name
@@ -47,7 +47,7 @@
 -- row security, which is not forced, so the migrations, the system pool and the release before
 -- this one, which run as the owner, read and write every row as before, and every other role (the
 -- read login) passes the first arm. The policy names no role, so it is made before dispatch_app
--- exists (20261206113100_dispatch_app_role makes it after every row-security migration, and its
+-- exists (20261207104634_dispatch_app_role makes it after every row-security migration, and its
 -- grant covers the tables made earlier). store.RowSecurityClasses names the table's class and
 -- reason, and store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --
