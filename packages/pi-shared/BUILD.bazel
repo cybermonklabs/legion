@@ -38,6 +38,10 @@ bun_test(
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:main",
+    tags = [
+        "local",
+        "no-sandbox",
+    ],
     tools = ["jj"],
 )
 
