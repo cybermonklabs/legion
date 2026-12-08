@@ -1,4 +1,5 @@
 import { afterEach, beforeEach } from "bun:test";
+import { useRowGuard } from "./deadline";
 
 /**
  * One thing a row or a hook waits for: what it is, and the bound it must end within, in
@@ -27,7 +28,7 @@ interface Clock {
   readonly of: string;
 }
 
-/** The running row's clock (fileLimit), or a fixture hook's own (onHookClock); none between. */
+/** The running row's clock (fileLimit or onRowClock), or a fixture hook's (onHookClock). */
 let clock: Clock | undefined;
 
 /**
@@ -57,6 +58,27 @@ export function fileLimit(limitMs: number): number {
     clock = undefined;
   });
   return limitMs;
+}
+
+/**
+ * Runs `run` at a row's own limit, keeping the start of its existing clock so earlier work still
+ * counts. Without an existing clock it starts now. Shared waits take the same limit through
+ * useRowGuard, until the row-deadline preload's next mark. The process clock stays in place across
+ * awaits and is put back when the callback returns or throws.
+ */
+export async function onRowClock<T>(limitMs: number, run: () => T | Promise<T>): Promise<T> {
+  const found = clock;
+  useRowGuard(limitMs);
+  clock = {
+    started: found?.started ?? performance.now(),
+    limitMs,
+    of: `its row's limit of ${limitMs} ms`,
+  };
+  try {
+    return await run();
+  } finally {
+    clock = found;
+  }
 }
 
 /**

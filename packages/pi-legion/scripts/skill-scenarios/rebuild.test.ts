@@ -41,7 +41,7 @@ import { type CapturedRead, DispatchReadLine, DocumentText } from "./owner-cases
 import { type CaseParser, type Environment, keptParsers, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
-import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
+import { fileRowLimit, rowLimit, rowWithLimit, SCRIPT_RUN } from "./test-limit";
 
 // Every parserFor call in a row reuses this build, made outside the row's guard.
 const parser = repositoryParser();
@@ -2976,7 +2976,7 @@ const WITHOUT_RENDERINGS_PARSER_BUILD: Wait = {
 for (const { name, commit, served } of WITHOUT_RENDERINGS_CASES) {
   test.skipIf(!holdsWithoutRenderingsCases)(
     `${WITHOUT_RENDERINGS_BUILD}: ${name}`,
-    async () => {
+    ...rowWithLimit(async () => {
       let head: string | undefined;
       const { run } = await stagePlanningRun(
         async (cwd) => {
@@ -3008,8 +3008,7 @@ for (const { name, commit, served } of WITHOUT_RENDERINGS_CASES) {
           },
         }
       );
-    },
-    rowLimit(WITHOUT_RENDERINGS_PARSER_BUILD)
+    }, WITHOUT_RENDERINGS_PARSER_BUILD)
   );
 }
 
