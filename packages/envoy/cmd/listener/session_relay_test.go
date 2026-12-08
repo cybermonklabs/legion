@@ -14,13 +14,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
@@ -865,71 +865,89 @@ func TestRelayRunWakeAfterARestartEndsTheRetryWaitAtOnce(t *testing.T) {
 	if !run.wake(rig.relays.delivery.mark()) {
 		t.Fatal("a run that is not returning refused a wake")
 	}
+	fake := clocktest.New(time.Unix(0, 0))
 	goesOn := make(chan bool, 1)
-	go func() { goesOn <- run.waitRetry(context.Background(), clock.Real(), time.Hour) }()
-	select {
-	case ok := <-goesOn:
-		if !ok {
-			t.Fatal("the retry wait reported the run stopped")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the retry wait did not end on the wake sent after the restart that started the run's pull")
+	go func() { goesOn <- run.waitRetry(testwait.Context(t), fake, time.Hour) }()
+	if !testwait.Receive(t, "the retry wait to end on the wake sent after the restart that started the run's pull", goesOn) {
+		t.Fatal("the retry wait reported the run stopped")
 	}
 }
 
 // A paused run waits its whole pause backoff out when the wake sent before the pause began is for
-// a registration heard before the frame it paused on went out (relayRun.waitPause takes that wake
-// and drops it), so such a registration costs the session no step of its backoff, and only one
-// heard after that frame ends it. The pause below is 300 ms and must last at least that long with
-// such a wake sent before it; an hour-long pause, with such a wake sent before it too, must still
-// be running 300 ms in and end within 5 s of the wakes sent during it, each heard after the frame.
-// Kept, the wake sent before ended each pause at once.
+// a registration heard at or before the frame it paused on went out (relayRun.waitPause takes that
+// wake and drops it), so such a registration costs the session no step of its backoff. The fake
+// clock proves the pause lasts until its deadline; a later wake ends a live hour-long pause
+// without advancing that clock to the remaining backoff. synctest.Wait lets each old wake finish
+// being handled before the test checks that the pause is still live.
 func TestRelayRunPauseOutlastsAWakeHeardBeforeItsFrame(t *testing.T) {
 	t.Parallel()
-	// from is the mark of the frame the run paused on: a wake at or below it was heard before
-	// that frame went out, one above it after.
-	const from = 5
-	run := &relayRun{resume: make(chan uint64, 1)}
-	if !run.wake(from) {
-		t.Fatal("a run that is not returning refused a wake")
-	}
-	const pause = 300 * time.Millisecond
-	started := time.Now()
-	if goesOn, woken := run.waitPause(context.Background(), clock.Real(), pause, from); !goesOn || woken {
-		t.Fatalf("the pause reported goesOn %t, woken %t, want the run going on, its backoff waited out", goesOn, woken)
-	}
-	if waited := time.Since(started); waited < pause {
-		t.Fatalf("the pause ended after %s, want its whole %s: the wake sent before it began cut it short", waited.Round(time.Millisecond), pause)
-	}
-
-	if !run.wake(from) {
-		t.Fatal("a run that is not returning refused a wake")
-	}
-	goesOn := make(chan bool, 1)
-	go func() {
-		ok, _ := run.waitPause(context.Background(), clock.Real(), time.Hour, from)
-		goesOn <- ok
-	}()
-	select {
-	case <-goesOn:
-		t.Fatalf("an hour-long pause ended within %s on the wake sent before it began", pause)
-	case <-time.After(pause):
-	}
-	// Woken again and again, so a wake lands after the pause has begun whenever it began.
-	ended := time.After(5 * time.Second)
-	for {
-		run.wake(from + 1)
-		select {
-		case ok := <-goesOn:
-			if !ok {
-				t.Fatal("the pause reported the run stopped")
-			}
-			return
-		case <-ended:
-			t.Fatal("the pause did not end on the wakes sent during it")
-		case <-time.After(10 * time.Millisecond):
+	testwait.Bubble(t, func(t testing.TB) {
+		// from is the mark of the frame the run paused on: a wake at or below it was heard before
+		// that frame went out, one above it after.
+		const from = 5
+		const pause = 300 * time.Millisecond
+		type outcome struct {
+			goesOn bool
+			woken  bool
 		}
-	}
+		fake := clocktest.New(time.Unix(0, 0))
+		for _, heard := range []uint64{from - 1, from} {
+			run := &relayRun{resume: make(chan uint64, 1)}
+			if !run.wake(heard) {
+				t.Fatal("a run that is not returning refused a wake")
+			}
+			started := fake.Now()
+			due := started.Add(pause)
+			returned := make(chan outcome, 1)
+			go func() {
+				goesOn, woken := run.waitPause(t.Context(), fake, pause, from)
+				returned <- outcome{goesOn: goesOn, woken: woken}
+			}()
+			fake.AwaitArmedAt(t, "the whole pause backoff despite the earlier wake", due)
+			fake.Set(due.Add(-time.Nanosecond))
+			synctest.Wait()
+			select {
+			case got := <-returned:
+				t.Fatalf("the pause ended after %s on wake %d, want its whole %s: %+v", fake.Now().Sub(started), heard, pause, got)
+			default:
+			}
+			if !slices.Contains(fake.Armed(), due) {
+				t.Fatalf("the pause on wake %d has no timer at its whole backoff %s: %v", heard, due, fake.Armed())
+			}
+			fake.Set(due)
+			if got := testwait.Receive(t, "the pause to end at its whole backoff", returned); !got.goesOn || got.woken {
+				t.Fatalf("the pause reported goesOn %t, woken %t, want the run going on, its backoff waited out", got.goesOn, got.woken)
+			}
+
+			if !run.wake(heard) {
+				t.Fatal("a run that is not returning refused a wake")
+			}
+			due = fake.Now().Add(time.Hour)
+			go func() {
+				goesOn, woken := run.waitPause(t.Context(), fake, time.Hour, from)
+				returned <- outcome{goesOn: goesOn, woken: woken}
+			}()
+			fake.AwaitArmedAt(t, "the live hour-long pause despite the earlier wake", due)
+			fake.Advance(pause)
+			synctest.Wait()
+			select {
+			case got := <-returned:
+				t.Fatalf("an hour-long pause ended within %s on earlier wake %d: %+v", pause, heard, got)
+			default:
+			}
+			if !slices.Contains(fake.Armed(), due) {
+				t.Fatalf("the hour-long pause on wake %d has no timer at %s: %v", heard, due, fake.Armed())
+			}
+			// The timer is live and the old wake has been handled. A single later wake must
+			// end the pause without moving the fake through the remaining backoff.
+			if !run.wake(from + 1) {
+				t.Fatal("a run that is not returning refused a wake")
+			}
+			if got := testwait.Receive(t, "the live pause to end on the later wake", returned); !got.goesOn || !got.woken {
+				t.Fatalf("the pause reported goesOn %t, woken %t, want the run going on, woken by the later registration", got.goesOn, got.woken)
+			}
+		}
+	})
 }
 
 // A session that stops answering is taken for unreachable: within the receipt wait of the oldest
