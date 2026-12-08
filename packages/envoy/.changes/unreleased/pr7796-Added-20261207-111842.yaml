@@ -22,6 +22,10 @@ body: |-
   store does not assert is asserted again, and a link the store asserts that the version does not
   write is retracted. So a check removed, a block restored or a `serves` moved back by a version
   indexed in its own request before the reconciliation stands as the version holds it.
+  This includes a deferred decision nested in a blockquote, list or other container with no tie
+  rows: its current `part_of` into a member block names it, and its reading is found beneath it.
+  Removing them in the next version states both nodes gone even when neither has a block row or
+  an `in_document` of its own.
 
   Until a pass indexes such a document, the store census leaves out each difference of the
   `block` and `block_ref` kinds in a document that still owes its block index, and counts them: a

@@ -248,13 +248,12 @@ func heldDocumentBlocks(ctx context.Context, q Queryer, refKey string) (map[stri
 	return held, rows.Err()
 }
 
-// goneSinceStated is, in id order, each block the store holds present in the document (held) that
-// the version holds no node of (nodes, its unique blocks) and that the rows did not hold either
-// (deleted, the blocks of the rows the version dropped, which IndexBlocks states gone itself): a
-// block another release's version dropped after the store last stated the document. That release
-// deleted the block's row and stated nothing, so its node stands, and it is gone exactly as a
-// block the rows dropped is, by the version that does not hold it.
-func goneSinceStated(held map[string][]heldLink, nodes []model.ArtifactBlock, deleted []string) []string {
+// goneSinceStated is, in id order, each block the store holds present in the document (the
+// combined ids of heldDocumentBlocks and placedTypedNodes) that the version holds no node of
+// (nodes, its unique blocks) and whose row the pass did not drop (deleted, which the pass states
+// gone itself). It includes a block another release dropped without retracting its node and a
+// block a deferred write stated without a row. The held map's values do not affect membership.
+func goneSinceStated(held map[string]string, nodes []model.ArtifactBlock, deleted []string) []string {
 	if len(held) == 0 {
 		return nil
 	}

@@ -28,25 +28,11 @@ import (
 // Postgres hashes with hashtext.
 const loopLeaseNamespace int32 = 0x4C4F4F50
 
-// holdBlockIndexLease takes the block-index pass's own lease (docs.BlockIndexLease), so no pass
-// runs while the test holds it. It is tryHoldBlockIndexLease for a caller on the test's goroutine,
-// which ends the test on a failure.
+// holdBlockIndexLease takes the block-index pass's own lease (docs.BlockIndexLease) through
+// holdLoopLease, so no block-index pass runs while the test holds it.
 func holdBlockIndexLease(t *testing.T, leases duty.Leases, name string, wait time.Duration, output func() string) func() {
 	t.Helper()
-	release, err := tryHoldBlockIndexLease(context.Background(), t.Name(), leases, wait, output)
-	var timeout *blockIndexLeaseTimeout
-	if errors.As(err, &timeout) {
-		t.Fatalf("the block-index pass held the %q lease for more than %s, so %s could not go on with the pass held off:\n%s",
-			docs.BlockIndexLease, wait, name, timeout.output)
-	}
-	if err != nil {
-		t.Fatalf("%s: %v", name, err)
-	}
-	return func() {
-		if err := release(); err != nil {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
+	return holdLoopLease(t, leases, docs.BlockIndexLease, name, wait, output)
 }
 
 // holdLoopLease takes lease, the lease one of the server's loops takes before each of its passes,
@@ -84,14 +70,10 @@ func holdLoopLease(t *testing.T, leases duty.Leases, lease, name string, wait ti
 // memory window that holds the lease on a goroutine of its own (memoryServer.holdBlockIndexLease):
 // it answers an error in place of failing a test, and the call that gives the lease back answers
 // one too. ctx bounds the take of the connection and the wait; wait bounds the wait, past which it
-// answers a *blockIndexLeaseTimeout that holds what output answered then, and it answers any other
+// answers a *loopLeaseTimeout that holds what output answered then, and it answers any other
 // error it ends on as it is.
 func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Leases, wait time.Duration, output func() string) (func() error, error) {
-	release, err := tryHoldLoopLease(ctx, testName, leases, docs.BlockIndexLease, wait, output)
-	if timeout, ok := err.(*loopLeaseTimeout); ok {
-		return nil, &blockIndexLeaseTimeout{output: timeout.output}
-	}
-	return release, err
+	return tryHoldLoopLease(ctx, testName, leases, docs.BlockIndexLease, wait, output)
 }
 
 // tryHoldLoopLease takes lease and returns its release without failing a test. ctx bounds the
@@ -139,14 +121,6 @@ type loopLeaseTimeout struct {
 }
 
 func (e *loopLeaseTimeout) Error() string { return "the " + e.lease + " lease timed out" }
-
-// blockIndexLeaseTimeout is the error of a wait for the lease that reached its bound, with what
-// the server had written by then.
-type blockIndexLeaseTimeout struct {
-	output string
-}
-
-func (*blockIndexLeaseTimeout) Error() string { return "the block-index lease timed out" }
 
 // waitForMemory keeps the shared polling bound and returns the last reading or a terminal error
 // to a caller that cannot end the test. It is in this file, which every build of the package's

@@ -222,12 +222,13 @@ type nodelessBlock struct {
 // typed-node pass's own nodes of the version (TypedFacts.indexedFacts) and the nodes the caller
 // writes beside the pass (version.Beside) after them. Where readsStatement holds - the store's
 // statement of the document is stale, or the document still owes its block index (PlanBlocks) -
-// it reads that statement (heldDocumentBlocks) and answers it, for the link step to compare the
-// version's pairs with (unheldLinks, unassertedLinks), and it answers the zero statement
-// elsewhere. Beside the nodes it plans the retractions at each block the version no longer holds
-// (goneRetractions). It answers the typed-node pass's own tuples of the version too, which
-// PlanBlocks appends after the links. now is the transaction's now(), the time a row the pass
-// inserts is dated by.
+// it reads memberships and links (heldDocumentBlocks) and placed decisions and readings
+// (placedTypedNodes). Their combined block ids determine what the version no longer holds
+// (goneSinceStated); it answers the membership links for comparison with the version's pairs
+// (unheldLinks, unassertedLinks), or the zero statement elsewhere. Beside the nodes it plans the
+// retractions at each block the version no longer holds (goneRetractions). It also answers the
+// typed-node pass's own tuples of the version, which PlanBlocks appends after the links.
+// now is the transaction's now(), the time a row the pass inserts is dated by.
 func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
 	q Queryer,
@@ -262,13 +263,13 @@ func (b *BlockIndexing) planBlockNodes(
 		}
 		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateLive, typed.supertag(id, b.types[position]), true))
 	}
-	// Where the pass reads the store's statement of the document, a block another release's
-	// version dropped, or one a write above the deferral bound stated with no row, has no row left
-	// for deleted to name, and its node stands: the store's own statement of the document names it
-	// (goneSinceStated), and it is stated gone by the rule below. Every address the store holds is
-	// inside the bound, since a block past it is no node. Such a pass also reads the node of each
-	// block of the version whose row it keeps as it stands (keptRows), which a write above the
-	// deferral bound may have stated gone or under another supertag with no row to say so.
+	// Where the pass reads the store's statement, heldDocumentBlocks names the document's
+	// members and their links, and placedTypedNodes names its decisions and readings, including
+	// those a deferred write placed through part_of alone. A block either read names that the
+	// version no longer holds may have no row for deleted to name. Their combined identities
+	// go through goneSinceStated once. Every stored address fits the store's bound.
+	// Such a pass also reads each kept row's node (keptRows), which a deferred write may have
+	// stated gone or under another supertag without changing its row.
 	var statement heldStatement
 	var sinceStated []string
 	var kept []int
@@ -278,28 +279,15 @@ func (b *BlockIndexing) planBlockNodes(
 			return heldStatement{}, nil, err
 		}
 		statement.read = true
-		sinceStated = goneSinceStated(statement.links, nodes, b.deleted)
-		kept = b.keptRows(nodes, texts)
-		// A deferred decision or reading has part_of and no in_document, so the membership
-		// read cannot name it. Read those nodes by the typed pass's own removal rule too.
-		// Retyped blocks are already among this pass's nodes; only absent blocks add a
-		// removal here, and each takes the same state, placement and retractions as gone.
-		unheld, err := unheldTypedNodes(ctx, q, b.artifactID, record, versionAt, nodes, typed.supertags)
+		held, err := placedTypedNodes(ctx, q, b.artifactID, refKey)
 		if err != nil {
 			return heldStatement{}, nil, err
 		}
-		for _, node := range unheld {
-			if node.State != graphstore.StateGone {
-				continue
-			}
-			id := node.ID[len(refKey)+1:]
-			if _, member := statement.links[id]; member {
-				continue
-			}
-			if _, deleted := slices.BinarySearch(b.deleted, id); !deleted {
-				sinceStated = append(sinceStated, id)
-			}
+		for id := range statement.links {
+			held[id] = ""
 		}
+		sinceStated = goneSinceStated(held, nodes, b.deleted)
+		kept = b.keptRows(nodes, texts)
 	}
 	// A block the version no longer holds has its node stated gone, whatever state it held: a
 	// restating write that says gone is written gone, and keeps only the visibility. The tuple

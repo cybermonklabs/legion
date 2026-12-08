@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -379,15 +378,16 @@ type typedNodesOverdue struct {
 // commit with its in_document and its part_of kept and every other relation out of it retracted,
 // and the census must read no difference before and after the reconciliation
 // (runTypedNodesRetypedArm).
-// Two more edit-route arms add a decision holding a reading in a deferred version, then remove
-// the decision with its reading or the reading alone before any reconciliation
-// (runTypedNodesDroppedArm). Each node starts live under its type's supertag, placed only through
-// part_of, with no block row or in_document. A tab's live text stays ahead through the edit, and
-// the indexed-version history must not record the deferred version, so paying that version first
-// cannot conceal a missed rowless removal. Each removed node must be gone under its stored
-// supertag, its placement and the reading's authored_by kept and the decision's ties retracted;
-// the census must read no difference, no owed document and nothing left out once the edit indexes
-// its version.
+// Edit-route arms add a decision holding a reading in a deferred version, then remove the
+// decision with its reading or the reading alone before any reconciliation
+// (runTypedNodesDroppedArm). Another places the decision in a blockquote with no tie rows:
+// its author is a session whose address the store cannot key. Each typed node starts live under
+// its type's supertag, placed only through part_of, with no block row or in_document. Both
+// indexing passes remain held, and the indexed-version history must not record the deferred
+// version, so paying it first cannot conceal a missed rowless removal. A tab's live text also
+// stays ahead through the edit. Each removed node must be gone under its stored supertag, its
+// placement and any reading authored_by kept and the decision's ties retracted; the census must
+// read no difference, no owed document and nothing left out once the edit indexes its version.
 //
 // The controls: versions of exactly 2,000 blocks, which their writes index themselves, must pass
 // the same assertions; with the authored pass left out of the first write the case must fail
@@ -486,10 +486,13 @@ func TestADeferredVersionWritesItsTypedNodesInItsOwnCommit(t *testing.T) {
 		requireTypedNodesHold(t, runTypedNodesRetypedArm(t))
 	})
 	t.Run("a decision the edit route removes before reconciliation, the live text ahead, is gone with a clean census", func(t *testing.T) {
-		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, true))
+		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, typedNodesDroppedDecision, false))
 	})
 	t.Run("a reading the edit route removes before reconciliation, the live text ahead, is gone with a clean census", func(t *testing.T) {
-		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, false))
+		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, typedNodesDroppedReading, false))
+	})
+	t.Run("a nested decision with no tie rows and its reading are gone after an edit before reconciliation, with a clean census", func(t *testing.T) {
+		requireTypedNodesHold(t, runTypedNodesDroppedArm(t, typedNodesDroppedDecision, true))
 	})
 	t.Run("debts older than the bound are differences, on four documents of a database of their own", func(t *testing.T) {
 		requireTypedNodesHold(t, runTypedNodesOverdueArm(t, typedNodesOverdueNoFault))
@@ -996,20 +999,8 @@ func writeTypedNodesOverdueVersion(t *testing.T, process *dispatchProcess, datab
 func putTypedNodesLiveTextAhead(t *testing.T, process *dispatchProcess, database *store.Store, document typedNodesDocument) {
 	t.Helper()
 	editor := process.openEditor(t, document.id, process.documentText(t, document.id))
-	fragment := editor.Doc.GetXmlFragment("prosemirror")
-	missing := false
-	if _, err := editor.Send(func(txn *crdt.Transaction) {
-		paragraph := crafted.FirstText(fragment)
-		if paragraph == nil {
-			missing = true
-			return
-		}
-		paragraph.Insert(txn, paragraph.Len(), typedNodesLiveParagraph, nil)
-	}); err != nil {
+	if err := typeAtEnd(editor, typedNodesLiveParagraph); err != nil {
 		t.Fatalf("type live marker into an existing paragraph of %s in its room: %v", document.id, err)
-	}
-	if missing {
-		t.Fatalf("type live marker in %s: the editor's copy holds no paragraph text to type into", document.id)
 	}
 	testwait.Until(t, fmt.Sprintf("the live text of %s to stand ahead of its latest version", document.id), func() (withOutput[string], bool) {
 		var text struct {
@@ -2714,11 +2705,13 @@ func typedNodesRetypedFindings(t *testing.T, where string, rows docs.StoreRowsFo
 
 // runTypedNodesDroppedArm adds a decision and its reading in a deferred version, with no block
 // rows or memberships, then removes the decision (and its reading), or only the reading, through
-// the edit route before reconciliation. The room's live text stays ahead so the request cannot
-// index the deferred version first and give the removed blocks rows that conceal the defect.
-// Both paths require the removed nodes gone under their stored supertags, their placement kept,
+// the edit route before reconciliation. The held block-index and forms passes keep the deferred
+// version unpaid; the indexed-version-history assertion below proves neither indexed it first.
+// The room's live text also stays ahead, exercising the reconciliation's skip behind the leases.
+// With nested, the decision stands in a blockquote and neither typed block has a tie row.
+// Every arm requires the removed nodes gone under their stored supertags, their placement kept,
 // the decision's removed ties retracted, and a clean census once the edit pays the index debt.
-func runTypedNodesDroppedArm(t *testing.T, dropDecision bool) typedNodesOutcome {
+func runTypedNodesDroppedArm(t *testing.T, block string, nested bool) typedNodesOutcome {
 	t.Helper()
 	database, process, restart, issue := startTypedNodesArm(t)
 	blocks := typedNodesBound + 1
@@ -2730,9 +2723,30 @@ func runTypedNodesDroppedArm(t *testing.T, dropDecision bool) typedNodesOutcome 
 	awaitTypedNodesIndexed(t, database, document.id, first)
 	holdTypedNodesPasses(t, database, process)
 
-	head += "::::decision{#" + typedNodesDroppedDecision + " shaped=\"" + typedNodesPointer(issue, document, "r-kept") + "\"}\n" +
-		"The decision a deferred version adds.\n\n:::reading{#" + typedNodesDroppedReading + "}\nThe reading of that decision.\n:::\n::::\n\n"
-	_, deferred := uploadTypedNodesDocument(t, process, issue, typedNodesFilled(t, head, blocks))
+	decisionMarkdown := "::::decision{#" + typedNodesDroppedDecision
+	if !nested {
+		decisionMarkdown += " shaped=\"" + typedNodesPointer(issue, document, "r-kept") + "\""
+	}
+	decisionMarkdown += "}\nThe decision a deferred version adds.\n\n:::reading{#" + typedNodesDroppedReading + "}\nThe reading of that decision.\n:::\n::::\n"
+	var deferred int
+	if nested {
+		head += "> " + strings.ReplaceAll(strings.TrimSuffix(decisionMarkdown, "\n"), "\n", "\n> ") + "\n\n"
+		var body map[string]any
+		if err := json.Unmarshal([]byte(typedNodesUploadBody(t, process, issue, typedNodesFilled(t, head, blocks))), &body); err != nil {
+			t.Fatalf("decode the nested decision's upload body: %v", err)
+		}
+		// A session id has no length bound, but its author node must fit the store's key.
+		// This real upload therefore proves no keyable author and writes no decided_by row.
+		body["actor"] = model.Actor{Kind: "session", ID: strings.Repeat("s", graphstore.MaxAddressBytes+1)}
+		answer := process.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", censusBody(t, body), agentBearer())
+		if answer.status != http.StatusCreated {
+			t.Fatalf("upload the nested decision without a keyable author: %s", answer)
+		}
+		_, deferred = decodeTypedNodesUpload(t, answer)
+	} else {
+		head += decisionMarkdown + "\n"
+		_, deferred = uploadTypedNodesDocument(t, process, issue, typedNodesFilled(t, head, blocks))
+	}
 	requireTypedNodesPath(t, process, database, document.id, deferred, blocks)
 	decision := typedNodesBlockKey(document, typedNodesDroppedDecision)
 	reading := typedNodesBlockKey(document, typedNodesDroppedReading)
@@ -2742,12 +2756,34 @@ func runTypedNodesDroppedArm(t *testing.T, dropDecision bool) typedNodesOutcome 
 	if len(beforeRows.Blocks) != 0 {
 		t.Fatalf("the deferred decision and reading already have block rows: %s", beforeRows.Blocks)
 	}
+	decisionParent := docs.StoreNodeKey{Kind: graphstore.KindArtifact, ID: document.ref}
+	if nested {
+		placement := placeTypedNodes(document.ref, typedNodesServed(t, process, document.id))
+		container := placement.parent[typedNodesDroppedDecision]
+		if placement.types[container] != "blockquote" || placement.parent[typedNodesDroppedReading] != typedNodesDroppedDecision {
+			t.Fatalf("the nested fixture places the decision under %s (%s) and its reading under %s, want a blockquote and that decision",
+				container, placement.types[container], placement.parent[typedNodesDroppedReading])
+		}
+		decisionParent = typedNodesBlockKey(document, container)
+		containerRows := readTypedNodeRows(t, database, document, []docs.StoreNodeKey{decisionParent}, typedNodesRestatedDeferred)
+		containerRead := decodeTypedNodesRead(t, containerRows)
+		members := containerRead.out(decisionParent, refs.TupleInDocument)
+		if node, held := containerRead.nodes[decisionParent]; !held || node.State != graphstore.StateLive || node.Supertag != refs.BlockSupertag ||
+			len(members) != 1 || members[0].ToKind != graphstore.KindArtifact || members[0].ToID != document.ref {
+			t.Fatalf("the deferred blockquote has node %+v and memberships %+v, want a live block member of %s", node, members, document.ref)
+		}
+		for _, rows := range []docs.StoreRowsForTest{beforeRows, containerRows} {
+			if len(rows.Blocks)+len(rows.Texts)+len(rows.Refs) != 0 {
+				t.Fatalf("the deferred nested decision, reading or blockquote already has projection rows: %s", typedNodesJSON(rows))
+			}
+		}
+	}
 	for _, want := range []struct {
 		key      docs.StoreNodeKey
 		supertag string
 		parent   docs.StoreNodeKey
 	}{
-		{decision, refs.DecisionSupertag, docs.StoreNodeKey{Kind: graphstore.KindArtifact, ID: document.ref}},
+		{decision, refs.DecisionSupertag, decisionParent},
 		{reading, refs.ReadingSupertag, decision},
 	} {
 		node, held := before.nodes[want.key]
@@ -2764,8 +2800,12 @@ func runTypedNodesDroppedArm(t *testing.T, dropDecision bool) typedNodesOutcome 
 		key  docs.StoreNodeKey
 		kind string
 	}{{decision, refs.TupleShaped}, {decision, graphstore.TupleDecidedBy}, {reading, graphstore.TupleAuthoredBy}} {
-		if held := before.out(tie.key, tie.kind); len(held) != 1 {
-			t.Fatalf("the deferred node %s has %s %+v, want its one relation before removal", tie.key.ID, tie.kind, held)
+		want := 1
+		if nested {
+			want = 0
+		}
+		if held := before.out(tie.key, tie.kind); len(held) != want {
+			t.Fatalf("the deferred node %s has %s %+v, want %d relations before removal", tie.key.ID, tie.kind, held, want)
 		}
 	}
 	var outcome typedNodesOutcome
@@ -2774,10 +2814,11 @@ func runTypedNodesDroppedArm(t *testing.T, dropDecision bool) typedNodesOutcome 
 
 	putTypedNodesLiveTextAhead(t, process, database, document)
 	requireTypedNodesPath(t, process, database, document.id, deferred, blocks)
-	block, where := typedNodesDroppedReading, "after the edit route removes the deferred reading"
+	dropDecision := block == typedNodesDroppedDecision
+	where := "after the edit route removes the deferred reading"
 	decisionState, wantRows := graphstore.StateLive, 1
 	if dropDecision {
-		block, where = typedNodesDroppedDecision, "after the edit route removes the deferred decision"
+		where = "after the edit route removes the deferred decision"
 		decisionState, wantRows = graphstore.StateGone, 0
 	}
 	number := writeTypedNodesEdit(t, process, database, document, deferred, []map[string]any{{"op": "delete", "block": block}})
