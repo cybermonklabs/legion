@@ -258,6 +258,10 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 	observer := storetest.SecondProcess(t, database)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, traced)
+	// The keystrokes go straight into the room's document while another connection holds the
+	// document's lock (typeInRoom, editAsPeer), so ygo's idle sweep must not retire the room under
+	// them (holdRoomsResident).
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "First.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
@@ -459,6 +463,10 @@ func TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave(t *testing.T) {
 	observer := storetest.SecondProcess(t, database)
 	tracer := &statementTracer{}
 	service, _ := newTestServiceInstance(t, storetest.TracedStore(t, database, tracer))
+	// Each scenario's updates go straight into the room's document while another connection holds
+	// the document's lock (storeCreditedUpdates, editAsPeer), so ygo's idle sweep must not retire
+	// the room under them (holdRoomsResident).
+	holdRoomsResident(t, service)
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			// Not parallel: the credit scenarios share this database and service.
@@ -679,6 +687,10 @@ func testSuppressedAndRetiredAppendRound(t *testing.T, database *store.Store, ro
 	service := newShutdownTestService(t, database, appends)
 	// Compaction folds the stored rows this test counts; ygo's count-based one is off here.
 	service.srv.CompactEvery = 0
+	// The keystrokes go straight into the room's document while the store holds the first one's
+	// append (typeInRoom, editAsPeer), so ygo's idle sweep must not retire the room under them
+	// (holdRoomsResident).
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, fmt.Sprintf("Alice %d.\n\nBob %d.\n\nCarol %d.\n\nAgent %d.\n\nRetired %d.\n",
 		2*round, round, round, round, round))
 	settleCurrentGeneration(t, service, artifactID)

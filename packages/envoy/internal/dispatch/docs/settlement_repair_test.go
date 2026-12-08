@@ -895,6 +895,14 @@ func requireNoSuppressedSlots(t *testing.T, service *Service, room, when string)
 // editAsPeer writes a tree change as a browser's edit reaches the room: made in a document of its
 // own, with a client id of its own, synced from the room and applied to it as a peer's update. It
 // returns that browser's document.
+//
+// The update goes straight into the document Server.GetDoc returned, without a ygo connection or
+// Server.Apply holding its room in use. A retired room's write can store synchronously and wait on
+// a lock or append the caller holds. Check identity before and immediately after the write.
+// While the write is blocked, the shared wait checks identity again at its give-up; it wakes on
+// completion, with no polling delay or observer to join. Callers holding the document's lock or
+// appends across this direct write hold rooms resident before their first load (holdRoomsResident).
+// Intentional close/replay tests instead use peerEdit and crdt.ApplyUpdateV1 (editAsBrowserPeer).
 func editAsPeer(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) *crdt.Doc {
 	t.Helper()
 	room := service.srv.GetDoc(artifactID)
@@ -902,10 +910,47 @@ func editAsPeer(t *testing.T, service *Service, artifactID string, edit func(*pm
 		t.Fatal("document room is not resident")
 	}
 	peer, update := peerEdit(t, room, edit)
-	if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
-		t.Fatalf("apply the peer's edit to the room: %v", err)
+	if gone := peerRoomGone(service, artifactID, room, "while the peer's edit was made from it"); gone != "" {
+		t.Fatalf("editAsPeer: %s", gone)
+	}
+	var written error
+	var goneAfter string
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		written = crdt.ApplyUpdateV1(room, update, "peer")
+		goneAfter = peerRoomGone(service, artifactID, room, "by the time the peer's edit into it returned")
+	}()
+	testwait.UntilChanged(t, "the peer's edit of "+artifactID+" to return (editAsPeer)", func() (string, bool, <-chan struct{}) {
+		select {
+		case <-returned:
+			return "returned", true, returned
+		default:
+		}
+		if gone := peerRoomGone(service, artifactID, room, "while the peer's edit into it has not returned"); gone != "" {
+			t.Fatalf("editAsPeer: %s", gone)
+		}
+		return "the edit has not returned, and its room is still the one Server.GetDoc returns", false, returned
+	})
+	if goneAfter != "" {
+		t.Fatalf("editAsPeer: %s", goneAfter)
+	}
+	if written != nil {
+		t.Fatalf("apply the peer's edit to the room: %v", written)
 	}
 	return peer
+}
+
+// peerRoomGone describes a mismatch between the edit's room and Server.GetDoc, or returns "".
+// when identifies the point in the edit at which the helper checked.
+func peerRoomGone(service *Service, artifactID string, room *crdt.Doc, when string) string {
+	current := service.srv.GetDoc(artifactID)
+	if current == room {
+		return ""
+	}
+	return fmt.Sprintf("the room of %s was retired or replaced %s (Server.GetDoc answers %p, the edit's room was %p): "+
+		"hold the service's rooms resident (holdRoomsResident) before its first room loads",
+		artifactID, when, current, room)
 }
 
 // peerEdit makes a tree change in a browser's own document, with a client id of its own, synced

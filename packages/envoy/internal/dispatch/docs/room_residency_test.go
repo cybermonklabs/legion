@@ -339,16 +339,17 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 
 // A document only the API touches - a read outside any transaction - has no browser to leave its
 // room. ygo stamps such a room idle when the Server.Apply that touched it returns, so its idle
-// sweep evicts the room within the idle timeout and a sweep of the API's last touch, as it evicts
+// sweep evicts the room once the idle timeout has passed since the API's last touch, as it evicts
 // a room its last browser left (roomIdleTimeout), and the document reads back what the API wrote.
-// An agent's edit of a document no room holds loads none at all (publishLiveWrite).
+// An agent's edit of a document no room holds loads none at all (publishLiveWrite). The test runs
+// that sweep itself, at an instant past the room's idle window (sweepIdleRoomsUntil); the service's
+// rooms idle out only after heldRoomIdleTimeout (holdRoomsResident), so ygo's background passes
+// evict no room during the package's CI deadlines.
 func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = stagedAhead
-	// Production waits roomIdleTimeout; two seconds keeps the test short, and ygo then sweeps
-	// every second. No room is loaded yet, so ygo's sweeper has not read it.
-	service.srv.RoomIdleTimeout = 2 * time.Second
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -367,7 +368,7 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 		if loads.Load() == 0 || !resident() {
 			t.Fatalf("the %s did not load the document's room", touch)
 		}
-		testwait.Until(t, fmt.Sprintf("ygo's idle sweep to evict the document's room after the %s, the API's last touch (idle timeout %v)", touch, service.srv.RoomIdleTimeout), func() (string, bool) {
+		sweepIdleRoomsUntil(t, service, fmt.Sprintf("ygo's idle sweep at %s to evict the document's room after the %s, the API's last touch", pastEveryIdleWindow.Format(time.RFC3339), touch), func() (string, bool) {
 			return "the document's room still resident", !resident()
 		})
 	}

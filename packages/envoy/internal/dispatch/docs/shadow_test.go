@@ -219,7 +219,7 @@ func editInWarmedRoom(t *testing.T, service *Service, artifactID string, connect
 // the failure, then its eviction's hand-over, leave no shadow on any record of the room.
 func TestAShadowIsFreedWhenItsRoomFails(t *testing.T) {
 	t.Parallel()
-	service, artifactID, entered, release := heldAppendServiceResident(t, true)
+	service, artifactID, entered, release := heldAppendService(t)
 	removeSecondUnderBob(t, service, artifactID, &service.afterLiveCommit)
 	awaitHeldAppend(t, entered)
 	failed := service.room(artifactID)

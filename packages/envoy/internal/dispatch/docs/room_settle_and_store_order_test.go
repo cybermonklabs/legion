@@ -330,6 +330,11 @@ func storedHistoryRun(t *testing.T, first, rounds int) {
 	artifactID := createDocument(t, database, "# First")
 	taskA, gateA := newGatedServiceInstance(t, database)
 	taskB, gateB := newGatedServiceInstance(t, storetest.SecondProcess(t, database))
+	// The typist's rewrite and keystroke go straight into the writer's room document while its
+	// appends are held at the gate (editAsPeer), so ygo's idle sweep must not retire either
+	// process's room under them (holdRoomsResident).
+	holdRoomsResident(t, taskA)
+	holdRoomsResident(t, taskB)
 	seedServiceText(t, taskA, artifactID, "First.\n\nOther-start.\n\nTyped-start.\n")
 	settleCurrentGeneration(t, taskA, artifactID)
 	for _, service := range []*Service{taskA, taskB} {

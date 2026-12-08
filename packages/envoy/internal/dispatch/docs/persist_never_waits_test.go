@@ -32,6 +32,10 @@ func fillPersistBuffer(live *crdt.Doc) {
 func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
 	// Not parallel: settleWithin reads every goroutine's stack in the process when it fails.
 	service, room := newTestService(t)
+	// The browser's edit goes straight into the room's document while the settlement holds the
+	// document's lock (editAsPeer), so ygo's idle sweep must not retire the room under it
+	// (holdRoomsResident).
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, room, "before")
 	settleCurrentGeneration(t, service, room)

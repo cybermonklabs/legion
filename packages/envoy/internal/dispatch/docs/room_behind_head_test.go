@@ -970,9 +970,12 @@ func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 // hold the instance ygo then looks up by name. The close runs inside a Server.Apply, which the
 // sweep never retires. A browser keeps the room resident until the close holds it, so nothing can
 // retire it sooner; inside the hold the browser leaves, which stamps the room idle, and a second
-// document's room is loaded and left idle after it. Once the sweep has retired that sentinel, a
-// sweep pass has run with the held room idle for longer than the timeout as well, and it is still
-// the room the document holds when the close closes it.
+// document's room is loaded and left idle after it. The test then runs the sweep itself, at an
+// instant past every room's idle window (sweepIdleRoomsUntil), until it has retired that
+// sentinel: the pass that did ran with the held room idle past its window as well, and the held
+// room is still the one the document holds when the close closes it. The service's rooms idle
+// out only after heldRoomIdleTimeout (holdRoomsResident), so ygo's background passes evict no room
+// during the package's CI deadlines.
 //
 // The close's hold is the test's own: the hook the close runs inside its Apply hands the test the
 // moment it holds the room and waits for the test to let it go, so the browser's departure, the
@@ -982,9 +985,7 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = stagedAhead
-	// ygo's sweeper reads the timeout when the first room starts it, so it is set before any room:
-	// a room idle for a second is retired at the next sweep, which then runs every second.
-	service.srv.RoomIdleTimeout = time.Second
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "before")
 	sentinel := createDocument(t, service.store, "Sentinel.")
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -1047,7 +1048,7 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	if err := service.warmLiveDocument(context.Background(), sentinel); err != nil {
 		t.Fatalf("load the sentinel document's room: %v", err)
 	}
-	testwait.Until(t, "ygo's idle sweep to retire the sentinel room", func() (string, bool) {
+	sweepIdleRoomsUntil(t, service, "ygo's idle sweep to retire the sentinel room", func() (string, bool) {
 		return "the sentinel's room still resident", service.srv.GetDoc(sentinel) == nil
 	})
 	heldThrough := service.srv.GetDoc(artifactID) == live
@@ -1597,6 +1598,10 @@ func TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair(t *testing.T
 func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	// alice's edit goes straight into the room's document while the write's transaction holds the
+	// document's lock (editAsConnectedPeer, editAsPeer), so ygo's idle sweep must not retire the room
+	// under it. The preceding warm does not hold the room across this direct write.
+	holdRoomsResident(t, service)
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	closeDocumentRoom(t, service, artifactID)

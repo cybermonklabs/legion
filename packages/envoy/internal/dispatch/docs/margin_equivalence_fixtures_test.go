@@ -493,10 +493,9 @@ func newEquivalenceSide(t *testing.T, name string, margin bool, write marginWrit
 	t.Helper()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)
-	// The set-up and run subtests share the flow's slot (inParallel). Keep the idle sweep
-	// from evicting the warmed room between them even on a loaded runner. ygo reads this
-	// setting when the first room loads.
-	service.srv.RoomIdleTimeout = time.Hour
+	// The set-up and run subtests share the flow's slot (inParallel). Hold the warmed room across
+	// them for the package's CI deadlines; a cold flow still loads no room until its run.
+	holdRoomsResident(t, service)
 	if _, err := database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('EQ', 'Equivalence', 'alice')`); err != nil {
 		t.Fatalf("create the %s's project: %v", name, err)
 	}

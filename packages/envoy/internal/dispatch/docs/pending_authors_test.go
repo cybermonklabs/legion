@@ -91,7 +91,10 @@ func editAsConnectedPeer(t *testing.T, service *Service, artifactID string, conn
 // browsers; a browser's provider then reconnects, syncs the reloaded room and sends its own state
 // again, so the edit it made is not lost. A test peer is a document, not a provider, so this does
 // that for it: while the store does not hold the peer's edit it waits for the room's recovery and
-// sends the peer's state to the room that replaced it.
+// sends the peer's state to the room that replaced it. The room the edit goes into may close under
+// it by design, so the edit is applied straight to that room's document as a peer's update
+// (peerEdit, crdt.ApplyUpdateV1) and not through editAsPeer, which fails a test whose room is gone
+// once the write returns; whether the edit reached the store is what resendUntilStored reads.
 func editAsBrowserPeer(t *testing.T, service *Service, artifactID string, connection uint64, actor model.Actor, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	ctx := context.Background()
@@ -99,7 +102,14 @@ func editAsBrowserPeer(t *testing.T, service *Service, artifactID string, connec
 		t.Fatalf("warm the room for %s's edit: %v", actor.ID, err)
 	}
 	service.addConnection(artifactID, connection, actor)
-	peer := editAsPeer(t, service, artifactID, edit)
+	room := service.srv.GetDoc(artifactID)
+	if room == nil {
+		t.Fatalf("the room for %s's edit is not resident after its warm", actor.ID)
+	}
+	peer, update := peerEdit(t, room, edit)
+	if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
+		t.Fatalf("apply %s's edit to the room: %v", actor.ID, err)
+	}
 	service.removeConnection(artifactID, connection)
 	resendUntilStored(t, service, artifactID, connection, actor, peer)
 }
@@ -221,6 +231,10 @@ func countVersionAuthor(t *testing.T, database *store.Store, artifactID string, 
 func TestASettlementsListedEditIsNotOwedAgainWhenItsHeldAppendLands(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	// alice's edit goes straight into the room's document and is held at its update observer while
+	// the settlement runs (holdPeerEdit): no peer and no Server.Apply marks the room in use then, so
+	// ygo's idle sweep must not retire the room under the held edit (holdRoomsResident).
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -269,6 +283,10 @@ func TestASettlementsListedEditIsNotOwedAgainWhenItsHeldAppendLands(t *testing.T
 func TestABrowserEditBeforeAVersionCommitsLeavesOnlyItsOwnAuthorOwed(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	// bob's edit goes straight into the room's document while the named version's transaction holds
+	// the document's lock (editAsPeer), so ygo's idle sweep must not retire the room under it
+	// (holdRoomsResident).
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -450,18 +468,17 @@ func TestAnAuthorANoVersionSettlementDidNotListSurvivesARestart(t *testing.T) {
 }
 
 // A room whose settlement wrote no version is released once it idles out, like any other: the
-// state holds nothing the durable record does not. The room idles out through ygo's
-// idle sweep, which reads the wall clock inside ygo (provider/websocket/idle_sweep.go) and has no
-// pass a test can run: newRoomReleaseService's rooms idle out a second after their last use, and
-// for that timeout the sweep ticks every second, so it evicts the room at its first tick past that
-// second. Each wait ends on its fact.
+// state holds nothing the durable record does not. The room idles out at the idle sweep the test
+// runs itself, at an instant past its idle window (sweepIdleRoomsUntil): newRoomReleaseService's
+// rooms idle out only after heldRoomIdleTimeout, past the package's CI deadlines. Each wait ends
+// on its fact.
 func TestARoomWhoseSettlementWroteNoVersionIsReleasedWhenIdle(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
 	artifactID := createDocument(t, database, "# First")
 	arrangeNoVersionSettlement(t, service, artifactID, model.Actor{Kind: "user", ID: "alice"})
 
-	testwait.Until(t, "ygo's idle sweep to evict the idle room", func() (string, bool) {
+	sweepIdleRoomsUntil(t, service, "ygo's idle sweep to evict the idle room", func() (string, bool) {
 		resident, listed := service.srv.GetDoc(artifactID) != nil, slices.Contains(service.srv.Rooms(), artifactID)
 		return fmt.Sprintf("the room's document resident %t, the room listed %t", resident, listed), !resident && !listed
 	})
@@ -555,6 +572,10 @@ func TestALoadNeverWaitsForTheDocumentLock(t *testing.T) {
 func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	// alice's edit goes straight into the room's document while the upload's transaction holds the
+	// document's lock (editAsConnectedPeer, editAsPeer), so ygo's idle sweep must not retire the room
+	// under it. The preceding warm does not hold the room across this direct write.
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -1228,6 +1249,10 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 			close(release)
 		}
 	})
+	// bob's edit goes straight into the room's document, and the store holds its append until both
+	// versions commit (editAsConnectedPeer, editAsPeer), so ygo's idle sweep must not retire the room
+	// under it. The preceding warm does not hold the room across this direct write.
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	first := model.Actor{Kind: "session", ID: "first-versioner"}

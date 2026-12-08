@@ -25,6 +25,10 @@ import (
 func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	// Bob's edit goes straight into the room's document inside the transaction, which holds the
+	// document's lock (editAsPeer), so ygo's idle sweep must not retire the room under it
+	// (holdRoomsResident).
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n\nThird.\n")
 	// A room holds the document, so the transaction forks the room and its fork can be built

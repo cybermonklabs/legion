@@ -9,24 +9,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // heldRoomIdleTimeout is how long a room stays resident once idle on a service whose rooms a test
-// holds (holdRoomsResident): far above any test's run.
-const heldRoomIdleTimeout = time.Hour
+// holds (holdRoomsResident). A day (stagedAhead) exceeds the package's CI deadlines, whose longest
+// is race-docs' 60 minutes; ygo's own idle sweeper therefore evicts none during those runs.
+const heldRoomIdleTimeout = stagedAhead
 
-// holdRoomsResident keeps every room of service resident for the test's run, however slowly the
-// machine runs it. A test that reads or writes a room's document directly - a roomPeer applies its
-// updates to it, never through a ygo connection or Server.Apply - leaves ygo nothing that marks the
-// room in use, so ygo's idle sweep counts the room idle from its load and retires it after
-// roomIdleTimeout, a minute, while the test still holds its document. A loaded runner outlasts
-// that minute, and the room is then gone under the test: Server.GetDoc answers nil. ygo's sweeper
-// starts with the first room the service loads and reads the timeout on every pass from then on,
-// so the hold must come before any room loads, and it refuses a service that already holds one.
-// The hold is a window and not a clock the test moves, because ygo's sweep reads the wall clock
-// inside ygo (provider/websocket/idle_sweep.go, sweepIdleRooms), which no clock of the test
-// reaches; and an hour lengthens the window, so it never shortens the sweep's interval.
-// newRoomPeer refuses a service that is not held.
+// pastEveryIdleWindow is the fixed instant a test runs ygo's idle sweep at
+// (sweepIdleRoomsUntil). It expires rooms stamped idle during runs before that date minus
+// heldRoomIdleTimeout, without reading a clock to choose the sweep's instant.
+var pastEveryIdleWindow = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// holdRoomsResident keeps every room of service resident across the package's CI deadlines,
+// except for the idle sweeps the test runs itself (sweepIdleRoomsUntil). A test that
+// reads or writes a room's document directly - a roomPeer applies its updates to it, never through
+// a ygo connection or Server.Apply - leaves ygo nothing that marks the room in use, so ygo's idle
+// sweep counts the room idle from its load and retires it after roomIdleTimeout, a minute, while
+// the test still holds its document. A loaded runner outlasts that minute, and the room is then
+// gone under the test: Server.GetDoc answers nil. ygo's sweeper starts with the first room the
+// service loads and reads the timeout on every pass from then on, so the hold must come before any
+// room loads, and it refuses a service that already holds one. The hold is a window and not a
+// clock the test moves, because ygo's own sweeper reads the wall clock inside ygo
+// (provider/websocket/idle_sweep.go, idleSweepLoop), which no clock of the test reaches; and a day
+// lengthens the window, so it never shortens the sweep's interval. newRoomPeer refuses a service
+// that is not held.
 func holdRoomsResident(t *testing.T, service *Service) {
 	t.Helper()
 	if rooms := service.srv.Rooms(); len(rooms) > 0 {
@@ -34,6 +42,27 @@ func holdRoomsResident(t *testing.T, service *Service) {
 			"and ygo's idle sweeper reads the timeout from the first one", len(rooms), rooms)
 	}
 	service.srv.RoomIdleTimeout = heldRoomIdleTimeout
+}
+
+// sweepIdleRoomsUntil runs a pass of ygo's idle sweep of service's rooms at pastEveryIdleWindow
+// (Server.SweepIdleRooms) and then read, at each question of the shared wait (testwait.Until),
+// until read holds, and returns what it read then. A pass evicts every room that is idle as it
+// runs - no peer, no caller inside it, stamped idle when its last peer left or its last
+// Server.Apply returned - as a tick of ygo's sweeper does once the room's window has passed, and
+// no other room. ygo stamps a room a browser left once its teardown of that browser has run, after
+// the browser's socket closed, so the wait sweeps again until such a room is idle too. The
+// service's rooms are held resident (holdRoomsResident), so these passes alone expire idle rooms
+// during the package's CI deadlines.
+func sweepIdleRoomsUntil[T any](t *testing.T, service *Service, what string, read func() (T, bool)) T {
+	t.Helper()
+	if timeout := service.srv.RoomIdleTimeout; timeout < heldRoomIdleTimeout {
+		t.Fatalf("sweep the idle rooms of a service whose rooms idle out after %v: ygo's own sweeper evicts them "+
+			"in the test's place once a run outlasts that; call holdRoomsResident(t, service) before its first room loads", timeout)
+	}
+	return testwait.Until(t, what, func() (T, bool) {
+		service.srv.SweepIdleRooms(pastEveryIdleWindow)
+		return read()
+	})
 }
 
 // roomPeer is a browser's editor on a room: its own copy of the document, synced from the room

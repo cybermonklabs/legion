@@ -482,16 +482,12 @@ func storedOrderServiceResident(t *testing.T, resident bool) (*Service, string) 
 }
 
 // heldAppendService is storedOrderService over a store that holds the room's first browser append
-// until release is closed; entered closes once that append has reached the store.
+// until release is closed; entered closes once that append has reached the store. Its rooms are
+// held resident (holdRoomsResident) from before the seed, whose settlement loads the document's
+// room: a browser's edit goes straight into the room's document while the store holds its append
+// (editAsPeer), and ygo stores an edit of a room its idle sweep retired on the goroutine that wrote
+// it, where it would wait on that held append.
 func heldAppendService(t *testing.T) (service *Service, artifactID string, entered <-chan struct{}, release func()) {
-	t.Helper()
-	return heldAppendServiceResident(t, false)
-}
-
-// heldAppendServiceResident is heldAppendService, with its rooms held resident for the test's run
-// (holdRoomsResident) when resident is true. The hold comes after New and before the seed, whose
-// settlement loads the document's room, so a test cannot hold them once this returns.
-func heldAppendServiceResident(t *testing.T, resident bool) (service *Service, artifactID string, entered <-chan struct{}, release func()) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID = createDocument(t, database, "# First")
@@ -520,9 +516,7 @@ func heldAppendServiceResident(t *testing.T, resident bool) (service *Service, a
 	// first out), so a row that fails while the first browser append is held lets it go rather than
 	// leave the shutdown waiting on it.
 	testcleanup.Add(t, release)
-	if resident {
-		holdRoomsResident(t, service)
-	}
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	return service, artifactID, enteredCh, release
@@ -550,7 +544,7 @@ func onFirst(room string, do func()) func(string) {
 // update, where the stored updates do not have it.
 func TestStoredOrderHeldBrowserEditUnderAnAgentVersion(t *testing.T) {
 	t.Parallel()
-	service, artifactID, entered, release := heldAppendServiceResident(t, true)
+	service, artifactID, entered, release := heldAppendService(t)
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
 	awaitHeldAppend(t, entered)
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -571,7 +565,7 @@ func TestStoredOrderHeldBrowserEditUnderAnAgentVersion(t *testing.T) {
 // where it changes nothing.
 func TestStoredOrderHeldBrowserEditInAParagraphTheAgentDeletes(t *testing.T) {
 	t.Parallel()
-	service, artifactID, entered, release := heldAppendServiceResident(t, true)
+	service, artifactID, entered, release := heldAppendService(t)
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
 	awaitHeldAppend(t, entered)
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Find: "Second, bob."}}, storedOrderAgent, nil); err != nil {

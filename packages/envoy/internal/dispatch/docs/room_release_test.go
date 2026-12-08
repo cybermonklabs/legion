@@ -35,15 +35,16 @@ import (
 //
 // The editor opens its documents a batch at a time, each batch idling out before the next, as
 // documents are opened over a day: what fills the cap is how many were touched, not how many are
-// open at once. The service's cap is releaseRoomCap, and every count is the cap's: a tenth of it
-// written and a tenth read through the API, the cap's worth opened in the editor in two batches of
-// half of it, and one document untouched. The written rooms and one batch, the most live at one
-// time, stay below the cap, so only a service that counts every document it touched fills it. The
-// service's settle delay is an hour, so the settlement each write owes runs when the test runs it,
-// once the write is in (SettleNow), and not on its timer.
+// open at once. The rooms idle out at the idle sweeps the test runs itself once each batch has
+// left (sweepToLiveRooms). The service's cap is releaseRoomCap, and every count is the cap's: a
+// tenth of it written and a tenth read through the API, the cap's worth opened in the editor in
+// two batches of half of it, and one document untouched. The written rooms and one batch, the
+// most live at one time, stay below the cap, so only a service that counts every document it
+// touched fills it. The service's settle delay is an hour, so the settlement each write owes runs
+// when the test runs it, once the write is in (SettleNow), and not on its timer.
 func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseServiceWith(t, releaseRoomCap, time.Second)
+	service, database := newRoomReleaseServiceWith(t, releaseRoomCap)
 	service.settle = time.Hour
 	const written, read, opened, perBatch = releaseRoomCap / 10, releaseRoomCap / 10, releaseRoomCap, releaseRoomCap / 2
 	ids := createDocuments(t, database, written+read+opened+1)
@@ -63,26 +64,26 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	}
 	for batch := range slices.Chunk(openedIDs, perBatch) {
 		openInEditor(t, service, httpServer.URL, batch)
-		waitForLiveRooms(t, service, "the rooms the editor opened to go idle", written)
+		sweepToLiveRooms(t, service, "the rooms the editor opened to go idle", written)
 	}
 	if connection, err := dialDocument(t, httpServer.URL, untouched); err != nil {
 		t.Errorf("open a document nobody touched after %d were: %v, want it admitted", len(ids)-1, err)
 	} else {
 		leaveDocument(connection)
 	}
-	waitForLiveRooms(t, service, "the untouched document's room to go idle", written)
+	sweepToLiveRooms(t, service, "the untouched document's room to go idle", written)
 	waitForStateToFollowLiveRooms(t, service)
 }
 
 // Rooms the API opens - an agent's write, a read that warms the room - with no peer ever joining
 // are evicted on the idle schedule too, so touching more documents than the cap through the API
-// alone leaves a new document openable and the service's per-document maps empty once they idle.
-// The service's cap is releaseRoomCap; the API touches fifty documents more than it. Its settle
-// delay is an hour, so the settlement each write owes runs when the test runs it, once the write is
-// in (SettleNow), and not on its timer.
+// alone leaves a new document openable and the service's per-document maps empty once they idle,
+// at the idle sweeps the test runs itself (sweepToLiveRooms). The service's cap is releaseRoomCap;
+// the API touches fifty documents more than it. Its settle delay is an hour, so the settlement each
+// write owes runs when the test runs it, once the write is in (SettleNow), and not on its timer.
 func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseServiceWith(t, releaseRoomCap, time.Second)
+	service, database := newRoomReleaseServiceWith(t, releaseRoomCap)
 	service.settle = time.Hour
 	ids := createDocuments(t, database, releaseRoomCap+51)
 	touched, untouched := ids[:len(ids)-1], ids[len(ids)-1]
@@ -99,24 +100,24 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 			t.Fatalf("warm read of document %s: %v", id, err)
 		}
 	}
-	waitForLiveRooms(t, service, "the rooms the API opened to go idle", 0)
+	sweepToLiveRooms(t, service, "the rooms the API opened to go idle", 0)
 	connection, err := dialDocument(t, httpServer.URL, untouched)
 	if err != nil {
 		t.Fatalf("open a document nobody touched after %d were: %v, want it admitted", len(touched), err)
 	}
 	leaveDocument(connection)
-	waitForLiveRooms(t, service, "the untouched document's room to go idle", 0)
+	sweepToLiveRooms(t, service, "the untouched document's room to go idle", 0)
 	waitForStateToFollowLiveRooms(t, service)
 }
 
 // A document opened and left without an edit never armed a settlement, so its state holds no
 // timer, and it goes with its room even while another document's settlement timer sits between its
-// registration and its attachment, which the register holds as a nil entry. The service's rooms
-// idle out only after an hour (heldRoomIdleTimeout), past any run, so no sweep of ygo's can release
-// this state in place of the path the test proves.
+// registration and its attachment, which the register holds as a nil entry. The test runs no idle
+// sweep, and heldRoomIdleTimeout exceeds the package's CI deadlines, so no sweep of ygo's can
+// release this state in place of the path the test proves during those runs.
 func TestAStateWithNoTimerIsReleasedWhileAnotherRoomArmsOne(t *testing.T) {
 	t.Parallel()
-	service, _ := newRoomReleaseServiceWith(t, 0, heldRoomIdleTimeout)
+	service, _ := newRoomReleaseService(t)
 	const id = "00000000-0000-4000-8000-000000000513"
 	timerID := service.nextSettleTimer.Add(1)
 	service.registerSettleTimer(timerID)
@@ -132,11 +133,11 @@ func TestAStateWithNoTimerIsReleasedWhileAnotherRoomArmsOne(t *testing.T) {
 // settlement's timer to the close (closeRecordLocked), and nothing arms one again on the closed
 // room, so its state goes with its room. Its pending-settlement row stays: the resumption settles
 // the document from it whether or not the issue reopens (resumeOwedSettlements), as does its
-// room's next load. The service's rooms idle out after an hour (heldRoomIdleTimeout), past any
-// run, so no sweep of ygo's stands in for the close.
+// room's next load. The test runs no idle sweep, and heldRoomIdleTimeout exceeds the package's CI
+// deadlines, so no sweep of ygo's stands in for the close during those runs.
 func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseServiceWith(t, 0, heldRoomIdleTimeout)
+	service, database := newRoomReleaseService(t)
 	service.settle = time.Hour // the issue closes before any settlement runs
 	ctx := context.Background()
 	ids := createDocuments(t, database, 3)
@@ -215,23 +216,21 @@ func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 // counts, written from it, prove at a hundred what they would at a thousand.
 const releaseRoomCap = 100
 
-// newRoomReleaseService is a document service whose rooms idle out a second after their last
-// peer leaves rather than a minute, so a test can watch them go. ygo's idle sweeper evicts them on
-// the wall clock (provider/websocket/idle_sweep.go), which no clock of the test's reaches, so a
-// test waits for the evictions themselves.
+// newRoomReleaseService holds rooms past the package's CI deadlines (heldRoomIdleTimeout).
+// During those runs rooms leave residency only at a close or at an idle sweep the test runs
+// itself (sweepIdleRoomsUntil), not at ygo's wall-clock sweeper.
 func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
-	return newRoomReleaseServiceWith(t, 0, time.Second)
+	return newRoomReleaseServiceWith(t, 0)
 }
 
 // newRoomReleaseServiceWith is newRoomReleaseService with a room cap of roomCap (Deps.MaxLiveRooms;
-// zero is maxLiveRooms) and rooms that idle out idle after their last use (Deps.RoomIdleTimeout).
-// ygo's idle sweeper reads the window when the first room starts it, and New sets it before any.
-// A test whose rooms must leave only through a close it asks for hands heldRoomIdleTimeout. Its
-// cleanup's Shutdown fails the test on a drain cut short, so the drain ends where the test gives
-// up (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a
-// span on the wall clock that a loaded machine can outlast.
-func newRoomReleaseServiceWith(t *testing.T, roomCap int, idle time.Duration) (*Service, *store.Store) {
+// zero is maxLiveRooms). ygo's idle sweeper reads the window (Deps.RoomIdleTimeout) when the first
+// room starts it, and New sets it before any. Its cleanup's Shutdown fails the test on a drain cut
+// short, so the drain ends where the test gives up (Deps.ShutdownDrainDeadline,
+// testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span on the wall clock that a
+// loaded machine can outlast.
+func newRoomReleaseServiceWith(t *testing.T, roomCap int) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
@@ -241,7 +240,7 @@ func newRoomReleaseServiceWith(t *testing.T, roomCap int, idle time.Duration) (*
 		Origins:               testOrigins,
 		Settle:                20 * time.Millisecond,
 		MaxLiveRooms:          roomCap,
-		RoomIdleTimeout:       idle,
+		RoomIdleTimeout:       heldRoomIdleTimeout,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {
@@ -423,14 +422,27 @@ func leaveDocument(connection *gws.Conn) {
 }
 
 // waitForLiveRooms waits until at most most of ygo's rooms are live (Server.Rooms), and fails
-// naming what with the count it last read. The rooms it waits on go once ygo's idle sweep evicts
-// them, or a close the test asked for ends them.
+// naming what with the count it last read. The rooms it waits on go once a close the test asked
+// for ends them.
 func waitForLiveRooms(t *testing.T, service *Service, what string, most int) {
 	t.Helper()
-	testwait.Until(t, what, func() (int, bool) {
+	testwait.Until(t, what, liveRoomsAtMost(service, most))
+}
+
+// sweepToLiveRooms is waitForLiveRooms for rooms that go on the idle schedule: it runs ygo's idle
+// sweep itself until at most most of ygo's rooms are live (sweepIdleRoomsUntil).
+func sweepToLiveRooms(t *testing.T, service *Service, what string, most int) {
+	t.Helper()
+	sweepIdleRoomsUntil(t, service, what, liveRoomsAtMost(service, most))
+}
+
+// liveRoomsAtMost reads how many of ygo's rooms are live (Server.Rooms), and holds once at most
+// most are.
+func liveRoomsAtMost(service *Service, most int) func() (int, bool) {
+	return func() (int, bool) {
 		live := len(service.srv.Rooms())
 		return live, live <= most
-	})
+	}
 }
 
 // waitForStateToFollowLiveRooms waits until every map the service keeps per document holds the

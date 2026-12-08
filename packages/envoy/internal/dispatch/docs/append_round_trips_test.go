@@ -316,7 +316,11 @@ func oneLineSQL(sql string) string {
 	return strings.Join(strings.Fields(sql), " ")
 }
 
-// tracedRoomService is storedOrderService over a pool whose every round trip is recorded.
+// tracedRoomService is storedOrderService over a pool whose every round trip is recorded, with its
+// rooms held resident (holdRoomsResident) from before the seed loads the first: a browser's edit
+// here goes straight into the room's document (editAsConnectedPeer, editAsPeer), at times while
+// another connection holds the document's lock, so ygo's idle sweep must not retire the room under
+// it. The preceding warm does not hold the room across this direct write.
 func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -326,6 +330,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 	deps := testServiceDeps(traced)
 	deps.Settle = time.Hour
 	service := newSeamService(t, deps)
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	return service, artifactID, recorder

@@ -57,7 +57,10 @@ func TestStoredOrderBackfillStampOverAnUnstoredEdit(t *testing.T) {
 // rooms it stamps.
 func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	// bob's edit goes straight into the room's document, and the worker holds its append's commit
+	// until the test lets it go (editAsConnectedPeer, editAsPeer), so ygo's idle sweep must not
+	// retire the room under it. The preceding warm does not hold the room across this direct write.
+	service, artifactID := storedOrderServiceResident(t, true)
 	appends, ok := service.persistence.(*PgVersioned)
 	if !ok {
 		t.Fatalf("the service appends through %T, which holds no window between a commit and its mark", service.persistence)
