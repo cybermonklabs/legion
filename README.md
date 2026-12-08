@@ -145,9 +145,8 @@ names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installe
 `packages/envoy`, for the daemon's builds. `packages/envoy` has a workspace of its own
 (`packages/envoy/go.work`), so every go command run there selects the versions its own `go.mod`
 selects, as the Envoy image's build and the release builds do, and the daemon's requirements never
-raise them. `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
-publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
-root `package.json`.
+raise them. `tools/` is a module of its own workspace (`tools/go.work`); the TypeScript packages
+and the documentation site are Bun workspaces of the root `package.json`.
 
 ```sh
 bun install                                                  # every workspace
@@ -163,9 +162,39 @@ go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
-go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
+
+The lint checks are the check tasks of the root `mise.toml`, which also pins their tools:
+golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv.
+`mise.lock` holds each release tarball and checksum for linux-x64, linux-arm64, macos-x64 and macos-arm64, so installation needs no Go.
+No task installs or downloads anything.
+Prepare the checkout first, then run every check task:
+
+```sh
+mise install --locked              # the six tools mise.toml pins, as mise.lock holds them
+bun install --frozen-lockfile      # the node_modules that check:biome and check:guide-line-breaks read
+go -C packages/envoy mod download  # the modules check:golangci-boundaries loads with GOPROXY=off
+mise run check:fast                # every check task of mise.toml
+```
+
+The preparation needs mise 2026.12.4 or later: an older mise warns
+`unsupported lockfile version 5`, and mise 2026.8.12's `mise install <tool>` rewrites `mise.lock`.
+It needs Go on `PATH` at the version `packages/daemon/go.mod` names, for `check:gofmt` and
+`check:golangci-boundaries`, which run with `GOTOOLCHAIN=local` and so download no toolchain, and
+Bun at the version `.bun-version` pins.
+`check:census` and `check:shellcheck` run Git.
+`check:ci-tools` also needs Python 3 with PyYAML prepared before checks run.
+`check:census` builds its input with `jq -n --rawfile`, so Git and jq must be on `PATH` too.
+`mise run <task>` runs one task, such as `mise run check:actionlint`.
+CI's lint job runs the same tasks as
+`mise run --continue-on-error ci:lint`, which runs every task and fails naming each one that
+failed, with `MISE_TASK_CACHE=off`, `MISE_TASK_RUN_AUTO_INSTALL=false` and `GIT_NO_LAZY_FETCH=1`,
+and on a pull request or a merge group with `MISE_AFFECTED_BASE` set to the commit the change is
+measured against. With `MISE_AFFECTED_BASE` unset, `check:shellcheck` reads every shell file and
+`check:census` compares the class values with `HEAD`'s own;
+`MISE_AFFECTED_BASE=$(git merge-base origin/main HEAD)` checks a branch's own change, as a pull
+request's lint job checks it.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role

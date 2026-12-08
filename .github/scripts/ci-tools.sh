@@ -3,9 +3,8 @@
 # sources, verifies the pinned digest, and writes the log line, so no call site repeats any of it
 # and no two call sites can disagree about what a refusal means.
 #
-# A tool this repository installs from a GitHub release asset has a second source, because an hour
-# of 504s on GitHub's release assets otherwise holds every merge (dispatch://INFRA-1873). The two
-# sources are not equal in rank and the two failures are not alike:
+# A release-asset outage can hold every merge when tool installs have no alternate source.
+# The two sources are not equal in rank and the two failures are not alike:
 #
 #   A transport failure of the primary is a reason to try the second source. Nothing is known
 #   about the bytes, because there are none: a 504, a reset, a timeout. That is an outage, and the
@@ -174,9 +173,10 @@
 #                                         names, which every read of a copy carries: an
 #                                         install's, the tool-fallback job's and
 #                                         .github/scripts/mirror-ci-tools.sh's. An empty
-#                                         argument takes the default bound. No request of this
-#                                         file carries a credential: the copier hands its push
-#                                         credential to ORAS alone.
+#                                         argument takes the default bound. Registry pulls carry
+#                                         this anonymous bearer only to the initial registry
+#                                         request, never to a redirected store. The copier
+#                                         hands its push credential to ORAS alone.
 #   ci_tools_verify <row> <file> <source> holds <file> to that digest and writes the line that
 #                                         names <source>. It is what an action calls to hold an
 #                                         installed binary to its row, so it leaves the file where
@@ -811,8 +811,8 @@ with open(sys.argv[1]) as handle:
 # answers one for it and refuses a blob without it. Every read of the package carries it: an
 # install's fetch of a copy, the tool-fallback job's HEADs, and
 # .github/scripts/mirror-ci-tools.sh's HEADs and its read of a blob whose tag it repairs. That
-# copier writes to the package with ORAS, which takes the push credential on its own standard
-# input and mints its own token, so no request of this file carries a credential.
+# copier writes with ORAS, which takes the push credential on stdin and mints its own token.
+# This helper's requests carry only anonymous pull bearers, never that push credential.
 #
 # Prints the token, and prints what happened and returns non-zero where the request or the read
 # of its answer failed, as the fetch functions below do, so a caller holds the sentence rather
@@ -1236,21 +1236,14 @@ ci_tools__fetch_url() {
 # `ghcr-mirror` and `npm` answer on the second side alone, which is what makes a row whose
 # `primary_source` is one of them a refusal that names the side it was written on.
 #
-# THE PLACES OF THIS TREE THAT DECIDE A SOURCE WORD are written here and counted nowhere else,
-# so adding a source is these four edits and no hunt for a fifth. Each of the other three says
-# that this comment holds the list and keeps no list of its own.
+# THE PLACES OF THIS TREE THAT DECIDE A SOURCE WORD:
 #
-#   1. This case, which says which function reads a word on which side, and so which words a
-#      row can be fetched by and named by at all.
-#   2. The SECOND_FIELDS, PRIMARY_SOURCES and URL_SOURCES tables of
-#      .github/scripts/check-ci-tools.sh, which decide which words a row may write on each
-#      side and which fields each word then makes that row carry, so a row whose word this
-#      file would never be asked about is refused by the gate.
-#   3. `.github/scripts/ci-tools-proof.sh#route_of`, which says which route of that rig's
-#      origin a word is served on.
-#   4. The GITHUB_WORDS and URL_WORDS sets of that rig's origin program, which is a program of
-#      its own started with the manifest and no word of that shell, and which decide which of
-#      a row's two addresses each of those two routes serves a name from.
+#   - This case decides which fetch function reads a word on each side.
+#   - .github/ci-tools.schema.json defines source enums and conditional fields.
+#     rules/conftest/ci-tools/ci_tools.rego defines URL-source classification and host rules.
+#   - `.github/scripts/ci-tools-proof.sh#route_of` maps a source word to an origin route.
+#   - The origin program's GITHUB_WORDS and URL_WORDS sets decide which row addresses
+#     those routes serve. That program reads the manifest independently of this shell.
 ci_tools__source_fetch() {
   local row=$1 side=$2 word=$3 __variable=$4
   case "$side/$word" in

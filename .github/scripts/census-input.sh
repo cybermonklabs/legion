@@ -36,4 +36,4 @@ jq -n --rawfile paths "$work/paths" --rawfile attrs "$work/attrs" \
   '{paths: $paths, attrs: $attrs, nested: $nested, gitattributes: $gitattributes, base_gitattributes: $base_gitattributes, base_ref: $base_ref}' \
   > "$work/census.json"
 conftest verify --policy rules/conftest/census --data rules/conftest/census/fixtures.json
-conftest test --combine --parser json --policy rules/conftest/census "$work/census.json"
+conftest test --parser json --policy rules/conftest/census "$work/census.json"

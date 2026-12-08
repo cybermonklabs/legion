@@ -346,8 +346,11 @@ WORKSPACES = root_workspaces()
 
 def setup_bun(job, workflow=""):
     """.github/actions/setup-bun alone: the Bun a job runs its own file with, where no step of it
-    installs the workspace's dependencies. The one job on this read without bun_job below is
-    sessions-script, whose test and the script it spawns import node: builtins and bun alone."""
+    installs the workspace's dependencies. Three jobs are on this read without bun_job below:
+    sessions-script, whose test and the script it spawns import node: builtins and bun alone;
+    formal-models' legs whose model sets `bun`; and text-checks, for the tools module's tests,
+    where legion-carry's specifier pass installs its own TypeScript from
+    tools/moves/internal/tsbridge/bun.lock."""
     return reads(
         (".github/actions/setup-bun/**", at(job, "./.github/actions/setup-bun", workflow)),
         (".bun-version", "`.github/actions/setup-bun/action.yml#bun-version-file`, `.github/actions/setup-bun/action.yml#bun-already-here` and `.github/actions/setup-bun/action.yml#bun-second-source`: "
@@ -426,7 +429,7 @@ def install_jj(job, workflow=""):
         ("mise.toml", "`.github/actions/install-jj/action.yml#mise install` and `.github/actions/install-jj/action.yml#mise x`, "
                       "and jdx/mise-action's own mise calls in `.github/actions/install-mise/action.yml#jdx/mise-action`, "
                       "run inside the checkout, and mise reads the root file there "
-                      "(dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9: a planted [env] of it "
+                      "(measured at mise 2026.12.4 on 2026-12-07: a planted [env] of it "
                       "reached such a call)"),
         ("mise.lock", "`.github/actions/install-jj/action.yml#mise install` runs inside the checkout, where mise reads "
                       "the lock beside the root mise.toml"),
@@ -2948,13 +2951,15 @@ COPY_STEP = "Copy every image the package does not hold"
 PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
 TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
 TOOL_ROUNDTRIP_STEP = "Prove an owned tool layer through the registry and both consumers"
+TEST_TOOLS_INSTALL_STEP = "Install ORAS, jv and Conftest for the tool copy filler's and the tool manifest check's harnesses"
+MODELS_BUILD = 'go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models'
 # The steps of the tool-fallback job the reads below cite. The job is one long drive of
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.
 TOOL_BASE_STEP = "Find main's commit under this merge group"
 TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
 TOOL_ROWS_STEP = "Read the required install tuples from the manifest"
 TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
-TOOL_MISE_NOWHERE_STEP = "Check all five mise-row installs with nowhere to go failed, and failed in their own time"
+TOOL_MISE_NOWHERE_STEP = "Check all six mise-row installs with nowhere to go failed, and failed in their own time"
 TOOL_VERSIONS_STEP = "Check every tool is the version its row pins"
 TOOL_FINAL_STEP = "Print what every tool answers now"
 TOOL_STAGE_STEP = "Stage the correct bytes of every row a case serves, before the fault"
@@ -2969,7 +2974,7 @@ TOOL_REPORT_STEP = "Report what this job ran on"
 # against the bun-linux-aarch64 row.
 TOOL_ARM_READ_STEP = "Read the Bun the release asset served"
 TOOL_ARM_WATCH_STEP = "Start the machine watch over both halves"
-# The step that reads every other -aarch64 row's healthy install against its row.
+# The step that reads the six mise-tool rows' healthy arm64 installs against their rows.
 TOOL_ARM_ROWS_STEP = "Record the healthy mise tool rows"
 # The session message-wait suite's own job: the test job's one step that needs a database.
 SESSIONS_JOB = "sessions-script"

@@ -22,8 +22,8 @@ judges the same values:
   each decline's pinned_in and every file under .github/ as bytes decoded as UTF-8.
 A node of the manifest carries its kind, its Python type, its JSON value where it is a scalar,
 `text` (the gate's `str(value or "").strip()`, which is why numeric 0, false and null read as
-empty), `hostname` (urllib.parse's reading of that text as an address), and its line: a
-mapping's own line and each key's line, as `line_of` and `key_line` below give them.
+empty) and `hostname` (urllib.parse's reading of that text as an address).
+Mappings carry their own `line`. Fields carry their mapping key's `key_line`.
 
 A file that is missing, unreadable or not UTF-8 is recorded with that state, and so is a child
 whose files are absent; nothing here refuses it. This script exits nonzero only when it cannot
@@ -115,7 +115,6 @@ def node(value: object, depth: int) -> dict:
                 for key, item in value.items()
                 if isinstance(key, str)
             }
-            view["other_keys"] = [str(key) for key in value if not isinstance(key, str)]
     elif isinstance(value, list):
         view["kind"] = "sequence"
         if depth:

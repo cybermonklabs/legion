@@ -18,9 +18,8 @@ import rego.v1
 # policy in another namespace, an empty one, or a document no rule could read gives none, and so
 # fails rather than passing unread.
 #
-# A row or entry the schema refuses is still read here wherever its fields can be read, so a
-# tree with a shape fault can carry further refusals the gate's Python, which stopped reading
-# such a row, left unsaid; the verdict on that tree is the same failure.
+# A row or entry the schema refuses is still read here wherever its fields can be read.
+# Shape and relationship refusals are independent, and either makes the gate fail.
 
 ci_tools := ".github/ci-tools.yaml"
 
@@ -185,8 +184,6 @@ casefold_table := {
 	"\ufb06": "st", "\ufb13": "\u0574\u0576", "\ufb14": "\u0574\u0565", "\ufb15": "\u0574\u056b",
 	"\ufb16": "\u057e\u0576", "\ufb17": "\u0574\u056d",
 }
-
-basename(path) := parts[count(parts) - 1] if parts := split(path, "/")
 
 # str.rpartition(sep)[2]: what follows the last sep, or the whole text where it holds none.
 after_last(s, sep) := parts[count(parts) - 1] if parts := split(s, sep)
@@ -723,7 +720,7 @@ problems contains {"at": [4, bun_pin_path], "msg": msg} if {
 
 bun_pin := py_strip(input_read(bun_pin_path).text) if input_read(bun_pin_path).state == "text"
 
-# The lines of a file the base reads with read_text: none where it is missing or not text.
+# A text input's lines, undefined where that input is missing or not readable as text.
 lines_of(path) := input_read(path).lines if input_read(path).state == "text"
 
 problems contains {"at": [4, worker_dockerfile], "msg": msg} if {
@@ -1142,7 +1139,7 @@ reach contains i if {
 	some i, f in doc.files
 	f.state == "text"
 	f.path != ci_tools
-	not contains(basename(f.path), fixture_mark)
+	not contains(after_last(f.path, "/"), fixture_mark)
 }
 
 # Rule 3's npm half claims every *.yml and *.yaml under .github/actions/ and .github/workflows/

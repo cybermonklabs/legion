@@ -2092,7 +2092,7 @@ check "exits 0" "$(is "$status" 0)"
 check "names the file neither rule read" \
   "$(contains "$out" '; 1 file(s) under .github are not valid UTF-8, so neither rule read them: .github/actions/install-tool/binary.dat$')"
 
-# ------------------------------------------------------------------ the cases the parity rows add
+# ------------------------------------------------------------------ additional refusal fixtures
 
 # row <root> <name> <second_source> [field: value …]: appends a row whose primary is empty and
 # whose second side is the word given, with the fields that word wants at an address on that
@@ -2385,12 +2385,18 @@ root=$(fixture pin-no-uv-sha256)
 python3 - "$root/packages/daemon/docker/worker.Dockerfile" <<'PY'
 import sys
 path = sys.argv[1]
-open(path, "w").write("".join(line for line in open(path) if not line.startswith("ARG UV_SHA256=")))
+with open(path) as handle:
+    lines = handle.readlines()
+with open(path, "w") as handle:
+    handle.writelines(line for line in lines if not line.startswith("ARG UV_SHA256="))
 PY
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the ARG the file does not declare" \
   "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile${colon}1: this file declares no ARG UV_SHA256=<value>, and a row of .github/ci-tools.yaml carries what it pins\$")"
+printf 'ARG UV_SHA256=%s\n' "$UV_ARCHIVE" >> "$root/packages/daemon/docker/worker.Dockerfile"
+run_gate "$root"
+check "restoring only ARG UV_SHA256 passes" "$(is "$status" 0)"
 
 echo "case: P-pins — the last assigned ARG decides, and a later bare ARG does not"
 root=$(fixture pin-last-arg)
@@ -2753,7 +2759,7 @@ echo "case: P-parser — PyYAML's readings of consumed fields"
 # value and its last line, yes reads as true, 1.10 as the float 1.1, 0755 as the octal 493, a
 # date as a date, and a field no rule reads passes. Each reading is shown in a field a rule reads.
 root=$(fixture parser-readings)
-row "$root" readings ghcr-mirror 'unknown_field: anything' 'version: 1.0.0'
+row "$root" readings ghcr-mirror 'unknown_field: anything' '17: ignored non-string key' 'version: 1.0.0'
 edit_row "$root" readings max_time yes
 row "$root" octal ghcr-mirror
 edit_row "$root" octal max_time 0755

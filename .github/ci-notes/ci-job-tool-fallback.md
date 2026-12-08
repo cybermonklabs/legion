@@ -28,137 +28,33 @@ case of this job a reading of an install rather than of the Actions cache.
 
 ## The job's budget, and the bound every install step carries
 
-The budget, added up from the slowest run this job can have, the way the
-tool-fallback-arm job of .github/workflows/ci-job-tool-fallback-arm.yaml adds up its own:
-the job's set-up, the two checkouts, the runner's download of the actions and, on a merge group,
-the step that finds the base for the second checkout (1), the two
-steps that read the package and the manifest, and `stage`, which fetches the tool payloads over
-the real sources while the network is whole and so keeps the pinned ladder (2), the
-jj-primary case, which runs before the fault (1), the fault and its two probes, the second
-before the cold bootstrap of ORAS, whose two requests each are bounded at 15 s (1), the one case
-that keeps the ladder, the head's own
-`install-crane`, which measured 64 s and which `--retry-max-time 60` bounds at a minute in
-which a new attempt may start plus one last attempt of the row's `max_time` of 60 s (2),
-the other steps whose primary the fault or a dead port holds, each now about a second
-because the stand-in shortens them: job 129874475871 made 65 fetches through the stand-in,
-and 29 of them were shortened — 19 of github.com, 9 of the dead address and 1 of
-get.pulumi.com behind the base-pulumi control's dead proxy. The other 36 kept the pinned
-ladder: the kept case's own fetch at 63 s, the probe's reserved control name, and the
-honest fetches of the package, npm, PyPI, get.pulumi.com and the local origin, none of
-which took more than a second (1), the bytes the installs and the thirty cases move,
-over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs
-and two reads of mise's 205 MB binary among them (4), the readings, the `ladder-report`
-step, the stop-fault step and the report (1), the three install-jj steps that meet the
-fault with no mise in place — base-jj, the head's own and jj-second-source — each of which
-carries `jdx/mise-action`'s six attempts at github.com before .github/actions/install-mise's
-fallback reads mise's copy: the fault refuses each attempt at once, the action's back-off
-between them is at most 2 + 4 + 8 + 16 + 30 = 60 s (`download-retry.ts` at the action's pin),
-and the stand-in shortens none of it, since the action's curl carries no `--retry` for the
-stand-in's bound to cut, so 66 s at most each and 198 s for the three (4), and mise's own
-attempts at the golangci-lint, ShellCheck, Conftest, ORAS and jv release assets, which the
-stand-in shortens neither, since mise fetches with a client of its own (3). The earlier two
-tools took 8.0 s and 7.6 s behind a refused connection at mise 2026.12.4, including the lock's
-`url_api`, which install-mise sends to a closed port. The budget allows about 8 s per tool
-install under the fault: five in the head's own install-mise, five controls, five
-second-source cases and the cold bootstrap of ORAS, or 128 s, plus about 3 s in each of the five
-primary checksum cases, or about 143 s. That rounds up to three minutes.
-The pre-matrix sum was 20 minutes under its healthy-network staging assumption.
-The 29-minute limit then left nine minutes over that estimate, not over the final matrix.
-The current transfer inventory and the different arm sizing assumption are stated below.
-A selected job cut off at its limit reports `cancelled` and fails ci-ok.
-The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
-The base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s to 20 s where the
-changes and text-checks jobs ran that pass on dispatches of four branches, the slowest in
-text-checks, whose checkout restores no cache of `.git`, as this job's restores none. A merge
-group's base needs that one pass, since the group is a few commits above main, so the item's work
-takes about half a minute. The step's own bound is one minute, three times the slowest pass, and a
-fetch that bound ends fails the step and the job there, rather than run on into the job's limit.
-This budget replaces 65 minutes with a limit of 75, and 45 of those 65 were the twenty-one
-steps whose primary the fault holds, allowed at 126 s each. That 126 s is what a negative
-control costs, because it drives two ladders; the other fourteen of those steps drive one
-and cost about 64 s, so the old allowance was about twice what two thirds of them could
-cost. What one ladder costs, and how it is derived, is in the comment above ci_tools_curl
-of .github/scripts/ci-tools.sh.
-What the change did: job 129743677408 ran 1,994 s and job 129885098900 ran 284 s, and the
-one case that still drives the real ladder measured 63 s inside it.
+The x86 job keeps its 29-minute limit.
+Its sizing assumes healthy-network staging and reads, unlike the arm scenario below,
+which charges a complete retry ladder for each potentially slow payload.
+The allowance covers setup, checkouts, package reads, staging, the jj-primary case,
+fault probes, the one complete retry ladder, shortened arranged failures, data transfers,
+readback, reports and jdx/mise-action's own refused-download backoff.
 
-THIS CHANGE ADDS TEN STEPS TO THAT SUM, AND NINE OF THEM COST NOTHING A READER WOULD
-NOTICE: eight marks, one before each install with nowhere to go, each a single `echo`
-which measured 0 s in jobs 130015112773, 129940828354 and 129966328215 and at most 1 s
-in job 130289341628 at the merge of main, and the watch's report, 0 s in all four. The
-tenth is the watch's start, which spawns the sampler and reads the file system it will
-watch: 3 s, 5 s and 4 s in those three jobs and 9 s in job 130306447638, so it is the
-one added step whose cost a reader can see, and the item above allows for it. The watch
-itself is a sampler beside the job rather than a step of it, so those two steps are its
-whole cost to this budget (dispatch://INFRA-2605).
+The six mise tools make nineteen faulted mise installs including cold ORAS, plus six
+primary checksum cases.
+For budgeting, assume 8 seconds for each refused mise download and 3 seconds for each
+primary checksum refusal: `19 × 8 + 6 × 3 = 170` seconds, rounded to three minutes.
+This is a sizing assumption, not a worst-case completion guarantee.
+The action sends mise's release API requests to a closed port and classifies its output
+before allowing the shared helper to try the row's sources.
 
-THE HELM ROW ADDS SEVEN STEPS TO THAT SUM AND NO MINUTE: the head's own `install-helm`,
-and the corrupt, install and report steps of cases 17 and 18. Its tarball is 17,455,249
-bytes (read at get.helm.sh on 2026-11-22), and four steps read it, about 70 MB in all:
-`stage` while the network is whole (the 320 MB above counts it), the head's install from
-the package, and each helm case from the origin on loopback. That is less than one of the
-two Bun tarballs the bytes item already carries. Its two fetches of get.helm.sh under the
-fault are shortened like every fetch of a host FAULT_HOSTS holds, so each takes about a
-second, as the other shortened fetches of that item do.
+golangci-lint and ShellCheck archives wrap their executables in one directory.
+actionlint, Conftest, ORAS and jv place their executables at the archive root.
+The cold ORAS path removes its install, hides OCI clients, probes the fault, installs,
+restores those clients and reads the resulting executable against the staged archive.
+All required installs and controls share the existing job limit.
+A job cut off before its last cases reports cancelled and fails ci-ok.
 
-The gotestsum row adds a faulted install, a timed install with nowhere to go and two
-corrupted-payload cases. Its tarball is 2,622,918 bytes: `stage`, the faulted install
-and the two corrupted cases move about 10.5 MB in all. The arranged network failures
-use the shortened ladder. The extra work fitted the budget of that change, 12 minutes plus 10
-minutes of headroom.
-
-THE RAISE OF mise TO 2026.12.4 ADDS THE NEXT-TO-LAST ITEM AND A MINUTE OF BYTES. mise now comes
-through .github/actions/install-mise, whose `jdx/mise-action` downloads it with its own retries
-before the fallback reads the row, and the mise row's copy is the release's bare binary,
-205,213,040 bytes, where it was the 37,439,195-byte tarball. `stage` fetches it once over the
-real sources, so that item's 323 MB is now about 491 MB, and two installs read it whole: the
-head's own install-jj from the package and jj-second-source from the origin on loopback, about
-336 MB more than the tarball cost. The minute the bytes item gains is that, and the sum was 17
-minutes plus 10 of headroom, for a 27-minute limit.
-
-THE golangci-lint AND shellcheck ROWS ADD THE LAST ITEM AND TWENTY-TWO STEPS: the head's own
-install-mise with `tools: rows`, the two controls with their removal and mark steps and the
-step that reads them, and the four cases of 21 to 24 with the two steps that put each tool's
-install back. Their tarballs are 15,585,535 bytes (golangci-lint) and 2,559,196 bytes
-(ShellCheck), read at the release on 2026-12-07, so `stage`, the head's install from the
-package and the four cases from the origin move about 73 MB in all, which the bytes item's
-minute already holds beside its 491 MB. The fetches of their primary that ci_tools_fetch makes
-under the fault, six of them, and the two dead copies of the controls are shortened like every
-fetch this job arranges to fail, so they fall in the item of about a second each. What no
-stand-in shortens is mise's own attempts, the last item, and the sum is 18 minutes plus 10 of
-headroom, for a 28-minute limit.
-
-Conftest adds ten steps: its removal, mark and negative-control install, the corrupt/install/report
-steps of cases 25 and 26, and the step that restores its install.
-Its linux-x64 tarball is 22,868,063 bytes, read from the release on 2026-12-07.
-The four reads by stage, the faulted install and the two cases move about 91.5 MB.
-The four-minute bytes allowance remains; the extra mise attempts raise the final item to two
-minutes and the job limit to 29 minutes, including the same ten minutes of headroom.
-Conftest's tarball holds LICENSE, README.md and conftest at its root; install-mise strips no
-directory component for that repository, while the other two archives need one stripped.
-
-THE ORAS AND jv ROWS AND THE COLD BOOTSTRAP OF ORAS ADD TWENTY-SIX STEPS AND A MINUTE TO THE
-SUM, AND NO MINUTE TO THE LIMIT. Each row brings the removal, mark and install of its negative
-control, the corrupt, install and report steps of its two cases and the step that restores its
-install, cases 27 to 30 between them, and the cold bootstrap brings six: the removal of ORAS's
-install, the step that hides every OCI client, a probe, the install, the step that puts the
-clients back and the reading.
-Their tarballs are 6,030,754 bytes (ORAS) and 5,918,074 bytes (jv), read from the release on
-2026-12-07. `stage`, the head's install from the package, the two cases of each from the origin
-and the cold bootstrap's install of ORAS from the package move about 54 MB, which the bytes
-item's four minutes hold.
-Their primaries under the fault and the controls' dead copies are shortened like every fetch this
-job arranges to fail, and the cold bootstrap's probe is the second the fault's item holds. What
-no stand-in shortens is mise's own attempts at each tool, the last item, now three minutes.
-Those additions made the pre-matrix estimate 20 minutes against the unchanged 29-minute limit.
-That nine-minute difference is not a measured margin for the model, single-source and consumer
-cases now added.
-Both archives hold LICENSE and the executable at their root, so install-mise strips no directory
-component for either, and jv's executable is jv, which the action's layout table names, since
-its release repository is santhosh-tekuri/jsonschema.
+The transfer inventory and its separate arm/x86 assumptions are below.
+Neither calculation promises that every network schedule finishes within the job limit.
 
 EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm DECLARES `timeout-minutes: 11`,
-and the installs whose controls accept a failure are timed as well, against
+and the forty-nine installs whose controls accept a failure are timed as well, against
 the seconds .github/scripts/ci-tools-proof.sh holds every timed install to: a step the
 runner ends at its own bound leaves `outcome=failure` behind it, which those controls
 accept, so the wall time is the only reading that tells a hang from the refusal the case
@@ -215,7 +111,7 @@ a row whose second source does not exist yet is a pass for nothing.
 
 `ci-tools-proof.sh inventory` reads the manifest and mise.lock, then emits each required
 row/architecture/caller tuple in manifest order.
-The current inventory has 43 tuples: 25 on x86_64 and 18 on aarch64.
+The merged inventory has 45 tuples: 26 on x86_64 and 19 on aarch64, from 38 two-source rows and two declines.
 Apalache's one archive is installed on both machines, and Quint and its evaluator have separate
 tuples for the model action's Java and non-Java forms.
 The two single-source entries remain separate from the two-source rows.
@@ -291,6 +187,10 @@ The latter calls the existing leak guard over fixed harmless text; it makes no G
 and needs no publish or deploy credential.
 The record reads the verified gitleaks cache archive the guard leaves.
 These remain single-source installs: no alternate is invented.
+Successful single-source records also require the existing curl stand-in's receipt of that
+install's completed download of its exact declared URL.
+Observe mode delegates to the real curl without changing bytes.
+A reused gitleaks archive without a fresh transfer writes no receipt and proves no install.
 For each checksum control, a curl stand-in delegates the actual download, changes one received
 byte, and requires the actual action/script to fail within the existing refusal bound.
 No OMP executable or gitleaks cache may remain accepted from that refusal.
@@ -303,84 +203,57 @@ the same binary and bytes remain with no new package installation.
 
 ## Measured preparation and unchanged limits
 
-Pre-matrix branch run 47949075350 at bd3579e9 measured 753 seconds wall time for x86_64 job
+Run 47949075350 at bd3579e9 measured 753 seconds wall time for x86_64 job
 147090628770 (742 seconds in its steps), and 184 seconds for arm job 147090628752
 (180 seconds in its steps).
 The same run's formal-models setup-go and models build steps took 6 seconds each on arm64
 (job 147088444297).
-These readings are from this issue's branch before the matrix additions.
-They are neither integration-base comparisons nor results for the added steps.
+The tool-fallback jobs in that run contain no model-action, single-source or models-consumer cases described here.
+Their timings establish neither integration-base comparisons nor results for those cases.
 
-The added x86_64 model payloads total 380,479,030 bytes: Quint 135,268,632, evaluator 981,428,
+The x86_64 model payloads total 380,479,030 bytes: Quint 135,268,632, evaluator 981,428,
 Apalache 192,038,403 and JRE 52,190,567.
 The arm64 set totals 380,411,368 bytes.
 Fresh healthy Java/non-Java actions make six loopback transfers from the verified staging set,
 and the remaining model installs also use loopback copies.
 The cold ORAS reading reuses its staged verified archive rather than fetching it again.
 
-The job limits remain 29 and 61 minutes, each install step remains 11 minutes, and the
-independent refusal bound remains 600 seconds.
+The integration base's job limits remain 29 and 65 minutes, each install step remains 11 minutes,
+and the independent refusal bound remains 600 seconds.
 The arm sizing scenario charges a 124-second ladder per potentially slow payload transfer.
 Its final external inventory, excluding the separately budgeted Bun pair, is:
 
 | Route | Payload transfers |
 | --- | ---: |
-| Staging crane, changie, gotestsum, elan, five mise tools and four model payloads | 13 |
+| Staging crane, changie, gotestsum, elan, six mise tools and four model payloads | 14 |
 | Healthy install-jj downloads through no seam: mise and jj | 2 |
-| Faulted crane, changie, gotestsum, elan; mise plus jj; five mise tools from the copies | 11 |
+| Faulted crane, changie, gotestsum, elan; mise plus jj; six mise tools from the copies | 12 |
 | Cold ORAS bootstrap | 1 |
-| Total | 27 |
+| Total | 29 |
 
 The healthy crane, changie, gotestsum, elan and mise-tool installs read the staged payloads
 through the origin's github route, so they move no further external bytes.
-The payload subtotal is `27 × 124 = 3348` seconds, or 55 minutes 48 seconds.
+The payload subtotal is `29 × 124 = 3596` seconds, or 59 minutes 56 seconds.
 The retained allowances are 15 minutes for the Bun pair and its setup/readback, 2 minutes for
 jdx/mise-action's refused-download backoff, 1 for mise's refused requests, 4 for seven bounded
 probe pairs and 1 for existing readback.
-Together these give 78 minutes 48 seconds before the added Go, zsh and readback work.
+Together these give 82 minutes 56 seconds before the added Go, zsh and readback work.
 The two zsh package children have their own combined ceiling of 46 seconds.
 This arithmetic follows the final transfer inventory; it is not a measured complete-job time
-or a promise that every network schedule finishes within 61 minutes.
+or a promise that every network schedule finishes within 65 minutes.
 
 The x86 derivation uses a different assumption: its staging/read allowance assumes a healthy
 network rather than charging a ladder to every payload.
-Final x86 staging has 21 payload transfers.
-Applying a whole 124-second ladder to each would cost 43 minutes 24 seconds for staging alone;
-the old 16 already cost 33 minutes 4 seconds under that scenario, above 29 minutes.
+Final x86 staging has 22 payload transfers.
+Applying a whole 124-second ladder to each costs 45 minutes 28 seconds for staging alone.
+The integration base's 15 already cost 31 minutes in that scenario, above 29 minutes.
 The matrix therefore does not newly break an x86 all-fetches-slow guarantee.
 
 A job cut off before its last cases fails; it is not successful coverage or an expected control.
-Complete final-head CI jobs and representative cold, warm and fallback comparisons with the
-recorded integration base remain required.
-A required-case failure or measured regression needs an implementation fix, not a larger bound,
-omitted case or waiver.
-Local gVisor measurements below do not replace those CI and integration-base readings.
-
-The local head installer took 6.274 seconds without Java and 9.282 seconds with Java, each into
-a fresh directory with stdout and stderr kept apart.
-Warm marker/footprint readings took 1.424 and 2.386 seconds.
-Building the actual models command took 5.580 seconds; its real `go run ./cmd/models tools`
-consumers took 3.856 seconds without Java and 14.665 seconds with Java into fresh directories.
-These are gVisor pod readings, not runner timings.
-
-The prepared snapshot of recorded integration base `730d57e110651cab209dd2baa16dc3eb5927b6fa`
-was also exercised in the same gVisor pod.
-Its installer script is byte-identical to the head's; each uses its own checkout's fetch helper
-and manifest.
-The exported snapshot has no Git metadata, so its commit identity comes from the preparation
-record rather than a local `git rev-parse`.
-
-| Java installer path | Prepared integration-base snapshot | Head |
-| --- | ---: | ---: |
-| Fresh primary install | 19.161 s | 9.282 s |
-| Direct warm marker reuse | 0.798 s | 1.005 s |
-| Fresh declared GHCR fallback | 36.207 s | 33.294 s |
-
-Each command exited 0.
-The fallback runs refused the primary at a closed loopback address through the existing
-shortened ladder, then fetched all four payloads from the real declared GHCR copies.
-These are single local readings with real network transfers, not controlled runner benchmarks
-or complete-job timings.
+Timing evidence must identify the tested commit and integration base, and distinguish
+complete CI jobs from local or partial runs.
+A required-case failure or measured regression needs an implementation fix, not a larger bound
+or an omitted case.
 
 ## What the machine watch records, and what it cannot show
 
@@ -400,9 +273,9 @@ It starts before the fault, so the two tools `start` asks to name a directory ar
 routed through a proxy that refuses them. The report prints and never fails the job:
 this is the measurement, not a new gate.
 
-## Case 5 of 30, and why it runs before the fault
+## Case 5 of 32, and why it runs before the fault
 
-Case 5 of 30 of the corrupted payloads runs before the fault: the jj binary in mise's
+Case 5 of 32 of the corrupted payloads runs before the fault: the jj binary in mise's
 install directory is one byte changed.
 That directory is where .github/actions/install-jj reads an installed jj from, so a
 changed binary there is the primary path's own mismatch: `mise install` finds the tool
@@ -438,6 +311,28 @@ It takes mise itself away too: `jdx/mise-action` puts mise in bin/ of this direc
 `mise_dir` default) and skips its download where a binary is there (`needsInstall` in its
 src/index.ts at the pin), so without this removal no later install-mise would fetch mise, and
 none under the fault would read mise's copy.
+The directory is the one mise and install-mise read, MISE_DATA_DIR, then $XDG_DATA_HOME/mise,
+then ~/.local/share/mise. Where a runner sets either variable, the step still removes the
+directory mise reads, so no later install finds mise or a tool there and skips the download the
+case is about.
+mise's download cache goes with it, MISE_CACHE_DIR, then $XDG_CACHE_HOME/mise, then
+~/.cache/mise. mise 2026.12.4 keeps each tarball it installed there, pinned by the lock's sha256,
+and installs from it when the release host answers 504: measured in a gVisor issue pod, with the
+data directory removed and the cache kept, `mise install --locked` of actionlint exited 0 after
+two 504s from a stand-in github.com, and with the cache removed too it failed. ShellCheck's entry,
+whose checksum mise.lock takes from mise's versions host, is not kept. A cache that holds a
+tool's tarball would let a faulted install-mise install golangci-lint, actionlint or Conftest
+from it and read no copy, while the 504s of mise's own attempts would still satisfy the readings
+after it. The arm64 job's healthy half fills that cache; this job removes it as well, so no
+cache a runner or an earlier step left can stand in for a copy either. Normal installs keep
+mise's caching: only these removals take the cache away.
+The step resolves both paths and checks both before it removes anything: a path that is `/`, as
+MISE_DATA_DIR=/ or MISE_CACHE_DIR=/ gives, is refused, and so is an empty path. An empty variable
+gives no empty path: each lookup uses `:-`, so an empty MISE_DATA_DIR, XDG_DATA_HOME,
+MISE_CACHE_DIR or XDG_CACHE_HOME falls through to the next, down to the defaults under $HOME, and
+the check of an empty path stays for a resolution that could give one. The removal before
+jj-second-source and the arm64 job's removal before its faulted install-jj resolve both paths and
+refuse the same way.
 
 ## The stand-in curl, what it shortens, and why it is installed at this position
 
@@ -447,10 +342,10 @@ those refusals rode a retry ladder nobody reads: job 129743677408 ran 1994 s and
 1952 s in the steps that pay for them.
 Every other fetch keeps the pinned ladder, so that ladder still rides out a flap of
 npm, PyPI, get.pulumi.com or the local origin, each of which this job reaches through
-the fault proxy and none of which it faults. No case reading of this job counts
-requests or durations, so a shortened ladder takes no statement away: what a case
-proves is which source served its bytes and that the digest held, and the stand-in
-changes neither. The ladder-report step is the one reading of durations.
+the fault proxy and none of which it faults.
+Source-route, digest and footprint checks retain their meanings under the shortened ladder.
+Independent clocks still bound each expected refusal.
+The ladder-report step reads the complete ladder's duration and request count.
 One case keeps the pinned ladder, the head's own install-crane (the step whose `env:` sets `CI_TOOLS_PROOF_FULL_LADDER: crane-head`), and the
 ladder-report step at the end of this job reads what that one measured. That install
 carries no seam, so its primary is the real faulted host and its second source the real
@@ -462,7 +357,7 @@ existing-install branch when a Bun of the pinned version is already on the runne
 which is exactly what the base-bun control must not find.
 It runs here, immediately before the fault comes up, and the window it may run in is
 the one between `stage` and that step. It cannot run before `stage`, because `stage`
-fetches about 303 MB from the real sources while the network is whole and must keep
+fetches verified payloads from the real sources while the network is whole and must keep
 the pinned ladder for them, and because $GITHUB_PATH reaches the steps after the step
 that writes it and not that step itself.
 It cannot stay straight after `stage` either, which is where it ran before: the
@@ -500,10 +395,10 @@ use the merge base's actions, with a dead port for their second source or proxy.
 The docker provider plugin and gotestsum use the head's actions because the original
 merge base has neither action. Each has its second source on a dead port. All nine
 must fail.
-Five more, of the golangci-lint, shellcheck, conftest, oras and jv rows, run after the head's own
-installs, for the reason
+Six more, for golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv, run after the head's
+own installs, for the reason
 .github/ci-notes/ci-job-tool-fallback.md#the-negative-control-of-the-mise-rows-and-why-it-runs-after-the-heads-own-installs
-gives, and a control step of their own reads them, so the job has fourteen.
+gives, and their own control step reads them, so the job has fifteen nowhere installs.
 What it asserts is a property of this change and not a fact about history: an install
 whose primary meets the fault and whose second source cannot be reached fails. That is
 what makes the passes of the head's own installs a reading of the second source rather than of a cache, of a
@@ -550,8 +445,8 @@ it.
 
 ## Why each install with nowhere to go carries a mark step
 
-When the install a mark step names started (`mark-base-crane` for `base-crane`, and so on). Each of the fourteen with nowhere to go carries a mark step
-of its own, and the control step after the nine and the one after the five read every one, because a bound that fires
+Each of the fifteen nowhere installs has its own start mark (`mark-base-crane` for `base-crane`,
+and so on). Separate controls read the first nine and the later six, because a bound that fires
 on one of them is otherwise silent: each carries `continue-on-error` and the control
 accepts a step whose `outcome` is `failure`, which is exactly what the runner leaves
 behind when it ends a step at its bound. The clock is the one signal that tells the two
@@ -607,7 +502,7 @@ why the rig writes the four spellings of the fault through $GITHUB_ENV.
 
 ## Why the control step reads the clock as well
 
-A bound belongs only where firing it is loud, and on these fourteen it is not: each carries
+A bound that fires on any of these fifteen is otherwise silent: each carries
 `continue-on-error`, and this step's test, .github/scripts/tool-fallback-nowhere-controls.sh, accepts a step whose `outcome` is `failure`,
 which is what the runner leaves when it ends a step at its bound. So this step reads the
 clock as well. Without it an install that hung would satisfy its own control and leave
@@ -673,61 +568,59 @@ image carries a helm of its own (Helm 3.22.1 on ubuntu-24.04 image 20261116.376.
 .github/actions/install-helm finds no helm already installed and fetches every time, so this
 step, unlike the elan steps, takes nothing away before it.
 
-## Why the faulted golangci-lint, ShellCheck, Conftest, ORAS and jv install reads the copies
+## Why the faulted mise tool install reads the copies
 
 The head's own .github/actions/install-mise with `tools: rows`, which installs golangci-lint,
-ShellCheck, Conftest, ORAS and jv as the lint job does. It finds the mise the head's own install-jj put in place from
+ShellCheck, actionlint, Conftest, ORAS and jv as the lint job does. It finds the mise install-jj put in place from
 its copy, so `jdx/mise-action` skips its download (`needsInstall` in its src/index.ts at the
 pin) and no attempt of its meets the fault. The tool step's own `mise install --locked` of each
 tool must then reach the release asset the lock names, which the fault holds, so it fails with
-none of the words the step stops on in its output, and the step calls ci_tools_fetch of the
-tool's row, whose primary meets the fault too: the package's copy of each tarball serves, is
-held to the row's digest, which check:tool-pins holds to mise.lock's checksum, and is unpacked
-and given to `mise link`. None of the five tools is installed yet, since mise's data directory
-was taken away before the head's install-jj.
+none of the checksum, extraction or local-write messages the action stops on.
+The step calls ci_tools_fetch of the row, whose primary also meets the fault.
+Each verified archive copy is unpacked and registered with MISE_LOCKED=1 mise link.
+None of the six tools is installed yet, since mise's data and download-cache directories
+were taken away before the head's install-jj.
 The `Check every tool is the version its row pins` step runs each through mise with the row's
 own spec (the rig's `mise-spec` verb), and never as a bare `mise x -- <tool>`: inside this
-checkout that would first install every missing tool of the root mise.toml, actionlint among
-them, which is unrelated preparation this proof does not need.
-jv prints no release version (`jv --version` prints its Go module's build information), so that
-step reads it by what it does: it must pass an instance a schema allows and refuse one that schema
-does not. Which release it is, is the tarball's digest, which its install held.
+checkout a bare invocation would install missing root pins outside the fallback being tested.
+jv prints build information rather than a release version.
+Its reading passes an allowed schema instance, refuses an invalid one and compares its executable
+with the jv member of the staged archive held to the manifest digest.
 
 ## The negative control of the mise rows, and why it runs after the head's own installs
 
-One install with nowhere to go for each of golangci-lint, ShellCheck, Conftest, ORAS and jv: the
-head's install-mise with `tools: rows` and `CI_TOOLS_GHCR_BASE` on a dead port, so mise's own install
+Each of the six mise tools has one nowhere install through install-mise with tools: rows and
+CI_TOOLS_GHCR_BASE on a dead port. Mise's own install
 meets the fault, ci_tools_fetch's primary meets it too, and the copy cannot answer. The
 original merge base has no install-mise, so these use the head's action, as gotestsum's and the
 docker provider plugin's controls do, and for the same reason they do not expire.
 Each must fail at its own tool's copy and not at mise's, so each runs with mise's binary in
 place, which `jdx/mise-action` then finds and does not download, with its own install absent and
 every tool installed before it still present. That state exists only after the head's install-mise,
-which leaves mise from its copy and all five tools installed, so the controls run after it and after
+which leaves mise and all six tools installed, so the controls run after it and after
 the step that reads its versions, and not beside the nine before the head's installs, where no
 mise is in place: putting mise back there would need mise taken away again before the head's
 install-jj, or that install would skip its download and stop proving mise's copy.
-The tool step installs golangci-lint, then ShellCheck, Conftest, ORAS and jv. The controls run in
-reverse: jv first while the four earlier tools remain installed, then ORAS, then Conftest, then
-ShellCheck while golangci-lint remains installed, then golangci-lint, which fails before it
-reaches any other tool.
+The install order is golangci-lint, ShellCheck, actionlint, Conftest, ORAS, jv.
+The controls reverse it: jv, ORAS, Conftest, actionlint, ShellCheck, golangci-lint.
+Each fails at the selected missing tool while every earlier tool remains installed.
 A tool's install is taken away with the rig's `take-mise-install`, which keeps it under the
 rig's own directory, since a tool an earlier step installed would make its control pass where
 it must fail, and since the steps after the cases read the head's install again
-(.github/ci-notes/ci-job-tool-fallback.md#cases-21-to-30-the-golangci-lint-shellcheck-conftest-oras-and-jv-sources).
-The control step after the five reads every outcome and window with
+(.github/ci-notes/ci-job-tool-fallback.md#cases-21-to-32-the-six-mise-tools-sources).
+The control step after the six reads every outcome and window with
 .github/scripts/tool-fallback-nowhere-controls.sh, as the step after the nine reads theirs: each
-window runs from its own mark to the next mark, so one step over all fourteen would put the head's
+window runs from its own mark to the next mark, so one step over all fifteen would put the head's
 installs inside the last window of the nine.
 
-## The thirty corrupted payloads, and case 1 of them
+## The thirty-two corrupted payloads, and case 1 of them
 
-Case 1 of 30: crane's primary serves one byte changed, and the second source must stay
+Case 1 of 32: crane's primary serves one byte changed, and the second source must stay
 untried — a digest mismatch is a supply-chain signal, never a reason to read elsewhere.
 
-## Case 6 of 30, and what the case before it left
+## Case 6 of 32, and what the case before it left
 
-Case 6 of 30: the copy of the jj binary serves one byte changed, with mise unable to
+Case 6 of 32: the copy of the jj binary serves one byte changed, with mise unable to
 install the tool at all.
 Its data directory goes, so `mise install` must reach the faulted host and fails, which
 is what sends the action to the second source. mise's own binary goes with that directory,
@@ -738,9 +631,9 @@ Case 5, which ran before the fault, left ~/.local/bin/jj as it found it: install
 verifies the binary where mise put it and copies only after that passes, so a refused
 jj never reaches that path.
 
-## Case 7 of 30, and the branch setup-bun takes for it
+## Case 7 of 32, and the branch setup-bun takes for it
 
-Case 7 of 30: the installed Bun is one byte changed and still answers the pinned revision,
+Case 7 of 32: the installed Bun is one byte changed and still answers the pinned revision,
 so setup-bun's third step takes the branch that installs nothing — a Bun of the pinned
 version is already at ~/.bun/bin/bun, and the first step found it there, so the word this
 one writes for it is `existing-install` — and the fourth step refuses those bytes.
@@ -750,26 +643,26 @@ branch this case needs is the branch it takes. The `Change the last byte of the 
 and refuses the case rather than proving another one, should a later Bun read its own
 last byte.
 
-## Case 8 of 30, and why it takes the Bun pair away itself
+## Case 8 of 32, and why it takes the Bun pair away itself
 
-Case 8 of 30: with no Bun of the pinned version on this runner, setup-bun's third step
+Case 8 of 32: with no Bun of the pinned version on this runner, setup-bun's third step
 must read the second source, and the npm package serves one byte changed.
 This case takes the pair away itself rather than leaning on the case before it. That
 case's refusal does remove the bun and the bunx it refused from ~/.bun/bin — setup-bun's
 fourth step says so — but a case that must read the second source is held to its own
 state and not to the one the case before it happened to leave.
 
-## Case 11 of 30, and the digest the changed byte trips
+## Case 11 of 32, and the digest the changed byte trips
 
-Case 11 of 30: uv's primary serves one byte changed, and PyPI must stay untried.
+Case 11 of 32: uv's primary serves one byte changed, and PyPI must stay untried.
 What the changed byte trips here is the row's `primary_digest`, the sha256 of the
 tarball GitHub serves, which is read before the binary is taken out of it: the row's own
 `digest` is of that binary, so the archive carries a digest of its own and this is the
 refusal this case is about.
 
-## Case 12 of 30, where the changed byte is, and how each archive refuses it
+## Case 12 of 32, where the changed byte is, and how each archive refuses it
 
-Case 12 of 30: PyPI's wheel serves one byte changed, after the primary — the real host,
+Case 12 of 32: PyPI's wheel serves one byte changed, after the primary — the real host,
 which the fault holds — did not serve the tarball at all.
 The byte the origin changes here is inside the wheel's own member, and the rig says
 why: a zip's last byte is in its end-of-directory record, which a reader taking a
@@ -787,34 +680,34 @@ that filled up with one exit, so that refusal names no cause at all — it names
 member and the archive and quotes tar's own words.
 Either way nothing unverified is installed, which is what the case is for.
 
-## Case 14 of 30, and the one payload the origin serves on two routes
+## Case 14 of 32, and the one payload the origin serves on two routes
 
-Case 14 of 30: get.pulumi.com serves the plugin's tarball with one byte changed, after
+Case 14 of 32: get.pulumi.com serves the plugin's tarball with one byte changed, after
 the release asset — the real host, which the fault holds — did not serve it at all.
 Pulumi serves one file at both addresses, so the origin serves one payload under one
 name on its two routes, and which route a case read is what its report prints.
 
-## Case 15 of 30, and why the untried reading is a reading
+## Case 15 of 32, and why the untried reading is a reading
 
-Case 15 of 30: the Pulumi CLI's primary serves one byte changed, and the release asset
-must stay untried. This row's two sides are cases 11 to 14 of 30 reversed: its primary
+Case 15 of 32: the Pulumi CLI's primary serves one byte changed, and the release asset
+must stay untried. This row reverses the source order of the earlier URL-source cases: its primary
 is get.pulumi.com, so the seam that puts a corrupted primary in front of it is the URL
 one, and the GitHub seam is here so that the untried reading is a reading: with it the
 origin can serve this row's second source, and what the case says is that it was never
 asked to. Without it that source would be the faulted real host, which answers nothing
 whether the rule holds or not.
 
-## Case 16 of 30, and why it is a dead port rather than the fault
+## Case 16 of 32, and why it is a dead port rather than the fault
 
-Case 16 of 30: the Pulumi CLI's second source, the pulumi/pulumi release asset, serves
+Case 16 of 32: the Pulumi CLI's second source, the pulumi/pulumi release asset, serves
 one byte changed, after its primary found a dead port where get.pulumi.com is.
 The dead port and not the fault, because this job leaves get.pulumi.com alone; the
 origin stands in for the release asset, as it does in the install that must succeed
 (the Pulumi CLI's own fallback), and here it serves those bytes with one changed.
 
-## Case 17 of 30, and the seam a helm-releases primary is read through
+## Case 17 of 32, and the seam a helm-releases primary is read through
 
-Case 17 of 30: helm's primary serves its tarball with one byte changed, and the copy must
+Case 17 of 32: helm's primary serves its tarball with one byte changed, and the copy must
 stay untried. A `helm-releases` side of a row is read through CI_TOOLS_URL_BASE, as a
 `pypi` or `pulumi-releases` side is, so that seam puts the origin in front of the primary;
 the ghcr seam is here so that the untried reading is a reading, for the reason case 15
@@ -830,17 +723,17 @@ the tarball without asking the copy for bytes. Case 20 faults the primary and se
 the corrupted tarball from the copy. Both cases check the digest before extraction,
 so neither can replace the gotestsum the faulted install put on PATH.
 
-## Cases 21 to 30: the golangci-lint, ShellCheck, Conftest, ORAS and jv sources
+## Cases 21 to 32: the six mise tools' sources
 
-Two cases for each of the five tools .github/actions/install-mise installs with mise, each run
+Two cases for each of the six tools install-mise installs through mise, each run
 through the head's install-mise with `tools: rows`, with mise's binary in place and the tool's
 own install taken away first (the rig's `take-mise-install`), so the step's own
 `mise install --locked` of that tool is the one that meets the corrupted bytes. golangci-lint's
 two cases run first, since the step installs golangci-lint first, and the rig then puts back the
 golangci-lint the head's install left before ShellCheck's two; ShellCheck is restored before
-Conftest's cases, Conftest before ORAS's and ORAS before jv's, so each install reaches the tool
-that case targets.
-Cases 21, 23, 25, 27 and 29 serve the primary with one byte changed: CI_TOOLS_GITHUB_BASE puts the origin in
+actionlint's cases, actionlint before Conftest's, Conftest before ORAS's and ORAS before jv's.
+Each install reaches its selected tool.
+Cases 21, 23, 25, 27, 29 and 31 serve a changed primary: CI_TOOLS_GITHUB_BASE puts the origin in
 front of github.com, which install-mise passes to mise as MISE_URL_REPLACEMENTS, so mise fetches
 the release tarball from the origin and refuses it against mise.lock's checksum with its own
 `Checksum mismatch`, and the step reads those words, refuses and reads no copy. The ghcr seam is
@@ -849,19 +742,19 @@ here so that the untried reading is a reading, for the reason case 15 gives, and
 any other failure of mise there would call ci_tools_fetch, which fetches the same primary from
 the origin a second time and refuses the same bytes by the row's digest, with no copy read
 either, so only the count of the origin's GETs of that address tells the two apart.
-Cases 22, 24, 26, 28 and 30 are case 2's shape on these rows: the fault holds github.com, so mise's own
+Cases 22, 24, 26, 28, 30 and 32 are case 2's shape on these rows: the fault holds github.com, so mise's own
 install and then ci_tools_fetch's primary serve nothing, and the copy serves the changed byte,
 which ci_tools_fetch refuses by the row's digest before anything is unpacked or linked.
 After each tool's two cases the rig's `return-mise-install` puts back the install the head's
 own install-mise left, which the tool's control took away, and refuses where mise holds an
 install of the tool again, since every install since it was taken away refused.
 
-## What this runner holds after the thirty refusals
+## What this runner holds after the thirty-two refusals
 
-What this runner holds after the thirty refusals, said plainly: no corrupted byte was
+The final state after all thirty-two refusals must show that no corrupted byte was
 installed, and what the installs themselves left is what this step reads.
 .github/scripts/ci-tools.sh verifies the bytes before it puts them at their destination,
-so every refused fetch of the thirty cases left nothing behind, and the two installs that meet a
+so every refused fetch left no newly accepted output, and the two installs that meet a
 binary a third party put there refuse it without leaving it either. install-jj verifies
 the binary where mise left it and copies to ~/.local/bin/jj only after that passes, so
 the jj here is the pinned one the head's own install under the fault wrote and neither
@@ -873,7 +766,7 @@ crane, changie, gotestsum and helm are held to the version they answer because t
 pin the release tarball rather than the binary inside it. Each action extracts only after
 the fetch verifies the tarball, so the corrupted cases do not replace the binaries the
 head's installs wrote. jj is held to its row's own digest, which is of the installed binary.
-golangci-lint, ShellCheck, Conftest and ORAS answer through mise, with each row's spec, and jv
+golangci-lint, ShellCheck, actionlint, Conftest and ORAS answer through their explicit mise specs, and jv
 passes and refuses as its reading asks, from the installs the head's own install-mise made of
 their copies: the rig kept each aside while its control and its two cases ran, and put it back
 only after it read that none of them left an install of the tool.
@@ -881,8 +774,8 @@ only after it read that none of them left an install of the tool.
 ## The cold bootstrap of ORAS
 
 ORAS installed on a runner that holds no client of a registry, with its primary behind the fault:
-the bootstrap of the one OCI client this repository installs must not lean on that client, or on
-another, to read its own copy. It runs after the reading above, so that reading is of the head's
+the bootstrap of the OCI client used for tool publication must not depend on that client,
+or another OCI client, to read its own copy. It runs after the reading above, so that reading is of the head's
 installs, and it changes nothing a later step reads but ORAS's install, which it replaces with one
 of its own copy.
 The rig's `take-mise-install` takes ORAS's install away, so mise holds every tool `tools: rows`
@@ -897,9 +790,8 @@ row, whose primary meets the fault too, and .github/scripts/ci-tools.sh's own cu
 copy in the package, holds it to the row's digest, and the step unpacks it and links it.
 The rig's `restore-oci-clients` puts every hidden client back whatever that install did, and the
 reading holds what it installed: `oras version` answers the row's version, the proxy refused a
-request to github.com after the probe, and the rig's `held-member` holds the installed binary,
-byte for byte, to the `oras` member of the payload `stage` fetched, which it holds to the row's
-digest again first.
+request to github.com after the probe, and `record --member` compares the installed binary,
+byte for byte, with the `oras` member of the staged payload after verifying its row digest.
 It installs with no seam, as the head's own installs do, and it carries no `continue-on-error`:
 it must succeed, so it is none of the timed installs, and a failure of it fails the job there.
 The tool-fallback-arm job runs the same case on arm64 after its own faulted install-mise.

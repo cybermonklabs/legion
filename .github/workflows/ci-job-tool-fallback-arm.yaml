@@ -31,31 +31,21 @@ on:
 jobs:
   tool-fallback-arm:
     runs-on: ubuntu-24.04-arm
-    # The arm sizing method charges one 124 s ladder per potentially slow payload transfer.
-    # Final transfer inventory outside the Bun pair:
-    #   stage: crane, changie, gotestsum, elan, five mise tools and four model payloads (13),
-    #     which the healthy installs then read through the origin's github route;
-    #   healthy, through no seam: install-jj's mise and jj downloads (2);
-    #   faulted: crane/changie/gotestsum/elan (4), mise+jj (2), five mise tools (5), each from
-    #     its copy (11); cold ORAS bootstrap (1).
-    # That is 27 × 124 s = 55 min 48 s. Model actions and CLI consumers use staged objects on
-    # both source routes, so their repeated installs add no external payload transfers.
-    # The retained Bun-pair allowance is 15 min: setup/download (3), fault/probe (1), the
-    # faulted upstream action and helper (4), npm/unpack/write (3), readback (2), reports (2).
-    # The other retained allowances are 2 min for jdx/mise-action's refused-download backoff,
-    # 1 for mise's refused requests, 4 for seven bounded probe pairs and 1 for existing readback.
-    # Thus this sizing scenario gives 78 min 48 s before the new Go, zsh and readback work.
-    # Zsh's two package children each have a 22 s timeout plus a 1 s kill allowance (46 s).
-    # This is a scenario, not a guarantee that every network schedule finishes within 61 min:
-    # a run with all those ladders is cut off before its last cases and fails, never passes as
-    # an expected control. No install or job bound is raised and no required case is omitted.
-    # Pre-matrix branch run 47949075350, job 147090628752: 184 s, not the integration base.
-    # Head CI totals and recorded integration-base cold/warm/fallback comparisons are required.
-    # Every install step remains at 11 minutes; controls accepting failure also use the rig's
-    # independent 600 s refusal bound.
-    timeout-minutes: 61
+    # Arm sizing charges a 124 s ladder per potentially slow external payload transfer.
+    # Outside the Bun pair: stage fetches four ordinary tools, six mise tools and four model
+    # payloads (14). Healthy install-jj fetches mise and jj (2). Faulted installs fetch the four
+    # ordinary tools, mise+jj and six mise tools (12). Cold ORAS adds one transfer.
+    # Thus 29 × 124 s = 59 min 56 s. Staged objects serve healthy/model repetitions locally.
+    # Retained allowances: Bun pair 15 min, jdx/mise-action backoff 2, mise requests 1,
+    # seven bounded probe pairs 4, and existing readback 1: 82 min 56 s before Go/zsh work.
+    # Each zsh package child has a 22 s timeout and 1 s kill allowance, 46 s for both.
+    # This scenario exceeds the 65-minute job limit. A cutoff fails ci-ok.
+    # It is a sizing assumption, not a measured complete-job duration or completion guarantee.
+    # Timing comparisons must identify both tested commits and the cold/warm/fallback paths.
+    # Install steps remain at 11 minutes. Refusal controls independently require under 600 s.
+    timeout-minutes: 65
     env:
-      JOB_TIMEOUT_MINUTES: 61 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 65 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -302,11 +292,25 @@ jobs:
 
       # mise's own install of jj goes, so the faulted install must reach the release host and
       # read the copy, as in the tool-fallback job, and mise itself goes with it, from bin/ of that
-      # directory, so install-mise must fetch mise too. golangci-lint, ShellCheck, Conftest, ORAS
-      # and jv, which the healthy half installed there, go with it as well, so the faulted
-      # install-mise below must read their copies.
+      # directory, so install-mise must fetch mise too. All six healthy mise tool installs
+      # go with it. The data path is MISE_DATA_DIR, then $XDG_DATA_HOME/mise, then
+      # ~/.local/share/mise. Remove the download cache too: MISE_CACHE_DIR, then
+      # $XDG_CACHE_HOME/mise, then ~/.cache/mise. At mise 2026.12.4 in a gVisor issue pod,
+      # cached verified golangci-lint, actionlint and Conftest tarballs survived primary 504s
+      # without reading their copies. Cached bytes cannot prove these fresh fallback installs.
       - name: Take mise's install away, so the faulted install must read the copy
-        run: rm -rf "$HOME/.local/share/mise"
+        run: |
+          set -euo pipefail
+          dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+          cache=${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}
+          for path in "$dir" "$cache"; do
+            if [ -z "$path" ] || [ "$path" = / ]; then
+              echo "::error::mise's data or cache directory resolves to '$path', which this step does not remove" >&2
+              exit 1
+            fi
+          done
+          rm -rf -- "$dir" "$cache"
+          echo "$dir is gone, mise's own binary with it, and so is mise's download cache $cache"
 
       # Two rows meet the fault here: the mise-aarch64 binary, which jdx/mise-action cannot
       # download and install-mise's fallback then reads from its copy, and the jj-aarch64 binary
@@ -332,20 +336,19 @@ jobs:
           "$proof" refusals github.com
           .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-jj '${{ steps.fallback-jj.outcome }}' ghcr-mirror
 
-      - name: Mark the fault's log before the faulted golangci-lint, ShellCheck, Conftest, ORAS and jv install
+      - name: Mark the fault's log before the six mise tools install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
       # mise is in place from its copy, so jdx/mise-action finds it and skips its download, and
       # the tool step's own `mise install --locked` of each tool meets the fault, so each of the
-      # golangci-lint-aarch64, shellcheck-aarch64, conftest-aarch64, oras-aarch64 and jv-aarch64
-      # rows' copies serves its tarball.
+      # six row-backed tools must each read their archive copy.
       - id: fallback-mise-rows
         timeout-minutes: 11
         uses: ./.github/actions/install-mise
         with:
           tools: rows
 
-      - name: Read the golangci-lint, ShellCheck, Conftest, ORAS and jv the copies served
+      - name: Read the six mise tools the copies served
         run: |
           .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-mise:rows '${{ steps.fallback-mise-rows.outcome }}' ghcr-mirror
           proof=.github/scripts/ci-tools-proof.sh
@@ -379,8 +382,6 @@ jobs:
       - name: Read the ORAS the cold bootstrap installed
         run: |
           set -euo pipefail
-          # shellcheck source=.github/scripts/ci-tools.sh
-          . .github/scripts/ci-tools.sh
           proof=.github/scripts/ci-tools-proof.sh
           oras="$(mise where "$("$proof" mise-spec oras-aarch64)")/oras"
           "$proof" version-answers oras-aarch64 "$("$oras" version | sed -n 's/^Version: *//p')" ||

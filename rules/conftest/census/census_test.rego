@@ -3,14 +3,14 @@ package main
 import rego.v1
 
 # fixtures.json was generated with real git ls-files/check-attr -z and the exact jq constructor
-# extracted from census-input.sh. The negative documents keep that same input shape.
-fixture := [{"path": "census.json", "contents": data.census_fixture}]
+# extracted from census-input.sh. Each test passes a document as input directly, as
+# `conftest test --parser json` does without --combine.
+fixture := data.census_fixture
 
 test_captured_git_and_jq_fixtures if {
 	count(data.census_cases) > 0
 	every case in data.census_cases {
-		given := [{"path": "census.json", "contents": case.document}]
-		result := deny with input as given
+		result := deny with input as case.document
 		every expected in case.expected {
 			some message in result
 			contains(message, expected)
@@ -22,7 +22,7 @@ test_captured_git_and_jq_fixtures if {
 case_has_expected_outcome(result, expected) if count(expected) > 0
 else if count(result) == 0
 
-with_fields(fields) := [{"path": "census.json", "contents": object.union(fixture[0].contents, fields)}]
+with_fields(fields) := object.union(fixture, fields)
 
 test_pass if {
 	result := deny with input as fixture
@@ -56,20 +56,20 @@ test_nested_attributes_named_exactly if {
 
 test_valueless_declarations_even_when_overridden if {
 	every token in ["quality-class", "-quality-class", "!quality-class", "quality-class="] {
-		given := with_fields({"gitattributes": sprintf("%splanted.txt %s\nplanted.txt quality-class=text\n", [fixture[0].contents.gitattributes, token])})
+		given := with_fields({"gitattributes": sprintf("%splanted.txt %s\nplanted.txt quality-class=text\n", [fixture.gitattributes, token])})
 		result := deny with input as given
 		sprintf(".gitattributes line %d: %q leaves quality-class with no value", [5, token]) in result
 	}
 }
 
 test_first_token_is_a_pattern_and_comments_are_ignored if {
-	given := with_fields({"gitattributes": concat("", [fixture[0].contents.gitattributes, "quality-class text\n-quality-class text\n!quality-class text\nquality-class=unknown text\n  # *.txt -quality-class quality-class=unknown\n\"space quality-class=unknown\" quality-class=text\n"])})
+	given := with_fields({"gitattributes": concat("", [fixture.gitattributes, "quality-class text\n-quality-class text\n!quality-class text\nquality-class=unknown text\n  # *.txt -quality-class quality-class=unknown\n\"space quality-class=unknown\" quality-class=text\n"])})
 	result := deny with input as given
 	count(result) == 0
 }
 
 test_unknown_overridden_declaration if {
-	given := with_fields({"gitattributes": concat("", [fixture[0].contents.gitattributes, "planted.txt quality-class=unknown\nplanted.txt quality-class=text\n"])})
+	given := with_fields({"gitattributes": concat("", [fixture.gitattributes, "planted.txt quality-class=unknown\nplanted.txt quality-class=text\n"])})
 	result := deny with input as given
 	".gitattributes line 5: declared quality-class=unknown is absent from .gitattributes at \"comparison-base\"" in result
 }
@@ -81,13 +81,13 @@ test_removed_base_class if {
 }
 
 test_base_is_the_allowed_set if {
-	given := with_fields({"gitattributes": concat("", [fixture[0].contents.gitattributes, "*.qrk quality-class=added\n"]), "base_gitattributes": concat("", [fixture[0].contents.base_gitattributes, "*.qrk quality-class=added\n"])})
+	given := with_fields({"gitattributes": concat("", [fixture.gitattributes, "*.qrk quality-class=added\n"]), "base_gitattributes": concat("", [fixture.base_gitattributes, "*.qrk quality-class=added\n"])})
 	result := deny with input as given
 	count(result) == 0
 }
 
 test_malformed_or_missing_document if {
-	every given in [[], {}, [{}], [{"contents": {}}], with_fields({"gitattributes": null}), with_fields({"paths": []})] {
+	every given in [null, "", [], {}, [fixture], with_fields({"gitattributes": null}), with_fields({"paths": []}), with_fields({"base_ref": ""})] {
 		result := deny with input as given
 		count(result) > 0
 	}
@@ -138,8 +138,7 @@ test_answer_order_does_not_change_membership if {
 
 test_missing_keys_have_a_document_preparation_error if {
 	every field in {"paths", "attrs", "nested", "gitattributes", "base_gitattributes", "base_ref"} {
-		given := [{"path": "census.json", "contents": object.remove(data.census_fixture, {field})}]
-		result := deny with input as given
+		result := deny with input as object.remove(fixture, {field})
 		"preparation error: expected one JSON document with string paths, attrs, nested, gitattributes, base_gitattributes and base_ref fields" in result
 	}
 }
@@ -148,4 +147,11 @@ test_incomplete_triples_have_a_count_preparation_error if {
 	given := with_fields({"attrs": ".gitattributes\u0000quality-class\u0000config\u0000good.txt\u0000quality-class\u0000"})
 	result := deny with input as given
 	"preparation error: check-attr did not answer with one NUL triple per path" in result
+}
+
+# check:census gives the policy its one JSON document directly as input; the array that
+# --combine would make ([{path, contents}]) is malformed input, refused as a preparation error.
+test_wrapped_combine_array_is_refused if {
+	result := deny with input as [{"path": "census.json", "contents": fixture}]
+	"preparation error: expected one JSON document with string paths, attrs, nested, gitattributes, base_gitattributes and base_ref fields" in result
 }

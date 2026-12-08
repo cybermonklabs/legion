@@ -1,9 +1,8 @@
 # The arm64 matrix runs the real composite actions, the models CLI consumer, and both the
 # absent-zsh timeout child and the existing-zsh path.
-build = 'go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models'
 GATE = gate("tool_fallback", "tool-fallback-arm", exact=[
-    pinned_step("tool-fallback-arm", "Build the models command for the install consumer", ".", build,
-                [("tools", ["./models/cmd/models"], build, {"mode": "build"})]),
+    pinned_step("tool-fallback-arm", "Build the models command for the install consumer", ".", MODELS_BUILD,
+                [("tools", ["./models/cmd/models"], MODELS_BUILD, {"mode": "build"})]),
 ], reads=reads(
     (".github/actions/setup-bun/**", at("tool-fallback-arm", "./.github/actions/setup-bun")),
     (".github/actions/install-crane/**", at("tool-fallback-arm", "./.github/actions/install-crane")),
@@ -16,7 +15,7 @@ GATE = gate("tool_fallback", "tool-fallback-arm", exact=[
     (".github/actions/install-elan/**", at("tool-fallback-arm", "./.github/actions/install-elan")),
     (".github/actions/install-model-tools/**", at("tool-fallback-arm", "./.github/actions/install-model-tools")),
     (".github/actions/install-zsh/**", at("tool-fallback-arm", "./.github/actions/install-zsh")),
-    (".github/scripts/tool-fallback-installed-versions.sh", at("tool-fallback-arm", "Record the healthy mise tool rows")),
+    (".github/scripts/tool-fallback-installed-versions.sh", at("tool-fallback-arm", TOOL_ARM_ROWS_STEP)),
     ("tools/models/**", f"{at('tool-fallback-arm', 'Read the real installer and models consumer with separate output streams')} "
                         "runs the actual consumer of the installer's assignments"),
     (f"{DAEMON}/docker/worker.Dockerfile", f"{at('tool-fallback-arm', './.github/actions/install-jj')}: the "
@@ -26,15 +25,15 @@ GATE = gate("tool_fallback", "tool-fallback-arm", exact=[
     (".bun-version", f"{at('tool-fallback-arm', TOOL_ARM_READ_STEP)}: the rig holds what bun answers to the "
                      "version that file pins, and .github/actions/setup-bun installs the Bun it pins"),
     ("mise.toml", "`.github/actions/install-mise/action.yml#mise install --locked` installs golangci-lint, "
-                  "ShellCheck, Conftest, ORAS and jv inside the checkout, where mise reads the root file, and "
+                  "ShellCheck, actionlint, Conftest, ORAS and jv inside the checkout, where mise reads the root file, and "
                   f"{at('tool-fallback-arm', TOOL_ARM_ROWS_STEP)} runs each through mise there"),
     ("mise.lock", "`.github/actions/install-mise/action.yml#mise install --locked` fetches the url the lock "
                   "holds for each tool and holds it to the lock's checksum"),
     (".github/ci-tools.yaml", f"{at('tool-fallback-arm', TOOL_ARM_READ_STEP)}: the rig reads the "
                               "bun-linux-aarch64 row's version and digest, as the action reads that row to "
                               "verify what it installed, and "
-                              f"{at('tool-fallback-arm', TOOL_ARM_ROWS_STEP)} reads the version of each other "
-                              "-aarch64 row"),
+                              f"{at('tool-fallback-arm', TOOL_ARM_ROWS_STEP)} reads the six mise-tool rows "
+                              "for arm64"),
     (".github/scripts/ci-tools.sh", f"{at('tool-fallback-arm', TOOL_ARM_READ_STEP)}: the rig reads that row "
                                     "through it, which is the PyYAML read this job proves the arm64 runner can "
                                     "make"),

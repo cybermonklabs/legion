@@ -3,9 +3,8 @@ job = "formal-models"
 workflow = job_file(job)
 legs = "formal-models-legs"
 select = at(job, "Select models")
-build = 'go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models'
 GATE = gate("formal_models", job, runs=formal_model_runs(workflow, legs), exact=[
-    pinned_step(inner, step, ".", build, [("tools", ["./models/cmd/models"], build, {"mode": "build"})], workflow)
+    pinned_step(inner, step, ".", MODELS_BUILD, [("tools", ["./models/cmd/models"], MODELS_BUILD, {"mode": "build"})], workflow)
     for inner, step in ((job, "Build the models command for selection"), (legs, "Build the models command"))
 ], reads=reads(
     ("tests/models/**", at(job, "Validate the model manifest")),

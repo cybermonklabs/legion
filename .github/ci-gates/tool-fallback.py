@@ -1,9 +1,8 @@
 # The x86_64 install matrix compares actual caller outcomes and installed objects with the
 # manifest inventory. Build the models consumer once through the model replay job's Go setup.
-build = 'go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models'
 GATE = gate("tool_fallback", "tool-fallback", exact=[
-    pinned_step("tool-fallback", "Build the models command for the install consumer", ".", build,
-                [("tools", ["./models/cmd/models"], build, {"mode": "build"})]),
+    pinned_step("tool-fallback", "Build the models command for the install consumer", ".", MODELS_BUILD,
+                [("tools", ["./models/cmd/models"], MODELS_BUILD, {"mode": "build"})]),
 ], reads=reads(
     (EDITED_MIGRATIONS_BASE, f"{at('tool-fallback', TOOL_BASE_STEP)} runs it on a merge group for the base "
                              "the negative control's second tree is checked out at"),
@@ -32,7 +31,7 @@ GATE = gate("tool_fallback", "tool-fallback", exact=[
      "faulted installs left to the version its row pins"),
     (".github/scripts/tool-fallback-final-state.sh",
      f"{at('tool-fallback', TOOL_FINAL_STEP)} is that script, which reads what this runner "
-     "holds after the thirty refusals"),
+     "holds after the thirty-two refusals"),
     (".github/actions/install-crane/**", at("tool-fallback", "./.github/actions/install-crane")),
     (".github/actions/install-changie/**", at("tool-fallback", "./.github/actions/install-changie")),
     (".github/actions/install-gotestsum/**", at("tool-fallback", "./.github/actions/install-gotestsum")),
@@ -62,7 +61,7 @@ GATE = gate("tool_fallback", "tool-fallback", exact=[
     (".bun-version", f"{at('tool-fallback', TOOL_BUN_BYTE_STEP)} reads the pinned version out of it, and "
                      ".github/actions/setup-bun installs the Bun it pins"),
     ("mise.toml", "`.github/actions/install-mise/action.yml#mise install --locked` installs golangci-lint, "
-                  "ShellCheck, Conftest, ORAS and jv inside the checkout, where mise reads the root file, and "
+                  "ShellCheck, actionlint, Conftest, ORAS and jv inside the checkout, where mise reads the root file, and "
                   f"{at('tool-fallback', TOOL_VERSIONS_STEP)} runs each through mise there"),
     ("mise.lock", "`.github/actions/install-mise/action.yml#mise install --locked` fetches the url the lock "
                   "holds for each tool and holds it to the lock's checksum"),

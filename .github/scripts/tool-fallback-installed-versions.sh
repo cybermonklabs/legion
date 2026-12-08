@@ -14,8 +14,6 @@ set -euo pipefail
 [ "$#" -ge 3 ] && [ "$#" -le 4 ] || { echo 'usage: tool-fallback-installed-versions.sh <caller> <outcome> <source> [<object/row>]' >&2; exit 2; }
 caller=$1 outcome=$2 expected=$3 object=${4:-}
 proof=.github/scripts/ci-tools-proof.sh
-# shellcheck source=.github/scripts/ci-tools.sh
-. .github/scripts/ci-tools.sh
 machine=$(uname -m)
 suffix=""
 [ "$machine" != aarch64 ] || suffix=-aarch64
@@ -59,6 +57,7 @@ case $caller in
       case $binary in
         golangci-lint) answer=$("$file" version) ;;
         shellcheck) answer=$("$file" --version | sed -n 's/^version: //p') ;;
+        actionlint) answer=$("$file" -version | sed -n 1p) ;;
         conftest) answer=$("$file" --version | sed -n 's/^Conftest: //p') ;;
         oras) answer=$("$file" version | sed -n 's/^Version: *//p') ;;
         jv)

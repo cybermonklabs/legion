@@ -207,7 +207,6 @@ MEMBER_LAYER=application/octet-stream
 # given, so a case says what the package holds by writing a file, and reads what the run did by
 # reading that log. The three credentials reach it in its environment, not its arguments.
 cat > "$work/origin.py" <<'PY'
-import base64
 import hashlib
 import http.server
 import json
@@ -574,6 +573,7 @@ run_mirror() {
   )
   status=$?
   set -e
+  check "no credential is in any argument, output, stored byte or HOME" "$(no_canary)"
 }
 
 # requests <kind>: the lines of this case's log that start with that word, joined by spaces, so a
@@ -652,7 +652,6 @@ check "pushed nothing" "$(is "$(requests PUT)$(requests POST)" "")"
 check "read no release asset" "$(is "$(requests 'GET asset')" "")"
 check "and prepared no ORAS" "$(is "$(oras_calls)" 0)"
 check "and ran none from PATH" "$(no_oras_from_path)"
-check "and no credential is in any argument, output or stored byte" "$(no_canary)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: a row the package holds under no tag, with the release host down"
@@ -683,7 +682,6 @@ check "and that blob is still the row's bytes" "$(is "$(stored "$WHOLE")" "$WHOL
 check "ORAS minted its push token with the push credential" \
   "$(is "$(grep -c "^GET token repository:$REGISTRY_PATH:pull,push push-credential$" "$log" || true)" 1)"
 check "and every write the registry took carried that token" "$(writes_by_push_token)"
-check "and no credential is in any argument, output or stored byte" "$(no_canary)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: a row the package lacks"
@@ -714,7 +712,6 @@ check "ORAS minted its push token with the push credential" \
   "$(is "$(grep -c "^GET token repository:$REGISTRY_PATH:pull,push push-credential$" "$log" || true)" 1)"
 check "and no request carried the Docker login" "$(is "$(grep -c ' other\( refused\)\?$' "$log" || true)" 0)"
 check "every write the registry took carried the push token" "$(writes_by_push_token)"
-check "and no credential is in any argument, output or stored byte" "$(no_canary)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: a fill the package did not keep"
@@ -830,11 +827,24 @@ check "fails" "$(is "$status" 1)"
 check "reports the row before it" "$(contains "$out" '^none packaged needs no copy')"
 check "the helper names both sources of the ORAS row" \
   "$(contains "$out" "^::error::ci-tools: $ORAS_ROW: no source served the bytes; github-release: curl exit 22; ghcr-mirror: the blob request failed (curl exit 22)$")"
-check "and this script refuses the row that needed the push" \
-  "$(contains "$out" "::error file=.github/ci-tools.yaml::whole: this row needs a push, and no source served the $ORAS_ROW row's ORAS to make it with")"
+check "and this script identifies the manifest and both the push and ORAS rows" \
+  "$(contains "$out" "::error file=.github/ci-tools.yaml::whole:.*$ORAS_ROW")"
 check "pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
 check "and prints no summary line" "$(is "$(contains "$out" 'row(s) held')" false)"
 check "and ran no ORAS from PATH" "$(no_oras_from_path)"
+
+echo "case: ORAS preparation receives bytes that do not match its row"
+fixture oras-prepare-integrity packaged whole oras
+cp "$work/payloads/other.tar.gz" "$state/assets/$ORAS_ASSET"
+run_mirror
+check "fails" "$(is "$status" 1)"
+check "reports the preceding row first" "$(contains "$out" '^none packaged needs no copy')"
+check "the helper identifies the ORAS row, source and both digests" \
+  "$(contains "$out" "::error::ci-tools: $ORAS_ROW:.*github-release.*$ORAS.*$OTHER")"
+check "the copier identifies the manifest and row needing the push" \
+  "$(contains "$out" "::error file=.github/ci-tools.yaml::whole:.*$ORAS_ROW")"
+check "no push runs after the preparation refusal" "$(is "$(oras_calls)" 0)"
+check "no upload reaches the registry" "$(is "$(requests PUT)$(requests POST)" "")"
 
 echo "case: ORAS's own copy"
 # It is filled the way every row is, with the ORAS its primary serves, so nothing waits on itself.
@@ -846,7 +856,6 @@ check "counts it" "$(contains "$out" '^0 ghcr-mirror row(s) held, 1 filled, 0 co
 check "ORAS came from its primary and ran once" \
   "$(is "$(contains "$out" "^ci-tools: $ORAS_ROW: github-release served the bytes, sha256 $ORAS$") $(oras_calls)" "true 1")"
 check "the package holds the tarball's exact bytes" "$(is "$(stored "$ORAS")" "$ORAS")"
-check "and no credential is in any argument, output or stored byte" "$(no_canary)"
 
 echo "case: a row with a mirror_member"
 # The member is what every install is checked against, so the member is what the copy holds: the
@@ -864,7 +873,6 @@ check "and the tag names them with a media type that is no archive's, under the 
   "$(is "$(layer_of "$INNER_TAG")" "sha256:$INNER $INNER_SIZE $MEMBER_LAYER inner")"
 check "the layer went to the whole URL the registry wrote, with no query" \
   "$(is "$(requests "PUT blob sha256:$INNER")" "PUT blob sha256:$INNER push-token state=none ")"
-check "and no credential is in any argument, output or stored byte" "$(no_canary)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: an ORAS push the registry refuses"
@@ -878,7 +886,6 @@ check "names the row and the reference" \
 check "says nothing was filled" "$(is "$(contains "$out" '^filled ')" false)"
 check "and the package holds no such blob" "$(is "$(stored "$WHOLE")" nothing)"
 check "and reads no blob back" "$(is "$(grep -c "^HEAD blob sha256:$WHOLE pull-token$" "$log" || true)" 1)"
-check "and no credential is in any argument, output or stored byte" "$(no_canary)"
 
 echo "case: an upload location ORAS cannot use"
 fixture location-unusable whole oras

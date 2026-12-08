@@ -15,13 +15,11 @@ jobs:
   tool-fallback:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
-    # Pre-matrix estimate with healthy-network staging: 20 min + 9 = 29 min; each install is 11.
-    # Pre-matrix branch run 47949075350, job 147090628770: 753 s, not an integration-base reading.
-    # Unlike arm, the old staging/read allowance assumes a healthy network, not a ladder per
-    # payload. Final staging has 21 payload transfers: 21 × 124 s = 43 min 24 s if each rides a
-    # whole ladder. The old 16 alone would cost 33 min 4 s, already over 29, so this is not a new
-    # all-fetches-slow guarantee being broken. Such a run is cut off and fails; head CI totals
-    # and recorded integration-base cold/warm/fallback comparisons remain required.
+    # Sizing assumes healthy-network staging and reads, unlike arm's per-payload scenario.
+    # Staging has 22 transfers: 22 × 124 s = 45 min 28 s if every transfer is slow.
+    # At integration base 70eb311, 15 staged transfers alone cost 31 min at that rate.
+    # Neither inventory promises an all-fetches-slow pass within this 29-minute bound.
+    # A cutoff fails ci-ok. Timing comparisons must identify both tested commits and paths.
     timeout-minutes: 29
     env:
       JOB_TIMEOUT_MINUTES: 29 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -77,12 +75,20 @@ jobs:
       - name: Build the models command for the install consumer
         run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
 
+      - name: Observe the actual single-source OMP download
+        run: .github/scripts/ci-tools-proof.sh source-fault-start omp --observe
+
       - id: healthy-omp
         timeout-minutes: 11
         uses: ./.github/actions/install-omp
 
       - name: Record the single-source OMP installation
-        run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-omp '${{ steps.healthy-omp.outcome }}' github-release
+        run: |
+          .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-omp '${{ steps.healthy-omp.outcome }}' github-release
+          .github/scripts/ci-tools-proof.sh source-fault-stop omp '${{ steps.healthy-omp.outcome }}'
+
+      - name: Observe the actual single-source gitleaks download
+        run: .github/scripts/ci-tools-proof.sh source-fault-start gitleaks --observe
 
       - id: healthy-gitleaks
         name: Install and probe the release guard engine without credentials
@@ -90,7 +96,9 @@ jobs:
         run: env -u RELEASE_PUSH_LEAK_ENGINE .github/scripts/release-push.sh leak-engine
 
       - name: Record the single-source gitleaks archive
-        run: .github/scripts/tool-fallback-installed-versions.sh .github/scripts/release-push.sh '${{ steps.healthy-gitleaks.outcome }}' github-release
+        run: |
+          .github/scripts/tool-fallback-installed-versions.sh .github/scripts/release-push.sh '${{ steps.healthy-gitleaks.outcome }}' github-release
+          .github/scripts/ci-tools-proof.sh source-fault-stop gitleaks '${{ steps.healthy-gitleaks.outcome }}'
 
       - name: Change received OMP bytes for its single-source checksum control
         run: .github/scripts/ci-tools-proof.sh source-fault-start omp
@@ -166,7 +174,7 @@ jobs:
       - name: Read and record the healthy Java model action
         run: .github/scripts/ci-tools-proof.sh model-tools "$RUNNER_TEMP/model-tools" --java --outcome '${{ steps.healthy-java-models.outcome }}' --expect-source github-release
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-5-of-30-and-why-it-runs-before-the-fault
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-5-of-32-and-why-it-runs-before-the-fault
       - name: Corrupt nothing at the origin for the jj-primary case
         run: .github/scripts/ci-tools-proof.sh corrupt
 
@@ -203,10 +211,24 @@ jobs:
         run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-mise:rows '${{ steps.healthy-mise-rows.outcome }}' github-release
 
       # It takes mise itself away too, from bin/ of that directory, so the next install-mise finds
-      # no mise and must fetch one, which under the fault is its copy.
+      # no mise and must fetch one, which under the fault is its copy. The directory is the one mise
+      # and install-mise read: MISE_DATA_DIR, then $XDG_DATA_HOME/mise, then ~/.local/share/mise.
+      # mise's download cache goes too, MISE_CACHE_DIR, then $XDG_CACHE_HOME/mise, then
+      # ~/.cache/mise, since mise installs a tarball it verified before from there under the fault.
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-mises-install-directory-is-taken-away-again
       - name: Take mise's install away again, so the faulted install must read the copy
-        run: rm -rf "$HOME/.local/share/mise"
+        run: |
+          set -euo pipefail
+          dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+          cache=${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}
+          for path in "$dir" "$cache"; do
+            if [ -z "$path" ] || [ "$path" = / ]; then
+              echo "::error::mise's data or cache directory resolves to '$path', which this step does not remove" >&2
+              exit 1
+            fi
+          done
+          rm -rf -- "$dir" "$cache"
+          echo "$dir is gone, mise's own binary with it, and so is mise's download cache $cache"
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-stand-in-curl-what-it-shortens-and-why-it-is-installed-at-this-position
       - name: Shorten the ladder of every fetch this job arranges to fail
@@ -449,7 +471,7 @@ jobs:
       - name: Record the Helm install from its copy
         run: .github/scripts/tool-fallback-installed-versions.sh .github/actions/install-helm '${{ steps.head-helm.outcome }}' ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-golangci-lint-shellcheck-conftest-oras-and-jv-install-reads-the-copies
+      # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-mise-tool-install-reads-the-copies
       - id: head-mise-rows
         timeout-minutes: 11
         uses: ./.github/actions/install-mise
@@ -551,6 +573,22 @@ jobs:
         env:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
 
+      - name: Take actionlint's install away, so its control installs rather than finds one
+        run: .github/scripts/ci-tools-proof.sh take-mise-install actionlint
+
+      - id: mark-nowhere-actionlint
+        name: Mark when the install with nowhere to go for actionlint began
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - id: nowhere-actionlint
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-mise
+        with:
+          tools: rows
+        env:
+          CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
+
       - name: Take ShellCheck's install away, so its control installs rather than finds one
         run: .github/scripts/ci-tools-proof.sh take-mise-install shellcheck
 
@@ -584,7 +622,7 @@ jobs:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-control-step-reads-the-clock-as-well
-      - name: Check all five mise-row installs with nowhere to go failed, and failed in their own time
+      - name: Check all six mise-row installs with nowhere to go failed, and failed in their own time
         env:
           JV: ${{ steps.nowhere-jv.outcome }}
           JV_AT: ${{ steps.mark-nowhere-jv.outputs.at }}
@@ -592,13 +630,15 @@ jobs:
           ORAS_AT: ${{ steps.mark-nowhere-oras.outputs.at }}
           CONFTEST: ${{ steps.nowhere-conftest.outcome }}
           CONFTEST_AT: ${{ steps.mark-nowhere-conftest.outputs.at }}
+          ACTIONLINT: ${{ steps.nowhere-actionlint.outcome }}
+          ACTIONLINT_AT: ${{ steps.mark-nowhere-actionlint.outputs.at }}
           SHELLCHECK: ${{ steps.nowhere-shellcheck.outcome }}
           GOLANGCI_LINT: ${{ steps.nowhere-golangci-lint.outcome }}
           SHELLCHECK_AT: ${{ steps.mark-nowhere-shellcheck.outputs.at }}
           GOLANGCI_LINT_AT: ${{ steps.mark-nowhere-golangci-lint.outputs.at }}
-        run: .github/scripts/tool-fallback-nowhere-controls.sh jv oras conftest shellcheck golangci-lint
+        run: .github/scripts/tool-fallback-nowhere-controls.sh jv oras conftest actionlint shellcheck golangci-lint
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-thirty-corrupted-payloads-and-case-1-of-them
+      # why: .github/ci-notes/ci-job-tool-fallback.md#the-thirty-two-corrupted-payloads-and-case-1-of-them
       - name: Corrupt crane for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt crane
 
@@ -613,7 +653,7 @@ jobs:
       - name: Read the crane-primary case
         run: .github/scripts/ci-tools-proof.sh report crane-primary --outcome ${{ steps.crane-primary.outcome }} --row crane --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 2 of 30: crane's second source serves one byte changed, after the primary — the real
+      # Case 2 of 32: crane's second source serves one byte changed, after the primary — the real
       # host, which the fault holds — did not serve them at all.
       - name: Corrupt crane for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt crane
@@ -628,7 +668,7 @@ jobs:
       - name: Read the crane-second-source case
         run: .github/scripts/ci-tools-proof.sh report crane-second-source --outcome ${{ steps.crane-second-source.outcome }} --row crane --expect-source ghcr-mirror
 
-      # Case 3 of 30: changie's primary serves one byte changed.
+      # Case 3 of 32: changie's primary serves one byte changed.
       - name: Corrupt changie for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt changie
 
@@ -643,7 +683,7 @@ jobs:
       - name: Read the changie-primary case
         run: .github/scripts/ci-tools-proof.sh report changie-primary --outcome ${{ steps.changie-primary.outcome }} --row changie --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 4 of 30: changie's second source serves one byte changed.
+      # Case 4 of 32: changie's second source serves one byte changed.
       - name: Corrupt changie for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt changie
 
@@ -657,16 +697,27 @@ jobs:
       - name: Read the changie-second-source case
         run: .github/scripts/ci-tools-proof.sh report changie-second-source --outcome ${{ steps.changie-second-source.outcome }} --row changie --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-6-of-30-and-what-the-case-before-it-left
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-6-of-32-and-what-the-case-before-it-left
       - name: Corrupt the jj copy for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt jj
 
       # mise itself goes with it, from bin/ of that directory, so install-mise must fetch mise too.
+      # The directory is the one mise and install-mise read: MISE_DATA_DIR, then
+      # $XDG_DATA_HOME/mise, then ~/.local/share/mise. mise's download cache goes too, for the
+      # reason the first removal of this job gives.
       - name: Remove mise's data directory, so its install must reach the faulted host
         run: |
           set -euo pipefail
-          rm -rf "$HOME/.local/share/mise"
-          echo "$HOME/.local/share/mise is gone, mise's own binary with it, so install-mise must fetch mise and mise must install jj rather than find either installed"
+          dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+          cache=${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}
+          for path in "$dir" "$cache"; do
+            if [ -z "$path" ] || [ "$path" = / ]; then
+              echo "::error::mise's data or cache directory resolves to '$path', which this step does not remove" >&2
+              exit 1
+            fi
+          done
+          rm -rf -- "$dir" "$cache"
+          echo "$dir is gone, mise's own binary with it, and so is mise's download cache $cache, so install-mise must fetch mise and mise must install jj rather than find either installed"
 
       - id: jj-second-source
         continue-on-error: true
@@ -678,7 +729,7 @@ jobs:
       - name: Read the jj-second-source case
         run: .github/scripts/ci-tools-proof.sh report jj-second-source --outcome ${{ steps.jj-second-source.outcome }} --row jj --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-7-of-30-and-the-branch-setup-bun-takes-for-it
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-7-of-32-and-the-branch-setup-bun-takes-for-it
       - name: Corrupt nothing at the origin for the bun-primary case
         run: .github/scripts/ci-tools-proof.sh corrupt
 
@@ -702,7 +753,7 @@ jobs:
       - name: Read the bun-primary case
         run: .github/scripts/ci-tools-proof.sh report bun-primary --outcome ${{ steps.bun-primary.outcome }} --row bun-linux-x64 --expect-source github-release
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-8-of-30-and-why-it-takes-the-bun-pair-away-itself
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-8-of-32-and-why-it-takes-the-bun-pair-away-itself
       - name: Take any Bun away, so the second source must serve this case
         run: rm -f "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
 
@@ -719,7 +770,7 @@ jobs:
       - name: Read the bun-second-source case
         run: .github/scripts/ci-tools-proof.sh report bun-second-source --outcome ${{ steps.bun-second-source.outcome }} --row bun-linux-x64 --expect-source npm
 
-      # Case 9 of 30: elan's primary serves one byte changed, and the copy must stay untried.
+      # Case 9 of 32: elan's primary serves one byte changed, and the copy must stay untried.
       - name: Take elan away for its primary case
         run: rm -rf "$RUNNER_TEMP/elan"
 
@@ -737,7 +788,7 @@ jobs:
       - name: Read the elan-primary case
         run: .github/scripts/ci-tools-proof.sh report elan-primary --outcome ${{ steps.elan-primary.outcome }} --row elan --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 10 of 30: elan's copy serves one byte changed, after the primary — the real host,
+      # Case 10 of 32: elan's copy serves one byte changed, after the primary — the real host,
       # which the fault holds — did not serve them at all.
       - name: Take elan away for its second-source case
         run: rm -rf "$RUNNER_TEMP/elan"
@@ -755,7 +806,7 @@ jobs:
       - name: Read the elan-second-source case
         run: .github/scripts/ci-tools-proof.sh report elan-second-source --outcome ${{ steps.elan-second-source.outcome }} --row elan --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-11-of-30-and-the-digest-the-changed-byte-trips
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-11-of-32-and-the-digest-the-changed-byte-trips
       - name: Corrupt uv for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt uv
 
@@ -770,7 +821,7 @@ jobs:
       - name: Read the uv-primary case
         run: .github/scripts/ci-tools-proof.sh report uv-primary --outcome ${{ steps.uv-primary.outcome }} --row uv --expect-source github-release --expect-untried pypi
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-12-of-30-where-the-changed-byte-is-and-how-each-archive-refuses-it
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-12-of-32-where-the-changed-byte-is-and-how-each-archive-refuses-it
       - name: Corrupt uv for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt uv
 
@@ -784,7 +835,7 @@ jobs:
       - name: Read the uv-second-source case
         run: .github/scripts/ci-tools-proof.sh report uv-second-source --outcome ${{ steps.uv-second-source.outcome }} --row uv --expect-source pypi
 
-      # Case 13 of 30: the docker provider plugin's release asset serves one byte changed, and
+      # Case 13 of 32: the docker provider plugin's release asset serves one byte changed, and
       # get.pulumi.com must stay untried.
       - name: Corrupt the docker provider plugin for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-docker
@@ -800,7 +851,7 @@ jobs:
       - name: Read the pulumi-docker-primary case
         run: .github/scripts/ci-tools-proof.sh report pulumi-docker-primary --outcome ${{ steps.pulumi-docker-primary.outcome }} --row pulumi-docker --expect-source github-release --expect-untried pulumi-releases
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-14-of-30-and-the-one-payload-the-origin-serves-on-two-routes
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-14-of-32-and-the-one-payload-the-origin-serves-on-two-routes
       - name: Corrupt the docker provider plugin for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-docker
 
@@ -814,7 +865,7 @@ jobs:
       - name: Read the pulumi-docker-second-source case
         run: .github/scripts/ci-tools-proof.sh report pulumi-docker-second-source --outcome ${{ steps.pulumi-docker-second-source.outcome }} --row pulumi-docker --expect-source pulumi-releases
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-15-of-30-and-why-the-untried-reading-is-a-reading
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-15-of-32-and-why-the-untried-reading-is-a-reading
       - name: Corrupt the Pulumi CLI for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-cli
 
@@ -829,7 +880,7 @@ jobs:
       - name: Read the pulumi-cli-primary case
         run: .github/scripts/ci-tools-proof.sh report pulumi-cli-primary --outcome ${{ steps.pulumi-cli-primary.outcome }} --row pulumi-cli --expect-source pulumi-releases --expect-untried github-release
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-16-of-30-and-why-it-is-a-dead-port-rather-than-the-fault
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-16-of-32-and-why-it-is-a-dead-port-rather-than-the-fault
       - name: Corrupt the Pulumi CLI for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-cli
 
@@ -844,7 +895,7 @@ jobs:
       - name: Read the pulumi-cli-second-source case
         run: .github/scripts/ci-tools-proof.sh report pulumi-cli-second-source --outcome ${{ steps.pulumi-cli-second-source.outcome }} --row pulumi-cli --expect-source github-release
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-17-of-30-and-the-seam-a-helm-releases-primary-is-read-through
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-17-of-32-and-the-seam-a-helm-releases-primary-is-read-through
       - name: Corrupt helm for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt helm
 
@@ -859,7 +910,7 @@ jobs:
       - name: Read the helm-primary case
         run: .github/scripts/ci-tools-proof.sh report helm-primary --outcome ${{ steps.helm-primary.outcome }} --row helm --expect-source helm-releases --expect-untried ghcr-mirror
 
-      # Case 18 of 30: helm's copy serves one byte changed, after the primary — get.helm.sh,
+      # Case 18 of 32: helm's copy serves one byte changed, after the primary — get.helm.sh,
       # which the fault holds — did not serve them at all.
       - name: Corrupt helm for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt helm
@@ -874,7 +925,7 @@ jobs:
       - name: Read the helm-second-source case
         run: .github/scripts/ci-tools-proof.sh report helm-second-source --outcome ${{ steps.helm-second-source.outcome }} --row helm --expect-source ghcr-mirror
 
-      # Case 19 of 30: gotestsum's primary serves one byte changed, and the copy must stay untried.
+      # Case 19 of 32: gotestsum's primary serves one byte changed, and the copy must stay untried.
       - name: Corrupt gotestsum for its primary case
         run: .github/scripts/ci-tools-proof.sh corrupt gotestsum
 
@@ -889,7 +940,7 @@ jobs:
       - name: Read the gotestsum-primary case
         run: .github/scripts/ci-tools-proof.sh report gotestsum-primary --outcome ${{ steps.gotestsum-primary.outcome }} --row gotestsum --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 20 of 30: gotestsum's copy serves one byte changed after the fault holds its primary.
+      # Case 20 of 32: gotestsum's copy serves one byte changed after the fault holds its primary.
       - name: Corrupt gotestsum for its second-source case
         run: .github/scripts/ci-tools-proof.sh corrupt gotestsum
 
@@ -903,7 +954,7 @@ jobs:
       - name: Read the gotestsum-second-source case
         run: .github/scripts/ci-tools-proof.sh report gotestsum-second-source --outcome ${{ steps.gotestsum-second-source.outcome }} --row gotestsum --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#cases-21-to-30-the-golangci-lint-shellcheck-conftest-oras-and-jv-sources
+      # why: .github/ci-notes/ci-job-tool-fallback.md#cases-21-to-32-the-six-mise-tools-sources
       - name: Corrupt golangci-lint for its primary case, and take its install away
         run: |
           set -euo pipefail
@@ -923,7 +974,7 @@ jobs:
       - name: Read the golangci-lint-primary case
         run: .github/scripts/ci-tools-proof.sh report golangci-lint-primary --outcome ${{ steps.golangci-lint-primary.outcome }} --row golangci-lint --expect-source github-release --expect-once github-release --expect-untried ghcr-mirror
 
-      # Case 22 of 30: golangci-lint's copy serves one byte changed, after mise's own install and
+      # Case 22 of 32: golangci-lint's copy serves one byte changed, after mise's own install and
       # the row's primary, the real host the fault holds, served nothing.
       - name: Corrupt golangci-lint for its second-source case, and take its install away
         run: |
@@ -946,7 +997,7 @@ jobs:
       - name: Put back the golangci-lint the head's own install left, which no case since replaced
         run: .github/scripts/ci-tools-proof.sh return-mise-install golangci-lint
 
-      # Case 23 of 30: ShellCheck's primary serves one byte changed, and mise's own install refuses
+      # Case 23 of 32: ShellCheck's primary serves one byte changed, and mise's own install refuses
       # it with no copy read; golangci-lint, which the step reads first, is the head's install.
       - name: Corrupt ShellCheck for its primary case, and take its install away
         run: |
@@ -967,7 +1018,7 @@ jobs:
       - name: Read the shellcheck-primary case
         run: .github/scripts/ci-tools-proof.sh report shellcheck-primary --outcome ${{ steps.shellcheck-primary.outcome }} --row shellcheck --expect-source github-release --expect-once github-release --expect-untried ghcr-mirror
 
-      # Case 24 of 30: ShellCheck's copy serves one byte changed after the fault holds its primary.
+      # Case 24 of 32: ShellCheck's copy serves one byte changed after the fault holds its primary.
       - name: Corrupt ShellCheck for its second-source case, and take its install away
         run: |
           set -euo pipefail
@@ -989,7 +1040,51 @@ jobs:
       - name: Put back the ShellCheck the head's own install left, which no case since replaced
         run: .github/scripts/ci-tools-proof.sh return-mise-install shellcheck
 
-      # Case 25 of 30: Conftest's primary serves one byte changed. The other tools are back,
+      # Case 25 of 32: actionlint's primary serves one byte changed, and mise's own install refuses
+      # it with no copy read; golangci-lint and ShellCheck, which the step reads first, are the
+      # head's installs again.
+      - name: Corrupt actionlint for its primary case, and take its install away
+        run: |
+          set -euo pipefail
+          .github/scripts/ci-tools-proof.sh corrupt actionlint
+          .github/scripts/ci-tools-proof.sh take-mise-install actionlint
+
+      - id: actionlint-primary
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-mise
+        with:
+          tools: rows
+        env:
+          CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+
+      - name: Read the actionlint-primary case
+        run: .github/scripts/ci-tools-proof.sh report actionlint-primary --outcome ${{ steps.actionlint-primary.outcome }} --row actionlint --expect-source github-release --expect-once github-release --expect-untried ghcr-mirror
+
+      # Case 26 of 32: actionlint's copy serves one byte changed after the fault holds its primary.
+      - name: Corrupt actionlint for its second-source case, and take its install away
+        run: |
+          set -euo pipefail
+          .github/scripts/ci-tools-proof.sh corrupt actionlint
+          .github/scripts/ci-tools-proof.sh take-mise-install actionlint
+
+      - id: actionlint-second-source
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-mise
+        with:
+          tools: rows
+        env:
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+
+      - name: Read the actionlint-second-source case
+        run: .github/scripts/ci-tools-proof.sh report actionlint-second-source --outcome ${{ steps.actionlint-second-source.outcome }} --row actionlint --expect-source ghcr-mirror
+
+      - name: Put back the actionlint the head's own install left, which no case since replaced
+        run: .github/scripts/ci-tools-proof.sh return-mise-install actionlint
+
+      # Case 27 of 32: Conftest's primary serves one byte changed. The other tools are back,
       # so mise reaches Conftest and must refuse its checksum without reading the copy.
       - name: Corrupt Conftest for its primary case, and take its install away
         run: |
@@ -1010,7 +1105,7 @@ jobs:
       - name: Read the conftest-primary case
         run: .github/scripts/ci-tools-proof.sh report conftest-primary --outcome ${{ steps.conftest-primary.outcome }} --row conftest --expect-source github-release --expect-once github-release --expect-untried ghcr-mirror
 
-      # Case 26 of 30: Conftest's copy serves one byte changed after the fault holds its primary.
+      # Case 28 of 32: Conftest's copy serves one byte changed after the fault holds its primary.
       - name: Corrupt Conftest for its second-source case, and take its install away
         run: |
           set -euo pipefail
@@ -1032,7 +1127,7 @@ jobs:
       - name: Put back the Conftest the head's own install left, which no case since replaced
         run: .github/scripts/ci-tools-proof.sh return-mise-install conftest
 
-      # Case 27 of 30: ORAS's primary serves one byte changed. The three tools the step installs
+      # Case 29 of 32: ORAS's primary serves one byte changed. The four tools installed
       # before it are back, so mise reaches ORAS and must refuse its checksum without reading the
       # copy.
       - name: Corrupt ORAS for its primary case, and take its install away
@@ -1054,7 +1149,7 @@ jobs:
       - name: Read the oras-primary case
         run: .github/scripts/ci-tools-proof.sh report oras-primary --outcome ${{ steps.oras-primary.outcome }} --row oras --expect-source github-release --expect-once github-release --expect-untried ghcr-mirror
 
-      # Case 28 of 30: ORAS's copy serves one byte changed after the fault holds its primary.
+      # Case 30 of 32: ORAS's copy serves one byte changed after the fault holds its primary.
       - name: Corrupt ORAS for its second-source case, and take its install away
         run: |
           set -euo pipefail
@@ -1076,7 +1171,7 @@ jobs:
       - name: Put back the ORAS the head's own install left, which no case since replaced
         run: .github/scripts/ci-tools-proof.sh return-mise-install oras
 
-      # Case 29 of 30: jv's primary serves one byte changed. ORAS is back as well, so mise reaches
+      # Case 31 of 32: jv's primary serves one byte changed. ORAS is back as well, so mise reaches
       # jv, the last tool the step installs, and must refuse its checksum without reading the copy.
       - name: Corrupt jv for its primary case, and take its install away
         run: |
@@ -1097,7 +1192,7 @@ jobs:
       - name: Read the jv-primary case
         run: .github/scripts/ci-tools-proof.sh report jv-primary --outcome ${{ steps.jv-primary.outcome }} --row jv --expect-source github-release --expect-once github-release --expect-untried ghcr-mirror
 
-      # Case 30 of 30: jv's copy serves one byte changed after the fault holds its primary.
+      # Case 32 of 32: jv's copy serves one byte changed after the fault holds its primary.
       - name: Corrupt jv for its second-source case, and take its install away
         run: |
           set -euo pipefail
@@ -1119,7 +1214,7 @@ jobs:
       - name: Put back the jv the head's own install left, which no case since replaced
         run: .github/scripts/ci-tools-proof.sh return-mise-install jv
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-thirty-refusals
+      # why: .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-thirty-two-refusals
       - name: Print what every tool answers now
         run: .github/scripts/tool-fallback-final-state.sh
 
@@ -1151,7 +1246,6 @@ jobs:
           "$proof" version-answers oras "$("$oras" version | sed -n 's/^Version: *//p')" ||
             { echo "::error::the ORAS the cold bootstrap installed does not answer the oras row's version" >&2; exit 1; }
           "$proof" refusals github.com
-          "$proof" held-member oras "$("$proof" payload-path oras)" oras "$oras"
           "$proof" record --outcome '${{ steps.cold-oras.outcome }}' --expect-source ghcr-mirror \
             --row oras --caller .github/actions/install-mise:rows --installed "$oras" \
             --member "$("$proof" payload-path oras)" oras --executable

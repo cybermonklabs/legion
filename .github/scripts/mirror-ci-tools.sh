@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Fills the copy of every `second_source: ghcr-mirror` row of .github/ci-tools.yaml in the
 # package that file's `registry:` names.
-# An hour of 504s on GitHub's release assets holds every merge of this repository, because each
-# of those installs reads one source and has nowhere else to go (dispatch://INFRA-1873).
+# A release-asset outage can hold every merge when tool installs have no alternate source.
 # The copy in the package is the second source those installs read, and this script is what puts
 # the bytes in it.
 #
@@ -251,7 +250,7 @@ prepare_oras() {
       ;;
   esac
   if ! ci_tools_fetch "$oras_row" "$archive"; then
-    error "$name: this row needs a push, and no source served the $oras_row row's ORAS to make it with, as the refusal above says. Every row before this one is reported above; nothing is pushed for this one."
+    error "$name: this row needs a push, and preparation of the $oras_row row's ORAS failed, as the refusal above says. Every row before this one is reported above; nothing is pushed for this one."
     exit 1
   fi
   if ! report=$(ci_tools_extract "$archive" oras "$work/oras" "$(ci_tools_field "$oras_row" primary)"); then
@@ -292,6 +291,7 @@ for name in $rows; do
   # The row's own second source word, read with the one reader of it. A read that fails stops
   # this run: a row whose word that reader refuses is a row nothing here can call copied,
   # filled or in need of no copy.
+  ci_tools_source_name "$name" second > /dev/null
   second=$(ci_tools_source_name "$name" second)
   if [ "$second" != ghcr-mirror ]; then
     echo "none $name needs no copy: its second source is $second, which serves the bytes itself"

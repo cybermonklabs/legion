@@ -128,8 +128,7 @@
                     "value": "",
                     "key_line": 16
                   }
-                },
-                "other_keys": []
+                }
               },
               {
                 "type": "dict",
@@ -237,8 +236,7 @@
                     "value": "",
                     "key_line": 30
                   }
-                },
-                "other_keys": []
+                }
               },
               {
                 "type": "dict",
@@ -346,8 +344,7 @@
                     "hostname": null,
                     "key_line": 44
                   }
-                },
-                "other_keys": []
+                }
               },
               {
                 "type": "dict",
@@ -455,8 +452,7 @@
                     "hostname": null,
                     "key_line": 58
                   }
-                },
-                "other_keys": []
+                }
               },
               {
                 "type": "dict",
@@ -568,8 +564,7 @@
                     "hostname": null,
                     "key_line": 72
                   }
-                },
-                "other_keys": []
+                }
               },
               {
                 "type": "dict",
@@ -677,8 +672,7 @@
                     "value": "",
                     "key_line": 86
                   }
-                },
-                "other_keys": []
+                }
               }
             ],
             "key_line": 3
@@ -726,14 +720,12 @@
                     "hostname": null,
                     "key_line": 92
                   }
-                },
-                "other_keys": []
+                }
               }
             ],
             "key_line": 88
           }
-        },
-        "other_keys": []
+        }
       }
     },
     "inputs": [

@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # The gate on .github/ci-tools.yaml: it holds every row to its shape, to the pin that decides
 # which version a job installs, and it refuses any other address for a tool asset in CI's reach.
-# A tool this repository installs from a GitHub release asset has a second source, because an
-# hour of 504s on those assets otherwise holds every merge (dispatch://INFRA-1873), and that
-# manifest is the one place a row's version, its pinned digest and both of its addresses are
-# written.
+# A release-asset outage can hold every merge when tool installs have no alternate source.
+# The manifest is the one place each row's version, pinned digest and source addresses are written.
 #
 # IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so the lint job runs it on every non-draft
 # run, through `mise run ci:lint`.
@@ -20,8 +18,8 @@
 # of an entry — is .github/ci-tools.schema.json, which jv holds the manifest to. Every rule that
 # relates two fields, two rows or two files is rules/conftest/ci-tools/ci_tools.rego, which
 # Conftest holds the tree to. A policy refusal names the file, the line and the remedy; a schema
-# refusal names the node of the manifest's view (below) and the keyword that failed, and each
-# node of that view carries its line.
+# refusal names the node of the manifest's view (below) and the keyword that failed.
+# Mappings carry their own line, and fields carry their mapping key's line as key_line.
 #
 #   1. Shape.
 #      Every row carries `name`, `version`, `digest`, `digest_of`, `primary_source`, `primary`,
@@ -207,9 +205,9 @@
 # included), $REPO_PATHS plugin_download_url with GITHUB_REPOSITORY taken out of its
 # environment (rule 3's own repository is the one the tree carries, not the one a fork's runner
 # was handed), and the Quint pairing. Then .github/scripts/ci-tools-input.py, which holds no
-# rule, reads the manifest with PyYAML and every file the rules read into one JSON document; jv
-# validates that document's view of the manifest against the schema; and
-# `conftest test --combine --parser json` evaluates the policy over the whole document. Both run
+# rule, reads the manifest with PyYAML and every file the rules read into one JSON document.
+# Its mappings and mapping-key facts retain source coordinates. jv validates the manifest view
+# against the schema, and `conftest test --combine --parser json` evaluates the whole document. Both run
 # whatever the other found. The script fails where the collector cannot write its document,
 # where jv refuses or cannot run, where Conftest refuses or cannot run, and where the policy gave
 # no summary line: a policy that is missing, empty or in another namespace judges nothing, and

@@ -1,9 +1,8 @@
 # The tool assets a CI job of this repository installs, one row per asset.
 # Each row names the one pinned digest both of that tool's sources are checked against, where its
 # second source is, and how that source is filled.
-# An hour of 504s on GitHub's release assets holds every merge of this repository, because each of
-# these installs reads one source and has nowhere else to go (dispatch://INFRA-1873).
-# A second source ends that hour; the pinned digest keeps it from widening what a job will run.
+# A release-asset outage can hold every merge when tool installs have no alternate source.
+# A second source keeps installs available; the pinned digest limits which bytes a job will run.
 # No unverified byte enters by either path: both are checked against the one `digest` of the row,
 # the same literal, and a refusal names the source that served the bytes.
 #
@@ -22,17 +21,16 @@
 # docker provider plugin the envoy-infra live tests install,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
-# mise.toml and mise.lock for the golangci-lint, shellcheck, conftest, oras and jv rows: a row's
-# `version` is the version both files hold for that tool, its `digest` the lock's checksum for
-# linux-x64 (for linux-arm64 on an `-aarch64` row) without the `sha256:`, and its `primary` and
-# `mirror_from` the lock's `url` for that platform,
+# mise.toml and mise.lock for golangci-lint, shellcheck, actionlint, conftest, oras and jv.
+# Each version agrees with both files. Each digest is the platform lock's checksum without
+# `sha256:`, and primary and mirror_from equal its URL. Linux arm64 uses the -aarch64 row,
 # and .bun-version for the three bun rows.
 # A row named `<tool>-aarch64` is the arm64 build of the `<tool>` row beside it, for the jobs that
 # run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
 # install action picks one of the two from `uname -m`. The bun rows name their builds the way
 # Bun's own assets do, and answer to .bun-version each.
 # .github/scripts/check-ci-tools.sh holds each row to this file's shape and the older pins above;
-# check:tool-pins in mise.toml holds the ten mise-backed tool rows to their pins, URLs and checksums.
+# check:tool-pins holds all twelve mise-backed rows to their pins, URLs and checksums.
 # .github/scripts/mirror-ci-tools.sh fills each ghcr-mirror copy from the ci-images job.
 #
 # Raising a tool is one commit: the row, its `-aarch64` row where it has one, and the pin they
@@ -63,11 +61,9 @@
 # crane, changie, gotestsum, mise and jj publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
-# golangci-lint, ShellCheck, Conftest, ORAS and jv take a copy too, of the release tarball
-# mise.lock pins: the lint job, which is needed for every merge, installs all five, and both
-# addresses mise.lock holds for that tarball, its `url` and its `url_api`, are GitHub's, one of
-# them the API whose budget no install may spend (dispatch://INFRA-8352/spec, its Decision 1 and
-# R5).
+# golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv also copy their locked release
+# tarballs. The required lint job installs all six. Both the lock's url and url_api use GitHub,
+# so install-mise excludes the API route and retains a verified copy outside the release host.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
@@ -99,7 +95,7 @@
 # get.helm.sh, and `helm-releases` is the word that host is read with.
 #
 # WHY THE BUN, jj AND mise ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE, AND WHY THE
-# golangci-lint, shellcheck, conftest, oras AND jv ROWS PIN THE ARCHIVE.
+# golangci-lint, shellcheck, actionlint, conftest, oras AND jv ROWS PIN THE ARCHIVE.
 # `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all,
 # and mise, which .github/actions/install-jj installs jj with, verifies nothing of the jj binary
 # it builds or downloads.
@@ -111,14 +107,12 @@
 # .github/actions/install-mise installs mise with, downloads one of the release's archives and
 # holds its `sha256` input to the binary it unpacked, not to that archive, and the release's bare
 # binary is the same bytes as the `mise/bin/mise` of each of its archives
-# (dispatch://INFRA-8352/comment/fbc5676f-f6cd-43d0-a819-456f19d94ba8), so the binary is the one
+# (measured on 2026-12-07), so the binary is the one
 # literal that action's input, the copy and the worker image's `ARG MISE_SHA256` can each be held
 # to.
-# The golangci-lint, shellcheck, conftest, oras and jv rows pin the release tarball, whole, and not
-# the binary inside it: mise, which .github/actions/install-mise installs them with, holds the
-# tarball it downloads to the checksum mise.lock carries for it, so the tarball is the literal the
-# primary is checked against, and the copy, which is that tarball whole, is held to the same
-# literal.
+# These six row-backed mise tools pin the whole release tarball, not the executable inside it.
+# mise checks primary archives against mise.lock. The copy contains the same tarball and
+# uses the same digest.
 
 # WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
 # Some bytes CI installs are published in one place and nowhere else, and the manifest must be
@@ -387,7 +381,40 @@ tools:
     mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz
     mirror_member: ""
 
-  # Conftest, installed through mise like the two tools above. check:tool-pins holds these
+  # actionlint, installed through mise like the tools above, from its release tarball through
+  # mise's `aqua:` backend and never built from its Go module, so its install needs no Go.
+  # check:tool-pins holds these two rows to mise.toml and the corresponding linux platform of
+  # mise.lock. Its tarball holds the actionlint binary at the tar root, as Conftest's does.
+  - name: actionlint
+    version: 1.7.12
+    digest: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    digest_of: the release tarball actionlint_1.7.12_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+    mirror_member: ""
+
+  # actionlint for an arm64 runner: the same release, held to mise.lock's linux-arm64 entry.
+  - name: actionlint-aarch64
+    version: 1.7.12
+    digest: 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+    digest_of: the release tarball actionlint_1.7.12_linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # Conftest, installed through mise like the tools above. check:tool-pins holds these
   # two rows to mise.toml and the corresponding linux platform of mise.lock. Its tarball
   # holds the conftest binary at the tar root, not in a wrapping directory.
   - name: conftest
@@ -420,7 +447,7 @@ tools:
     mirror_member: ""
 
   # ORAS, the OCI registry client, which .github/actions/install-mise installs through mise like
-  # the three tools above; check:tool-pins holds these two rows to mise.toml and the corresponding
+  # the tools above; check:tool-pins holds these two rows to mise.toml and the corresponding
   # linux platform of mise.lock. Its release tarball holds the oras binary and LICENSE at the tar
   # root, with no directory around them.
   - name: oras

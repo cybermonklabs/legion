@@ -18,10 +18,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "planted.qrk",
-        "unspecified"
-      ]
+      "expected": ["planted.qrk", "unspecified"]
     },
     {
       "name": "-quality-class",
@@ -49,10 +46,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        ".gitattributes line 5:",
-        "leaves quality-class with no value"
-      ]
+      "expected": [".gitattributes line 5:", "leaves quality-class with no value"]
     },
     {
       "name": "!quality-class",
@@ -80,10 +74,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        ".gitattributes line 5:",
-        "leaves quality-class with no value"
-      ]
+      "expected": [".gitattributes line 5:", "leaves quality-class with no value"]
     },
     {
       "name": "quality-class",
@@ -111,10 +102,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        ".gitattributes line 5:",
-        "leaves quality-class with no value"
-      ]
+      "expected": [".gitattributes line 5:", "leaves quality-class with no value"]
     },
     {
       "name": "quality-class=",
@@ -142,10 +130,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        ".gitattributes line 5:",
-        "leaves quality-class with no value"
-      ]
+      "expected": [".gitattributes line 5:", "leaves quality-class with no value"]
     },
     {
       "name": "nested",
@@ -157,10 +142,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "nested/.gitattributes",
-        "outside the root"
-      ]
+      "expected": ["nested/.gitattributes", "outside the root"]
     },
     {
       "name": "unknown overridden",
@@ -172,11 +154,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        ".gitattributes line 5:",
-        "planted-unknown",
-        "absent from"
-      ]
+      "expected": [".gitattributes line 5:", "planted-unknown", "absent from"]
     },
     {
       "name": "removed jq",
@@ -188,10 +166,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "quality-class=jq",
-        "no line of the root"
-      ]
+      "expected": ["quality-class=jq", "no line of the root"]
     },
     {
       "name": "path 'with spaces.txt'",
@@ -251,9 +226,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     },
     {
       "name": "no final NUL",
@@ -265,9 +238,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     },
     {
       "name": "incomplete triple",
@@ -279,9 +250,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     },
     {
       "name": "fewer paths",
@@ -293,9 +262,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     },
     {
       "name": "more paths",
@@ -307,9 +274,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     },
     {
       "name": "same count omits a path",
@@ -321,9 +286,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "omitted tracked path"
-      ]
+      "expected": ["omitted tracked path"]
     },
     {
       "name": "same count substitutes an unlisted path",
@@ -335,9 +298,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "unlisted path"
-      ]
+      "expected": ["unlisted path"]
     },
     {
       "name": "no paths",
@@ -349,9 +310,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "Git listed no tracked paths"
-      ]
+      "expected": ["Git listed no tracked paths"]
     },
     {
       "name": "no declared class",
@@ -363,9 +322,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "root .gitattributes declares no class value"
-      ]
+      "expected": ["root .gitattributes declares no class value"]
     },
     {
       "name": "missing paths",
@@ -376,9 +333,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     },
     {
       "name": "missing attrs",
@@ -389,9 +344,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     },
     {
       "name": "missing nested",
@@ -402,9 +355,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     },
     {
       "name": "missing gitattributes",
@@ -415,9 +366,7 @@
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     },
     {
       "name": "missing base_gitattributes",
@@ -428,9 +377,7 @@
         "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_ref": "comparison-base"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     },
     {
       "name": "missing base_ref",
@@ -441,9 +388,7 @@
         "gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n",
         "base_gitattributes": "# quality-class=ignored\n.gitattributes quality-class=config\n*.txt quality-class=text\n*.jq quality-class=jq\n"
       },
-      "expected": [
-        "preparation error"
-      ]
+      "expected": ["preparation error"]
     }
   ]
 }

@@ -78,6 +78,13 @@
 # was made from, and the mv writes down, for each move, the filesystem of the file it moves, the
 # filesystem of the directory it moves it into, and the name it moves it to.
 #
+# Set CI_TOOLS_TEST_EVIDENCE_DIR to retain each invocation's sanitized route logs and
+# destination state before a later case changes them. Each numbered directory holds the
+# function name, exit status, paths without queries/fragments, authorization classifications
+# and the destination's type, size and SHA-256 where it is a regular file.
+# No response bodies, credential values, HOME contents or TLS keys are retained.
+# With the variable unset, the harness retains nothing and removes its fixtures as usual.
+#
 # Run from anywhere: .github/scripts/ci-tools.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -356,7 +363,7 @@ CLITOOL=$(digest_of "$work/payloads/clitool.tar.gz")
 ASSET_PATH=github/example/tarred/releases/download/v1.0.0/tarred.tar.gz
 WHEELED_ASSET_PATH=github/example/wheeled/releases/download/v7.0.0/wheeled.tar.gz
 PLUGIN_ASSET_PATH=github/example/plugin/releases/download/v8.0.0/plugin-v8.0.0-linux-amd64.tar.gz
-# The four paths the `url/…` subtree serves, which are the paths of the addresses the rows below
+# The paths the `url/…` subtree serves, which are the paths of the addresses the rows below
 # write: the CI_TOOLS_URL_BASE seam keeps a second_url's path and replaces its scheme and host.
 WHEEL_PATH=url/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl
 PLUGIN_URL_PATH=url/plugins/plugin-v8.0.0-linux-amd64.tar.gz
@@ -494,7 +501,7 @@ tools:
     second_url: https://releases.example.com/plugins/plugin-v8.0.0-linux-amd64.tar.gz
     second_member: ""
     # The one row whose bound is not the 7 every other row carries. The ladder case fetches
-    # this row after a row of 7 and holds the `--max-time` each call was handed to that row's
+    # this row after a row of 7 and holds the --max-time each call was handed to that row's
     # own value, which is what shows the bound follows the row and is no constant.
     max_time: 11
   # A row whose second source serves a .tar.gz it names a member of, which is the member rule on
@@ -642,6 +649,56 @@ origin() {
 # https alone. A case that sets `redirect_http=` runs without it. A case that sets `curl_home` to a
 # directory runs with that directory as HOME, CURL_HOME and XDG_CONFIG_HOME, which is where curl
 # looks for a .curlrc. A case that sets `run_temp` runs with that directory as RUNNER_TEMP.
+evidence_run=0
+# retain_evidence <function> <argument…>: observations only, never a second verdict.
+retain_evidence() {
+  [ -n "${CI_TOOLS_TEST_EVIDENCE_DIR:-}" ] || return 0
+  evidence_run=$((evidence_run + 1))
+  local destination=""
+  case $1 in
+    ci_tools_fetch | ci_tools_fetch_primary | ci_tools_fetch_fallback) destination=$3 ;;
+    ci_tools_extract) destination=$4 ;;
+  esac
+  python3 - "$work" "$CI_TOOLS_TEST_EVIDENCE_DIR" "$evidence_run" "$1" "$status" "$destination" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+import urllib.parse
+
+work, evidence = map(Path, sys.argv[1:3])
+number, function, status, destination = sys.argv[3:]
+saved = evidence / number.zfill(4)
+saved.mkdir(parents=True, exist_ok=False)
+(saved / "function").write_text(function + "\n")
+(saved / "exit").write_text(status + "\n")
+for log in sorted((work / "origins").glob("*/requests.log")):
+    routes = saved / log.parent.name
+    routes.mkdir()
+    (routes / "requests.log").write_text("".join(
+        urllib.parse.urlsplit(line).path + "\n" for line in log.read_text().splitlines()))
+    auth = Path(str(log) + ".auth")
+    if auth.exists():
+        lines = []
+        for line in auth.read_text().splitlines():
+            target, _, credential = line.partition(" ")
+            carried = "none" if credential == "none" else (
+                "expected-bearer" if credential == "Bearer fixture-token" else "other")
+            lines.append(urllib.parse.urlsplit(target).path + " " + carried + "\n")
+        (routes / "requests.auth").write_text("".join(lines))
+if destination:
+    path = Path(destination)
+    (saved / "destination").write_text(str(path).replace(str(work), "<work>") + "\n")
+    state = "missing"
+    if path.is_file():
+        state = "file"
+        (saved / "destination.sha256").write_text(hashlib.sha256(path.read_bytes()).hexdigest() + "  destination\n")
+        (saved / "destination.size").write_text(str(path.stat().st_size) + "\n")
+    elif path.exists():
+        state = "directory" if path.is_dir() else "other"
+    (saved / "destination.state").write_text(state + "\n")
+PY
+}
+
 redirect_http=1
 curl_home=""
 run_temp=""
@@ -661,6 +718,7 @@ run() {
     bash -euo pipefail -c 'source "$1"; "$2" "${@:3}"' bash "$helper" "$@" 2>&1)
   status=$?
   set -e
+  retain_evidence "$@"
 }
 
 # run_with_mktemp <template> <target> <function> <argument…>: that run, with the stand-in mktemp

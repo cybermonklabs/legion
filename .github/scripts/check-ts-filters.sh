@@ -120,8 +120,8 @@
 # untagged tests to them, envoy_go to dispatch_two_builds_go's block.
 #
 # Why ci.yaml's lint job and not ci-filters: the ci-filters job has no Bun and no node_modules -
-# its steps are the checkout, actions/setup-go, check-ci-filters.sh, check-workflow-files.sh,
-# the actionlint step and the ci-ok report - so
+# its steps are the checkout, actions/setup-go, check-ci-filters.sh, testcontainers_links.py,
+# check-workflow-files.sh and the ci-ok report - so
 # `bunx tsc` there would install Bun and the dependency tree first, while lint already runs
 # `bun install --frozen-lockfile` for the Biome pass; lint is gated by no `changes` output, so a
 # change anywhere starts it, which is what a check of every filter needs; and the cost is small

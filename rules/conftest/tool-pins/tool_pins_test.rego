@@ -25,6 +25,7 @@ evaluate(given, manifest) := result if {
 
 with_pins(value) := [{"path": "mise.toml", "contents": {"tools": value}}, fixture[1]]
 with_locks(value) := [fixture[0], {"path": "mise.lock", "contents": {"tools": value}}]
+with_lock_entry(tool, entry) := with_locks(object.union(fixture_locks, {tool: [entry]}))
 changed_rows(name, patch) := array.concat([object.union(row, patch) | some row in fixture_rows; row.name == name], [row | some row in fixture_rows; row.name != name])
 
 named_refusal(result, name, platform) if {
@@ -33,10 +34,28 @@ named_refusal(result, name, platform) if {
 	contains(message, platform)
 }
 
-test_pass_all_ten_rows if {
+# OPA holds each test query to its default five-second deadline.
+# Each row-value case evaluates the optimized policy once per tool on one platform.
+# Pin and lock cases evaluate it once per tool, covering both of that tool's rows.
+# Cases remain separate test rules so malformed values do not share one large query.
+# Explicit cardinalities refuse vacuous coverage when a required tool or row disappears.
+required_rows := required if count(required) > 0
+
+platform_rows(platform) := rows if {
+	rows := {r | some r in required; r.platform == platform}
+	count(rows) == 6
+}
+
+tool_rows := tools if {
+	tools := {r.tool: {row | some row in required; row.tool == r.tool} | some r in required}
+	count(tools) == 6
+}
+
+test_pass_all_twelve_rows if {
 	{r.row | some r in required} == {
 		"golangci-lint", "golangci-lint-aarch64",
 		"shellcheck", "shellcheck-aarch64",
+		"actionlint", "actionlint-aarch64",
 		"conftest", "conftest-aarch64",
 		"oras", "oras-aarch64",
 		"jv", "jv-aarch64",
@@ -44,185 +63,217 @@ test_pass_all_ten_rows if {
 	count(evaluate(fixture, fixture_rows)) == 0
 }
 
-# Conftest's verify runs each test under OPA's default deadline of 5 s a test, and sets no other.
-# So each check that walks the required tuples is a helper that takes one tool and walks that
-# tool's two platform rows, with one test per tool: every row and value is still exercised, and
-# no test evaluates the policy for all ten rows.
-golangci_lint_tool := "aqua:golangci/golangci-lint"
-shellcheck_tool := "aqua:koalaman/shellcheck"
-conftest_tool := "aqua:open-policy-agent/conftest"
-oras_tool := "aqua:oras-project/oras"
-jv_tool := "aqua:santhosh-tekuri/jsonschema"
-
-# The required tuples of one tool, its two platform rows. A tool `required` does not hold has
-# none, so a helper given it fails rather than passing with nothing walked.
-required_of(tool) := found if {
-	found := {r | some r in required; r.tool == tool}
-	count(found) == 2
-}
-
-# The per-tool tests name these five tools, which must be every tool `required` holds: a tool
-# added there fails this test until it has tests of its own.
-test_per_tool_tests_name_every_required_tool if {
-	{r.tool | some r in required} == {golangci_lint_tool, shellcheck_tool, conftest_tool, oras_tool, jv_tool}
-}
-
-each_row_field_mismatch(tool) if {
-	every r in required_of(tool) {
-		every field in ["version", "digest", "primary", "mirror_from"] {
-			named_refusal(evaluate(fixture, changed_rows(r.row, {field: "different"})), r.row, r.platform)
-		}
+# One row's field set to value, with every other row unchanged.
+row_field_refused(field, value, platform) if {
+	every r in platform_rows(platform) {
+		named_refusal(evaluate(fixture, changed_rows(r.row, {field: value})), r.row, r.platform)
 	}
 }
 
-test_each_row_field_mismatch_golangci_lint if each_row_field_mismatch(golangci_lint_tool)
-test_each_row_field_mismatch_shellcheck if each_row_field_mismatch(shellcheck_tool)
-test_each_row_field_mismatch_conftest if each_row_field_mismatch(conftest_tool)
-test_each_row_field_mismatch_oras if each_row_field_mismatch(oras_tool)
-test_each_row_field_mismatch_jv if each_row_field_mismatch(jv_tool)
-
-# Keep each field of each tool as a separate test: every row and malformed value is still
-# exercised, and no test puts more than the 12 policy evaluations of one field of one tool's two
-# rows under one Conftest test deadline.
-malformed_row_field_refused(field, tool) if {
-	every r in required_of(tool) {
-		every value in [null, "", 123, [], {}] {
-			named_refusal(evaluate(fixture, changed_rows(r.row, {field: value})), r.row, r.platform)
-		}
-		rows_without_field := [object.remove(row, {field}) | some row in fixture_rows]
-		named_refusal(evaluate(fixture, rows_without_field), r.row, r.platform)
+# The field removed from every row is one input, and its refusals name each row.
+row_field_missing_refused(field) if {
+	result := evaluate(fixture, [object.remove(row, {field}) | some row in fixture_rows])
+	every r in required_rows {
+		named_refusal(result, r.row, r.platform)
 	}
 }
 
-test_row_version_missing_or_malformed_golangci_lint if malformed_row_field_refused("version", golangci_lint_tool)
-test_row_version_missing_or_malformed_shellcheck if malformed_row_field_refused("version", shellcheck_tool)
-test_row_version_missing_or_malformed_conftest if malformed_row_field_refused("version", conftest_tool)
-test_row_version_missing_or_malformed_oras if malformed_row_field_refused("version", oras_tool)
-test_row_version_missing_or_malformed_jv if malformed_row_field_refused("version", jv_tool)
-test_row_digest_missing_or_malformed_golangci_lint if malformed_row_field_refused("digest", golangci_lint_tool)
-test_row_digest_missing_or_malformed_shellcheck if malformed_row_field_refused("digest", shellcheck_tool)
-test_row_digest_missing_or_malformed_conftest if malformed_row_field_refused("digest", conftest_tool)
-test_row_digest_missing_or_malformed_oras if malformed_row_field_refused("digest", oras_tool)
-test_row_digest_missing_or_malformed_jv if malformed_row_field_refused("digest", jv_tool)
-test_row_primary_missing_or_malformed_golangci_lint if malformed_row_field_refused("primary", golangci_lint_tool)
-test_row_primary_missing_or_malformed_shellcheck if malformed_row_field_refused("primary", shellcheck_tool)
-test_row_primary_missing_or_malformed_conftest if malformed_row_field_refused("primary", conftest_tool)
-test_row_primary_missing_or_malformed_oras if malformed_row_field_refused("primary", oras_tool)
-test_row_primary_missing_or_malformed_jv if malformed_row_field_refused("primary", jv_tool)
-test_row_mirror_from_missing_or_malformed_golangci_lint if malformed_row_field_refused("mirror_from", golangci_lint_tool)
-test_row_mirror_from_missing_or_malformed_shellcheck if malformed_row_field_refused("mirror_from", shellcheck_tool)
-test_row_mirror_from_missing_or_malformed_conftest if malformed_row_field_refused("mirror_from", conftest_tool)
-test_row_mirror_from_missing_or_malformed_oras if malformed_row_field_refused("mirror_from", oras_tool)
-test_row_mirror_from_missing_or_malformed_jv if malformed_row_field_refused("mirror_from", jv_tool)
+test_row_version_mismatch_x64 if row_field_refused("version", "different", "linux-x64")
+test_row_version_mismatch_arm64 if row_field_refused("version", "different", "linux-arm64")
+test_row_version_null_x64 if row_field_refused("version", null, "linux-x64")
+test_row_version_null_arm64 if row_field_refused("version", null, "linux-arm64")
+test_row_version_empty_x64 if row_field_refused("version", "", "linux-x64")
+test_row_version_empty_arm64 if row_field_refused("version", "", "linux-arm64")
+test_row_version_number_x64 if row_field_refused("version", 123, "linux-x64")
+test_row_version_number_arm64 if row_field_refused("version", 123, "linux-arm64")
+test_row_version_array_x64 if row_field_refused("version", [], "linux-x64")
+test_row_version_array_arm64 if row_field_refused("version", [], "linux-arm64")
+test_row_version_object_x64 if row_field_refused("version", {}, "linux-x64")
+test_row_version_object_arm64 if row_field_refused("version", {}, "linux-arm64")
+test_row_version_missing if row_field_missing_refused("version")
 
-missing_and_duplicate_rows(tool) if {
-	every r in required_of(tool) {
-		missing := [row | some row in fixture_rows; row.name != r.row]
-		named_refusal(evaluate(fixture, missing), r.row, r.platform)
+test_row_digest_mismatch_x64 if row_field_refused("digest", "different", "linux-x64")
+test_row_digest_mismatch_arm64 if row_field_refused("digest", "different", "linux-arm64")
+test_row_digest_null_x64 if row_field_refused("digest", null, "linux-x64")
+test_row_digest_null_arm64 if row_field_refused("digest", null, "linux-arm64")
+test_row_digest_empty_x64 if row_field_refused("digest", "", "linux-x64")
+test_row_digest_empty_arm64 if row_field_refused("digest", "", "linux-arm64")
+test_row_digest_number_x64 if row_field_refused("digest", 123, "linux-x64")
+test_row_digest_number_arm64 if row_field_refused("digest", 123, "linux-arm64")
+test_row_digest_array_x64 if row_field_refused("digest", [], "linux-x64")
+test_row_digest_array_arm64 if row_field_refused("digest", [], "linux-arm64")
+test_row_digest_object_x64 if row_field_refused("digest", {}, "linux-x64")
+test_row_digest_object_arm64 if row_field_refused("digest", {}, "linux-arm64")
+test_row_digest_missing if row_field_missing_refused("digest")
+
+test_row_primary_mismatch_x64 if row_field_refused("primary", "different", "linux-x64")
+test_row_primary_mismatch_arm64 if row_field_refused("primary", "different", "linux-arm64")
+test_row_primary_null_x64 if row_field_refused("primary", null, "linux-x64")
+test_row_primary_null_arm64 if row_field_refused("primary", null, "linux-arm64")
+test_row_primary_empty_x64 if row_field_refused("primary", "", "linux-x64")
+test_row_primary_empty_arm64 if row_field_refused("primary", "", "linux-arm64")
+test_row_primary_number_x64 if row_field_refused("primary", 123, "linux-x64")
+test_row_primary_number_arm64 if row_field_refused("primary", 123, "linux-arm64")
+test_row_primary_array_x64 if row_field_refused("primary", [], "linux-x64")
+test_row_primary_array_arm64 if row_field_refused("primary", [], "linux-arm64")
+test_row_primary_object_x64 if row_field_refused("primary", {}, "linux-x64")
+test_row_primary_object_arm64 if row_field_refused("primary", {}, "linux-arm64")
+test_row_primary_missing if row_field_missing_refused("primary")
+
+test_row_mirror_from_mismatch_x64 if row_field_refused("mirror_from", "different", "linux-x64")
+test_row_mirror_from_mismatch_arm64 if row_field_refused("mirror_from", "different", "linux-arm64")
+test_row_mirror_from_null_x64 if row_field_refused("mirror_from", null, "linux-x64")
+test_row_mirror_from_null_arm64 if row_field_refused("mirror_from", null, "linux-arm64")
+test_row_mirror_from_empty_x64 if row_field_refused("mirror_from", "", "linux-x64")
+test_row_mirror_from_empty_arm64 if row_field_refused("mirror_from", "", "linux-arm64")
+test_row_mirror_from_number_x64 if row_field_refused("mirror_from", 123, "linux-x64")
+test_row_mirror_from_number_arm64 if row_field_refused("mirror_from", 123, "linux-arm64")
+test_row_mirror_from_array_x64 if row_field_refused("mirror_from", [], "linux-x64")
+test_row_mirror_from_array_arm64 if row_field_refused("mirror_from", [], "linux-arm64")
+test_row_mirror_from_object_x64 if row_field_refused("mirror_from", {}, "linux-x64")
+test_row_mirror_from_object_arm64 if row_field_refused("mirror_from", {}, "linux-arm64")
+test_row_mirror_from_missing if row_field_missing_refused("mirror_from")
+
+each_row_missing_refused(platform) if {
+	every r in platform_rows(platform) {
+		named_refusal(evaluate(fixture, [row | some row in fixture_rows; row.name != r.row]), r.row, r.platform)
+	}
+}
+
+test_each_row_missing_x64 if each_row_missing_refused("linux-x64")
+test_each_row_missing_arm64 if each_row_missing_refused("linux-arm64")
+
+each_row_duplicated_refused(platform) if {
+	every r in platform_rows(platform) {
 		duplicate := array.concat(fixture_rows, [row | some row in fixture_rows; row.name == r.row])
 		named_refusal(evaluate(fixture, duplicate), r.row, r.platform)
 	}
 }
 
-test_missing_and_duplicate_rows_golangci_lint if missing_and_duplicate_rows(golangci_lint_tool)
-test_missing_and_duplicate_rows_shellcheck if missing_and_duplicate_rows(shellcheck_tool)
-test_missing_and_duplicate_rows_conftest if missing_and_duplicate_rows(conftest_tool)
-test_missing_and_duplicate_rows_oras if missing_and_duplicate_rows(oras_tool)
-test_missing_and_duplicate_rows_jv if missing_and_duplicate_rows(jv_tool)
+test_each_row_duplicated_x64 if each_row_duplicated_refused("linux-x64")
+test_each_row_duplicated_arm64 if each_row_duplicated_refused("linux-arm64")
 
-pin_moves_without_rows(tool) if {
-	every r in required_of(tool) {
-		given := with_pins(object.union(fixture_pins, {r.tool: "1.2.4"}))
-		named_refusal(evaluate(given, fixture_rows), r.row, r.platform)
+# The pin and the lock entry are a tool's, so the two rows of one tool share each input: one
+# evaluation per tool, whose refusals name each row of that tool.
+tool_rows_refused(result, rows) if {
+	every r in rows {
+		named_refusal(result, r.row, r.platform)
 	}
 }
 
-test_pin_moves_without_rows_golangci_lint if pin_moves_without_rows(golangci_lint_tool)
-test_pin_moves_without_rows_shellcheck if pin_moves_without_rows(shellcheck_tool)
-test_pin_moves_without_rows_conftest if pin_moves_without_rows(conftest_tool)
-test_pin_moves_without_rows_oras if pin_moves_without_rows(oras_tool)
-test_pin_moves_without_rows_jv if pin_moves_without_rows(jv_tool)
-
-missing_and_malformed_pins(tool) if {
-	every r in required_of(tool) {
-		given := with_pins(object.remove(fixture_pins, {r.tool}))
-		named_refusal(evaluate(given, fixture_rows), r.row, r.platform)
-		every value in [null, "", 123, [], {}] {
-			bad := with_pins(object.union(fixture_pins, {r.tool: value}))
-			named_refusal(evaluate(bad, fixture_rows), r.row, r.platform)
-		}
+pin_refused(value) if {
+	every tool, rows in tool_rows {
+		tool_rows_refused(evaluate(with_pins(object.union(fixture_pins, {tool: value})), fixture_rows), rows)
 	}
 }
 
-test_missing_and_malformed_pins_golangci_lint if missing_and_malformed_pins(golangci_lint_tool)
-test_missing_and_malformed_pins_shellcheck if missing_and_malformed_pins(shellcheck_tool)
-test_missing_and_malformed_pins_conftest if missing_and_malformed_pins(conftest_tool)
-test_missing_and_malformed_pins_oras if missing_and_malformed_pins(oras_tool)
-test_missing_and_malformed_pins_jv if missing_and_malformed_pins(jv_tool)
+test_pin_moves_without_rows if pin_refused("1.2.4")
+test_pin_null if pin_refused(null)
+test_pin_empty if pin_refused("")
+test_pin_number if pin_refused(123)
+test_pin_array if pin_refused([])
+test_pin_object if pin_refused({})
 
-missing_and_malformed_lock_entries(tool) if {
-	every r in required_of(tool) {
-		given := with_locks(object.remove(fixture_locks, {r.tool}))
-		named_refusal(evaluate(given, fixture_rows), r.row, r.platform)
-		every value in [null, {}, [], [null], [{}, {}]] {
-			bad := with_locks(object.union(fixture_locks, {r.tool: value}))
-			named_refusal(evaluate(bad, fixture_rows), r.row, r.platform)
-		}
+test_pin_missing if {
+	every tool, rows in tool_rows {
+		tool_rows_refused(evaluate(with_pins(object.remove(fixture_pins, {tool})), fixture_rows), rows)
 	}
 }
 
-test_missing_and_malformed_lock_entries_golangci_lint if missing_and_malformed_lock_entries(golangci_lint_tool)
-test_missing_and_malformed_lock_entries_shellcheck if missing_and_malformed_lock_entries(shellcheck_tool)
-test_missing_and_malformed_lock_entries_conftest if missing_and_malformed_lock_entries(conftest_tool)
-test_missing_and_malformed_lock_entries_oras if missing_and_malformed_lock_entries(oras_tool)
-test_missing_and_malformed_lock_entries_jv if missing_and_malformed_lock_entries(jv_tool)
-
-each_locked_version_mismatch_or_missing(tool) if {
-	every r in required_of(tool) {
-		every value in ["1.2.4", null, "", 123] {
-			entry := object.union(fixture_locks[r.tool][0], {"version": value})
-			given := with_locks(object.union(fixture_locks, {r.tool: [entry]}))
-			named_refusal(evaluate(given, fixture_rows), r.row, r.platform)
-		}
+lock_entries_refused(value) if {
+	every tool, rows in tool_rows {
+		tool_rows_refused(evaluate(with_locks(object.union(fixture_locks, {tool: value})), fixture_rows), rows)
 	}
 }
 
-test_each_locked_version_mismatch_or_missing_golangci_lint if each_locked_version_mismatch_or_missing(golangci_lint_tool)
-test_each_locked_version_mismatch_or_missing_shellcheck if each_locked_version_mismatch_or_missing(shellcheck_tool)
-test_each_locked_version_mismatch_or_missing_conftest if each_locked_version_mismatch_or_missing(conftest_tool)
-test_each_locked_version_mismatch_or_missing_oras if each_locked_version_mismatch_or_missing(oras_tool)
-test_each_locked_version_mismatch_or_missing_jv if each_locked_version_mismatch_or_missing(jv_tool)
+test_lock_entries_null if lock_entries_refused(null)
+test_lock_entries_object if lock_entries_refused({})
+test_lock_entries_empty if lock_entries_refused([])
+test_lock_entries_null_entry if lock_entries_refused([null])
+test_lock_entries_two if lock_entries_refused([{}, {}])
 
-missing_and_malformed_platforms(tool) if {
-	every r in required_of(tool) {
-		key := sprintf("platforms.%s", [r.platform])
-		entry := object.remove(fixture_locks[r.tool][0], {key})
-		given := with_locks(object.union(fixture_locks, {r.tool: [entry]}))
-		named_refusal(evaluate(given, fixture_rows), r.row, r.platform)
-		every value in [null, "", [], {}, {"url": ""}, {"url": "different", "checksum": "not-sha256"}, {"url": "different", "checksum": null}] {
-			bad_entry := object.union(object.remove(fixture_locks[r.tool][0], {key}), {key: value})
-			bad := with_locks(object.union(fixture_locks, {r.tool: [bad_entry]}))
-			named_refusal(evaluate(bad, fixture_rows), r.row, r.platform)
-		}
+test_lock_entries_missing if {
+	every tool, rows in tool_rows {
+		tool_rows_refused(evaluate(with_locks(object.remove(fixture_locks, {tool})), fixture_rows), rows)
 	}
 }
 
-test_missing_and_malformed_platforms_golangci_lint if missing_and_malformed_platforms(golangci_lint_tool)
-test_missing_and_malformed_platforms_shellcheck if missing_and_malformed_platforms(shellcheck_tool)
-test_missing_and_malformed_platforms_conftest if missing_and_malformed_platforms(conftest_tool)
-test_missing_and_malformed_platforms_oras if missing_and_malformed_platforms(oras_tool)
-test_missing_and_malformed_platforms_jv if missing_and_malformed_platforms(jv_tool)
-
-test_native_inputs_missing_or_malformed if {
-	every i in [0, 1] {
-		given := [file | some j, file in fixture; j != i]
-		count(evaluate(given, fixture_rows)) > 0
-		every value in [null, "", [], 123, {}] {
-			bad := array.concat([object.union(object.remove(file, {"contents"}), {"contents": value}) | some j, file in fixture; j == i], [file | some j, file in fixture; j != i])
-			count(evaluate(bad, fixture_rows)) > 0
-		}
+locked_version_refused(value) if {
+	every tool, rows in tool_rows {
+		entry := object.union(fixture_locks[tool][0], {"version": value})
+		tool_rows_refused(evaluate(with_lock_entry(tool, entry), fixture_rows), rows)
 	}
 }
+
+test_locked_version_mismatch if locked_version_refused("1.2.4")
+test_locked_version_null if locked_version_refused(null)
+test_locked_version_empty if locked_version_refused("")
+test_locked_version_number if locked_version_refused(123)
+
+# The row's platform is removed before a bad value replaces it, since object.union would
+# merge an object value into the fixture's platform rather than replace it.
+platform_key(r) := sprintf("platforms.%s", [r.platform])
+without_platform(r) := object.remove(fixture_locks[r.tool][0], {platform_key(r)})
+
+platform_refused(value, platform) if {
+	every r in platform_rows(platform) {
+		entry := object.union(without_platform(r), {platform_key(r): value})
+		named_refusal(evaluate(with_lock_entry(r.tool, entry), fixture_rows), r.row, r.platform)
+	}
+}
+
+test_platform_null_x64 if platform_refused(null, "linux-x64")
+test_platform_null_arm64 if platform_refused(null, "linux-arm64")
+test_platform_empty_x64 if platform_refused("", "linux-x64")
+test_platform_empty_arm64 if platform_refused("", "linux-arm64")
+test_platform_array_x64 if platform_refused([], "linux-x64")
+test_platform_array_arm64 if platform_refused([], "linux-arm64")
+test_platform_object_x64 if platform_refused({}, "linux-x64")
+test_platform_object_arm64 if platform_refused({}, "linux-arm64")
+test_platform_empty_url_x64 if platform_refused({"url": ""}, "linux-x64")
+test_platform_empty_url_arm64 if platform_refused({"url": ""}, "linux-arm64")
+test_platform_bad_checksum_x64 if platform_refused({"url": "different", "checksum": "not-sha256"}, "linux-x64")
+test_platform_bad_checksum_arm64 if platform_refused({"url": "different", "checksum": "not-sha256"}, "linux-arm64")
+test_platform_null_checksum_x64 if platform_refused({"url": "different", "checksum": null}, "linux-x64")
+test_platform_null_checksum_arm64 if platform_refused({"url": "different", "checksum": null}, "linux-arm64")
+
+platform_missing_refused(platform) if {
+	every r in platform_rows(platform) {
+		named_refusal(evaluate(with_lock_entry(r.tool, without_platform(r)), fixture_rows), r.row, r.platform)
+	}
+}
+
+test_platform_missing_x64 if platform_missing_refused("linux-x64")
+test_platform_missing_arm64 if platform_missing_refused("linux-arm64")
+
+# The native inputs with the one at path left out.
+native_inputs_without(path) := others if {
+	some i, file in fixture
+	file.path == path
+	others := [other | some j, other in fixture; j != i]
+}
+
+# The native input at path left out.
+native_input_missing_refused(path) if count(evaluate(native_inputs_without(path), fixture_rows)) > 0
+
+# The native input at path parsed to a value that is no object.
+native_input_malformed_refused(path, value) if {
+	count(evaluate(array.concat([{"path": path, "contents": value}], native_inputs_without(path)), fixture_rows)) > 0
+}
+
+test_mise_toml_missing if native_input_missing_refused("mise.toml")
+test_mise_toml_null if native_input_malformed_refused("mise.toml", null)
+test_mise_toml_empty if native_input_malformed_refused("mise.toml", "")
+test_mise_toml_array if native_input_malformed_refused("mise.toml", [])
+test_mise_toml_number if native_input_malformed_refused("mise.toml", 123)
+test_mise_toml_object if native_input_malformed_refused("mise.toml", {})
+
+test_mise_lock_missing if native_input_missing_refused("mise.lock")
+test_mise_lock_null if native_input_malformed_refused("mise.lock", null)
+test_mise_lock_empty if native_input_malformed_refused("mise.lock", "")
+test_mise_lock_array if native_input_malformed_refused("mise.lock", [])
+test_mise_lock_number if native_input_malformed_refused("mise.lock", 123)
+test_mise_lock_object if native_input_malformed_refused("mise.lock", {})
 
 test_manifest_rows_missing_or_malformed if {
 	every value in [null, "", {}, [], [null]] {
@@ -245,6 +296,5 @@ test_specific_fail_closed_diagnostics if {
 	has_message(evaluate(missing_pin, fixture_rows), "expected a version string for row conftest")
 	tool := "aqua:open-policy-agent/conftest"
 	entry := object.remove(fixture_locks[tool][0], {"platforms.linux-x64"})
-	missing_platform := with_locks(object.union(fixture_locks, {tool: [entry]}))
-	has_message(evaluate(missing_platform, fixture_rows), "expected a platform entry with a URL and sha256 checksum")
+	has_message(evaluate(with_lock_entry(tool, entry), fixture_rows), "expected a platform entry with a URL and sha256 checksum")
 }

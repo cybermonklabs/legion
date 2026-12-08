@@ -1,20 +1,19 @@
-# The one pin of each tool CI installs with mise (dispatch://INFRA-8352/spec, its R4).
+# The one pin of each tool CI installs with mise.
 # mise.lock holds what `mise install --locked` installs of them on linux-x64, linux-arm64,
-# macos-x64 and macos-arm64: the release tarballs of golangci-lint, ShellCheck, Conftest, ORAS and
-# jv with their checksums, and actionlint's version alone, since mise builds it from its Go module.
-# jv is the validator santhosh-tekuri/jsonschema releases, so its pin names that repository.
-# Each of those five release tarballs has a second source in .github/ci-tools.yaml, one row per
-# linux platform. check:tool-pins holds those rows to these versions and the lock's URLs and
-# checksums; install-mise installs all six tools.
+# macos-x64 and macos-arm64: each tool's release tarball with its checksum, through mise's
+# aqua backend. No tool is compiled from its Go module.
+# jv is released by santhosh-tekuri/jsonschema, so its pin names that repository.
+# Each of the six tools has two Linux fallback rows in .github/ci-tools.yaml.
+# check:tool-pins holds those twelve rows to these versions and the lock's URLs and checksums.
 [tools]
 "aqua:golangci/golangci-lint" = "2.15.0"
 "aqua:koalaman/shellcheck" = "0.11.0"
-"go:github.com/rhysd/actionlint/cmd/actionlint" = "1.7.12"
+"aqua:rhysd/actionlint" = "1.7.12"
 "aqua:open-policy-agent/conftest" = "0.71.1"
 "aqua:oras-project/oras" = "1.4.0"
 "aqua:santhosh-tekuri/jsonschema" = "6.0.3"
 
-# The repository's one list of checks (dispatch://INFRA-8352/spec, R2 and R3): each check task runs
+# The repository's one list of checks: each check task runs
 # its tool's own command with its configuration file in the repository. ci:lint is the lint job's
 # checks, which that job runs as `mise run --continue-on-error ci:lint`, and check:fast is every
 # check task, which the check before a push runs. No task installs or downloads anything: tools
@@ -23,13 +22,13 @@
 # GOTOOLCHAIN=local for Go, --no-install for Bun, GIT_NO_LAZY_FETCH=1 for the Git checks).
 # A task with `sources` has `outputs = []` too: with `sources` and no `outputs`, mise skips the
 # task while its sources are unchanged and so reuses an old verdict, while with `outputs = []` it
-# runs the task on every invocation, and `sources` only select it for `mise run --affected`
-# (Decision 9). A task whose inline run uses bash runs under `shell = "bash -c"` with pipefail, as
+# runs the task on every invocation, and `sources` only select it for `mise run --affected`.
+# A task whose inline run uses bash runs under `shell = "bash -c"` with pipefail, as
 # mise's own task shell is `sh -o errexit -c`. .github/scripts/check-bun-version.sh refuses a line
 # of this file that starts with `bun `.
 
 # Git resolves effective classes; Rego checks those NUL records and every root declaration.
-# Until INFRA-8361 adds the class table, the allowed values are the base's declared set.
+# Until the root ARCHITECTURE.md holds a class table, the allowed values are the base's declared set.
 [tasks."check:census"]
 description = "Every tracked path has a quality-class value, and declared classes equal the base's set"
 run = ".github/scripts/census-input.sh"
@@ -49,10 +48,8 @@ conftest verify --policy rules/conftest/ci-tools --data rules/conftest/ci-tools/
 # Both inputs are TOML, including mise.lock despite its suffix. The manifest is native YAML
 # data (data.tools), not a third combined input forced through the TOML parser.
 [tasks."check:tool-pins"]
-description = "The ten row-backed tool assets equal mise.toml's pins and mise.lock's versions, checksums and URLs"
-shell = "bash -c"
+description = "The twelve row-backed assets equal mise.toml's pins and mise.lock's versions, checksums and URLs"
 run = '''
-set -euo pipefail
 conftest verify --policy rules/conftest/tool-pins --data .github/ci-tools.yaml
 conftest test --combine --parser toml --policy rules/conftest/tool-pins --data .github/ci-tools.yaml mise.toml mise.lock
 '''
@@ -112,13 +109,15 @@ outputs = []
 # from a task's `dir`, so the `cd` keeps them at the root. golangci-lint takes a lock, and a
 # second run started while one holds it fails after 5 seconds, so a later golangci-lint task runs
 # after this one (`depends`) or passes --allow-parallel-runners.
-# The `sources` hold every file the boundary step's filter read (.github/ci-gates/lint.go_notices.py):
-# every Go file but the tools module's, every go.mod and go.sum, the workspace, every file of
-# packages/envoy (the configuration, the list, cmd/dispatch-modules with its baseline, and the files
-# beside each package's source), the module notes, the mode script with the fetch it runs, and the
-# pin of golangci-lint here, with its lock. node_modules holds none of them and is taken out, since
-# mise walks the sources on every run: with Bun's install in place, the walk alone took 39 s with
-# node_modules in it and 3 s without, in an issue pod.
+# The `sources` hold the inputs of the task's three parts: every Go file but the tools module's,
+# every go.mod and go.sum, and the workspace, from which dispatch-modules is built and which
+# golangci-lint loads; every file of packages/envoy (the configuration, the list,
+# cmd/dispatch-modules with its baseline, and the files beside each package's source); the module
+# notes, which check and prove read; this file and its lock, which pin the golangci-lint that
+# prove and the lint run; and the mode script with the fetch it runs, which choose between check
+# and check --exact. node_modules holds none of them and is taken out, since mise walks the
+# sources on every run: with Bun's install in place, the walk alone took 39 s with node_modules in
+# it and 3 s without, in a gVisor issue pod.
 [tasks."check:golangci-boundaries"]
 description = "Dispatch reaches Envoy through public packages: dispatch-modules check and prove, then golangci-lint's boundary rules"
 env = { GOPROXY = "off", GOTOOLCHAIN = "local" }
@@ -178,7 +177,7 @@ outputs = []
 
 # The guides' semantic line breaks, with Bun's auto-install off, so Bun installs no package that
 # node_modules lacks. No `sources`: the test holds the list of guides, and a copy here would be a
-# second list. It lasts until dispatch://INFRA-8359 replaces the checker (Decision 10).
+# second list. It lasts until a markdownlint rule replaces the checker.
 [tasks."check:guide-line-breaks"]
 description = "The guides keep one sentence per line, a blank line before each list item, and no item over one screen"
 run = "bun --no-install test scripts/semantic-line-breaks.guides.test.ts"

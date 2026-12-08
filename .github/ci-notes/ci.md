@@ -1053,13 +1053,10 @@ ci.yaml's tool-fallback and tool-fallback-arm jobs, the live proof of the second
 source every tool install reads when the first source does not serve the bytes:
 the manifest that names both sources of each row, the fetch helper every install
 goes through, the filler and the gate beside it, the rig and the fault proxy it
-drives, the eleven actions it installs through (install-jj installs mise through
-install-mise, which the jobs also run themselves for golangci-lint, ShellCheck,
-Conftest, ORAS and jv), the four files a row's version is pinned in that the job
-itself reads (.bun-version for the bun rows, the worker image's Dockerfile for
-mise, jj and uv, and mise.toml and mise.lock, which install-mise's
-`mise install --locked` reads, for golangci-lint, ShellCheck, Conftest, ORAS and
-jv).
+drives, and their actual installer actions and scripts. install-jj prepares mise through
+install-mise, which also installs golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv.
+The jobs read .bun-version, the worker Dockerfile's mise/jj/uv pins, and mise.toml with
+mise.lock for the six row-backed mise tools.
 packages/envoy/infra/internal/pulumitest/pulumitest.go, whose
 `const DockerPluginVersion` the gate holds the pulumi-docker row's version to,
 and packages/envoy/loadtest/cluster/render-nats.sh, whose `HELM=` line the gate
@@ -1542,7 +1539,9 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * a tool with no arm64 row in .github/ci-tools.yaml: the Pulumi CLI, its docker plugin and
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
-    (ci-images), mise and jj (pi-shared) and elan (formal-models) are;
+    (ci-images), mise and jj (pi-shared), mise, golangci-lint, ShellCheck, actionlint and Conftest
+    (lint, through install-mise and the golangci-lint-aarch64, shellcheck-aarch64,
+    actionlint-aarch64 and conftest-aarch64 rows) and elan (formal-models) are;
   * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
     none, and runs on arm64);
@@ -1853,9 +1852,10 @@ edited-migrations-base.sh finds: the filter generation and the paths-filter step
 envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the formal-models
 job's step "Select models" (.github/workflows/ci-job-formal-models.yaml), which selects the
-models a change reaches at `ci` depth from it, the lint job's
-daemon API contract check and its ShellCheck step, which both read the commit the job's step
-"Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
+models a change reaches at `ci` depth from it, the lint job's daemon API contract check and
+its check:census and check:shellcheck tasks, which all read the commit the job's step
+"Find main's commit under this merge group" found once (the tasks through
+MISE_AFFECTED_BASE), the tool-fallback job's checkout of the
 merge base for its negative control, the ratchet of dispatch-ui's clone gate
 (packages/dispatch/web/scripts/clone-gate.ts), which reads the base's clone baseline,
 priority-conflicts, which holds every pull request of the range to the approved and queued
@@ -2831,6 +2831,9 @@ and on a merge group its step "Find main's commit under this merge group", fetch
 origin with git, as the check's lazy blob reads do, with no token. The pull request's text is the
 `pr-title` job's, which declares the scopes its own routes read.
 
+The check tasks of the root mise.toml, which the job runs as `mise run --continue-on-error ci:lint`, read the checkout and the base commit the job fetched, and none reads a credential or the GitHub API.
+The install-mise action gives the standard mise action no token (`github_token: ""`) and sends mise's requests to api.github.com to a closed port, so the install needs no scope either.
+
 ## The census of file classes and the ShellCheck error gate
 
 The root .gitattributes gives every tracked path one value of the attribute `quality-class`: its class.
@@ -2843,27 +2846,56 @@ file of a kind no line names, under one of those directories, keeps the fallback
 packages/daemon/docker/ that is `shell`, which ShellCheck then reads. So a new kind of file there
 needs its own line.
 
-The check:census task of the root mise.toml refuses each tracked path whose class has no value: unspecified, unset (`-quality-class`) or set with no value (a bare `quality-class`).
-It also refuses a tracked .gitattributes outside the root and a root declaration that leaves the class with no value.
-It compares every declared class value, including an overridden declaration, with the comparison base's declared set and refuses a difference in either direction.
-CI prepares the base's .gitattributes blob before the pool starts, so the task reads it without a lazy fetch.
+The check:census task of the root mise.toml runs .github/scripts/census-input.sh, which only collects the inputs, and a Conftest policy in Rego, rules/conftest/census/census.rego, which holds every rule.
+The script writes each Git output to a file of its own: the complete `git ls-files -z` path list, the NUL-separated triples of `git check-attr -z --stdin quality-class` over that list, `git ls-files -z '*/.gitattributes'`, and `git show <base>:.gitattributes`, beside a copy of the root .gitattributes.
+The base is MISE_AFFECTED_BASE, or HEAD where that is unset or empty.
+When a Git command fails, the script stops with exit 2 and a line that names the command, before the policy runs.
+It exports GIT_NO_LAZY_FETCH=1, so a base commit or blob that the clone lacks fails as a missing preparation, and Git fetches nothing.
+Only then does `jq -n --rawfile` build one JSON document from those files, with the string keys `paths`, `attrs`, `nested`, `gitattributes`, `base_gitattributes` and `base_ref`, the base's name for the messages.
+Git's NUL-separated outputs stay raw until the policy splits them, since a path may hold spaces, colons and newlines.
+The script then runs `conftest verify --policy rules/conftest/census --data rules/conftest/census/fixtures.json`, the policy's own tests (rules/conftest/census/census_test.rego) over fixtures built with the script's own jq filter, and `conftest test --parser json --policy rules/conftest/census` over that one document, with no `--combine`, so the policy reads the document's keys from `input`; it exits 1 on a refusal.
+The script needs Git and jq on PATH: jq is the runner's and the worker image's, as Git is, and mise.toml does not pin it.
+The script holds no rule, but one fault of it is no refusal of the policy: a script that left the same tracked path out of both `paths` and `attrs` would write a narrower document that is still consistent.
+So its harness, .github/scripts/census-input.test.sh, runs it on real Git in a scratch repository, with a stand-in `conftest` that keeps the document it is given, and holds that document to what the fixture was built to hold: every tracked path with Git's own value, the nested .gitattributes, the base's blob where it differs from HEAD's, HEAD's with no base, and a stop naming the command for a failing `git show` or `git check-attr`.
+The harness runs in the test job, and the policy's own tests run in `conftest verify`.
 
-The check:shellcheck task runs the ShellCheck pinned by mise.toml with `--norc --severity=error --format=gcc`.
+The policy refuses each tracked path whose effective class has no value: unspecified, unset (`-quality-class`) or set with no value (a bare `quality-class`, or `quality-class=`), named by its path.
+It refuses a tracked .gitattributes outside the root: one could move files into or out of `shell` where the ShellCheck sweep below, which watches the root file alone, cannot see it.
+It refuses each token of the root .gitattributes that leaves the class with no value (`-quality-class`, `!quality-class`, a bare `quality-class` or `quality-class=`), named by its line, even where a later line sets a value.
+It reads the declared set, every value of a `quality-class=` token on a line of the root file that is not a comment, overridden or not, and compares it with the declared set of .gitattributes at the base.
+It refuses a declared value that the base lacks, named by its line, and a base value that no line declares, named by the value.
+With no base set, the base is HEAD, and that comparison holds by construction.
+It also fails closed on its input: a document that is not one object of those six string keys, a Git output that does not end in a NUL, a `git ls-files` that listed no path, a check-attr answer that is not one triple for each listed path, a listed path that check-attr left out or a path it answered for that `git ls-files` did not list, a record of another attribute, and a root or base .gitattributes that declares no class value.
+
+The allowed values are the base's declared set: no table or list of classes stands beside .gitattributes, and the census reads no ARCHITECTURE.md.
+So a change can neither add nor remove a class value, since its declared set must equal its base's.
+A new kind of file takes an existing class, with a line of its own that sets that value.
+A change that writes a class table into the root ARCHITECTURE.md adds the table's text to the census's document and its values to the policy, in that same change.
+CI prepares the base's .gitattributes blob before the pool starts (the lint job's step "Prepare the comparison base's file classes", with Git's lazy fetch still on), so the task reads it with lazy fetch off.
+
+The check:shellcheck task runs .github/scripts/check-shellcheck.sh, which runs the ShellCheck 0.11.0 that mise.toml pins with `--norc --severity=error --format=gcc`.
+The files are those of the `shell` class, `git ls-files ':(attr:quality-class=shell)'`.
 With MISE_AFFECTED_BASE set, it selects the `shell`-class files that `git diff --name-only --no-renames --diff-filter=d <base> HEAD` names.
-It reads the whole class when that diff changes .gitattributes, mise.toml, mise.lock or .github/workflows/ci-job-lint.yaml.
+It reads the whole class when that diff changes .gitattributes, mise.toml, mise.lock or .github/workflows/ci-job-lint.yaml, each of which can change what the class holds or how ShellCheck runs.
 With no base, or an empty base, it reads the whole class.
-An empty `shell` class or a base the clone lacks fails the task rather than passing without reading files.
+An empty `shell` class or a base the clone lacks fails the task with exit 2 before ShellCheck runs, rather than passing without reading files.
+The script's harness, .github/scripts/check-shellcheck.test.sh, runs in the test job.
 
-The lint job sets MISE_AFFECTED_BASE to the merge commit's first parent on a pull request and to main's commit under the group on a merge group.
-Its base-fetch step finishes before the pool starts, so the tasks fetch no commit with a depth.
-On a dispatched or scheduled run the base is empty and ShellCheck reads the whole class.
+The lint job sets MISE_AFFECTED_BASE to the merge ref's first parent on a pull request, the commit GitHub built the merge ref on, and to main's commit under the group on a merge group.
+The step that queues the mise command prints the base it sets.
+On a pull request the base is that first parent and not the event's `pull_request.base.sha`, which is older than the first parent whenever main moved since the branch's base (#the-commit-a-change-is-measured-against): a diff from it also lists files that main changed, and the first parent gives the change's own files.
+The lint job's base-fetch step finishes before the pool starts, so the tasks fetch no commit with a depth.
+On a dispatched or scheduled run the base is empty, ShellCheck reads the whole class, and the census compares with HEAD.
 The daemon API contract check stays a separate pooled command, conditional on `JOB_STATUS` being `success`.
-The census and ShellCheck run through `mise run --continue-on-error ci:lint`, so either task still runs when the other fails.
+The census and ShellCheck run through `mise run --continue-on-error ci:lint`, which runs every task and fails naming each one that failed, so each task still runs when another fails.
 The mise command is queued under `!cancelled()`, so an earlier plain-step failure does not skip it.
+In a checkout, `mise run check:fast` runs the same tasks, with the base a contributor sets in MISE_AFFECTED_BASE or none.
 
-ShellCheck runs once per file, in `git ls-files` order, with `--` before the file's name and no more processes at once than the machine has CPUs.
+ShellCheck runs once per file, in `git ls-files` order, with `--` before the file's name and no more processes at once than the machine has CPUs (`getconf _NPROCESSORS_ONLN`).
 Each process holds only the input of that file, rather than accumulating every file's input in one process.
-The task passes through the highest ShellCheck exit status and names each file whose status is above 1, or whose process left no recorded status.
+Measured with ShellCheck 0.11.0 on 4 CPUs in that order, the whole class took 137 s at four at once with a peak of 2.58 GiB, and the largest file, .github/scripts/check-ci-filters.test.sh, peaks at 2.30 GiB alone.
+The task exits with the highest status that any ShellCheck process returned: 0, 1 for findings, and 2 to 4 for ShellCheck's own errors, 2 for a file it cannot read.
+It names each file whose status is above 1, and a file whose process left no recorded status counts as 2, named.
 ShellCheck prints its own findings; the task does not reinterpret them.
 
 ## Dispatch reaches Envoy through public packages
@@ -2886,12 +2918,15 @@ Another `forbidigo` rule, with a message of its own, keeps its own files.
 The configuration sets `run.tests` to false, which keeps the task from loading and type-checking the test files while no rule reads them; a rule set that reads test files turns it on, and these rules leave the test files out by their own file lists either way.
 While `run.tests` is false, the `path` scope rule matches no finding (and `path-except` matches none where no package outside Dispatch's server uses a forbidden handle), so golangci-lint's warning that such a scope rule is unused names no stale exclusion.
 
-The root mise.toml pins golangci-lint, and mise.lock holds its checksummed release tarball for each platform.
-After setup-go and the `go-notices` restore, lint lists the dependencies of `cmd/dispatch-modules`, the packages its patterns name and the proof's extra real imports.
-The install-mise action then installs the tools with `tools: locked`, before the pooled mise command starts.
+The root mise.toml pins golangci-lint 2.15.0, and mise.lock holds its checksummed release tarball for each platform; `prove` reads the pin from that file (`packages/envoy/cmd/dispatch-modules/prove_golangci.go#golangciPinFile`).
+After setup-go and the `go-notices` restore, the plain step "Prepare the Dispatch boundary check's module dependencies" runs `go -C packages/envoy list -deps` of `./cmd/dispatch-modules` and of the packages that `go run ./cmd/dispatch-modules patterns` prints.
+With GOWORK=off, as the proof's own loads run (`packages/envoy/cmd/dispatch-modules/prove_golangci.go#contextEnv`), it lists `./internal/cipher/oauthwire` and `./internal/explaintest` too, the extra real imports of the proof's planted files.
+So the module cache holds every module the task loads, a module that a change adds among them, before the task starts; .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds says why the step runs `go list -deps` and not `go mod download`.
+The install-mise action then installs the tools with `tools: locked`, before the pooled `mise run --continue-on-error ci:lint` starts.
 The task runs with `GOPROXY=off` and `GOTOOLCHAIN=local`, so a missing dependency or toolchain fails rather than downloading during a check.
+A checkout prepares the modules with `go -C packages/envoy mod download`, as the root README.md's Development part says, and runs the task with `mise run check:golangci-boundaries` or within `mise run check:fast`.
 
-Before the pool starts, lint runs `.github/scripts/dispatch-modules-mode.sh` and passes its output as DISPATCH_MODULES_MODE.
+Before the pool starts, lint runs `.github/scripts/dispatch-modules-mode.sh`, which may fetch the checked-out commit with its first parent, and passes its output as DISPATCH_MODULES_MODE.
 The task refuses an unset or empty mode in CI and any value other than `check` or `check --exact`; outside CI an unset or empty mode defaults to `check`.
 It then runs three parts from `packages/envoy`: `go run ./cmd/dispatch-modules` with that mode, `go run ./cmd/dispatch-modules prove --golangci-lint "$(command -v golangci-lint)"`, and `golangci-lint run -c .golangci-boundaries.yml` over the patterns that `go run ./cmd/dispatch-modules patterns` prints.
 It records each part's status and fails at its end when any failed, so one run shows every failure.
@@ -2935,11 +2970,16 @@ A move puts each package under a path that its own module claims, or that no mod
 The one exception is a rename inside the claim of another module that already held the package's directory at the base, which carries the package's own claim.
 Where a map left bytes other than `write`'s, the next pull request that changes an output runs `write` and commits each file it changed, the baseline among them, and a pull request that changes neither output runs `check` and passes.
 
-It is a step of the lint job, not a job of its own.
-A lint check runs on every pull request and in every merge group whatever its job's time (`.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue`), and the lint job already runs on both with Go set up, so the step adds no job, no runner allocation and no queue wait, and repeats no checkout or setup.
-It runs under the notices step's condition: when the `go_notices` filter matched, or when `changes` did not succeed.
-It runs after the go-notices restore, since its go commands write the module cache that restore names (`.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names`), and so reads the modules that entry holds, those the release builds of this same module use among them, rather than downloading them.
-The entry holds no golangci-lint: `ci-caches.yaml`'s notices job, which fills it, neither installs nor runs golangci-lint, so each run builds it.
+It is a task of the lint job, not a job of its own.
+A lint check runs on every pull request and in every merge group whatever its job's time (`.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue`), and the lint job already runs on both with Go set up, so the task adds no job, no runner allocation and no queue wait, and repeats no checkout or setup.
+It runs on every lint run, under no filter, and so do the go-notices restore and the module step before it.
+The module step runs after the go-notices restore, since its go commands write the module cache that restore names (`.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names`), and so lists the modules that entry holds, those the release builds of this same module use among them, rather than downloading them.
+`ci-caches.yaml`'s notices job, which fills that entry, also builds `./cmd/dispatch-modules` and the packages that `patterns` prints, so golangci-lint's load reads a warm build cache.
+The entry holds no golangci-lint: install-mise installs the release binary that mise.toml pins, held to mise.lock's checksum, so no run builds golangci-lint.
+
+golangci-lint takes a lock, `golangci-lint.lock` in the temporary directory, and a second run that cannot take it within 5 seconds fails with "parallel golangci-lint is running" (`acquireFileLock` in golangci-lint v2.15.0's `pkg/commands/run.go`).
+The task passes no `--allow-parallel-runners`.
+So a later task that runs golangci-lint runs after this one, through its `depends`, or passes `--allow-parallel-runners`: started beside it, either run could fail on the other's lock.
 
 Rule 4 of `.github/scripts/check-ci-filters.sh` needs a Run of a gate on the job to claim each go command a step starts.
 The module preparation's `go list -deps` is outside the simple form, so `.github/ci-gates/lint.go_notices.py#GATE` pins that step whole to `.github/scripts/ci_job_reads.py#BOUNDARY_MODULES_SCRIPT`.
@@ -2967,8 +3007,9 @@ counts only the diagnostics the level keeps, so with `--diagnostic-level=error
 --error-on-warnings` a tree whose one fault is a warning exits 0, where the step without the
 level exits 1.
 
-Lint's whole-tree check runs .github/scripts/check-biome-tree.sh, which passes
-`--max-diagnostics=none` and no `--error-on-warnings`. Biome does not read a file of its
+Lint's whole-tree check, the check:biome task of the root mise.toml, runs
+.github/scripts/check-biome-tree.sh, which passes `--max-diagnostics=none` and no
+`--error-on-warnings`. Biome does not read a file of its
 `files.maxSize` or more and says so in one diagnostic, a warning from Biome 2.4.12 (an info
 before), while it exits 0; the script fails naming each such file from that diagnostic, whatever
 its severity mark. `--files-max-size` would not stand in for it: it does not change the limit of a
@@ -2979,7 +3020,10 @@ every skipped file: .github/scripts/check-biome-tree.test.sh's size cases are wh
 ## Why Biome is pinned
 
 Every package.json that names `@biomejs/biome` names it as `2.5.15` exactly, so bun.lock holds one
-Biome and no install moves it. These facts set the pin, and a move of it reads each again.
+Biome and no install moves it. These facts set the pin, and a move of it reads each again. The
+pin stays in package.json and bun.lock, not in the root mise.toml: the check:biome task runs the
+Biome that `bun install` installs, with the patched launcher below, and mise cannot apply that
+patch to a copy of its own.
 
 - 2.4.x has a race in the workspace's file sources (biomejs/biome#10268, fixed by #10774 in
   2.5.2). `insert_source` takes a file source's index from `boxcar::Vec::iter().position()`, which
@@ -3043,16 +3087,12 @@ actions: read and checks: write are the ci-ok-report step's.
 
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
-The live proof of the second source every tool install of this repository now has: it faults
-the host the first source is on, installs all sixteen tools through the source
-.github/ci-tools.yaml names for each, and then serves thirty corrupted payloads and reads
-the refusal of every one of them.
-It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
-nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
-work answers is the hour nobody wants to learn that in (dispatch://INFRA-1873). This
-repository's own principle is that testing means booting and running it, so what says the
-fallback works on the day the assets are down is a job that takes them down and installs
-anyway.
+The live matrix derives every required row/architecture/caller tuple from the manifest and locks.
+It drives actual installers under healthy and faulted source routes, then checks thirty-two
+corrupted-payload refusals, fifteen nowhere installs and two single-source checksum controls.
+A second source needs regular execution: an unavailable copy, a missing seam or a skipped
+digest check otherwise appears only when the primary fails.
+These jobs take the release hosts down and run the actual installers through their alternates.
 
 Once the fault is up, no step of this job needs a GitHub release host to answer.
 Every install that must succeed reads a source the fault does not hold — the ghcr copy, npm,
@@ -3063,7 +3103,7 @@ binary a third party installed seeds mise's install directory from that staged p
 rather than downloading one inside the fault.
 That is what keeps ci-ok green during the very outage this job proves survivable: this job
 is in ci-ok's `needs:`, and its filter selects ci.yaml, .bun-version, the worker image's
-Dockerfile, the manifest and the helper beside it, and the eleven actions, so
+Dockerfile, the manifest, the shared helpers and the installer actions declared by the gates, so
 a step of it that waited on a release host would turn every pull request touching one of
 those files red on exactly the day the fallback is doing its work.
 .github/scripts/ci-tools-proof.sh is the rig, which this job and tool-fallback-arm drive;
@@ -3118,13 +3158,11 @@ and `timeout-minutes: 1` whose action slept 180 s was ended after 72 s, and the 
 it read it as `outcome='failure' conclusion='success'`, so the failure is in the value an
 assertion reads while the job's own result says nothing happened.
 So on a step with no `continue-on-error` a bound is loud: it fails the job. This job's steps
-are in .github/workflows/ci-job-tool-fallback.yaml, and on one of the thirty-five installs
-there whose control passes a step whose `outcome` is `failure`, a bound is silent: a hang
-would satisfy that control and leave the job green, where the job's own ceiling would have
-cancelled it and failed ci-ok. That is why each of those installs is timed as well as read -
-the eleven with nowhere to go by the control steps "Check all nine installs with nowhere to go failed, and failed in their own time" and "Check both mise-row installs with nowhere to go failed, and failed in their own time", the twenty-four corrupted cases by
-`report` itself - and why a new bound on a step some later assertion accepts the failure of
-needs the same treatment or none at all (dispatch://INFRA-2605).
+are in .github/workflows/ci-job-tool-fallback.yaml.
+Its forty-nine expected failures also have independent clocks: fifteen nowhere installs use
+the two control steps, thirty-two corrupted cases use report, and the two single-source
+checksum controls use source-fault-stop.
+Thus a runner timeout cannot impersonate the refusal each control expects.
 
 ## Why the tool-fallback job needs no packages scope
 
@@ -3165,12 +3203,13 @@ The `tool_fallback` filter selects this job, as it selects that one: both drive 
 action over the same manifest through the same helper, so one filter decides both and
 neither can drift from the other. ci-ok reads this job as selected by that filter, and
 .github/scripts/ci_job_reads.py holds a gate of its own on it for what this job reads.
-After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
-changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64, elan-aarch64, golangci-lint-aarch64,
-shellcheck-aarch64, conftest-aarch64, oras-aarch64 and jv-aarch64, the last five through
-.github/actions/install-mise, each installed once from its
-release asset and once under the fault, where each must read its ghcr copy and each install's
-own 504 is read after a probe of its own (the called file's comments say how). Those faulted
+The other arm64 rows include crane, changie, gotestsum, mise, jj, elan and all six mise tools:
+golangci-lint, ShellCheck, actionlint, Conftest, ORAS and jv.
+Healthy callers with seams read staged verified primaries through the origin.
+Healthy Bun, mise and jj downloads without source observations receive byte/version checks only.
+Their source-proven tuples come from fresh installs under the fault, with each refusal logged.
+Both Java/non-Java model actions, the built models consumer, cold ORAS and zsh's real timeout
+child also run. The matrix comparison refuses an omitted tuple. These faulted
 installs read the copies the ci-images job fills, so this job needs that job for order and
 carries `!cancelled()`, as tool-fallback does and for the reason #the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red gives.
 
@@ -3321,6 +3360,11 @@ which and why:
 .github/ci-notes/ci-job-text-checks.md#which-steps-run-in-the-pool-and-which-stay-plain-steps,
 .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order and
 .github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group.
+
+lint's entry `ci-lint` is one command, `mise run --continue-on-error ci:lint`, and mise runs the
+nine check tasks of the root mise.toml inside it (.github/ci-notes/ci-job-lint.md#the-check-tasks-of-the-root-misetoml):
+the pool times and judges that one entry, which fails when mise fails, and mise fails naming each
+task that failed. A checkout runs the same tasks with `mise run check:fast`, outside any pool.
 
 The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
 through the pool and ends with the pool's wait in the same step, since every step those tests need

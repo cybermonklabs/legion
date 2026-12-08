@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "The shape of .github/ci-tools.yaml",
-  "description": "Rule 1 of .github/scripts/check-ci-tools.sh, the part of it one row or entry decides alone. It validates the view of the manifest that .github/scripts/ci-tools-input.py reads with PyYAML, never the YAML file: each node carries kind (mapping, sequence or scalar), type (the Python type PyYAML gave it), value (a scalar's JSON value), text (str(value or \"\").strip(), so a numeric 0, false and null read as empty) and line. A rule that relates two fields, two rows or two files is in rules/conftest/ci-tools.",
+  "description": "Rule 1 of .github/scripts/check-ci-tools.sh, the part one row or entry decides alone. It validates the manifest view collected with PyYAML, not the YAML file. Nodes carry kind, Python type and normalized text (str(value or \"\").strip(), so numeric 0, false and null read as empty). Scalars carry a JSON value. Mappings carry their own line, and fields carry their mapping key's key_line. Rules relating fields, rows or files are in rules/conftest/ci-tools.",
   "type": "object",
   "required": ["path", "state", "root"],
   "properties": {
@@ -13,6 +13,9 @@
     "root": { "$ref": "#/$defs/manifest" }
   },
   "$defs": {
+    "address_source": {
+      "enum": ["github-release", "pypi", "pulumi-releases", "helm-releases"]
+    },
     "mapping": {
       "type": "object",
       "required": ["kind", "fields"],
@@ -115,9 +118,7 @@
                   "type": "object",
                   "required": ["value"],
                   "properties": {
-                    "value": {
-                      "enum": ["github-release", "pypi", "pulumi-releases", "helm-releases"]
-                    }
+                    "value": { "$ref": "#/$defs/address_source" }
                   }
                 },
                 "primary_digest": {
@@ -219,7 +220,7 @@
           "properties": {
             "second_source": {
               "properties": {
-                "value": { "enum": ["github-release", "pypi", "pulumi-releases", "helm-releases"] }
+                "value": { "$ref": "#/$defs/address_source" }
               },
               "required": ["value"]
             }

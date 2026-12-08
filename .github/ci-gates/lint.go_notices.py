@@ -1,15 +1,15 @@
 # The go_notices filter's gate: what job lint reads.
 #
-# The boundary task runs on every lint run under no filter. Its preparation lists the deps of
-# dispatch-modules, the lint's patterns and the proof's extra real imports before GOPROXY=off.
-# Rule 4 of check-ci-filters.sh needs Runs for those go commands, so they replace the old
-# boundary step's Runs here, preserving its Go closure. go list is outside the simple form:
-# pin the module step whole, in build mode (golangci-lint's run.tests is false).
+# The boundary task runs on every lint run under no filter. Its preparation step lists the deps of
+# dispatch-modules, of the lint's patterns and of prove's extra real imports before the task runs
+# with GOPROXY=off. Rule 4 of check-ci-filters.sh needs a Run for each of those go commands, so
+# their Runs are here and go_notices takes their Go closure. go list is outside the simple form:
+# the module step is pinned whole, in build mode (golangci-lint's run.tests is false).
 #
-# The mode script runs in a separate preparation step and still reads the change to the two
-# generated outputs. It and its fetch helper belong to that reader, not to the mise command.
-# No gate reads mise.toml for the ungated task: changing a tool pin alone need not cross-build
-# the release notices.
+# The mode script runs in a preparation step of its own and reads whether the change edits the
+# two generated outputs, .golangci-boundaries.yml and the package list. It and its fetch helper
+# are reads of that step, not of the mise command. No gate reads mise.toml for the ungated task,
+# so a change to a tool pin alone does not cross-build the release notices.
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs(), exact=[
     pinned_step("lint", BOUNDARY_MODULES_STEP, ".", BOUNDARY_MODULES_SCRIPT, [
         (ENVOY, ["./cmd/dispatch-modules"],

@@ -249,6 +249,8 @@ for tuple in \
   "row=golangci-lint-aarch64 arch=aarch64 caller=$mise_rows" \
   "row=shellcheck arch=x86_64 caller=$mise_rows" \
   "row=shellcheck-aarch64 arch=aarch64 caller=$mise_rows" \
+  "row=actionlint arch=x86_64 caller=$mise_rows" \
+  "row=actionlint-aarch64 arch=aarch64 caller=$mise_rows" \
   "row=conftest arch=x86_64 caller=$mise_rows" \
   "row=conftest-aarch64 arch=aarch64 caller=$mise_rows" \
   "row=oras arch=x86_64 caller=$mise_rows" \
@@ -502,6 +504,62 @@ record_call success "$record_dir/tool"
 check "a tool found in place before this install window proves no fresh install" "$(is "$status" 1)"
 check "names the stale object" "$(contains "$out" 'predates this install window')"
 
+# This fixture checks the single-source receipt boundary, not a release installation.
+# The delegated curl is a local stand-in and its payload/digest belong only to this fixture.
+echo "case: a single-source record requires this install's successful exact-URL transfer"
+single="$work/single"
+mkdir -p "$single/bin" "$single/ci-tools-proof"
+printf 'single-source fixture bytes\n' > "$single/payload"
+single_manifest=$(disposable_tree single-source '[]')
+python3 - "$single_manifest" "$single/payload" <<'PY'
+import hashlib
+import sys
+import yaml
+from pathlib import Path
+path = Path(sys.argv[1])
+document = yaml.safe_load(path.read_text())
+for entry in document["no_second_source"]:
+    if "gitleaks" in entry["url"]:
+        entry["digest"] = hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest()
+path.write_text(yaml.safe_dump(document, sort_keys=False))
+PY
+cat > "$single/bin/curl" <<'SH'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -o | --output) cp "$SINGLE_PAYLOAD" "$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+SH
+chmod 755 "$single/bin/curl"
+RUNNER_TEMP="$single" CI_TOOLS_MANIFEST="$single_manifest" GITHUB_PATH="$single/path" \
+  PATH="$single/bin:$PATH" "$rig" source-fault-start gitleaks --observe
+single_record() {
+  status=0
+  out=$(RUNNER_TEMP="$single" CI_TOOLS_MANIFEST="$single_manifest" "$rig" record \
+    --outcome success --row no_second_source:gitleaks --caller .github/scripts/release-push.sh \
+    --installed "$single/installed" --expect-source github-release 2>&1) || status=$?
+}
+cp "$single/payload" "$single/installed"
+single_record
+check "an existing object without a transfer receipt refuses" "$(is "$status" 1)"
+check "the refusal names the missing download observation" "$(contains "$out" 'no successful download observation')"
+single_url=$(<"$single/ci-tools-proof/source-fault-url")
+SINGLE_PAYLOAD="$single/payload" "$single/ci-tools-proof/source-fault-bin/curl" \
+  -o "$single/installed" "$single_url-other"
+single_record
+check "another URL's successful transfer cannot prove the declared source" "$(is "$status" 1)"
+SINGLE_PAYLOAD="$single/payload" "$single/ci-tools-proof/source-fault-bin/curl" \
+  -o "$single/installed" "$single_url"
+single_record
+check "the exact successful transfer and pinned bytes pass" "$(is "$status" 0)"
+check "the record names the actual single source" "$(contains "$out" 'source=github-release exit=0')"
+RUNNER_TEMP="$single" CI_TOOLS_MANIFEST="$single_manifest" "$rig" source-fault-stop gitleaks success
+cp "$single/payload" "$single/installed"
+single_record
+check "a consumed receipt cannot prove a later cached object" "$(is "$status" 1)"
+
 echo "case: the real model installer refuses a pairing mismatch before any download"
 pairing="$work/pairing"
 mkdir -p "$pairing/.github/actions/install-model-tools" "$pairing/.github/scripts" "$pairing/bin"
@@ -700,8 +758,10 @@ printf '#!/bin/sh\nprintf called > "%s"\nexit 77\n' "$roundtrip/copier-called" \
   > "$roundtrip/.github/scripts/mirror-ci-tools.sh"
 for argument in --unknown --registry-binary --base-ref; do
   status=0
-  out=$(bash "$roundtrip/.github/scripts/ci-tools-proof.sh" registry-roundtrip "$argument" 2>&1) || status=$?
-  check "roundtrip refuses $argument without calling the copier" "$(is "$status" 1)"
+  out=$(unset GITHUB_ACTOR GITHUB_TOKEN; bash "$roundtrip/.github/scripts/ci-tools-proof.sh" registry-roundtrip "$argument" 2>&1) || status=$?
+  check "roundtrip refuses $argument" "$(is "$status" 1)"
+  check "the argument refusal identifies $argument" "$(contains "$out" "$argument")"
+  check "the argument refusal never invokes the copier" "$(is "$([ -e "$roundtrip/copier-called" ] && echo yes || echo no)" no)"
 done
 status=0
 out=$(unset GITHUB_ACTOR GITHUB_TOKEN; bash "$roundtrip/.github/scripts/ci-tools-proof.sh" registry-roundtrip 2>&1) || status=$?
@@ -716,8 +776,59 @@ if [ "${CI_TOOLS_PROOF_REGISTRY_BINARY+x}" = x ]; then
     --registry-binary "$CI_TOOLS_PROOF_REGISTRY_BINARY" 2>&1) || status=$?
   printf '%s\n' "$out"
   check "the complete real registry matrix passes" "$(is "$status" 0)"
+  registry_summary="and the complete real registry matrix"
 else
   echo "SKIP: registry is a before-merge proof run by name; set CI_TOOLS_PROOF_REGISTRY_BINARY to the pinned executable"
+  registry_summary="with the real registry matrix skipped"
 fi
 
-summary "ci-tools-proof.sh installation reports, registry refusals, roundtrip arguments and the named real-process registry case"
+# seed-mise-jj must use the data directory mise actually reads.
+# These fixtures preserve MISE_DATA_DIR, XDG_DATA_HOME and HOME precedence coverage.
+fixture_root="$work/root"
+mkdir -p "$fixture_root/.github/scripts" "$fixture_root/packages/daemon/docker"
+cp -- "$rig" "$script_dir/ci-tools.sh" "$fixture_root/.github/scripts/"
+printf 'ARG JJ_TOOL=github:example/jj@0.1.0-fixture.20261207\n' > "$fixture_root/packages/daemon/docker/worker.Dockerfile"
+seed_file="$work/jj"
+printf '#!/bin/sh\nexit 0\n' > "$seed_file"
+chmod 0755 "$seed_file"
+seeded=installs/github-example-jj/0.1.0-fixture.20261207/jj
+
+run_seed() {
+  local case_dir
+  case_dir=$(mktemp -d "$work/seed.XXXXXX")
+  home="$case_dir/home" xdg="$case_dir/xdg" data="$case_dir/data"
+  mkdir -p "$home"
+  local given=(RUNNER_TEMP="$case_dir" HOME="$home")
+  case $1 in
+    xdg) given+=(XDG_DATA_HOME="$xdg") ;;
+    both) given+=(XDG_DATA_HOME="$xdg" MISE_DATA_DIR="$data") ;;
+    neither) ;;
+  esac
+  set +e
+  out=$(env -u MISE_DATA_DIR -u XDG_DATA_HOME "${given[@]}" "$fixture_root/.github/scripts/ci-tools-proof.sh" seed-mise-jj "$seed_file" 2>&1)
+  status=$?
+  set -e
+}
+
+executable() { [ -f "$1" ] && [ -x "$1" ] && echo true || echo false; }
+present() { [ -e "$1" ] && echo true || echo false; }
+
+echo "case: seed-mise-jj with XDG_DATA_HOME set and no MISE_DATA_DIR seeds \$XDG_DATA_HOME/mise"
+run_seed xdg
+check "exits 0" "$(is "$status" 0)"
+check "the seeded jj is executable under \$XDG_DATA_HOME/mise" "$(executable "$xdg/mise/$seeded")"
+check "nothing is seeded under ~/.local/share/mise" "$(is "$(present "$home/.local/share/mise")" false)"
+
+echo "case: seed-mise-jj with both variables set seeds MISE_DATA_DIR"
+run_seed both
+check "exits 0" "$(is "$status" 0)"
+check "the seeded jj is executable under MISE_DATA_DIR" "$(executable "$data/$seeded")"
+check "nothing is seeded under \$XDG_DATA_HOME/mise" "$(is "$(present "$xdg/mise")" false)"
+check "nothing is seeded under ~/.local/share/mise" "$(is "$(present "$home/.local/share/mise")" false)"
+
+echo "case: seed-mise-jj with neither variable set seeds ~/.local/share/mise"
+run_seed neither
+check "exits 0" "$(is "$status" 0)"
+check "the seeded jj is executable under ~/.local/share/mise" "$(executable "$home/.local/share/mise/$seeded")"
+
+summary "ci-tools-proof.sh installation reports, seed-mise-jj, registry refusals and roundtrip arguments $registry_summary"
