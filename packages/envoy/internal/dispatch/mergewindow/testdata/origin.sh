@@ -23,6 +23,8 @@ mkdir -p "$server/o"
 git_fixture init -q --bare "$origin"
 git_fixture -C "$origin" config uploadpack.allowFilter true
 git_fixture -C "$origin" config uploadpack.allowAnySHA1InWant true
+# A push over the file transport starts receive-pack in the origin without the pusher's -c and
+# GIT_CONFIG_* settings, so the origin turns off automatic maintenance in its own configuration.
 git_fixture -C "$origin" config gc.auto 0
 git_fixture -C "$origin" config maintenance.auto false
 
