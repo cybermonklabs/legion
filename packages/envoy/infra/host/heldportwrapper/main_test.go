@@ -1,5 +1,7 @@
 package main
 
+//ci:builds packages/envoy ./cmd/listener buildListener builds . in ../../../cmd/listener (packages/envoy/go.work)
+
 import (
 	"bufio"
 	"fmt"

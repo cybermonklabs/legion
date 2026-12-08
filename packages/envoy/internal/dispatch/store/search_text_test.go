@@ -1,5 +1,7 @@
 package store
 
+//ci:reads packages/envoy/internal/dispatch/store/testdata/search-corpus/** TestSearchTextKeepsEveryLexeme reads each file of its fixed corpus
+
 import (
 	"context"
 	"errors"

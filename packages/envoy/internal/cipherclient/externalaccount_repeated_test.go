@@ -39,7 +39,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient/repeatprobe"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -405,7 +404,6 @@ func TestAnOutOfRangeNumberHidesNothingFromTheCheck(t *testing.T) {
 func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 	t.Parallel()
 	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/auth")
-	list.Dir = testcheckout.Dir(t)
 	out, err := list.Output()
 	if err != nil {
 		t.Fatalf("go list -m cloud.google.com/go/auth: %v", err)

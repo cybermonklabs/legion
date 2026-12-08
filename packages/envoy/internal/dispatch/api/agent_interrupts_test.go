@@ -1,5 +1,8 @@
 package api
 
+//ci:reads packages/contracts/fixtures/agent-stream-stop.json TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession
+//ci:reads packages/contracts/fixtures/agent-interrupt-no-answer.json stopNoAnswerCause
+
 import (
 	"context"
 	"encoding/json"

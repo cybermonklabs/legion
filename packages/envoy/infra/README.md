@@ -935,8 +935,8 @@ no `<hostname>-tailnet-auth-key` or `<hostname>-tailnet-tls` Secret, neither the
 RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two Deployments
 remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
 input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
-`<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_AGENT_TOKEN` and `DISPATCH_SIGNING_KEY`
-alone, since the mode takes no sign-in input.
+`<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and, unless `sharedAgentToken`
+is `false`, `DISPATCH_AGENT_TOKEN`, and nothing else, since the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
 a rule that admits those ranges to port 8766 ([Inputs](#inputs-1)). Its Secret adds
@@ -1403,6 +1403,14 @@ Each refusal names `trustedProxyRanges` and the entry's index, and `clusterOnly`
 Unset, it renders nothing, and Dispatch trusts no proxy.
 An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
+`conversationFrameOrigins`, unset by default, lists the sites that may frame an issue's conversation page (`/issues/<key>/conversation`), such as a dashboard that shows that page in a panel.
+It renders `DISPATCH_CONVERSATION_FRAME_ORIGINS` on the app's container, the entries comma-joined in the order given with one trailing slash trimmed, in every mode that runs the app, right after `DISPATCH_TRUSTED_PROXY_RANGES`, or after the last of Dispatch's address settings where no range renders.
+That page then answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (`packages/envoy/cmd/dispatch/README.md`, `DISPATCH_CONVERSATION_FRAME_ORIGINS`).
+Each entry is an `https` origin written as a browser writes it, on a host of none of Dispatch's own addresses (the canonical address, the front door's name, `servedOrigins` and `formerOrigins`, compared by name at any port), as Dispatch refuses to start on any other.
+Each refusal names `conversationFrameOrigins` and the entry's index, and `clusterOnly` refuses the input.
+Unset, it renders nothing, and the conversation page carries no frame protection, as before the input existed.
+An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, and sends no frame protection on any page.
+
 `loadBalancerSourceRanges` and `networkEndpointGroupName`, unset by default, describe the entrance that serves `publicOrigin` without the tailnet group, and each needs `publicOrigin`.
 Beside the tailnet group or in the sandbox each is refused,
 naming it. `loadBalancerSourceRanges` is the CIDRs the entrance reaches the app's pods from, which
@@ -1728,6 +1736,22 @@ server refuses at its boot; each refusal is a `core.InputError` naming `signingK
 and the position and generation it refuses. Rotating the key is three applies of this input,
 under [The pods](#the-pods).
 
+`sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
+`<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,
+the app's `envoy-dispatch` container reads and the `agentToken` output carries. `false` declares
+no random password `<hostname>-agent-token`, puts no `DISPATCH_AGENT_TOKEN` in the Secret
+`<hostname>-dispatch` or in any container, and makes the output `agentToken` the empty string, so
+Dispatch accepts no shared agent token and every caller presents a credential of its own: a
+personal token, a service-account token, a broker-issued token or a signed-in person's cookie.
+Unset or `true`, the component renders exactly what it rendered before the input existed. On a
+stack that has applied, turning it `false` deletes `<hostname>-agent-token` and rolls the app's
+pods, and an agent that still sends the former token gets `401`, as any unknown bearer does;
+turning it back generates a new token rather than the former one. An `envoyImage` whose
+`envoy-dispatch` still requires `DISPATCH_AGENT_TOKEN`, one built before the Dispatch release that
+makes the setting optional (its `envoy-dispatch settings` marks the setting required), refuses to
+start with the input `false`, so the app's pods never start: set it `false` only with an
+`envoyImage` that carries that release. `clusterOnly` refuses the input by name.
+
 `appCpu` and `appMemory` size the app Deployment's `envoy-dispatch` container, and `proxyCpu` and
 `proxyMemory` its `cloud-sql-proxy` sidecar: plain Kubernetes quantities (`2`, `1500m`; `8Gi`,
 `6144Mi`), each rendered as both its request and its limit. `appCpu` and `appMemory` are 1 CPU and
@@ -1807,7 +1831,7 @@ template does.
 `parentStatusRule`, `false` by default, turns on Dispatch's parent-status rule: `true` renders
 `DISPATCH_PARENT_STATUS_RULE=on` on the `envoy-dispatch` container alone, in every mode that runs
 Dispatch, right after `DISPATCH_SERVER_URL` and the variables that follow it:
-`DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, `DISPATCH_OUTSIDE_ORIGIN` with `outsideOrigin`, `DISPATCH_SIGNIN_PASSKEY` with `signInPasskey`, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges`.
+`DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, `DISPATCH_OUTSIDE_ORIGIN` with `outsideOrigin`, `DISPATCH_SIGNIN_PASSKEY` with `signInPasskey`, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges` and `DISPATCH_CONVERSATION_FRAME_ORIGINS` with `conversationFrameOrigins`.
 With it Dispatch refuses a write that leaves a parent's status out of line with
 its children's, and at boot it runs the one-time fix of the parents and children that break the
 rule. The fix runs once per database, so turning the input off and on again runs nothing: a
@@ -2098,6 +2122,7 @@ tailnet inputs and `iapAudience`,
 a `servedOrigins` or `formerOrigins` entry that is not an origin written as a browser writes it or that shares a host name with another address of Dispatch's (the canonical address, the front door's name, or an entry before it in either list),
 a `servedOrigins` entry that is `http` or whose host Google refuses in a redirect URI while the sign-in inputs are set,
 a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-mapped IPv6 prefix or is `/0`,
+a `conversationFrameOrigins` entry that is not an `https` origin written as a browser writes it or that shares a host name with an address of Dispatch's (the canonical address, the front door's name, a `servedOrigins` or a `formerOrigins` entry),
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside
@@ -2438,7 +2463,9 @@ an unchanged Secret never rolls a pod. The listener's bearer, `ENVOY_API_TOKEN` 
 `envoy-dispatch` sends it as `ENVOY_TOKEN`:
 the two Deployments roll in the same update, and until both have, a call from the app to a
 listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
-output, so a consumer that hands it to its agents passes them the new value too.
+output, so a consumer that hands it to its agents passes them the new value too. With
+`sharedAgentToken: false` there is no such value: no Secret and no container carries
+`DISPATCH_AGENT_TOKEN`, and `agentToken` is the empty string.
 `<hostname>-tailnet-tls` carries no checksum: a renewed certificate rolls no pod.
 
 `DISPATCH_SIGNING_KEY` rotates by a roll too, but the variable holds a key set rather than one
@@ -5778,8 +5805,8 @@ calls too), and its grant adds none of those calls, so the server refuses it the
 ## Changing the module
 
 `AGENTS.md` in this directory gives the rules every change and every component follows. Run each
-go command from `packages/envoy/infra`, which the root `go.work` binds with the repository's other
-Go modules; `./...` from `packages/envoy` does not reach this module.
+go command from `packages/envoy/infra`, whose own `go.work` binds this module and `packages/envoy`;
+`./...` from `packages/envoy` does not reach this module.
 
 ```bash
 gofmt -l .

@@ -17,8 +17,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // RootEnv names the checkout whose packages/envoy is built. A driver that runs one checkout's
@@ -139,9 +137,9 @@ func buildDir() (string, error) {
 func envoyModule() (string, error) {
 	root := os.Getenv(RootEnv)
 	if root == "" {
-		dir, err := testcheckout.Find()
+		dir, err := os.Getwd()
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("read the working directory: %w", err)
 		}
 		for {
 			if _, err := os.Stat(filepath.Join(dir, "packages", "envoy", "go.mod")); err == nil {

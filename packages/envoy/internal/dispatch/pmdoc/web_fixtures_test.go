@@ -8,8 +8,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // checkWebFixture is the `--check` of pmdoc/gen, for the fixture Go writes rather than the ones
@@ -32,7 +30,7 @@ func pmdocSourceDir(t *testing.T) string {
 	if !ok {
 		t.Fatal("this test binary carries no path for web_fixtures_test.go")
 	}
-	return filepath.Dir(testcheckout.Runfile(file))
+	return filepath.Dir(file)
 }
 
 // webFixturePath is where the fixture lands: inside the web app, beside the tests that import

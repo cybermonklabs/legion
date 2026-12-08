@@ -1,5 +1,7 @@
 package classify
 
+//ci:reads packages/contracts/fixtures/hash-gate/** hashGateFact
+
 import (
 	"encoding/json"
 	"os"

@@ -1,5 +1,7 @@
 package prompts
 
+//ci:reads packages/pi-legion/agents/*.md TestEveryTaskAgentARolePromptDispatchesIsShipped stats agents/<name>.md for each task agent
+
 import (
 	"io/fs"
 	"os"

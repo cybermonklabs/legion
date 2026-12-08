@@ -1,5 +1,7 @@
 package tables
 
+//ci:reads .dispatch/architecture/** TestEachModuleOfTheOrderHasOneNote reads the architecture notes under -dispatch-root, their front matter's keys among them.
+
 import (
 	"maps"
 	"os"
@@ -32,8 +34,7 @@ var (
 )
 
 func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
-	root := repositoryRoot(t)
-	repo := os.DirFS(root)
+	repo := os.DirFS(*dispatchRoot)
 	model, err := readArchitectureNotes(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +51,7 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 		case note.Parent != "dispatch-server":
 			problems = append(problems, id+".md has the parent "+note.Parent+", not dispatch-server")
 		default:
-			data, err := os.ReadFile(filepath.Join(root, ArchitectureDir, id+".md"))
+			data, err := os.ReadFile(filepath.Join(*dispatchRoot, ArchitectureDir, id+".md"))
 			if err != nil {
 				t.Fatal(err)
 			}

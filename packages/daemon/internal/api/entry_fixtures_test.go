@@ -1,5 +1,8 @@
 package api
 
+//ci:reads packages/contracts/fixtures/daemon-api/** buildRecords reads each entry's fixture under contracts/, which holds no file until the first entry
+//ci:reads packages/contracts/testdata/entry-fixture-examples/* TestTheCompositionOfTheExampleFixtures reads the examples' base, their entry fixtures and the record they compose
+
 import (
 	"bytes"
 	"cmp"

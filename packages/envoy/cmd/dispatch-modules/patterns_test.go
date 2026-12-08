@@ -1,5 +1,8 @@
 package main
 
+//ci:reads .dispatch/architecture/** TestPatternsPrintsTheCoveringPatterns runs patterns over the real checkout, which reads the module notes through tables.CoverageOf and tables.SameCoverage.
+//ci:reads packages/envoy/** TestPatternsPrintsTheCoveringPatterns reads internal/dispatch/tables/lint-packages.txt and packages/envoy/go.mod, and walks packages/envoy through tables.CoverageOf and tables.SameCoverage.
+
 import (
 	"os"
 	"path/filepath"
@@ -107,10 +110,10 @@ func TestPatternsPrintsTheCoveringPatterns(t *testing.T) {
 
 	t.Run("the real checkout", func(t *testing.T) {
 		t.Parallel()
-		got := printed(t, realEnvoy(t))
+		got := printed(t, realEnvoy)
 		if len(got) == 0 {
 			t.Fatal("patterns prints no pattern over the real checkout")
 		}
-		sameCoverageInOrder(t, realEnvoy(t), got)
+		sameCoverageInOrder(t, realEnvoy, got)
 	})
 }

@@ -10,7 +10,8 @@ import (
 )
 
 // testPGDiskDocExtract is the committed copy of the guide's region this test reads, which
-// internal/textcheck holds to docs/kubernetes.md's own lines.
+// internal/textcheck holds to docs/kubernetes.md's own lines, so this test reads no guide and puts
+// none in its job's filter.
 const testPGDiskDocExtract = "testpg_disk_doc_extract.txt"
 
 // An agent whose test databases vanish in the middle of a run reads docs/kubernetes.md, the guide

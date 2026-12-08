@@ -1,5 +1,7 @@
 package tools
 
+//ci:reads .dependency-cruiser.json TestIntegrationDepcruise runs dependency-cruiser with the root configuration under ../../../..
+
 import (
 	"context"
 	"encoding/json"

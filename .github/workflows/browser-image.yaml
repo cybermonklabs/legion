@@ -1,13 +1,11 @@
 name: Browser Image
 
 on:
-  # ci.yaml's browser-image job calls this file on every run of ci.yaml whose changes job sets
-  # browser_image: where bazel/bazel-select.sh lists this job's unit (BAZEL_UNIT below), and on a
-  # run of every job; ci.yaml runs on no push to main. ci.yaml's call and a manual dispatch of
-  # this file (workflow_dispatch below) are the two paths that push this image.
+  # ci.yaml's browser-image job calls this file on every run of ci.yaml whose changes job selects
+  # browser_image; ci.yaml runs on no push to main. This is the one path that pushes this image.
   # The build decides for itself whether to push (the decide step below), and that decision gates
-  # the push's build itself, so a run whose change leaves the image's bytes as they were pushes
-  # nothing. The targets of the unit the tool reached run whatever that decision says.
+  # the build itself, so a run whose change leaves the image's bytes as they were builds nothing
+  # and pushes nothing.
   workflow_call:
     inputs:
       ci-ok-changes:
@@ -53,18 +51,11 @@ jobs:
     # of run 45689869465, 126 s, the recipe with build-essential. Each step's maximum over the
     # three: 2 s set-up, 17 s checkout, 1 s crane, 0 s row, 1 s decide, 14 s buildx, 1 s login,
     # 71 s build and push, 2 s tag and record, 5 s the second checkout, 0 s the ci-ok report and
-    # 6 s the post steps. The build carries a budget of its own, at 71 s x 1.15 = 82 s -> 2 min,
-    # the floor, where it builds cold. A run whose ci.yaml call lists this job's unit runs the
-    # image target's build first (cold, no Bazel cache: the Bazel set-up 2 s, the target 54 s),
-    # and the build that follows reads its layers from the builder's cache: 12 s there,
-    # 12 s x 1.15 = 14 s -> 1 min, its budget after the target
-    # passed. The two Bazel steps carry none, and count at those maxima. The job's is the larger
-    # of the two paths, with the measured maximum of every other step, 49 s: 49 + 2 + 54 + 60 =
-    # 165 s, and 49 + 120 = 169 s -> 3 min.
-    # A run whose row already names a served digest skips the login and build steps, and their
-    # post steps. Where its call lists no unit, it skips the buildx and Bazel steps too and is
-    # left with 28 s of work at those maxima; where its call lists the unit, the builder and the
-    # image target run, 49 + 2 + 54 = 105 s at most, under the larger path.
+    # 6 s the post steps. One step carries a budget of its own, the build, at 71 s x 1.15 = 82 s
+    # -> 2 min, the floor; the job's is that budget plus the measured maximum of every step
+    # without one, 49 s: 2 min + 49 s -> 3 min. A run whose row already names a served digest
+    # skips the buildx, login and build steps and their post steps, and is left with 28 s of
+    # work at those maxima.
     timeout-minutes: 3
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
@@ -96,12 +87,6 @@ jobs:
       # The commit that is built: the PR head on a pull request (ci.yaml's call; github.sha would
       # be the ephemeral merge commit there), the triggering commit on every other event.
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      # ci.yaml's browser-image job: its one unit, which only that call runs (a caller that passes
-      # no ci-ok-changes lists no unit).
-      BAZEL_UNIT: browser-image/browser-image
-      BAZEL_TARGETS: >-
-        //:browser_image
-        //.github/ci/jobs:browser-image_steps
     outputs:
       digest: ${{ steps.record.outputs.digest }}
       ref: ${{ steps.record.outputs.ref }}
@@ -184,12 +169,13 @@ jobs:
           # `platforms:`, `provenance:` and action pin are as much of the build as the
           # Dockerfile is. The rule is .github/scripts/ci_images.py's recipe_sha256, which rule
           # 10 of .github/scripts/check-ci-images.sh reads the published image's label with, so
-          # the hash this run stamps and the hash that gate demands cannot drift apart. A hash of
-          # the Dockerfile alone (`sha256sum`) would leave every other part of the recipe out: a
-          # change to this file's build step would start the job and build nothing, because the
-          # published label would still match the one file that hash covers. It is printed from
-          # this one run of Python and not a second one beside it, which is a second import of
-          # the same module to say one more line about the same Dockerfile.
+          # the hash this run stamps and the hash that gate demands cannot drift apart. A second
+          # hashing rule here -- `sha256sum` over the Dockerfile alone, which is what stood here
+          # -- left every other part of the recipe out: a change to this file's build step
+          # selected the job through `.github/workflows/ci.yaml#browser_image` filter and then built nothing,
+          # because the published label still matched the one file the hash covered. It is
+          # printed from this one run of Python and not a second one beside it, which is a
+          # second import of the same module to say one more line about the same Dockerfile.
           print(f"source={recipe_sha256(DOCKERFILE, WORKFLOW)}")
           PY
           )
@@ -207,9 +193,8 @@ jobs:
       # 1 to 7 and differ in 8 to 10 — so the row would chase a digest that moved. So this
       # publishes unless the row names a digest AND the image at that digest carries this build
       # recipe's own sha256 in its legion.browser-image.source-sha256 label. This answer decides
-      # the build and not only the push: the login and the build below run on `publish=true` and
-      # on nothing else. The builder runs for them and for the image target, whose Bazel steps
-      # run where ci.yaml's call lists this job's unit (the comment above those steps).
+      # the build and not only the push: the three steps below it run on `publish=true` and on
+      # nothing else.
       # crane reads that label anonymously, before the login step below: the package is public
       # (.github/ci-images.yaml says why). Any failure of that read — a digest the package does
       # not hold, an image with no such label, a registry that answered with an error — leaves
@@ -242,10 +227,9 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "publish=$publish: $why"
 
-      # The builder is the build's and the image target's, so it runs where either does: on
-      # `publish=true`, and where ci.yaml's call lists this job's unit. The registry login is the
-      # push's alone and runs on `publish=true`. Skipped, they save 9 s of the measured sample.
-      - if: steps.decide.outputs.publish == 'true' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
+      # The builder and the registry login are the build's, so they are skipped where it is
+      # (the comment on the build step below): 9 s of the measured sample.
+      - if: steps.decide.outputs.publish == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
@@ -268,29 +252,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The image target: the same build (the context, the Dockerfile, the platform) with no
-      # output, whose data are the context. These two steps run wherever ci.yaml's call lists this
-      # job's unit, whatever the decision above says: a target the tool reached runs, so no
-      # stored label skips a test. bazel-test runs the unit's reached targets alone, except that
-      # //.github/ci/jobs:browser-image_steps is this job's own steps target, so a change reaching
-      # it runs the unit whole (//:browser_image included), and a change reaching //:browser_image
-      # builds it here even where this run pushes nothing. They run on the builder
-      # setup-buildx-action left under the runner's HOME (--test_env=HOME), so a build that
-      # follows reads its layers from that builder's cache.
-      - name: Set up Bazel
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: browser-image
-      - name: Build the image target with Bazel
-        id: image-target
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
-        uses: ./.github/actions/bazel-test
-        with:
-          job: browser-image
-          unit: browser-image
-          flags: --test_env=HOME
-
       # This step runs only on a run that is going to push, which is the whole of what the
       # decision above computes: where the row names a digest and the image at that digest
       # carries this build recipe's own sha256, the package already serves the bytes this build
@@ -299,10 +260,9 @@ jobs:
       # 42429205771, `publish=false … so there is nothing to push` and `apt-get update` in the
       # same log). That put the mirror back in front of the required ci-ok check, which is the
       # failure this image exists to remove, so the gate is on the build itself and not on the
-      # push alone. The steady state of this step is therefore no build at all: it builds when
+      # push alone. The steady state of this job is therefore no build at all: a run builds when
       # the recipe's bytes are not the bytes the pinned image was built from, and does nothing
-      # otherwise. The image target above builds wherever ci.yaml's call lists this job's unit:
-      # where a change reaches it, and on a run that runs every job whole.
+      # otherwise.
       #
       # .github/scripts/check-image-trigger-paths.sh refuses a build gated by anything it cannot
       # evaluate against a path filter, because a build a trigger does not cover is a commit no
@@ -311,21 +271,18 @@ jobs:
       # it is written there, and the short of it is that the term reads the hash of the recipe
       # itself — the build context directory and this workflow — so every path the trigger
       # selects is a path the term reads, and rule 10 of .github/scripts/check-ci-images.sh
-      # refuses a row whose published image was built from other bytes. Whether this job runs at
-      # all is the changes job's Bazel answer (`.github/workflows/ci.yaml#browser_image`), which
-      # that check reads as the image target //:browser_image and holds that target's data to
-      # every file this build receives.
+      # refuses a row whose published image was built from other bytes. The filter that decides
+      # whether this job runs at all is `.github/workflows/ci.yaml#browser_image`, which that check still reads
+      # and still holds to every file this build receives.
       - name: Build and push
         id: build
         if: steps.decide.outputs.publish == 'true'
         # 71 s at most over the three builds the job's comment names, cold: no cache entry to
         # read, the whole apt set and the Playwright base fetched. 71 s x 1.15 = 82 s -> 2 min,
-        # the floor. After the image target passed, the build reads its layers from the
-        # builder's cache, and its budget is 1 min (the job's comment). A mirror slower than that
-        # fails this step by name, which .github/docker/browser.Dockerfile's header accepts of a
-        # stalled mirror. A run at the next head, or `gh run rerun --failed`, builds the image
-        # again.
-        timeout-minutes: ${{ steps.image-target.outcome == 'success' && 1 || 2 }}
+        # the floor. A mirror slower than that fails this step by name, which
+        # .github/docker/browser.Dockerfile's header accepts of a stalled mirror. A run at the
+        # next head, or `gh run rerun --failed`, builds the image again.
+        timeout-minutes: 2
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # provenance: false below only stops the attestation attaching to the pushed image: the
@@ -451,25 +408,23 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # This job's result, and ci-ok itself when this job is that run's last, from the step every
-      # ci.yaml job ends with. ci.yaml calls this workflow on every event it runs on and always
-      # passes `ci-ok-changes`, and ci-ok is required on a pull request and a merge group, so this
-      # reports on every call of ci.yaml rather than on pull requests alone. This step and the
-      # checkout below run on every such call, whether or not this run built anything: a call that
-      # reported nothing would leave ci-ok waiting on a job of its `needs:` that never answered. A
-      # dispatch of this workflow passes no `ci-ok-changes`, belongs to no ci.yaml run and so
-      # reports nothing, as worker-image.yaml's report step does. The build
+      # ci.yaml job ends with. ci.yaml calls this workflow on every event it runs on, and ci-ok is
+      # required on a pull request and a merge group, so this reports on every call rather than
+      # on pull requests alone. This step and the checkout below run
+      # on every call, whether or not this run built anything: a call that reported nothing
+      # would leave ci-ok waiting on a job of its `needs:` that never answered. The build
       # checked out the pull request's head, which may predate that step, so the workspace is
       # first checked out again, .github only, at the commit the run itself checked out
       # (github.sha), whose ci.yaml and report step the rest of the run reads. The image is
       # pushed by now, so nothing reads the build's tree.
-      - if: always() && inputs.ci-ok-changes != ''
+      - if: always()
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
       - name: Report ci-ok when this is the run's last job
-        if: always() && inputs.ci-ok-changes != ''
+        if: always()
         uses: ./.github/actions/ci-ok-report
         with:
           job: browser-image

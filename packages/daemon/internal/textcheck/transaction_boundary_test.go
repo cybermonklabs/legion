@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -579,11 +578,14 @@ func relativePath(dir, file string) string {
 	return file
 }
 
-// moduleDir is the module this test belongs to, two directories above it (the checkout's copy
-// under Bazel, where runfiles are links and go refuses to embed an irregular file).
+// moduleDir is the module this test belongs to, two directories above it.
 func moduleDir(t *testing.T) string {
 	t.Helper()
-	return testcheckout.In(t, filepath.Join("..", ".."))
+	dir, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // plantedTransaction is a file of package daemon that no build sees, which the guard loads in an

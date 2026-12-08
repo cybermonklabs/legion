@@ -18,6 +18,7 @@ import (
 )
 
 const Path = "tests/models/manifest.json"
+const readsPath = "tests/models/reads.txt"
 
 // Error is a manifest refusal, distinct from a missing prerequisite or an output failure.
 type Error struct{ message string }

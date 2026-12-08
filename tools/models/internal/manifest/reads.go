@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // PatchPaths maps the paths in a -p1 unified diff to whether the patch creates them.
@@ -65,6 +66,7 @@ func AbsoluteLinkRefusal(root string, paths map[string]bool) string {
 }
 
 type readPath struct{ path, role string }
+type validationRead struct{ glob, model, role string }
 
 const goModuleDirectory = "Go module directory"
 
@@ -92,7 +94,7 @@ func faultPatchPaths(model object) ([]readPath, error) {
 	return paths, nil
 }
 
-func validationPaths(ctx context.Context, m object, root string) ([]readPath, error) {
+func validationPaths(ctx context.Context, m object, root string, forCopy bool) ([]readPath, error) {
 	var paths []readPath
 	add := func(value any, role string) error {
 		if !relative(value) {
@@ -191,37 +193,56 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 			return nil, errors.New("bad Go test path")
 		}
 		module := filepath.Clean(test.text("module"))
-		paths = append(paths, readPath{module, goModuleDirectory},
-			readPath{filepath.Join(module, "go.mod"), "Go module file"},
-			readPath{filepath.Join(module, test.text("package")), "Go package directory"})
-		if RegularFile(filepath.Join(root, module, "go.mod")) {
+		modFile := filepath.Join(module, "go.mod")
+		hasModule := RegularFile(filepath.Join(root, modFile))
+		paths = append(paths, readPath{module, goModuleDirectory})
+		if forCopy || !hasModule {
+			paths = append(paths, readPath{modFile, "Go module file"})
+		}
+		paths = append(paths, readPath{filepath.Join(module, test.text("package")), "Go package directory"})
+		if hasModule {
 			workspace, err := Workspace(ctx, root, module)
 			if err != nil {
 				return nil, err
 			}
-			for _, local := range workspace.Directories[1:] {
-				paths = append(paths, readPath{local, "Go workspace module"})
-			}
-			// The walk reads each go.mod where Go does: a linked one at its
-			// target, which Resolve names, with each link on the way added to
-			// the inputs.
-			for _, local := range workspace.Directories {
-				pin := filepath.Join(local, "go.mod")
-				read, err := workspace.Resolve(pin)
+			if forCopy {
+				// Nested commands need the full modules to validate every
+				// model. Copy the targets of linked go.mod files too.
+				for _, local := range workspace.Directories[1:] {
+					paths = append(paths, readPath{local, "Go workspace module"})
+				}
+				for _, local := range workspace.Directories {
+					pin := filepath.Join(local, "go.mod")
+					read, err := workspace.Resolve(pin)
+					if err != nil {
+						return nil, err
+					}
+					if read != pin {
+						paths = append(paths, readPath{read, "Go module file"})
+					}
+				}
+			} else {
+				// The CI gate lists the compiled packages separately. The
+				// workspace walk adds metadata, not module source trees.
+				pins, err := workspace.ModulePins()
 				if err != nil {
 					return nil, err
 				}
-				if read != pin {
-					paths = append(paths, readPath{read, "Go module file"})
+				for _, pin := range pins {
+					paths = append(paths, readPath{pin, "Go module pin"})
 				}
 			}
 			for _, input := range workspace.Inputs {
-				paths = append(paths, readPath{input, "Go replacement path"})
+				if forCopy || workspace.links[input] != "" {
+					paths = append(paths, readPath{input, "Go replacement path"})
+				}
 			}
-			// The walk reads where a replacement target is missing too, and a
-			// change there can make it a module of the workspace.
 			for _, missing := range workspace.Missing {
-				paths = append(paths, readPath{missing, "Go replacement target"})
+				role := "Go replacement target"
+				if filepath.Base(missing) == "go.mod" {
+					role = "Go module pin"
+				}
+				paths = append(paths, readPath{missing, role})
 			}
 		}
 	}
@@ -241,7 +262,7 @@ func ValidationInputs(ctx context.Context, root string) ([]string, error) {
 		if !ok {
 			return nil, errors.New("expected a model object")
 		}
-		paths, err := validationPaths(ctx, model, root)
+		paths, err := validationPaths(ctx, model, root, true)
 		if err != nil {
 			return nil, err
 		}
@@ -252,4 +273,100 @@ func ValidationInputs(ctx context.Context, root string) ([]string, error) {
 		}
 	}
 	return inputs, nil
+}
+
+// A path's first unspellable component and everything below it are covered by
+// a directory glob for the nearest existing directory above that component.
+func globSpelling(root, path string) string {
+	for i, r := range path {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || strings.ContainsRune("_./ -", r) {
+			continue
+		}
+		return filepath.Join(nearestExistingParent(root, path[:i]), "**")
+	}
+	return path
+}
+
+// manifestReads reads just enough of the manifest to derive paths, without validation or output.
+func manifestReads(ctx context.Context, root string) ([]validationRead, error) {
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	m, err := read(root)
+	if err != nil {
+		return nil, err
+	}
+	var found []validationRead
+	for i, item := range m.models {
+		model, ok := item.(object)
+		v := modelValidator(i, model)
+		if !ok {
+			return nil, v.error("model", "expected an object")
+		}
+		id, ok := model.get("id").(string)
+		if !ok {
+			return nil, v.error("id", "expected a model id")
+		}
+		paths, err := validationPaths(ctx, model, root, false)
+		if err != nil {
+			return nil, v.error("", err.Error())
+		}
+		for _, p := range paths {
+			// The module's existence is checked, but its directory is not
+			// a source input.
+			if p.role == goModuleDirectory {
+				continue
+			}
+			path := p.path
+			full := filepath.Join(root, path)
+			switch {
+			case p.role == "Go replacement path":
+			case p.role == "Go module pin":
+				// Keep the pin even when absent; the CI reader covers it
+				// at its nearest existing parent until it is created.
+			case fileKind(full, "file"):
+			case !fileKind(full, "path"):
+				path = filepath.Join(nearestExistingParent(root, path), "**")
+			case fileKind(full, "directory"):
+				path = filepath.Join(path, "**")
+			default:
+				continue
+			}
+			spelling := strings.TrimSuffix(path, "/**")
+			if safe := globSpelling(root, spelling); safe != spelling {
+				path = safe
+			}
+			found = append(found, validationRead{path, id, p.role})
+		}
+	}
+	return found, nil
+}
+
+// DerivedReads returns the sorted, deduplicated glob file consumed by the text-checks gate.
+func DerivedReads(ctx context.Context, root string) (string, error) {
+	entries, err := manifestReads(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	globs := make(set, len(entries)+len(rootMarkers))
+	for _, path := range rootMarkers {
+		globs[path] = true
+	}
+	for _, entry := range entries {
+		globs[entry.glob] = true
+	}
+	if globs["**"] {
+		return "**\n", nil
+	}
+	delete(globs, "tests/models/**")
+	for glob := range globs {
+		for dir := filepath.Dir(glob); dir != "."; dir = filepath.Dir(dir) {
+			if dir == "tests/models" || globs[filepath.Join(dir, "**")] && glob != filepath.Join(dir, "**") {
+				delete(globs, glob)
+				break
+			}
+		}
+	}
+	return strings.Join(slices.Sorted(maps.Keys(globs)), "\n") + "\n", nil
 }

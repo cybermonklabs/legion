@@ -1,5 +1,11 @@
 package textcheck
 
+//ci:reads **/*.go !**/node_modules/** !**/vendor/** TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram walks the repository from ../../../.. and parses every .go file, test files and testdata files included
+//ci:reads .github/**/*.go TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram walks dot directories outside packages/envoy, reading Go source under .github
+//ci:reads packages/envoy/go.mod TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram runs go list ./... from packages/envoy
+//ci:reads packages/envoy/go.sum TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram runs go list ./... from packages/envoy
+//ci:reads go.work TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram runs go list ./... from packages/envoy under the workspace go.work
+
 import (
 	"bytes"
 	"encoding/json"
@@ -22,8 +28,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // supportEntryKind names the role of an entry in the committed support list.
@@ -362,14 +366,7 @@ func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 		"./...",
 	}
 	cmd := exec.Command("go", args...)
-	// Under Bazel the module's directory is its runfiles copy, whose files are links, and go:embed
-	// refuses a link, so go list runs in the checkout's copy (testcheckout.Path); a fixture
-	// module's directory is absolute and stays as it is.
-	dir, err := testcheckout.Path(cfg.moduleDir)
-	if err != nil {
-		return nil, nil, fmt.Errorf("find the checkout's copy of %s: %w", cfg.moduleDir, err)
-	}
-	cmd.Dir = dir
+	cmd.Dir = cfg.moduleDir
 	overrides := append([]string{
 		"CGO_ENABLED=0",
 		"GOOS=linux",

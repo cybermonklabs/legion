@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The load probe resolves every task agent and skill Legion's prompts name through the real Oh My
@@ -211,9 +209,7 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 // does so one package after the other.
 func packedPlugin(t *testing.T, name, entry string) string {
 	t.Helper()
-	// The checkout's package (testcheckout), where the job's bun install wrote node_modules and
-	// whose root manifest's workspaces are all there: a runfiles tree holds neither.
-	pkg := testcheckout.In(t, filepath.Join("..", "..", "..", name))
+	pkg := filepath.Join("..", "..", "..", name)
 	path := filepath.Join(pkg, "package.json")
 	committed, err := os.ReadFile(path)
 	if err != nil {
