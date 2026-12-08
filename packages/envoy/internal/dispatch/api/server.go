@@ -119,12 +119,12 @@ type Deps struct {
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
 	// is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins []string
-	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
-	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
+	// Embedder embeds a search request's query for meaning search. Its Identity
+	// is the only one search compares queries with. nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
 	// SearchResponse.Degraded.
 	Embedder embed.Embedder
-	// Answerer answers one question from what Dispatch holds (INFRA-1279), for the three going
+	// Answerer answers one question from what Dispatch holds, for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
@@ -393,9 +393,9 @@ type DepsInput struct {
 	// nothing would hold a service it built to shut it down, and that service's compaction worker
 	// (startCompactionQueue) would run for the rest of the process.
 	Docs docs.API
-	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
+	// Embedder embeds a search request's query for meaning search. nil turns it off.
 	Embedder embed.Embedder
-	// Answerer answers a going request's question (INFRA-1279); nil means no model is
+	// Answerer answers a going request's question. nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
 	Events   *events.Broker
@@ -682,12 +682,12 @@ type RouteMux interface {
 // its handler runs (refuseUnstorableParameters), as decodeJSON refuses a U+0000 in a body.
 //
 // Every POST and PATCH route, and every PUT and DELETE route the rules of /api/v2 bind
-// (apiRoute.v2Bound: neither a test hook nor a row of the INFRA-979 tree), takes an
+// (apiRoute.v2Bound: neither a test hook nor a row marked OfINFRA979), takes an
 // Idempotency-Key, and a repeat under one is answered from the key rather than run again
 // (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST, PATCH, PUT or DELETE -
 // that names its presser in Dispatch-Login runs only as that person (refuseChangedLogin).
 //
-// Every route apiRoute.decoded names - a routeRow's mount outside the INFRA-979 tree, at /api/v2
+// Every route apiRoute.decoded names - a routeRow's mount with OfINFRA979 unset, at /api/v2
 // and, for a row served in both versions, at /api/v1 too - reads its query and its body through
 // one decoder, from the types its row declares, and holds each value its row gives an authority to
 // that authority before its handler runs (decode_v2.go, authorities_v2.go).
@@ -700,11 +700,11 @@ type RouteMux interface {
 // /api/v2 route among them, answers a results token 403 RESULTS_ONLY_TOKEN the same way
 // (refuseLimitedToken).
 //
-// The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
+// The server holds the delivery hub, which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
 // websocket. The live socket takes a bearer as well as a cookie, so it runs under
 // decideBrokerToken; the document websocket takes a cookie alone and does not. It also holds the
-// event stream relay (INFRA-66), which every events subscription reads and which starts its own
+// event stream relay, which every events subscription reads and which starts its own
 // listening connection on the first of them, also on lifetime. lifetime is the process's own
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
@@ -2094,11 +2094,10 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // a broker-issued token carries a cut, and decideBrokerToken resolves it before the limited-token
 // gate.
 //
-// A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
-// tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
-// which answered no read at a past time (dispatch://INFRA-4071/spec R2). So the layer reads no
+// A row whose query the decoder reads (apiRoute.decoded) declares its query keys, and as_of is
+// none of them. /api/v2 does not answer reads at a past time, so the layer reads no
 // as_of of such a row's query, and the decoder refuses one 400 QUERY_KEY_UNKNOWN as it refuses
-// every key the row does not declare (R4). For every other caller on every other row:
+// every key the row does not declare. For every other caller on every other row:
 //
 //   - A request sends as_of when a pair of its query names as_of: the pair's key, as sent or
 //     decoded, is as_of. That holds for a pair that url.ParseQuery cannot decode, which it and

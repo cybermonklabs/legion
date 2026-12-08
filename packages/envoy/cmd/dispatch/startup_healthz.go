@@ -222,8 +222,8 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // by, lost the hold, or runs with NATS disabled (publisher nil). One process of a deployment
 // publishes at a time, so a healthy process may well report false, and it never decides `ok`.
 //
-// `idempotency_keys` is true on every build that judges a write's Idempotency-Key (INFRA-258,
-// api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
+// `idempotency_keys` is true on every build that judges a write's Idempotency-Key
+// (api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
 //

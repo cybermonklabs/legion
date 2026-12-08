@@ -89,7 +89,7 @@ type PendingEntry struct {
 	Identifiers []string `json:"identifiers"`
 	// When it was asked.
 	RequestedAt time.Time `json:"requested_at"`
-	// The session this request names, read independently of each other (LEGION-587); see
+	// The session this request names, read independently of each other. See
 	// RecordSessionResp, this row's exact shape here too.
 	Session RecordSessionResp `json:"session"`
 	// A secret request's page on the broker, <BROKER_PUBLIC_URL>/approve/<record>, where a person
@@ -328,7 +328,7 @@ const (
 )
 
 // RecordSessionResp is a credential request's two possibly-differing session ids, read
-// independently (LEGION-587): Enrollment is the id the requesting session's own enrollment
+// independently: Enrollment is the id the requesting session's own enrollment
 // stated when it enrolled, Request is the id the request itself stated as an unsigned override
 // in its body. Either is null when that id was never set; a machine login (which has no request
 // row and no requesting enrollment) always answers both null, so every record POST
@@ -398,7 +398,7 @@ type RecordResponse struct {
 	// The session asking; null for a machine login or box-approve request.
 	Enrollment *RecordEnrollmentResp `json:"enrollment"`
 	// The session this record names, read independently of each other; null fields where that id
-	// was never set (LEGION-587).
+	// was never set.
 	Session RecordSessionResp `json:"session"`
 	// The secrets asked for, or the machine logging in. Empty for a box-approve request.
 	Identifiers []string `json:"identifiers"`

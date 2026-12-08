@@ -242,14 +242,13 @@ func roleHolderMayBeLive(logger *logging.Logger, clk clock.Timeouts, sessions *s
 const defaultSessionReapInterval = time.Minute
 
 // defaultRoleClaimReapInterval is how often the role claim reaper runs when
-// ENVOY_ROLE_CLAIM_REAP_INTERVAL names no other period: the five minutes the fixed pass this
-// change replaces ran at, which the deployment keeps.
+// ENVOY_ROLE_CLAIM_REAP_INTERVAL names no other period: the five minutes the deployment keeps.
 //
 // It is not the session reaper's period, short though that is. A session's record reads gone
 // when the session bucket expires its key as well as when its last registration passes the gone
 // horizon. A bucket this listener creates keeps a record for 2 hours (session.BucketMaxAge, a
 // constant: the default gone horizon plus one hour). A bucket an older build created keeps one
-// five minutes until ENVOY_SESSION_MAX_AGE raises it (dispatch://INFRA-3590), so there a stalled
+// five minutes until ENVOY_SESSION_MAX_AGE raises it, so there a stalled
 // session's key is gone five minutes after its last heartbeat and the reaper then finds its holder
 // gone. Judged every minute, such a stalled holder would lose its role up to five times sooner
 // than at five minutes, the period the deployment keeps for it. The
@@ -723,8 +722,8 @@ type healthAnswer struct {
 // "ci_cache": "not_applicable".
 //
 // A rewatch of the KV caches that keeps failing after a reconnect ends no watcher and clears no
-// cache, so every other check still passes while the caches follow buckets they no longer watch
-// (INFRA-743). The handler therefore reads the client's HookStall, how long the bus's reconnect
+// cache, so every other check still passes while the caches follow buckets they no longer watch.
+// The handler therefore reads the client's HookStall, how long the bus's reconnect
 // hooks have been due without a run that succeeded, and reports the dependency "KV watch rebuild"
 // once it reaches bus.RepairGrace. It reads it last, below every 503 check and immediately before
 // the healthy answer, so a stall never stands in for a worse fault: a durable consumer that is

@@ -176,9 +176,9 @@ type AppContextOptions struct {
 	// Docs is the document service, which BuildAppContext requires (api.NewDeps refuses none):
 	// its caller builds it and shuts it down once the router is done with it. See api.DepsInput.
 	Docs docs.API
-	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
+	// Embedder embeds a search request's query for meaning search. nil turns it off.
 	Embedder embed.Embedder
-	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
+	// Answerer answers a going request's question. nil means no model is configured.
 	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
 	Answerer      api.Answerer
 	Events        *events.Broker
@@ -454,7 +454,7 @@ func (ctx *AppContext) Architecture() *architecture.Importer {
 }
 
 // GitHub is the shared GitHub App client the HTTP routes use (the architecture importer, the
-// REST proxy and the Settings access checks), so LEGION-567's delivery intake and reconcile sign
+// REST proxy and the Settings access checks), so the delivery intake and reconcile sign
 // their own calls as the same App rather than loading credentials a second time.
 func (ctx *AppContext) GitHub() *githubapp.Client {
 	return ctx.apiDeps.GitHub
@@ -1488,12 +1488,10 @@ func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code
 	writeCodeError(w, status, message, name)
 }
 
-// apiV1DeprecatedAt dates the Deprecation header of every /api/v1 answer (RFC 9745; R3.1 of
-// dispatch://INFRA-4071/spec): 00:00Z of the day the change that added /api/v2 wrote its last
-// implementing head, which its implementer sets in that round. It is a date in code because no
-// build can know the day it is released: the Envoy image is built before the release job decides
-// its legion-envoy version, and the server knows the commit it was built from (main's
-// buildCommit), so the date can be some days before the release that carries it.
+// apiV1DeprecatedAt dates the Deprecation header of every /api/v1 answer (RFC 9745).
+// It is a date in code because no build can know the day it is released: the Envoy image is built
+// before the release job decides its legion-envoy version, and the server knows the commit it was
+// built from (main's buildCommit), so the date can be some days before the release that carries it.
 var apiV1DeprecatedAt = time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)
 
 // apiV1Deprecation is the Deprecation header's value, `@` and the date's Unix seconds.

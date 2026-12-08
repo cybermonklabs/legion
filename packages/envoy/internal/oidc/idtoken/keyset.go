@@ -8,9 +8,8 @@ import (
 )
 
 // keySetAlgorithms are the signature algorithms a token is parsed under: the two a Kubernetes
-// cluster signs its projected service-account tokens with, the same pair enroll's own reader of
-// that token (podtoken.go) parses. A token signed with anything else is refused before any key is
-// asked for.
+// cluster signs its projected service-account tokens with. A token signed with anything else is
+// refused before any key is asked for.
 var keySetAlgorithms = []jose.SignatureAlgorithm{jose.RS256, jose.ES256}
 
 // keySet is a *Keys as the KeySet go-oidc's verifier asks for: it answers whether a compact JWT's

@@ -25,7 +25,7 @@ import (
 func (startup *startupState) prepareServices() {
 	boot, ctx, dataDir := startup.boot, startup.ctx, startup.dataDir
 	database, serverURL := startup.database, startup.serverURL
-	// INFRA-555: neither issuer is read at boot. The sign-in issuer's code flow and the
+	// Neither issuer is read at boot. The sign-in issuer's code flow and the
 	// service-account token verifier each discover their issuer in the background from here, and
 	// until then what needs one answers 503 (SIGNIN_UNAVAILABLE, OIDC_ISSUER_UNAVAILABLE) while
 	// everything else serves; /healthz reports each as `signin` and `service_tokens`.
@@ -227,9 +227,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	return built
 }
 
-// decidedWordingRestoreTimeout bounds the boot's restoration of decided asks' wordings. On the
-// 2026-10-11 production dump (3,739 asks, 82,153 events) the restoration and its marking of the
-// documents it leaves owed took 0.17-0.77 s.
+// decidedWordingRestoreTimeout bounds the boot's restoration of decided asks' wordings.
 const decidedWordingRestoreTimeout = 30 * time.Second
 
 // repoRenamesReadTimeout bounds the boot's read of the rename pairs (store.ReadRepoRenames).

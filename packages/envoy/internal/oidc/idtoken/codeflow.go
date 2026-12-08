@@ -287,9 +287,8 @@ func (m *authMethods) UnmarshalJSON(data []byte) error {
 // client rejected. Under a list naming client_secret_post and not client_secret_basic, that client
 // authenticates in one request in the form, and under no list AutoDetect asks again in the form.
 // Cognito documents that its token endpoint takes either style from an app client with a secret.
-// Google's list names both, which says only what its endpoint supports; a probe on 2026-11-21 of
-// the Google Cloud SDK's installed-app client found both accepted, and that every Google client,
-// a web client among them, takes both is an inference no probe has checked.
+// Google's list names both, but that does not establish whether every Google client, including
+// a web client, can use both.
 //
 // With no list, or a list naming neither, the style stays x/oauth2's AuthStyleAutoDetect: the
 // issuer behind such a document may take the form alone. AutoDetect asks by HTTP Basic and, on

@@ -333,9 +333,9 @@ func (s *server) carriedEnrollments(w http.ResponseWriter, r *http.Request, cred
 // readCarriedBody reads POST /v1/enrollments/carried's body into body, a carriedBody of at most
 // maxCarriedBodyBytes (413 REQUEST_TOO_LARGE), as readJSON reads one under its own cap, but one id at a time: a list
 // longer than enroll.MaxCarriedSessionIDs is refused at the entry past it, before the rest of the
-// body is read or held (400 INVALID_SESSION_IDS). Decoding the whole list first let a body of empty
-// ids at the cap decode to about two million of them, 180 MiB allocated, before the count was
-// checked (side review of #4355). Any other fault of the body is 400 INVALID_SESSION_IDS too. It
+// body is read or held (400 INVALID_SESSION_IDS). Decoding the whole list before checking its
+// count can allocate 180 MiB for about two million empty ids within the byte cap. Any other fault
+// of the body is 400 INVALID_SESSION_IDS too. It
 // takes the body's address as readJSON does, which is how the reference generator names the
 // route's request body. It writes the refusal itself and reports whether it read the body.
 func readCarriedBody(w http.ResponseWriter, r *http.Request, body *carriedBody) bool {
