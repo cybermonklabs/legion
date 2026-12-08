@@ -1095,8 +1095,6 @@ func (socket *relaySocket) verdict() (int, string) {
 	return relaySocketCloseRefused, relaySocketReasonRefused
 }
 
-// relaySocketCheckContext is a check's context outside a test (relaySockets.checkContext): one
-// that ends relaySocketCheckWait from now.
 func relaySocketCheckContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), relaySocketCheckWait)
 }
