@@ -2,10 +2,10 @@
 
 These seven source shapes have separate modules and real `go list` captures from the installed go1.27.3 toolchain on linux/amd64.
 They are test data, not packages in the tools module's build.
-No adapter test, build, linter or formatter was run to produce them.
-These local producer captures are not CI results.
+These local `go list` captures are not CI results.
 
 Each `.json` file is a complete, unmodified stdout stream from one command.
+These `.json` files are verbatim `go list` outputs, so the root `biome.json` excludes them from formatting only, and Biome still parses and lints them.
 Each matching `.stderr` file preserves that command's stderr, including an empty stream.
 The shape's README records its working directory, command, exit status and intended case.
 Multiple captures of one shape remain separate, even when their stdout is identical.
@@ -93,8 +93,19 @@ The wrong-module probe is a package-pattern error, not a malformed-package-heade
 
 ## Repeating a capture
 
-Use a fresh neutral directory under `$TMPDIR`, copy only the shape's `go.mod` and source files, and run its listed argv from the corresponding module directory.
-For `nestedmodule`, retain both `go.mod` files and the `inner/` directory.
-Use new cache and configuration directories under `$TMPDIR` with the environment above, replacing the two scratch roots consistently.
-Fresh captures will contain their own absolute paths; keep each stdout stream verbatim rather than replacing those paths in JSON.
-The syntax-error README gives the temporary stored-to-runtime rename and cleanup recipe.
+The tests read every capture as made under one directory, `golangciCaptureRoot` in `golangci_inventory_test.go`, so a recapture redoes all ten JSON streams of the seven shapes, each with its stderr, under one new root: two of `tagonly`, three of `nestedmodule` and one of each other shape.
+Make one fresh neutral directory under `$TMPDIR`, and take as the new root the resolved path that `pwd -P` prints inside it, since `golangciInventoryOf` reads the captures against a tree whose symbolic links are resolved.
+Copy only each shape's `go.mod` and source files into `<root>/<shape>`; for `nestedmodule`, retain both `go.mod` files and the `inner/` directory.
+Use new cache and configuration directories under `$TMPDIR` with the environment above as the new `E`.
+Run this README's version command from the new root, and each shape's listed argv from the module directory its README names, under the new root and with the new `E`.
+For `syntaxerror`, copy `p.go.planted` to `<root>/syntaxerror/p.go`, and remove that copy once its command exits, as that README's restoration recipe does.
+Fresh captures contain their own absolute paths; keep each stdout and stderr stream verbatim rather than replacing those paths in them.
+
+Then set `golangciCaptureRoot` to the new root, and write the new root and the new `E` in place of the old ones wherever these READMEs record them:
+
+- this README's copy directory, environment block, `E` line, version working directory and version command;
+- each shape's working directories and command lines;
+- the prose of `syntaxerror/README.md` that names the copy directory and the removed `p.go`;
+- the directory both commands ran from and the quoted `Error.Err` path in `tagonly/README.md`.
+
+From the repository root, `grep -rn -F '<old root>' tools/quality/internal/tools` lists each place that still names the old root, the captures and `golangciCaptureRoot` included, and prints nothing once the recapture is complete; the same grep for the old `E` prints nothing then too.

@@ -2,7 +2,6 @@
 
 `go.mod` owns the root package, but provides no dependency for `example.com/missing`.
 `p.go` imports that absent package and calls `missing.Value()`.
-This is an added source shape, not one of the five packages in the source analysis.
 The unresolved import is intentional and must not be supplied or replaced.
 
 ## Capture
@@ -33,4 +32,4 @@ no required module provides package example.com/missing; to add it:
 
 The suggestion is part of Go's error, not a command used to make the fixture.
 There is no top-level `Error` or `InvalidGoFiles`.
-This is the dependency-error case, despite the producer's successful exit status.
+This is the dependency-error case, despite the successful exit status of `go list`.

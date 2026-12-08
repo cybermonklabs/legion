@@ -2,7 +2,6 @@
 
 `go.mod` owns the package at this directory's root.
 `p.go` declares `Value`, returning 1.
-This preserves the normal-package declarations from the source analysis in a separate module.
 
 ## Capture
 

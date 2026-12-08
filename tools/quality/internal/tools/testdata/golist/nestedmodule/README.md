@@ -4,7 +4,6 @@ The root `go.mod` declares `example.com/golist/nestedmodule` and owns the root `
 `inner/go.mod` declares `example.com/golist/nestedmodule/inner` and owns `inner/p.go`.
 Both modules have an ordinary package, and neither requires or replaces the other.
 There is no `go.work`; all captures used `GOWORK=off`.
-This is an added source shape, not one of the five packages in the source analysis.
 
 Installed toolchain: `go version go1.27.3 linux/amd64`.
 The complete environment and toolchain version capture are in `../README.md`.
@@ -78,4 +77,4 @@ It has no source lists, `InvalidGoFiles` or `DepsErrors`.
 `nestedmodule-outer-probe.stderr` is empty (0 bytes).
 This is a genuine non-constraint package-pattern error and the result of an incorrect outer-module probe.
 It must not be interpreted as a record for the buildable inner package or as a build-tag exclusion.
-It can exercise an explicit-pattern package-error case; when used as an inventory-only probe, the probe's own error has the different policy described by the inventory design.
+It can exercise an explicit-pattern package-error case; when used as an inventory-only probe, the probe's own error has the different policy that `golangciLoadable`'s doc comment in [`golangci.go`](../../../golangci.go) gives.

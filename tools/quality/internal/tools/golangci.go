@@ -207,11 +207,20 @@ func golangciWorkUses(ctx context.Context, work string) ([]string, error) {
 }
 
 // golangciCall is one golangci-lint run: in the directory of Module, over Patterns, with GOWORK
-// set to GoWork (a go.work's absolute path, or "off").
+// set to GoWork (a go.work's absolute path, or "off"). golangciInventory starts go list and
+// golangciRunCall starts golangci-lint through its run, so the two read the call's packages in
+// one environment.
 type golangciCall struct {
 	Module   string
 	Patterns []string
 	GoWork   string
+}
+
+// run runs name with args in the directory of the call's module under the tree root, with GOWORK
+// set to GoWork and GOFLAGS cleared, and returns what command returns. It resolves no symbolic
+// link of root: each caller passes the tree it reads paths against.
+func (call golangciCall) run(ctx context.Context, root, name string, args ...string) (output, error) {
+	return command(ctx, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)
 }
 
 // golangciCalls groups the units of a plan that exist on side by the module that holds each
@@ -414,11 +423,12 @@ func golangciExcluded(p golangciListed) bool {
 }
 
 // golangciInventory asks go list what the default build context loads of each call's patterns,
-// and returns golangciInventoryOf its answers. go list runs in the call's module, under its
-// GOWORK and with no GOFLAGS, which is the environment golangciRunCall gives golangci-lint, so
-// the two read the same packages under the same tags. A call that holds a whole-module pattern
-// lists the directories of golangciProbes too, for the files go list reports left out there. A
-// probe is no pattern of the call: golangci-lint is never given one.
+// and returns golangciInventoryOf its answers. go list runs through golangciCall's run, as
+// golangci-lint does in golangciRunCall, so the two read the same packages under the same tags;
+// its tree is root with its symbolic links resolved, the tree golangciInventoryOf reads go list's
+// directories against. A call that holds a whole-module pattern lists the directories of
+// golangciProbes too, for the files go list reports left out there. A probe is no pattern of the
+// call: golangci-lint is never given one.
 func golangciInventory(ctx context.Context, root string, files []string, calls []golangciCall) ([]golangciCall, []string, error) {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -428,7 +438,7 @@ func golangciInventory(ctx context.Context, root string, files []string, calls [
 	lists := make([][]byte, len(calls))
 	for i, call := range calls {
 		args := slices.Concat([]string{"list", "-e", "-json=" + golangciListFields}, call.Patterns, probes[call.Module])
-		out, err := command(ctx, filepath.Join(real, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, "go", args...)
+		out, err := call.run(ctx, real, "go", args...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -453,7 +463,8 @@ func golangciInventoryOf(real string, files []string, calls []golangciCall, list
 			return nil, nil, err
 		}
 		if len(patterns) > 0 {
-			loadable = append(loadable, golangciCall{Module: call.Module, Patterns: patterns, GoWork: call.GoWork})
+			call.Patterns = patterns
+			loadable = append(loadable, call)
 		}
 	}
 	var unread []string
@@ -563,8 +574,8 @@ func golangciLoadable(call golangciCall, list []byte, ignored map[string]bool) (
 	return keep, nil
 }
 
-// golangciRunCall runs golangci-lint for one call, under the call's GOWORK and with no GOFLAGS,
-// as golangciInventory listed the call's packages, and reads its JSON report.
+// golangciRunCall runs golangci-lint for one call through golangciCall's run, in the tree root,
+// as golangciInventory ran go list for the call's packages, and reads its JSON report.
 func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string, call golangciCall) ([]diag.Finding, error) {
 	report, err := os.CreateTemp(env.Temp, "golangci-lint-*.json")
 	if err != nil {
@@ -583,7 +594,7 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 		return nil, err
 	}
 	args := append([]string{"run", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}, call.Patterns...)
-	out, err := command(ctx, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, bin, args...)
+	out, err := call.run(ctx, root, bin, args...)
 	if err != nil {
 		return nil, err
 	}

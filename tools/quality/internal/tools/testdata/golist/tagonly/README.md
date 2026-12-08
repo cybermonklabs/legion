@@ -2,7 +2,6 @@
 
 `go.mod` owns the root package, whose only Go source is `p_test.go` with `//go:build smoke`.
 The default tags exclude that file.
-This preserves the tag-only test declarations from the source analysis in a separate module.
 
 Installed toolchain: `go version go1.27.3 linux/amd64`.
 The complete environment and toolchain version capture are in `../README.md`.

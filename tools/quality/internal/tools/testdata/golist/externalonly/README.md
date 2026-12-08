@@ -1,7 +1,6 @@
 # External-test-only package
 
 `go.mod` owns the root package, whose only source is `p_test.go` with package clause `externalonly_test`.
-This preserves the external-test-only declarations from the source analysis in a separate module.
 There is no non-test Go source.
 
 ## Capture

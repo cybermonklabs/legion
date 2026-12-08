@@ -40,11 +40,9 @@ func golangciShapes(t *testing.T, shapes ...string) string {
 		if err := os.CopyFS(dir, os.DirFS(filepath.Join("testdata", "golist", shape))); err != nil {
 			t.Fatal(err)
 		}
+		// A shape that stores no p.go.planted has nothing to rename; any other error fails the test.
 		planted := filepath.Join(dir, "p.go.planted")
-		if _, err := os.Stat(planted); err != nil {
-			continue
-		}
-		if err := os.Rename(planted, filepath.Join(dir, "p.go")); err != nil {
+		if err := os.Rename(planted, filepath.Join(dir, "p.go")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
 	}

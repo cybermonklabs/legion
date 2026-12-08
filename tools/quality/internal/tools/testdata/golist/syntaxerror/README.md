@@ -1,19 +1,18 @@
 # Syntax error in a declaration
 
-`p.go.planted` preserves the source analysis's malformed declaration, `func Invalid( {`, with a valid package clause.
-Its stored package name is `syntaxerror` rather than the analysis's `broken`.
+`p.go.planted` holds the malformed declaration `func Invalid( {` after a valid package clause, `package syntaxerror`.
 `go.mod` gives the shape a module of its own.
 The syntax error is intentional and must not be repaired.
 
 ## Stored and runtime names
 
-The stored name is `p.go.planted`; the producer's runtime name was `p.go` with the same bytes.
+The stored name is `p.go.planted`; `go list` read the same bytes as `p.go`.
 The suffix follows the stored-source convention in `tools/quality/internal/plant/plant.go`.
 A recursively run `gofmt` reads `.go` files under `tools/`, so the malformed source must not remain there with a `.go` extension.
 A reader that needs this source as Go writes it as `p.go` in its own temporary module.
 
 Before the capture, `go.mod` and the planted source were copied into `/legion/scratch/tmp/golist-capture.B6YAQl/syntaxerror`, with the source named `p.go`.
-After the producer exited, that exact temporary `/legion/scratch/tmp/golist-capture.B6YAQl/syntaxerror/p.go` was removed (exit 0).
+After `go list` exited, that exact temporary `/legion/scratch/tmp/golist-capture.B6YAQl/syntaxerror/p.go` was removed (exit 0).
 No malformed `.go` file was created in the repository.
 
 ## Capture
@@ -42,7 +41,7 @@ This is the syntax-error package left selected for a linter, not a package-error
 
 Run this recipe from this fixture directory with `TMPDIR` set to an absolute scratch directory.
 The recipe is for a fresh capture; the command above records the actual capture's paths.
-It restores `p.go` only in a new temporary module and removes that exact file on shell exit, including a producer failure.
+It restores `p.go` only in a new temporary module and removes that exact file on shell exit, including a `go list` failure.
 Its JSON, stderr and status stay in the temporary capture directory.
 
 ```sh
