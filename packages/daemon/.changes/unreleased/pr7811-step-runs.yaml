@@ -18,6 +18,11 @@ body: |-
   `docs/rollbacks/20261207052831_step_runs.md`, folds the table back to one row for each place,
   and gives each issue held with no phase for its hold back a hold with no plan rows, which the
   roll forward plans again.
+  The migration takes each current-generation run's entry from its step's phases row, or the
+  role's row of no step until that step has its own row, as the earlier release did. This keeps
+  an upgraded worker's entry and late report attached to the run that started it.
+  Held notices and journal entries name the task for every plan, including the default plan
+  given to a legacy issue. Their labels no longer depend on the number of tasks in the plan.
   A claim's reports resolve only runs that store that claim, not runs whose current plan names the
   same logical agent. Production-check starts, retirement, close and look-id repair use the
   checking run's claim at the check's recorded task and generation, including an ended numbered

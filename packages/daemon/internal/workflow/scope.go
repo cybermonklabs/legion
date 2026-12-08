@@ -413,37 +413,31 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 	return s, err == nil, err
 }
 
-// settlementReach is the copy of issue a CI settlement of pr, a pull request of issue, is told and
-// woken on (tellChecks, settlementWakeRoles), and the task whose steps alone it reaches (ownSteps):
-// the task whose branch pr is on (pullRequestScopeOn) and the copy read for it, which stands where
-// that task stands, whatever the plan's count of tasks, so no step of another task hears of it. A
-// run with no plan rows, and a pull request on a branch no one task of the plan holds, reach issue
-// itself and each of its steps (task ""), as before tasks held branches of their own. A pull
-// request whose branch is no task's (record.PullRequest.Task "", read from the plan at the issue's
-// generation in this transaction), which every pull request of a run with no plan rows is, reaches
-// issue itself with no read of the plan.
-func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (record.Issue, string, error) {
+// settlementReach resolves the task whose branch pr holds, with its running steps, for
+// tellChecks and settlementWakeRoles. selected is true where that task exists; callers read its
+// standing from the returned scope and never rewrite the issue's aggregate standing. Otherwise
+// the settlement reaches the whole issue and its running steps, as a task-empty pull request or
+// a branch no one task holds does. A task-empty pull request needs no plan read.
+func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
 	if pr.Task == "" {
-		return issue, "", nil
+		return scope, issue.Running, false, nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
-		return issue, "", err
+		return scope, issue.Running, false, err
 	}
-	s, ok := pullRequestScopeOn(issue, stored, pr)
-	if !ok {
-		return issue, "", nil
+	scope, selected = pullRequestScopeOn(issue, stored, pr)
+	if !selected {
+		return scope, issue.Running, false, nil
 	}
-	return s.issue, s.walk.Task, nil
-}
-
-// ownSteps is each of steps that is a step of task (record.RunningStep.Task), and each of them for
-// task "", a settlement that reaches every step of its issue (settlementReach).
-func ownSteps(steps []record.RunningStep, task string) []record.RunningStep {
-	if task == "" {
-		return steps
+	steps, err = e.running(ctx, tx, scope)
+	if err != nil {
+		return scope, nil, true, err
 	}
-	return slices.DeleteFunc(slices.Clone(steps), func(step record.RunningStep) bool { return step.Task != task })
+	// RunningSteps returned this slice for this read; filtering it in place leaves the issue's
+	// aggregate Running untouched.
+	steps = slices.DeleteFunc(steps, func(step record.RunningStep) bool { return step.Task != scope.walk.Task })
+	return scope, steps, true, nil
 }
 
 // ScopeOfStep is the scope a reader that weighs or gives step its work reads, read in tx from its

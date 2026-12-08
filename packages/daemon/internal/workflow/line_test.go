@@ -433,10 +433,10 @@ func TestTheFifthReturnFromOneStepOfStepToAnotherFiresTheHook(t *testing.T) {
 	}
 }
 
-// A move of the task puts its running step at the place it moves to on the issue the caller holds,
-// so a reader of that issue after the move, in the same transaction, reads the running steps a
-// fresh read of the store gives: the implementer's at the first step, the reviewer's at the second
-// and the implementer's at the retro, which it works.
+// A move of the task puts its running step at the place it moves to on the issue the caller holds.
+// Once the move's writer persists the standing (putScope), a reader of that issue in the same
+// transaction reads the running steps a fresh read of the store gives: the implementer's at the
+// first step, the reviewer's at the second and the implementer's at the retro, which it works.
 func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -465,6 +465,9 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 				return fmt.Errorf("the line %v of %s holds no place of %s", s.walk.Line, root.Key, move.to)
 			}
 			if err := engine.moveTask(ctx, tx, &s, move.to, place, record.TaskRunning); err != nil {
+				return err
+			}
+			if _, err := engine.putScope(ctx, tx, &s); err != nil {
 				return err
 			}
 			read, err := engine.store.Issue(ctx, tx, root.Key)

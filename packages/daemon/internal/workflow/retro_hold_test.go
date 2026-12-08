@@ -235,12 +235,13 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		assertNoHeldStep(t, pool, engine, "LEGION-208", 1)
 	})
 
-	// An issue with no plan rows walks today's line, whose review approval goes to accepting
-	// with an issue beneath it in the workflow, as today; the child's leave starts nothing of it.
+	// An issue with no plan rows walks today's line, the default plan the upgrade gives it (seedAt),
+	// whose review approval goes to accepting with an issue beneath it in the workflow, as today;
+	// the child's leave starts nothing of it.
 	t.Run("an issue with no plan rows goes to accepting, and the child's leave starts nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
-		stepRoot(t, pool, phase.Reviewing)
+		seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 
 		approveReview(t, pool, engine)

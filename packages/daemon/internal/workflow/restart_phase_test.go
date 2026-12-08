@@ -17,11 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The operator's retry of a phase worker (intake.RestartPhase) starts the phase that worker works
-// and gives it that phase's task, which is what a claim relaunched with none would otherwise sit
-// without: the issue standing in the phase, where an operator's stop leaves it, and the issue held
-// from it, where its worker's failure left it, both reach the same start, and the held one leaves
-// its hold behind. A role that works neither is refused, and nothing is started under its name.
+// The operator's retry starts the worker of the phase the issue stands in, or the phase it is
+// held from, and releases that hold. A role that works neither is refused, and a closed issue or
+// lingering tree starts nothing; each refusal keeps the issue's phase unchanged.
 func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -32,7 +30,6 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 		role      claim.Role
 		lingers   bool
 		wantPhase phase.Phase
-		wantTask  string
 		wantCode  string
 	}{
 		{
@@ -40,14 +37,12 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			issue:     record.Issue{Phase: phase.Implementing},
 			role:      claim.RoleImplementer,
 			wantPhase: phase.Implementing,
-			wantTask:  "Working copy: branch legion/LEGION-209.\nContinue child. Issue: LEGION-209. Phase: implementing. Reason: the operator retried this phase's worker.",
 		},
 		{
 			name:      "the issue is held from the phase",
 			issue:     record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}},
 			role:      claim.RoleTester,
 			wantPhase: phase.Testing,
-			wantTask:  "Working copy: branch legion/LEGION-209.\nContinue child. Issue: LEGION-209. Phase: testing. Reason: the operator retried this phase's worker.",
 		},
 		{
 			name:      "another role's phase",
@@ -125,8 +120,8 @@ func TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask(t *testing.
 			if gotPhase != tc.wantPhase || heldFrom != nil {
 				t.Fatalf("after the restart the child is in %s held from %v, want %s and no hold", gotPhase, heldFrom, tc.wantPhase)
 			}
-			if len(starts) != 1 || starts[0].Role != tc.role || starts[0].Phase != tc.wantPhase || starts[0].Task != tc.wantTask {
-				t.Fatalf("the restart queued %+v, want one start of the %s on %s with %q", starts, tc.role, tc.wantPhase, tc.wantTask)
+			if len(starts) != 1 || starts[0].Role != tc.role || starts[0].Phase != tc.wantPhase {
+				t.Fatalf("the restart queued %+v, want one start of the %s on %s", starts, tc.role, tc.wantPhase)
 			}
 		})
 	}

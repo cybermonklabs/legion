@@ -622,7 +622,9 @@ func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 			}
 			parent := member.Tree
 			member.Parent = &parent
-			seedIssue(t, pool, member)
+			// The member stands where the case names, as the workflow's moves leave it (seedAt):
+			// the reader reads where it stands, so each control stands where its own case says.
+			seedAt(t, pool, member, member.Phase)
 			var start ArchitectStart
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 				var err error
@@ -674,7 +676,7 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 			pool := migratedPool(t)
 			root := architectEntryRoot()
 			root.Phase, root.Generation, root.Status = phase.Merging, 2, "retro"
-			seedIssue(t, pool, root)
+			seedAt(t, pool, root, root.Phase)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
 			})

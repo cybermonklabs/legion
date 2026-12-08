@@ -709,8 +709,9 @@ func TestTheExperimentsSecondGroupRunsTheDefaultStepsOnItsNextChange(t *testing.
 	}
 }
 
-// mergerClaim is the claim of the root's merger, as its start names it.
-const mergerClaim = "root-merger"
+// mergerClaim is the claim of the root's merger, as its start names it: the merger role's own token
+// in the root's project (the claim each seeded run of the merge names, seedAt).
+const mergerClaim claim.Token = "legion-legion-legion-208-merger"
 
 // owedMerger stands the root's merger at work on its merge: started on its entry, its completion
 // not landed. Its row holds its claim and no handoff, and its entry is its merge's run's
@@ -727,15 +728,16 @@ func TestADefectReportedInTheRetroStartsNothingBeforeTheMerge(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	implementer := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: implementer})
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: mergerClaim})
-	if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim",
+	if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: implementer,
 		Text: "The retry never stops.", Head: headOne}); result.Refusal != nil || result.Defect == nil {
 		t.Fatalf("the report in retro = %+v, want it recorded", result)
 	}
 	rig.noChange(waitRoot, waitGeneration)
 
-	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim", Generation: waitGeneration,
+	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: implementer, Generation: waitGeneration,
 		Summary: "retro done", Commit: headOne}); result.Refusal != nil {
 		t.Fatalf("the retro's completion = %+v, want it taken", result.Refusal)
 	}

@@ -200,14 +200,19 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 
 // assertNoPlanRowsRunTodaysSteps fails unless an issue with no plan rows that engine moves out of
 // implementing records today's steps of the task default at today's places: its
-// implementer's end at step 2 and its tester's start at step 3. The implementer's run started
-// under no count of this release, so the daemon's boot before the move opens it at the count 0
-// (OpenUncountedRuns) and its end is the record of count 0; the tester's start is the first of its
-// place.
+// implementer's end at step 2 and its tester's start at step 3. The issue ran under a release that
+// counted none of its starts, so at the upgrade it takes the default plan of today's steps,
+// whatever the project's default steps say, its task running at step 2 (seedAt), and no place of
+// it holds a run (startedUncounted). The implementer's run started under no count of this release,
+// so the daemon's boot before the move opens it at the count 0 (OpenUncountedRuns) and its end is
+// the record of count 0; the tester's start is the first of its place.
 func assertNoPlanRowsRunTodaysSteps(t *testing.T, engine *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+	for _, step := range []int{1, 2} {
+		startedUncounted(t, pool, "LEGION-208", placeOf("step", step))
+	}
 	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertStepWrites(t, pool, "LEGION-208", 1, []walkedWrite{
 		{task: defaultTask, kind: record.PlaceStep, step: 2, role: "implementer", typ: "implementation", result: "passed", attempt: 0},
@@ -242,7 +247,8 @@ func assertRowsName(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, when 
 // the step's place in it, written by the start that raises the row's entry (enter), so the facts
 // of that row are the facts of that step's run. The implementer's row names its step 1 until the
 // retro's start raises it again, at the retro's place 0, and the merger's names the merge, at 0.
-// An issue with no plan rows keeps no task and place 0 on each row, as it always did.
+// An issue that ran with no plan rows takes the default plan at the upgrade, and its rows name
+// the steps of that task in the same way.
 func TestEachPhaseRowNamesItsStep(t *testing.T) {
 	t.Parallel()
 	t.Run("the plan implementer reviewer", func(t *testing.T) {
@@ -264,18 +270,19 @@ func TestEachPhaseRowNamesItsStep(t *testing.T) {
 		assertRowsName(t, pool, engine, root.Key, "at the merge", map[claim.Role]string{claim.RoleMerger: "a/0", claim.RoleImplementer: "a/0"})
 	})
 
-	t.Run("an issue with no plan rows keeps no step on each row", func(t *testing.T) {
+	t.Run("an issue that ran with no plan rows names the default plan's steps after the upgrade", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
+		seedAt(t, pool, root, phase.Implementing)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 		assertPhase(t, pool, phase.Merging)
-		assertRowsName(t, pool, engine, root.Key, "at the merge of an issue with no plan rows", map[claim.Role]string{
-			claim.RoleTester: "/0", claim.RoleReviewer: "/0", claim.RoleImplementer: "/0", claim.RoleMerger: "/0"})
+		assertRowsName(t, pool, engine, root.Key, "at the merge of the upgraded issue", map[claim.Role]string{
+			claim.RoleTester: "default/3", claim.RoleReviewer: "default/4", claim.RoleImplementer: "default/0", claim.RoleMerger: "default/0"})
 	})
 }
 

@@ -250,9 +250,8 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 
 // The twin: the task that holds the issue's own branch, and a task whose row holds no branch, as
 // each task of a release before tasks had branches of their own, are told today's line, the
-// issue's own working copy, and a send leaves it the issue's. So is the task of an issue whose key
-// claim.IsIssueKey refuses: its own branch is read as claim.IssueBranch writes it and never parsed
-// (workingCopyName), as WorkingCopy names the working copy of any key.
+// issue's own working copy, and a send leaves it the issue's. A kept task whose key names no claim
+// can still be sent: its own branch is read as claim.IssueBranch writes it and never parsed.
 func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	t.Parallel()
 	steps := []string{"implementer", "reviewer"}
@@ -274,11 +273,8 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
 		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		// A key of the form of the admit tests' lingering root. No architect's token names it
-		// (claim.NewToken), so no owner gives it a plan, and it starts on the default steps, as the
-		// admit tests' start of it does.
-		{"the row holds legion/LEGION-LINGER, of a key claim.IsIssueKey refuses", "LEGION-LINGER", nil, false, claim.RolePlanner,
-			"Continue root. Issue: LEGION-LINGER. Phase: planning. Task: default. Step 1 of 5: planner."},
+		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner,
+			"Continue root. Issue: LEGION-300. Phase: planning. Task: default. Step 1 of 5: planner."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -314,6 +310,22 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a kept task on the own branch of a key that names no claim", func(t *testing.T) {
+		engine := textEngine()
+		root := record.Issue{Key: "LEGION-LINGER", Title: "root", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}
+		// Compose and send the kept task without starting a worker: no claim can run a step of
+		// this key, but the working-copy reader must still accept its own branch.
+		at, err := taskWorkingCopy(root, phase.Planning, claim.IssueBranch(root.Key), engine.cfg.WorkspaceDir)
+		if err != nil {
+			t.Fatalf("read the own working copy of %s: %v", root.Key, err)
+		}
+		kept := task(root, at, record.PhaseRow{}, nil, "")
+		sent := engine.WorkingCopyAtSend(kept, root.Key, ghrepo.MustParse(root.Repo), claim.RolePlanner)
+		hasPrefix(t, "the kept planner task", sent, "Working copy: branch legion/LEGION-LINGER, directory /work/LEGION-LINGER.\nContinue root. Issue: LEGION-LINGER. Phase: planning.")
+		if sent != kept {
+			t.Fatalf("the kept task sent = %q, want it unchanged, %q", sent, kept)
+		}
+	})
 }
 
 // A move into a phase that starts no worker composes no task, since no worker is told one: the
