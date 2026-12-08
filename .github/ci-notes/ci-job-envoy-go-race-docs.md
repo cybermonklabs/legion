@@ -36,3 +36,21 @@ Each leg pipes that pattern and package through `xargs -r` to `.github/scripts/r
 and `RACE_MEM_LIMIT_KB=8388608` gives the sampler its 8 GiB bound.
 The native JSON events are uploaded even on failure.
 The caller retains the existing draft, event and lane-label rules without a graph-reach prerequisite.
+
+## How the native test groups are validated
+
+`.github/scripts/go_legs.py` validates the module's [package assignments](ci-job-envoy-go.md#how-the-native-package-assignments-are-validated) before selecting a document-service group.
+The groups in `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml` must be exactly those the native job's legs name.
+Each group runs the package alone, with an anchored `-run=^(<name>|...)$` pattern that includes each selected top-level test's subtests.
+The current test listing uses the run's own build flags, including `-race`, and includes tests, fuzz tests and examples, but not benchmarks.
+
+A test no group names is a warning, not an error.
+Every leg uses the name's CRC32 modulo the group count as an index into the sorted group keys.
+That group's leg runs it, so a newly added test still runs once without an assignment edit.
+A listed name the package no longer declares is also a warning and is left out of the pattern.
+Remove or rename that entry in the same change as the test.
+Use `.github/scripts/go_legs_groups.py` with measurements from the legs' runner to rebalance the groups.
+
+Duplicate membership, a group with no current test after automatic assignment, a pattern above the helper's 100,000-character limit, or a mismatch between the manifest's groups and the group file is an error.
+The helper prints no test arguments on an error.
+The caller's `pipefail` and `xargs -r` then fail the leg without running a partial group or passing an empty test run.
