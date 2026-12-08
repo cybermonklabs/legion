@@ -312,18 +312,18 @@ func (w *writeReader) createExtension(n *pg.CreateExtensionStmt) error {
 	return w.platformChange("create", "extension", n.Extname)
 }
 
+// define checks a DefineStmt. Of a type, it is CREATE TYPE of a base type, which names its own input
+// and output functions, or of a shell type, which exists only to be completed as a base type: an
+// added migration creates neither.
 func (w *writeReader) define(n *pg.DefineStmt) error {
-	if n.Kind == pg.ObjectType_OBJECT_TYPE {
-		return w.changeListed("create", pg.ObjectType_OBJECT_TYPE, qualifiedName(n.Defnames), true)
+	if n.Kind != pg.ObjectType_OBJECT_TYPE {
+		return noObjectRule("define", n.Kind)
 	}
-	return noObjectRule("define", n.Kind)
-}
-
-func (w *writeReader) alterDomain(n *pg.AlterDomainStmt) error {
-	if n.Behavior == pg.DropBehavior_DROP_CASCADE {
-		return fmt.Errorf("ALTER DOMAIN CASCADE has no statically readable targets")
+	name := qualifiedName(n.Defnames)
+	if len(n.Definition) == 0 {
+		return fmt.Errorf("cannot create shell type %q: a shell type exists only to be completed as a base type, and %s", name, noBaseType)
 	}
-	return w.changeListed("alter", pg.ObjectType_OBJECT_DOMAIN, qualifiedName(n.TypeName), false)
+	return fmt.Errorf("cannot create base type %q: %s", name, noBaseType)
 }
 
 func (w *writeReader) createIndex(n *pg.IndexStmt) error {
@@ -494,6 +494,8 @@ func (w *writeReader) rename(n *pg.RenameStmt) error {
 		return w.moveIndexOrSequence("rename", n.RenameType, from, func(o object) relation { return inSchema(o.name, n.Newname) })
 	case n.RenameType == pg.ObjectType_OBJECT_SCHEMA:
 		return w.platformChange("rename", "schema", n.Subname)
+	case n.RenameType == pg.ObjectType_OBJECT_DOMAIN || n.RenameType == pg.ObjectType_OBJECT_DOMCONSTRAINT:
+		return domainRefusal("alter", nameTarget(n.Object))
 	case typeObject(n.RenameType):
 		name := nameTarget(n.Object)
 		return w.moveListed("rename", n.RenameType, name, inSchema(name, n.Newname))
@@ -517,6 +519,8 @@ func (w *writeReader) setSchema(n *pg.AlterObjectSchemaStmt) error {
 	}
 	moved := func(o object) relation { return relation{schema: n.Newschema, name: o.name.name} }
 	switch {
+	case n.ObjectType == pg.ObjectType_OBJECT_DOMAIN:
+		return domainRefusal("alter", nameTarget(n.Object))
 	case typeObject(n.ObjectType):
 		from := nameTarget(n.Object)
 		to := from

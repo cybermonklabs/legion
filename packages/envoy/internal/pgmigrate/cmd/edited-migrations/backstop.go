@@ -131,7 +131,15 @@ var definitionCatalogs = []struct{ name, query string }{
 		"oid", "prsname", "prsnamespace", "prsstart::oid", "prstoken::oid", "prsend::oid", "prsheadline::oid", "prslextype::oid")},
 	{"pg_ts_template", memberRows("pg_ts_template", "x", "x.tmplnamespace in (select oid from ns)",
 		"oid", "tmplname", "tmplnamespace", "tmplinit::oid", "tmpllexize::oid")},
-	{"pg_cast", memberRows("pg_cast", "x", "x.oid >= 16384")},
+	// The cast that PostgreSQL makes from a range type to its multirange type depends internally on
+	// the range type, and is the range type's.
+	{"pg_cast", `select x.oid::text, case when exists (select from member m where m.classid = 'pg_catalog.pg_cast'::regclass
+			and m.objid = x.oid) then $1::oid
+			when exists (select from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_cast'::regclass and d.objid = x.oid
+			and d.refclassid = 'pg_catalog.pg_type'::regclass and d.refobjid = x.castsource and d.deptype = 'i')
+			then coalesce((select y.owner from typ y where y.oid = x.castsource), 0::oid)
+			else 0::oid end, 'pg_catalog.pg_cast'::regclass, x.oid, 0, pg_catalog.md5(x::text)
+		from pg_catalog.pg_cast x where x.oid >= 16384`},
 	{"pg_transform", memberRows("pg_transform", "x", "x.oid >= 16384",
 		"oid", "trftype", "trflang", "trffromsql::oid", "trftosql::oid")},
 	{"pg_language", memberRows("pg_language", "x", "x.oid >= 16384")},

@@ -62,6 +62,9 @@ Other `COPY` statements keep their existing rules.
 `COPY TO` adds no write target.
 
 An added migration may not change another owner's table, index, sequence, constraint, trigger, policy, partition or inheritance child, function, view, type or domain, or grant or revoke privileges on another owner's object; a schema, an extension, an event trigger and a default privilege belong to `platform`.
+An added migration creates and alters no domain and uses none, creates no base type, and creates no range type that names a `CANONICAL` or `SUBTYPE_DIFF` function; the check refuses each such statement, naming the domain or the type.
+PostgreSQL runs a domain's check, and the input function of its base type, wherever it makes a value of the domain, and a type's own functions wherever it makes a value of the type, and no reading of a migration can list those places.
+The shell form `CREATE TYPE name;` is refused too: it exists only to be completed as a base type.
 A called built-in passes when the catalog marks it immutable or stable, when a rule names the object it changes (`nextval`, `setval`, BRIN and GIN maintenance), or when `internal/dispatch/tables/sqltree/builtins.txt` gives the reason it changes no object; a called schema function passes when everything its body changes belongs to the migration's owner.
 
 The check reads a called function's body as earlier statements and migrations left it.

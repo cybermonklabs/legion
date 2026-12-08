@@ -15,7 +15,13 @@ import (
 // that depend on its target, other owners' columns, constraints and tables
 // among them. DROP OWNED and REASSIGN OWNED reach every object the role owns.
 // An index maintenance function changes the index it names, and a publication
-// publishes the changes of each table it names.
+// publishes the changes of each table it names. PostgreSQL runs a domain's
+// check wherever it makes a value of the domain, and a type's own functions
+// wherever it makes a value of the type: an added migration creates and alters
+// no domain and uses none, information_schema's among them, which every
+// database holds, creates no base type nor the shell one completes, and creates
+// no range type that names a CANONICAL or SUBTYPE_DIFF function. An enum, a
+// composite type and a range type with neither function pass.
 func TestAnAddedMigrationReachesNoOtherOwnersObject(t *testing.T) {
 	t.Parallel()
 	records := loadTestRecords(t)
@@ -39,6 +45,22 @@ func TestAnAddedMigrationReachesNoOtherOwnersObject(t *testing.T) {
 		{"summarize a foreign index", `select brin_summarize_new_values('events_person_words_destinations');`, []string{`"events_person_words_destinations"`, `"platform"`}},
 		{"desummarize a foreign index", `select brin_desummarize_range('events_person_words_destinations', 0);`, []string{`"events_person_words_destinations"`, `"platform"`}},
 		{"publish a foreign table", `create publication scratch for table events;`, []string{`"events"`}},
+		{"create a domain", `create domain public.issues_positive as int check (value > 0);`, []string{`create domain "issues_positive"`, "uses no domain"}},
+		{"add a constraint to a domain every database holds", `alter domain information_schema.cardinal_number add constraint issues_small check (value < 10);`, []string{`alter domain "information_schema.cardinal_number"`, "uses no domain"}},
+		{"validate a constraint of a domain every database holds", `alter domain information_schema.cardinal_number validate constraint cardinal_number_domain_check;`, []string{`alter domain "information_schema.cardinal_number"`, "uses no domain"}},
+		{"cast to a domain", `select 1::information_schema.cardinal_number;`, []string{`use domain "information_schema.cardinal_number"`, "uses no domain"}},
+		{"a column of a domain", `create table public.issues_x (n information_schema.cardinal_number);`, []string{`use domain "information_schema.cardinal_number"`, "uses no domain"}},
+		{"a function whose result is a domain", `create function public.issues_f() returns information_schema.cardinal_number language sql as $$ select 1 $$;`, []string{`use domain "information_schema.cardinal_number"`, "uses no domain"}},
+		{"a function whose argument is a domain", `create function public.issues_g(n information_schema.cardinal_number) returns int language sql as $$ select 1 $$;`, []string{`use domain "information_schema.cardinal_number"`, "uses no domain"}},
+		{"a PL/pgSQL block that declares a variable of a domain", `do $$ declare n information_schema.cardinal_number; begin null; end $$;`, []string{`use domain "information_schema.cardinal_number"`, "uses no domain"}},
+		{"a column of an array of a domain", `create table public.issues_y (n information_schema.cardinal_number[]);`, []string{`use domain "information_schema.cardinal_number"`, "uses no domain"}},
+		{"a shell type", `create type public.issues_shell;`, []string{`create shell type "issues_shell"`, "creates no base type"}},
+		{"a base type", `create type public.issues_base (input = int4in, output = int4out);`, []string{`create base type "issues_base"`, "creates no base type"}},
+		{"a range type with a canonical function", `create type public.issues_range as range (subtype = int8, canonical = int8range_canonical);`, []string{`range type "issues_range" with a canonical function`}},
+		{"a range type with a subtype difference function", `create type public.issues_range as range (subtype = int8, subtype_diff = int8range_subdiff);`, []string{`range type "issues_range" with a subtype_diff function`}},
+		{"an enum type", `create type public.issues_state as enum ('a', 'b');`, nil},
+		{"a composite type", `create type public.issues_pair as (a int, b text);`, nil},
+		{"a range type with neither function", `create type public.issues_span as range (subtype = int8);`, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			migrations := loadTestMigrations(t, map[string]string{testFile: "-- owner: issues\n" + row.sql})

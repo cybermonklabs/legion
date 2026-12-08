@@ -382,7 +382,8 @@ func functionSearchPath(fn *pg.CreateFunctionStmt) string {
 }
 
 // readBody reads the body of a function, or of a DO block, in mode: its statements, each fragment of
-// PL/pgSQL, and, for a function, its parameters' defaults. Where its function sets a search_path
+// PL/pgSQL, the type of each variable of a PL/pgSQL body (readDeclarations), and, for a function,
+// its parameters, return type and parameters' defaults. Where its function sets a search_path
 // (searchPath), its names resolve under it. A body whose names the check cannot resolve before it
 // runs is refused (checkBodyOrder).
 func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searchPath string) error {
@@ -395,9 +396,13 @@ func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searc
 		if _, _, err := w.checkBodyOrder(stmt, source, nil); err != nil {
 			return err
 		}
-		return catalogstore.WalkBody(stmt, source,
+		err := catalogstore.WalkBody(stmt, source,
 			func(body string) error { return w.readSQL(body, mode) },
 			func(body protoreflect.Message) error { return w.walk(body, mode) })
+		if err != nil {
+			return err
+		}
+		return w.readDeclarations(stmt, source, mode)
 	}
 	var err error
 	if searchPath != "" {

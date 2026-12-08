@@ -243,6 +243,29 @@ func (s *session) typ(name relation) (object, error) {
 	return o, nil
 }
 
+// domainQuery reads the domain that the type name $1 resolves to (to_regtype): the type itself where
+// it is a domain, else its element type where that is one, as for an array of a domain.
+var domainQuery = `
+	select d.oid, n.nspname::text, d.typname::text
+	from pg_catalog.pg_type t
+	join pg_catalog.pg_type d on d.oid in (t.oid, t.typelem) and d.typtype = 'd'
+	join pg_catalog.pg_namespace n on n.oid = d.typnamespace
+	where t.oid = pg_catalog.to_regtype($1)
+	order by d.oid <> t.oid
+	limit 1`
+
+func (s *session) domain(name string) (object, error) {
+	o := object{kind: pg.ObjectType_OBJECT_DOMAIN}
+	err := s.q().QueryRow(s.ctx, domainQuery, name).Scan(&o.oid, &o.name.schema, &o.name.name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return object{}, nil
+	}
+	if err != nil {
+		return object{}, fmt.Errorf("read the catalog: %w", err)
+	}
+	return o, nil
+}
+
 // routineColumns read a function for a rule: its name, its owner's role, whether an extension owns
 // it, its language and the search_path its own settings give it.
 var routineColumns = `

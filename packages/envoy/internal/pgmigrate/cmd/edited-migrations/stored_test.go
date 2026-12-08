@@ -74,16 +74,24 @@ func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 		create function public.issues_own_note() returns trigger language plpgsql set search_path = public as $$ begin update public.issues set id = id; return old; end $$;
 		create trigger issues_own_note after delete on public.issues_own_child for each row execute function public.issues_own_note();
 		insert into issues_own_parent values (1);
-		insert into issues_own_child values (1, 1);`})
+		insert into issues_own_child values (1, 1);
+		create domain public.issues_cleared_id as int check (public.graph_clear() is null or value > 0);
+		create table issues_domain_cleared (id public.issues_cleared_id);
+		create function public.issues_touched() returns int language sql as $$ update public.issues set id = id returning 1 $$;
+		create domain public.issues_touched_id as int check (public.issues_touched() is null or value > 0);
+		create table issues_domain_touched (id public.issues_touched_id);`})
 	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "agent_rows": "agents",
 		"issues_clearing": "issues", "issues_pathed": "issues", "issues_noted": "issues", "issues_parent": "issues", "issues_child": "issues",
-		"issues_defaulted_parent": "issues", "issues_defaulted_child": "issues", "issues_own_parent": "issues", "issues_own_child": "issues"})
+		"issues_defaulted_parent": "issues", "issues_defaulted_child": "issues", "issues_own_parent": "issues", "issues_own_child": "issues",
+		"issues_domain_cleared": "issues", "issues_domain_touched": "issues"})
 	for function, owner := range map[string]string{"graph_clear_events": "graph", "graph_set_path": "graph", "agents_note": "agents",
-		"graph_internal": "graph", "graph_clear": "graph", "issues_own_note": "issues"} {
+		"graph_internal": "graph", "graph_clear": "graph", "issues_own_note": "issues", "issues_touched": "issues"} {
 		records.FunctionOwners[function] = owner
 	}
 	records.ViewOwners["graph_counts"] = "graph"
 	records.ViewOwners["issues_cleared"] = "issues"
+	records.TypeOwners["issues_cleared_id"] = "issues"
+	records.TypeOwners["issues_touched_id"] = "issues"
 	ctx := context.Background()
 	template, err := scratch.template(ctx, history)
 	if err != nil {
@@ -165,14 +173,12 @@ func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 		{"a write checks a constraint that calls the owner's function", touchIssues +
 			`create table public.issues_target (id int check (public.issues_touch() is null or id > 0));
 			insert into public.issues_target values (1);`, ""},
-		{"a write checks a domain constraint that calls a write of another owner's table", clearEvents +
-			`create domain public.issues_positive as int check (public.issues_del_ev() is null or value > 0);
-			create table public.issues_target (id public.issues_positive);` + dropTemporary +
-			`insert into public.issues_target values (1);`, writeRefusal},
-		{"a write checks a domain constraint that calls the owner's function", touchIssues +
-			`create domain public.issues_positive as int check (public.issues_touch() is null or value > 0);
-			create table public.issues_target (id public.issues_positive);
-			insert into public.issues_target values (1);`, ""},
+		// An added migration creates no domain and uses none, so the base holds the domains and the
+		// tables whose columns are of them: graph's graph_clear deletes from platform's events.
+		{"a write checks a domain constraint that calls a write of another owner's table",
+			`insert into public.issues_domain_cleared values (1);`, writeRefusal},
+		{"a write checks a domain constraint that calls the owner's function",
+			`insert into public.issues_domain_touched values (1);`, ""},
 		{"a write fires another owner's trigger whose function writes a third owner's table",
 			`insert into public.issues_clearing values (1);`, `owner "graph" cannot write or alter table "events", owned by "platform"`},
 		{"a block fires another owner's trigger whose function calls set_config, then runs another command",

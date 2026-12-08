@@ -131,8 +131,8 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 const grammarOwner = "platform"
 
 // grammarCatalog is a catalog of no database: each name resolves to an object of grammarOwner of the
-// kind the statement names, and each schema function that a record or a shipped migration names to
-// a body that changes nothing.
+// kind the statement names, each type name to a type that is no domain, and each schema function
+// that a record or a shipped migration names to a body that changes nothing.
 type grammarCatalog struct{ known map[string][]string }
 
 func (grammarCatalog) relation(name relation, want pg.ObjectType) (object, error) {
@@ -157,6 +157,8 @@ func (grammarCatalog) children(object, bool) ([]object, error) { return nil, nil
 func (grammarCatalog) typ(name relation) (object, error) {
 	return object{kind: pg.ObjectType_OBJECT_TYPE, name: name, owner: grammarOwner}, nil
 }
+
+func (grammarCatalog) domain(string) (object, error) { return object{}, nil }
 
 func (grammarCatalog) function(name relation, _ []string) (object, error) {
 	return object{kind: pg.ObjectType_OBJECT_FUNCTION, name: name, owner: grammarOwner}, nil

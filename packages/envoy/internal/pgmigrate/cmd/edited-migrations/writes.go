@@ -84,6 +84,9 @@ type catalog interface {
 	children(table object, partitionsOnly bool) ([]object, error)
 	// typ reads the type or domain that name resolves to (to_regtype).
 	typ(name relation) (object, error)
+	// domain reads the domain that the type name resolves to (to_regtype), or whose array it is: the
+	// zero object where it resolves to neither.
+	domain(name string) (object, error)
 	// function reads the function of name whose input argument types are args (to_regprocedure).
 	function(name relation, args []string) (object, error)
 	// functions reads the functions outside pg_catalog and every extension that a call of name can
@@ -633,11 +636,11 @@ func (w *writeReader) nodeRule(node protoreflect.ProtoMessage, mode sqlMode) err
 	case *pg.AlterPublicationStmt:
 		return w.publication(n.Pubname, n.ForAllTables, n.Pubobjects)
 	case *pg.CreateDomainStmt:
-		return w.changeListed("create", pg.ObjectType_OBJECT_DOMAIN, qualifiedName(n.Domainname), true)
+		return domainRefusal("create", qualifiedName(n.Domainname))
 	case *pg.CreateEnumStmt:
 		return w.changeListed("create", pg.ObjectType_OBJECT_TYPE, qualifiedName(n.TypeName), true)
 	case *pg.CreateRangeStmt:
-		return w.changeListed("create", pg.ObjectType_OBJECT_TYPE, qualifiedName(n.TypeName), true)
+		return w.createRange(n)
 	case *pg.CompositeTypeStmt:
 		return w.changeListed("create", pg.ObjectType_OBJECT_TYPE, relationOf(n.Typevar), true)
 	case *pg.DefineStmt:
@@ -647,7 +650,7 @@ func (w *writeReader) nodeRule(node protoreflect.ProtoMessage, mode sqlMode) err
 	case *pg.AlterEnumStmt:
 		return w.changeListed("alter", pg.ObjectType_OBJECT_TYPE, qualifiedName(n.TypeName), false)
 	case *pg.AlterDomainStmt:
-		return w.alterDomain(n)
+		return domainRefusal("alter", qualifiedName(n.TypeName))
 	case *pg.IntoClause:
 		return w.createInto(n)
 	case *pg.ViewStmt:
@@ -691,6 +694,9 @@ func (w *writeReader) nodeRule(node protoreflect.ProtoMessage, mode sqlMode) err
 	case *pg.AlterObjectSchemaStmt:
 		return w.setSchema(n)
 	case *pg.AlterOwnerStmt:
+		if n.ObjectType == pg.ObjectType_OBJECT_DOMAIN {
+			return domainRefusal("alter", nameTarget(n.Object))
+		}
 		return w.alterObject("alter owner of", n.ObjectType, n.Relation, n.Object)
 	case *pg.AlterObjectDependsStmt:
 		return w.alterObject("alter extension dependency of", n.ObjectType, n.Relation, n.Object)
@@ -709,6 +715,8 @@ func (w *writeReader) nodeRule(node protoreflect.ProtoMessage, mode sqlMode) err
 		return w.writeTargets(n)
 	case *pg.FuncCall:
 		return w.call(n, mode)
+	case *pg.TypeName:
+		return w.typeName(n)
 	case *pg.ExecuteStmt, *pg.CallStmt, *pg.DoStmt:
 		return fmt.Errorf("cannot read the body executed by %s", sqltree.StatementKind(node))
 	}

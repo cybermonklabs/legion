@@ -368,11 +368,11 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"drop another owner's extension", `drop extension vector;`, ownedBy(`drop extension "vector"`, "platform")},
 		{"alter another owner's event trigger", `alter event trigger scratch disable;`, ownedBy(`alter event trigger "scratch"`, "platform")},
 		{"change new type", `create type scratch as enum ('a'); alter type scratch add value 'b'; drop type scratch;`, ""},
-		{"change new domain", `create domain scratch as text; alter domain scratch set default 'a'; drop domain scratch;`, ""},
+		{"change new domain", `create domain scratch as text; alter domain scratch set default 'a'; drop domain scratch;`, `cannot create domain "scratch"`},
 		{"create, drop and create a view's name again as a table", `create view scratch as select 1 as id; drop view scratch; create table scratch (id int); insert into scratch values (1);`, ""},
 		{"create, drop and create a sequence's name again as a table", `create sequence scratch; drop sequence scratch; create table scratch (id int); insert into scratch values (1);`, ""},
 		{"change existing type without an owner", `alter type vector set (storage = extended);`, `cannot attribute alter type "vector" to one owner`},
-		{"change existing domain without an owner", `alter domain scratch drop default;`, `cannot attribute alter domain "scratch" to one owner`},
+		{"change existing domain without an owner", `alter domain scratch drop default;`, `cannot alter domain "scratch"`},
 		{"create a trigger on a catalog-qualified view", `create trigger scratch instead of insert on dispatch.public.graph_edges for each row execute function issues_search();`, `cannot attribute create trigger "scratch" to one owner (on table "dispatch.public.graph_edges")`},
 		{"create a catalog-qualified function", `create or replace function dispatch.public.ask_search_suffix() returns text language sql as $$ select '' $$;`, `cannot attribute create or replace function "dispatch.public.ask_search_suffix" to one owner`},
 		{"create a catalog-qualified sequence", `create sequence dispatch.public.merge_window_queue_requests;`, `cannot attribute create sequence "dispatch.public.merge_window_queue_requests" to one owner (sequence has no OWNED BY column)`},
@@ -529,8 +529,6 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"rename type and change the new name", "graph", `alter type edge_kind rename to renamed_kind; alter type renamed_kind add value 'second';`, `rename type "edge_kind"`, ""},
 		{"drop type", "graph", `drop type edge_kind;`, `drop type "edge_kind"`, ""},
 		{"comment on type", "graph", `comment on type edge_kind is 'kinds';`, `comment on type "edge_kind"`, ""},
-		{"alter domain", "graph", `alter domain edge_name set default 'edge';`, `alter domain "edge_name"`, ""},
-		{"drop domain", "graph", `drop domain edge_name;`, `drop domain "edge_name"`, ""},
 	} {
 		listedRows = append(listedRows,
 			fileRow{row.name + " under " + row.owner, fixtureHistory, &fixture, &fixture, "-- owner: " + row.owner + "\n" + row.sql, ""},
@@ -569,6 +567,16 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 			copy graph_edges from stdin;`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table`},
 		{"insert into a materialized view", `-- owner: graph
 			insert into graph_rollup values ('x');`, `cannot attribute write or alter materialized view "graph_rollup" to one owner: it is not a table`},
+		// An added migration alters no domain and uses none, whoever owns it: a drop of the owner's
+		// domain names it as a type, and another owner's drop is refused by its owner first.
+		{"alter domain under graph", `-- owner: graph
+			alter domain edge_name set default 'edge';`, `cannot alter domain "edge_name"`},
+		{"alter domain under issues", `-- owner: issues
+			alter domain edge_name set default 'edge';`, `cannot alter domain "edge_name"`},
+		{"drop domain under graph", `-- owner: graph
+			drop domain edge_name;`, `cannot use domain "edge_name"`},
+		{"drop domain under issues", `-- owner: issues
+			drop domain edge_name;`, `owner "issues" cannot ` + ownedBy(`drop domain "edge_name"`, "graph")},
 	} {
 		listedRows = append(listedRows, fileRow{row.name, fixtureHistory, &fixture, &fixture, row.sql, row.refusal})
 	}

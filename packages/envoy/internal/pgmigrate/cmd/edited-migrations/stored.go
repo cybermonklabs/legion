@@ -122,14 +122,16 @@ type storedWalk struct {
 // answers each read alike until the statement runs: what the relations the statement reads and
 // writes run (storedOf) and each judgment of it (judgeStored), the relation each name of those
 // reads resolves to and the children of each table they write, by search_path (readRelation,
-// readChildren), the functions each call's name reaches, by search_path (readFunctions), each
-// function's definition (definition), and the commands of each body, by its text (bodyCommands).
+// readChildren), the functions each call's name reaches, by search_path (readFunctions), the domain
+// each type name resolves to, by search_path (readDomain), each function's definition (definition),
+// and the commands of each body, by its text (bodyCommands).
 type statementReads struct {
 	stored      map[storedKey]storedReads
 	walked      map[storedWalk]bool
 	relations   map[relationRead]object
 	children    map[childrenRead][]object
 	functions   map[functionsRead][]routine
+	domains     map[domainRead]object
 	definitions map[uint32]routineDefinition
 	bodies      map[string]bodyTrees
 }
@@ -139,6 +141,12 @@ type statementReads struct {
 type functionsRead struct {
 	name sqltree.FunctionName
 	path string
+}
+
+// domainRead is a read of the domain that the type name name resolves to, or whose array it is,
+// under the search_path that path names (readPath).
+type domainRead struct {
+	name, path string
 }
 
 // relationRead is a read of the relation that name resolves to, of kind want, under the search_path
@@ -213,6 +221,24 @@ func (w *writeReader) readFunctions(name sqltree.FunctionName) ([]routine, error
 	}
 	w.fetched.functions[key] = routines
 	return routines, nil
+}
+
+// readDomain reads the domain that the type name resolves to, or whose array it is
+// (catalog.domain), once for each search_path a statement reads it under.
+func (w *writeReader) readDomain(name string) (object, error) {
+	key := domainRead{name, w.readPath}
+	if o, ok := w.fetched.domains[key]; ok {
+		return o, nil
+	}
+	o, err := w.catalog.domain(name)
+	if err != nil {
+		return object{}, err
+	}
+	if w.fetched.domains == nil {
+		w.fetched.domains = map[domainRead]object{}
+	}
+	w.fetched.domains[key] = o
+	return o, nil
 }
 
 // definition reads the CREATE FUNCTION statement of r (catalog.definition) and parses it, once in a
