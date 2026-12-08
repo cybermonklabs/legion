@@ -44,18 +44,13 @@ type seedPlan struct {
 	anchored  int
 	deepest   int
 
-	// shapeDates is whether the rows a --counts shape adds are dated over the shape's span rather
-	// than over seedSpan (rowTime); false for the default data set.
-	shapeDates bool
+	// span is how far rowTime spreads rows from baseTime. A shape ends before its events' day.
+	span time.Duration
 }
 
-// rowTime is the instant row n of total rows a writer dates is written at: timeAt for the
-// default data set, and for a --counts shape shapeTimeAt, which ends before the day of its events.
+// rowTime is the instant row n of total rows is dated, spread over the plan's span.
 func (p *seedPlan) rowTime(n, total int) time.Time {
-	if p.shapeDates {
-		return shapeTimeAt(n, total)
-	}
-	return timeAt(n, total)
+	return spreadAt(n, total, p.span)
 }
 
 // projectPlan is one project with its default repository and the second repository the issues
@@ -99,14 +94,15 @@ func (issue issuePlan) closed() bool {
 // when Issue is -1), its slug and ref_key, how many versions it holds and whether its latest
 // version is one of the large ones.
 type documentPlan struct {
-	ID       string
-	Issue    int
-	Project  int
-	Slug     string
-	RefKey   string
-	Versions int
-	Primary  bool
-	Large    bool
+	ID        string
+	Issue     int
+	Project   int
+	Slug      string
+	RefKey    string
+	Versions  int
+	Primary   bool
+	Large     bool
+	CreatedAt time.Time
 	// Chain is the document this one's text mentions, for the chains main's eight-hop closure
 	// statement walked (mainClosureQuery in refs/closure_test.go), or -1.
 	Chain int
@@ -245,7 +241,7 @@ const childCap = 30
 
 // newPlan settles every key, uuid and time of the run.
 func newPlan(s sizes) *seedPlan {
-	p := &seedPlan{sizes: s, vocabulary: newVocabulary(), random: newRandom(), hub: -1}
+	p := &seedPlan{sizes: s, vocabulary: newVocabulary(), random: newRandom(), hub: -1, span: seedSpan}
 	p.planProjects()
 	p.planSessions()
 	p.planIssues()
@@ -378,11 +374,12 @@ func (p *seedPlan) planDocuments() {
 	p.documents = make([]documentPlan, s.Documents)
 	for index := range p.documents {
 		document := documentPlan{
-			ID:       uuidFor("artifact", index),
-			Issue:    -1,
-			Versions: s.versions(index),
-			Large:    index < s.LargeDocuments,
-			Chain:    -1,
+			ID:        uuidFor("artifact", index),
+			Issue:     -1,
+			Versions:  s.versions(index),
+			Large:     index < s.LargeDocuments,
+			Chain:     -1,
+			CreatedAt: p.rowTime(index, len(p.documents)),
 		}
 		switch {
 		case index < len(p.issues):

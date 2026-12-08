@@ -9,7 +9,7 @@
 -- process's first tick and once each objectPassInterval) finds the rows owed a node; before this
 -- column it could tell them only by testing every issue and every document for its node, an
 -- anti-join of the two tables to graph_nodes on every pass, 1.617 s at production-10x with
--- nothing to write (dispatch://INFRA-7740/spec R3).
+-- nothing to write.
 --   node_kind      the `kind` of the row's node in graph_nodes: `issue` on issues, `artifact` on
 --                  artifacts.
 --   node_address   its `id` there: the issue's key, the document's ref_key.

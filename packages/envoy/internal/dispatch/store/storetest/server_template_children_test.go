@@ -288,7 +288,9 @@ func TestRunLeavesOpensTemplateAndDropsTheBinarysOwnChild(t *testing.T) {
 		t.Skip(runLeavesChildEnv + " is not set: this test is the copy's of TestRunLeavesOpensTemplateAndDropsTheBinarysOwn")
 	}
 	Open(t)
-	OpenFrom(t, "run leaves open's template: OpenFrom", rowMigrate)
+	OpenFrom(t, "run leaves open's template: OpenFrom", func(databaseURL string) error {
+		return rowMigrate(testwait.Context(t), databaseURL)
+	})
 	openRowFilled(t, "run leaves open's template: Filled")
 }
 

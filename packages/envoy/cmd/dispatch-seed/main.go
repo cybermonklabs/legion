@@ -45,7 +45,7 @@
 // file, build and migrations; --template-out <file> names it for the next step. --clone-from
 // <template> makes the database --database-url names a copy of a shape's template (clone.go), with
 // --replace dropping it first. Each step that seeds a shape's template, and each clone, prints one
-// `shape-seed {json}` line and fails past R5's bounds (shapeline.go).
+// `shape-seed {json}` line and fails past its time and size bounds (shapeline.go).
 //
 // Usage:
 //
@@ -78,12 +78,6 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// The template step finds or makes the server's migrated template through storetest
-	// (storetest.ServerTemplate), whose build waits through testwait for its bound; testwait reads
-	// it from go test's -test.timeout, parsing flag.CommandLine where nothing has, and on the seed's
-	// own arguments that parse would exit 2. Parsed here with none, it finds no -test.timeout, and
-	// the step's own bound ends those waits (templateStep).
-	_ = flag.CommandLine.Parse(nil)
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 

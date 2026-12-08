@@ -451,6 +451,7 @@ func (f *seedLockFixture) nextLiveDocument() int {
 	f.run.plan.documents = append(f.run.plan.documents, documentPlan{
 		ID:   fmt.Sprintf("5eed0000-0000-4000-c000-%012d", f.batches),
 		Slug: slug, RefKey: seedLockIssue + "/" + slug, Issue: 0, Project: 0, Versions: 1, Chain: -1,
+		CreatedAt: f.run.plan.rowTime(len(f.run.plan.documents), len(f.run.plan.documents)+1),
 		LiveSpec: &liveSpecPlan{
 			Actor: seedAuthor, Markdown: ":::requirement{#r1}\nThe read succeeds.\n:::\n", Name: slug + ".md", Blocks: 2,
 		},

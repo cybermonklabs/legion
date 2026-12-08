@@ -37,17 +37,17 @@ const boundScaleEnv = "DISPATCH_SEED_BOUND_SCALE"
 // server keeps its data where the seed cannot read it, such as a container, sets it.
 const shapeDiskEnv = "DISPATCH_E2E_SHAPE_DISK"
 
-// shapeBound is R5's bound of one shape: the most time its seed and a clone of its template take,
+// shapeBound is the bound of one shape: the most time its seed and a clone of its template take,
 // and the most bytes its template holds on disk (pg_database_size).
 type shapeBound struct {
 	seed, clone   time.Duration
 	templateBytes int64
 }
 
-// shapeBounds is R5's table of bounds, by shape and step, on the reference machine (the runner of
-// CI's browser `alone` job). A gigabyte is 10^9 bytes, as the runner's 14 GB of disk is. `empty`,
-// which R5 names no bound for, holds two rows and takes ci's, the smallest R5 names. The shapes it
-// names are the ones the template step makes (--shape) and a clone copies.
+// shapeBounds is the table of bounds, by shape and step, on the reference machine (the runner of
+// CI's browser `alone` job). A gigabyte is 10^9 bytes, as the runner's 14 GB of disk is. `empty`
+// holds two rows and takes ci's bounds, the smallest ones. The shapes it names are the ones the
+// template step makes (--shape) and a clone copies.
 var shapeBounds = map[string]shapeBound{
 	"empty":          {seed: 2 * time.Minute, clone: 30 * time.Second, templateBytes: 1_000_000_000},
 	"ci":             {seed: 2 * time.Minute, clone: 30 * time.Second, templateBytes: 1_000_000_000},

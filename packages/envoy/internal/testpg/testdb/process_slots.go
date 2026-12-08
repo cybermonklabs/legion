@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -25,17 +24,18 @@ var processSlotsTaken struct {
 }
 
 // TakeProcessSlot reserves one slot of adminURL's server budget for a process with no tests.
+// If serverID is nonempty and does not match that server, it takes nothing and returns zero Slots.
 // Discovery, the settings read and the wait use ctx, not testing flags. The slot is kept until
 // process exit; subsequent calls return the first result. A copy uses its live holder's slots
 // instead, as TakeSlots does. All of the process's connections must fit in SlotConnections.
-func TakeProcessSlot(ctx context.Context, adminURL string) (Slots, error) {
+func TakeProcessSlot(ctx context.Context, adminURL, serverID string) (Slots, error) {
 	processSlotsTaken.once.Do(func() {
-		processSlotsTaken.slots, processSlotsTaken.err = takeProcessSlot(ctx, adminURL)
+		processSlotsTaken.slots, processSlotsTaken.err = takeProcessSlot(ctx, adminURL, serverID)
 	})
 	return processSlotsTaken.slots, processSlotsTaken.err
 }
 
-func takeProcessSlot(ctx context.Context, adminURL string) (Slots, error) {
+func takeProcessSlot(ctx context.Context, adminURL, serverID string) (Slots, error) {
 	const setting = "the process connection budget URL"
 	if err := pgdsn.Refusal(setting, adminURL); err != nil {
 		return Slots{}, err
@@ -62,19 +62,12 @@ func takeProcessSlot(ctx context.Context, adminURL string) (Slots, error) {
 	if err != nil {
 		return Slots{}, fmt.Errorf("testdb: read the connection budget: %w", pgdsn.ConnectError(setting, adminURL, err))
 	}
-	override, err := slotsOverride()
+	if serverID != "" && serverID != id {
+		return Slots{}, nil
+	}
+	dir, count, err := slotDirectory(id, count)
 	if err != nil {
 		return Slots{}, err
-	}
-	if override > 0 {
-		count = override
-	}
-	shared := filepath.Join(os.TempDir(), "dispatch-test-slots")
-	dir := filepath.Join(shared, id)
-	for _, level := range []string{shared, dir} {
-		if err := shareDir(level); err != nil {
-			return Slots{}, err
-		}
 	}
 	// A caller already covered by this process's TestMain must not take a second reservation.
 	holders, err := slotHolders(dir)

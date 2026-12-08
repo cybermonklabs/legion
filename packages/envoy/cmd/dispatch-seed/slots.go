@@ -45,19 +45,13 @@ func takeStepSlot(ctx context.Context, server url.URL, shape, step string) (bool
 		}
 		return id, nil
 	}
-	targetID, err := identity(server.String(), "the step's server URL")
+	testsID, err := identity(tests, storetest.DatabaseURLEnv)
+	var slots testdb.Slots
 	if err == nil {
-		var testsID string
-		testsID, err = identity(tests, storetest.DatabaseURLEnv)
-		if err == nil && testsID != targetID {
-			return false, nil
-		}
-	}
-	if err == nil {
-		_, err = testdb.TakeProcessSlot(ctx, server.String())
+		slots, err = testdb.TakeProcessSlot(ctx, server.String(), testsID)
 	}
 	if err != nil {
 		return false, fmt.Errorf("%s %s connection budget wait: %w", shape, step, err)
 	}
-	return true, nil
+	return slots.Of > 0, nil
 }

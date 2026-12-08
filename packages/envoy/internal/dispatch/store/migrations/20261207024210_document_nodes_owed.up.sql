@@ -9,8 +9,7 @@
 -- leaves the node live behind no row: an orphan, which the sweep states gone as this build's
 -- removal states it (graphcensus.StateOrphanedGone). Without a queue the sweep finds such a node
 -- by reading every live document node on each object pass, which at a real server start on
--- production-10x took 1,254.574 ms with no orphan to find
--- (dispatch://INFRA-7740/comment/9a8baaff-3eec-4cf8-a69d-f8f3fbf43787).
+-- production-10x took 1,254.574 ms with no orphan to find.
 --
 -- What fills it. An `after delete` trigger on artifacts inserts the deleted row's ref_key, the
 -- address of its node, where the row names an issue (issue_key not null). It reads no row: the

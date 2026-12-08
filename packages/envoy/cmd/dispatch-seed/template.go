@@ -62,8 +62,8 @@ const sessionPoll = 50 * time.Millisecond
 // templateStep is one run of the template step, `dispatch-seed --counts <file> --template-on
 // <server url> --shape <name> [--subjects <file>] [--template-out <file>]`: the shape's template,
 // a database of the server that every stack of the shape on that server is cloned from
-// (cloneStep), found or made from the server's one migrated template (storetest.ServerTemplate,
-// INFRA-7309 R1). executable is the file whose digest enters the template's key: the seed's own
+// (cloneStep), found or made from the server's one migrated template (storetest.ServerTemplate).
+// executable is the file whose digest enters the template's key: the seed's own
 // executable (os.Executable) for the command, a file of a test's own for a test.
 type templateStep struct {
 	countsPath   string

@@ -26,8 +26,8 @@ import (
 // parse weighs a document, pmdoc.MeasureDocument) bounds what SeedText makes new, not what browser
 // edits grow a document to: no browser edit is weighed (docs' growth.go). So production holds
 // documents past that limit - at production-10x the largest of INFRA-3149's copy, 56,000 blocks -
-// and the seed grows each such document as a browser grows one (dispatch://INFRA-7740/spec R3,
-// growLiveDocument) and prints one `shape-seed-document {json}` line for it (R5, documentLine).
+// and the seed grows each such document as a browser grows one (growLiveDocument)
+// and prints one `shape-seed-document {json}` line for it (documentLine).
 
 // documentLinePrefix begins the one line the seed prints for each document it grows past the
 // new-document limit: `shape-seed-document {json}` (documentLine).
@@ -223,7 +223,8 @@ func (r *seedRun) appendEditingRoomUpdates(ctx context.Context, index, from int)
 			return editingRoomLine{}, fmt.Errorf("parse paragraphs %d to %d: %w", next+1, end, err)
 		}
 		for _, block := range added.Children {
-			delete(block.Attrs, pmdoc.BlockIDAttr)
+			// These freshly parsed paragraphs carry no malformed attributes from Yjs.
+			block.Attrs.BlockID = pmdoc.Attr[string]{}
 		}
 		tree.Children = append(tree.Children, added.Children...)
 		before := editor.StateVector()

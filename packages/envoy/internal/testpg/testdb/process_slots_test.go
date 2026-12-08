@@ -147,7 +147,7 @@ func TestProcessSlotDiscoveryUsesTheCallerContextAndHidesCredentials(t *testing.
 	server.User = url.UserPassword(server.User.Username(), credential)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = takeProcessSlot(ctx, server.String())
+	_, err = takeProcessSlot(ctx, server.String(), "")
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "connection budget") {
 		t.Fatalf("cancelled discovery = %v, want a budget error wrapping context.Canceled", err)
 	}
@@ -155,7 +155,7 @@ func TestProcessSlotDiscoveryUsesTheCallerContextAndHidesCredentials(t *testing.
 		t.Fatal("discovery printed the credential")
 	}
 	for _, raw := range []string{"postgres://%zz:" + credential, server.String() + "&pool_max_conns=bad"} {
-		_, err := takeProcessSlot(t.Context(), raw)
+		_, err := takeProcessSlot(t.Context(), raw, "")
 		if err == nil || strings.Contains(err.Error(), credential) {
 			t.Fatal("invalid discovery settings succeeded or printed the credential")
 		}

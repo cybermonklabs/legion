@@ -268,6 +268,7 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 			plan: &seedPlan{
 				vocabulary: newVocabulary(),
 				random:     newRandom(),
+				span:       seedSpan,
 				// The issue is in the project, as the rows above have it, so each comment's
 				// node names the project its issue is in (seedRun.itemProject).
 				projects: []projectPlan{{Key: seedLockProject}},

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-// A server that starts on a shape's template (dispatch://INFRA-7740/spec R3) first runs, on the
+// A server that starts on a shape's template first runs, on the
 // stored data, every blocking pass cmd/dispatch/main.go runs before it listens (net.Listen), then
 // starts every finite fill of stored data among its background work, and an hour's compaction
 // sweep from a tick at its start. A server of the production-10x shape held its listen past the
@@ -55,14 +55,14 @@ type startPass struct {
 // statistics and the vacuum come after them, so a write of theirs is built and analyzed.
 func (r *seedRun) startSteps() []runStep {
 	return []runStep{
-		{name: "server start passes", counted: func(ctx context.Context) (int64, error) {
+		{name: "server start passes", run: func(ctx context.Context) (int64, error) {
 			return r.withStartService(ctx, r.serverStartPasses)
 		}},
-		{name: "initial fills", counted: func(ctx context.Context) (int64, error) {
+		{name: "initial fills", run: func(ctx context.Context) (int64, error) {
 			return r.withStartService(ctx, r.initialFills)
 		}},
-		{name: "owed work", counted: r.settleShapeOwedWork},
-		{name: "document compaction", counted: r.compactOwedDocuments},
+		{name: "owed work", run: r.settleShapeOwedWork},
+		{name: "document compaction", run: r.compactOwedDocuments},
 	}
 }
 
@@ -70,7 +70,7 @@ func (r *seedRun) startSteps() []runStep {
 // on the migrated template runs at its first boot whose records a shape's writes never owe
 // (emptyCloneFills), run on the empty clone.
 func (r *seedRun) emptyCloneStep() runStep {
-	return runStep{name: "empty clone fills", counted: r.emptyCloneFills}
+	return runStep{name: "empty clone fills", run: r.emptyCloneFills}
 }
 
 // emptyCloneFills runs, on the empty clone, the three fills whose records are owed only for the
@@ -209,7 +209,7 @@ func (r *seedRun) serverStartPasses(ctx context.Context, documents *docs.Service
 // rows it filled; a fill that leaves its record owed fails, naming it.
 //
 // The reference forms drain indexes again each text it takes, and an index of a comment, an ask or
-// a message leaves the text's embedding windows to the block index tick's window arm (INFRA-988),
+// a message leaves the text's embedding windows to the block index tick's window arm,
 // so the tick runs after it (drainBlockIndexOf), as it runs in the server every 30 s
 // (RunBlockIndexReconciliation): the windows those texts stand in are then written, which
 // settleOwedWork proves of every text (checkNoOwedWindows). A shape's comments and messages

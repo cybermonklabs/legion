@@ -61,8 +61,8 @@ func randomHex(t *testing.T, n int) string {
 
 // rowMigrate is the rows' fake migrate: it creates the one table storetest_row_set in the build
 // (migrateRowSet), with no gate.
-func rowMigrate(databaseURL string) error {
-	return migrateRowSet(databaseURL, "")
+func rowMigrate(ctx context.Context, databaseURL string) error {
+	return migrateRowSet(ctx, databaseURL, "")
 }
 
 // rowAdmin opens the row's own connection to the server's postgres database, beside the
@@ -186,7 +186,7 @@ func cloneRowTemplate(t *testing.T, conn *pgx.Conn, s scheme, template string) s
 func rowTemplateConn(t *testing.T, server url.URL) *templateConn {
 	t.Helper()
 	end, bounded := testdb.ConnectEnd(t)
-	c, err := openTemplateConn(server, end, bounded)
+	c, err := openTemplateConn(testwait.Context(t), server, end, bounded)
 	if err != nil {
 		t.Fatalf("open a template connection: %v", err)
 	}
@@ -234,7 +234,7 @@ func awaitBackendEnd(t *testing.T, conn *pgx.Conn, pid int, what string) {
 func askRowTemplate(t *testing.T, c *templateConn, s scheme, digest string) (name string, made bool, swept []string) {
 	t.Helper()
 	end, bounded := testdb.ConnectEnd(t)
-	name, made, swept, err := serverTemplate(c, s, digest, rowMigrate, end, bounded)
+	name, made, swept, err := serverTemplate(testwait.Context(t), c, s, digest, rowMigrate, end, bounded)
 	if err != nil {
 		t.Fatalf("find or make the template of the set %s under %s: %v", digest[:16], s.prefix, err)
 	}
@@ -447,7 +447,7 @@ func TestAFoundTemplateIsUsedWithoutTheLock(t *testing.T) {
 	var made bool
 	var err error
 	testwait.Returns(t, "a look for the template "+name+", which exists, to return while another connection holds the build lock "+buildLock(s), func() {
-		found, made, _, err = serverTemplate(looker, s, digest, rowMigrate, time.Time{}, false)
+		found, made, _, err = serverTemplate(testwait.Context(t), looker, s, digest, rowMigrate, time.Time{}, false)
 	})
 	if err != nil {
 		t.Fatalf("the look for the template %s failed: %v", name, err)
@@ -486,7 +486,7 @@ func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 	end, bounded := testdb.ConnectEnd(t)
 	digest := rowDigest(t)
 	go func() {
-		name, made, _, err := serverTemplate(c, s, digest, rowMigrate, end, bounded)
+		name, made, _, err := serverTemplate(testwait.Context(t), c, s, digest, rowMigrate, end, bounded)
 		answered <- answer{name, made, err}
 	}()
 	state := testwait.Until(t, "the build, whose URL names "+elsewhere+", to wait on the build lock "+buildLock(s)+" the row holds in postgres", func() (buildLockState, bool) {
@@ -592,7 +592,7 @@ func TestAWaitForTheTemplateLockEndsByItsEnd(t *testing.T) {
 	digest := rowDigest(t)
 	var err error
 	testwait.Returns(t, "a make whose end is 300 ms ahead to return while another connection holds the build lock "+buildLock(s), func() {
-		_, _, _, err = serverTemplate(c, s, digest, rowMigrate, time.Now().Add(300*time.Millisecond), true)
+		_, _, _, err = serverTemplate(testwait.Context(t), c, s, digest, rowMigrate, time.Now().Add(300*time.Millisecond), true)
 	})
 	var pgError *pgconn.PgError
 	if err == nil || !strings.Contains(err.Error(), "wait for the template build lock "+buildLock(s)) || !errors.As(err, &pgError) || pgError.Code != "55P03" {
@@ -664,7 +664,7 @@ func TestABuildLockWaitPastLockTimeoutsRangeIsTaken(t *testing.T) {
 	s := rowScheme(t)
 	rowAdmin(t, s)
 	c := rowTemplateConn(t, shared.server)
-	name, made, _, err := serverTemplate(c, s, rowDigest(t), rowMigrate, time.Now().Add(700*time.Hour), true)
+	name, made, _, err := serverTemplate(testwait.Context(t), c, s, rowDigest(t), rowMigrate, time.Now().Add(700*time.Hour), true)
 	if err != nil || !made {
 		t.Fatalf("the make whose end is 700 hours ahead answered %s, made %t, %v; want the template made", name, made, err)
 	}
@@ -684,7 +684,7 @@ func TestASweepReportsOnlyWhatItDropped(t *testing.T) {
 	login := currentLogin(t, admin)
 	gone, there := s.templateName(rowDigest(t), login), s.templateName(rowDigest(t), login)
 	createRowDatabase(t, admin, there)
-	swept := rowTemplateConn(t, shared.server).sweepEach(s, []string{gone, there}, loginKey(login))
+	swept := rowTemplateConn(t, shared.server).sweepEach(testwait.Context(t), s, []string{gone, there}, loginKey(login))
 	if !slices.Equal(swept, []string{there}) {
 		t.Fatalf("the sweep answered %s; want %s alone, which it dropped, and not %s, which no database had", namesOrNone(swept), there, gone)
 	}

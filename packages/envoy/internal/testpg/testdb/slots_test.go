@@ -89,9 +89,9 @@ func TestSlotsChild(t *testing.T) {
 	switch {
 	case orders.Process:
 		flag.CommandLine = flag.NewFlagSet("slot-process", flag.ContinueOnError)
-		slots, err = TakeProcessSlot(ctx, os.Getenv("DISPATCH_TEST_DATABASE_URL"))
+		slots, err = TakeProcessSlot(ctx, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "")
 		if err == nil {
-			again, repeated := TakeProcessSlot(ctx, os.Getenv("DISPATCH_TEST_DATABASE_URL"))
+			again, repeated := TakeProcessSlot(ctx, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "")
 			if repeated != nil || again != slots {
 				t.Fatalf("a repeated process take changed its answer")
 			}

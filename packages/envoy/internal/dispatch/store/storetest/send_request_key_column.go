@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -53,7 +54,7 @@ func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 		if err != nil {
 			return err
 		}
-		return migrateWith(databaseURL, set)
+		return migrateWith(context.Background(), databaseURL, set)
 	})
 }
 

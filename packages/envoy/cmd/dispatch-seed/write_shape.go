@@ -4,18 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // settleBound is how long the seed waits for the document service to settle documents of blocks
@@ -44,7 +39,7 @@ func seedShape(ctx context.Context, databaseURL, shapeName string, counts ShapeC
 	if err := refuseFilledDatabase(ctx, database); err != nil {
 		return err
 	}
-	if err := refuseUnmigratedDatabase(ctx, database, databaseURL); err != nil {
+	if err := refuseUnmigratedDatabase(ctx, databaseURL); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "dispatch-seed: the seed ran no migration")
@@ -59,22 +54,7 @@ func openShapeStore(ctx context.Context, databaseURL string, sharedBudget bool) 
 	if !sharedBudget {
 		return store.Open(ctx, databaseURL)
 	}
-	config, err := store.PoolConfig(databaseURL)
-	if err != nil {
-		return nil, err
-	}
-	config.MaxConns = 2
-	config.MinConns = min(config.MinConns, config.MaxConns)
-	config.MinIdleConns = min(config.MinIdleConns, config.MaxConns)
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		return nil, pgdsn.ConnectError("--template-on", databaseURL, err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, pgdsn.ConnectError("--template-on", databaseURL, err)
-	}
-	return &store.Store{Pool: store.NewPool(pool)}, nil
+	return store.OpenSized(ctx, databaseURL, 2)
 }
 
 // refuseUnmigratedDatabase refuses database, which databaseURL names, where its newest applied
@@ -82,44 +62,17 @@ func openShapeStore(ctx context.Context, databaseURL string, sharedBudget bool) 
 // build below that newest one is not applied (store.CheckVersions' Pending), naming how many: a
 // --counts seed runs no migration, so it fills only a database the migrations have reached.
 //
-// The build's newest migration is read through the check: each embedded file is either recorded
-// on the database or pending, so it is the newest of the pending files and of the recorded versions
-// that have a file (all but the check's NoFile).
-func refuseUnmigratedDatabase(ctx context.Context, database *store.Store, databaseURL string) error {
+// The check supplies both newest versions from the rows and files it already read, so the
+// refusal needs no second read of schema_migrations and parses no file name.
+func refuseUnmigratedDatabase(ctx context.Context, databaseURL string) error {
 	check, err := store.CheckVersions(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("read the database's migrations: %w", err)
 	}
-	var recorded []int
-	if present, err := schemaCarriesTable(ctx, database, "schema_migrations"); err != nil {
-		return err
-	} else if present {
-		rows, err := database.Pool.Query(ctx, `select version from schema_migrations`)
-		if err == nil {
-			recorded, err = pgx.CollectRows(rows, pgx.RowTo[int])
-		}
-		if err != nil {
-			return fmt.Errorf("read the database's migrations: %w", err)
-		}
-	}
-	applied, embedded := 0, 0
-	for _, version := range recorded {
-		applied = max(applied, version)
-		if !slices.Contains(check.NoFile, version) {
-			embedded = max(embedded, version)
-		}
-	}
-	for _, name := range check.Pending {
-		number, _, _ := strings.Cut(name, "_")
-		version, err := strconv.Atoi(number)
-		if err != nil {
-			return fmt.Errorf("read the version of the build's migration %s: %w", name, err)
-		}
-		embedded = max(embedded, version)
-	}
+	applied, embedded := check.NewestRecorded, check.NewestFile
 	const why = "a --counts seed runs no migration, so it fills only a database the migrations have reached, such as a clone of the server's migrated template, which --template-on makes"
 	switch {
-	case len(recorded) == 0:
+	case check.Recorded == 0:
 		return fmt.Errorf("the database records no migration, and this build's newest is %d: %s", embedded, why)
 	case applied != embedded:
 		return fmt.Errorf("the database's newest migration is %d, and this build's newest is %d: %s", applied, embedded, why)
@@ -151,7 +104,7 @@ func refuseUnmigratedDatabase(ctx context.Context, database *store.Store, databa
 // then the day's events, which take the newest ids, the event publication and the counters, and
 // last a server's start (startSteps), the owed work and the compaction, the term statistics and
 // the vacuum. Each step's line states its seconds, its rows and its milliseconds per row
-// (runStep.counted): the rows the plan sets for a step that writes them, and those a step that
+// (stepFigures): the rows the plan sets for a step that writes them, and those a step that
 // settles counted as it settled them.
 func seedCounts(ctx context.Context, database *store.Store, shapeName string, counts ShapeCounts, subjectsPath string, out io.Writer) error {
 	if err := counts.validate(); err != nil {
@@ -163,7 +116,7 @@ func seedCounts(ctx context.Context, database *store.Store, shapeName string, co
 		if err := run.readSchemaTables(ctx); err != nil {
 			return err
 		}
-		if err := run.runSteps(ctx, append([]runStep{run.emptyCloneStep(), {name: "people", counted: rowsOf(len(shapePeople), func(ctx context.Context) error {
+		if err := run.runSteps(ctx, true, append([]runStep{run.emptyCloneStep(), {name: "people", run: rowsOf(len(shapePeople), func(ctx context.Context) error {
 			return run.inTransaction(ctx, run.writeShapePeople)
 		})}}, run.startSteps()...)); err != nil {
 			return err
@@ -231,41 +184,41 @@ func seedCounts(ctx context.Context, database *store.Store, shapeName string, co
 	}
 	steps := []runStep{
 		run.emptyCloneStep(),
-		{name: "people and projects", counted: rowsOf(len(shapePeople)+len(shape.plan.projects), run.writeShapeProjects)},
-		{name: "issues", counted: rowsOf(len(shape.plan.issues), run.writeIssues)},
-		{name: "pull request link", counted: rowsOf(1, func(ctx context.Context) error { return run.writeShapePullRequest(ctx, shape) })},
-		{name: "documents", counted: rowsOf(rowDocuments, run.writeDocuments)},
-		{name: "issue events", counted: rowsOf(issueEvents, run.writeShapeIssueEvents)},
-		{name: "rows' block index", counted: run.drainRowsBlockIndex},
-		{name: "subject spec", counted: rowsOf(1, func(ctx context.Context) error { return run.writeShapeSpec(ctx, shape) })},
-		{name: "subject issues' documents", counted: rowsOf(len(shape.liveDocuments), func(ctx context.Context) error { return run.writeShapeDocuments(ctx, shape) })},
-		{name: "question answers", counted: rowsOf(len(shape.questions), func(ctx context.Context) error {
+		{name: "people and projects", run: rowsOf(len(shapePeople)+len(shape.plan.projects), run.writeShapeProjects)},
+		{name: "issues", run: rowsOf(len(shape.plan.issues), run.writeIssues)},
+		{name: "pull request link", run: rowsOf(1, func(ctx context.Context) error { return run.writeShapePullRequest(ctx, shape) })},
+		{name: "documents", run: rowsOf(rowDocuments, run.writeDocuments)},
+		{name: "issue events", run: rowsOf(issueEvents, run.writeShapeIssueEvents)},
+		{name: "rows' block index", run: run.drainRowsBlockIndex},
+		{name: "subject spec", run: rowsOf(1, func(ctx context.Context) error { return run.writeShapeSpec(ctx, shape) })},
+		{name: "subject issues' documents", run: rowsOf(len(shape.liveDocuments), func(ctx context.Context) error { return run.writeShapeDocuments(ctx, shape) })},
+		{name: "question answers", run: rowsOf(len(shape.questions), func(ctx context.Context) error {
 			if err := run.answerShapeQuestions(ctx, shape); err != nil {
 				return err
 			}
 			shutDown = true
 			return documents.Shutdown(ctx)
 		})},
-		{name: "asks", counted: rowsOf(len(shape.plan.asks), func(ctx context.Context) error {
+		{name: "asks", run: rowsOf(len(shape.plan.asks), func(ctx context.Context) error {
 			if err := run.numberShapeAskEvents(ctx); err != nil {
 				return err
 			}
 			return run.writeAsks(ctx)
 		})},
-		{name: "comments", counted: rowsOf(len(shape.plan.comments), run.writeComments)},
-		{name: "messages", counted: rowsOf(len(shape.plan.messages), run.writeMessages)},
-		{name: "files", counted: rowsOf(len(shape.files), func(ctx context.Context) error { return run.writeShapeFiles(ctx, shape) })},
-		{name: "priorities", counted: rowsOf(counts.Priorities, run.writePriorities)},
-		{name: "day's events", counted: rowsOf(counts.DayEvents, func(ctx context.Context) error { return run.writeShapeDayEvents(ctx, shape) })},
-		{name: "event publication", counted: run.publishShapeEvents},
-		{name: "event counters", counted: run.settleShapeEventCounters},
+		{name: "comments", run: rowsOf(len(shape.plan.comments), run.writeComments)},
+		{name: "messages", run: rowsOf(len(shape.plan.messages), run.writeMessages)},
+		{name: "files", run: rowsOf(len(shape.files), func(ctx context.Context) error { return run.writeShapeFiles(ctx, shape) })},
+		{name: "priorities", run: rowsOf(counts.Priorities, run.writePriorities)},
+		{name: "day's events", run: rowsOf(counts.DayEvents, func(ctx context.Context) error { return run.writeShapeDayEvents(ctx, shape) })},
+		{name: "event publication", run: run.publishShapeEvents},
+		{name: "event counters", run: run.settleShapeEventCounters},
 	}
 	steps = append(steps, run.startSteps()...)
 	steps = append(steps,
-		runStep{name: "term statistics", counted: rowsOf(len(shape.plan.projects), run.buildTermStatistics)},
-		runStep{name: "vacuum", counted: run.vacuumRows},
+		runStep{name: "term statistics", run: rowsOf(len(shape.plan.projects), run.buildTermStatistics)},
+		runStep{name: "vacuum", run: run.vacuumRows},
 	)
-	if err := run.runSteps(ctx, steps); err != nil {
+	if err := run.runSteps(ctx, true, steps); err != nil {
 		return err
 	}
 	if err := writeJSONFile(subjectsPath, "the subjects file", shape.subjects); err != nil {

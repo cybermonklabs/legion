@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-// TestCountsShapeIsSettledForServerStart is the row of c-seed-settled (dispatch://INFRA-7740/spec
-// R3): a server that starts on a seeded shape finds no work owed by settleOwedWork's invariants,
+// TestCountsShapeIsSettledForServerStart proves that a server that starts on a seeded shape
+// finds no work owed by settleOwedWork's invariants,
 // by any blocking pass cmd/dispatch/main.go runs on stored data before it listens, by any finite
 // fill it starts on stored data, or by doc_compaction_owed. It seeds the `ci` counts, and the
 // `empty` shape, each on a database of its own, and holds each to assertSettledForServerStart.
@@ -55,8 +55,7 @@ func TestCountsShapeIsSettledForServerStart(t *testing.T) {
 	}
 }
 
-// assertSettledForServerStart holds a seeded database to what a server's start finds owed, in the
-// order c-seed-settled states it. First settleOwedWork's own invariants (checkNoOwedWork, the
+// assertSettledForServerStart checks settleOwedWork's own invariants (checkNoOwedWork, the
 // document_search fill's record among them, and checkNoOwedWindows). Then, before any fill or pass
 // runs, every owed-state and completion record (settledRecords), so a record a pass would settle
 // is read as the seed left it. Then the passes themselves, each through the call main.go makes,

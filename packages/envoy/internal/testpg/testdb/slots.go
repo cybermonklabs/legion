@@ -143,10 +143,6 @@ func takeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	if err != nil {
 		return Slots{}, err
 	}
-	override, err := slotsOverride()
-	if err != nil {
-		return Slots{}, err
-	}
 	// url.Parse's error quotes the URL, which carries a credential, so the text is fixed.
 	server, err := url.Parse(adminURL)
 	if err != nil || server.Host == "" {
@@ -156,6 +152,19 @@ func takeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	if err != nil {
 		return Slots{}, err
 	}
+	dir, count, err := slotDirectory(id, count)
+	if err != nil {
+		return Slots{}, err
+	}
+	return takeSlotsIn(dir, server.Host, count, need{tests: tests, processes: processes, fewest: fewest}, os.Stderr)
+}
+
+// slotDirectory applies the configured count and prepares both shared directory levels for id.
+func slotDirectory(id string, count int) (string, int, error) {
+	override, err := slotsOverride()
+	if err != nil {
+		return "", 0, err
+	}
 	if override > 0 {
 		count = override
 	}
@@ -163,10 +172,10 @@ func takeSlots(adminURL string, processes, fewest int) (Slots, error) {
 	dir := filepath.Join(shared, id)
 	for _, level := range []string{shared, dir} {
 		if err := shareDir(level); err != nil {
-			return Slots{}, err
+			return "", 0, err
 		}
 	}
-	return takeSlotsIn(dir, server.Host, count, need{tests: tests, processes: processes, fewest: fewest}, os.Stderr)
+	return dir, count, nil
 }
 
 // shareDir makes dir, one level of the slot directory, where it is missing, and sets its mode to

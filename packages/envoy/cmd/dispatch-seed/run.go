@@ -128,14 +128,11 @@ func newRunRandom() *rand.Rand {
 	return rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
 }
 
-// runStep is one step of a run: its name, which its report line and its failure carry, and what
-// it writes. A step of a --counts shape is counted in place of run: it answers the rows it wrote
-// or settled, which its line states with its seconds and its milliseconds per row (stepFigures), so
-// a seed's log gives each step's cost by the rows it took; the default data set's steps state none.
+// runStep is one step of a run: its name, which its report line and its failure carry, and its
+// work, which returns the rows it wrote or settled, or 0 where it counts none.
 type runStep struct {
-	name    string
-	run     func(context.Context) error
-	counted func(context.Context) (int64, error)
+	name string
+	run  func(context.Context) (int64, error)
 }
 
 // rowsOf is a counted step that writes rows rows, which the plan sets before the step runs.
@@ -143,7 +140,7 @@ func rowsOf(rows int, write func(context.Context) error) func(context.Context) (
 	return func(ctx context.Context) (int64, error) { return int64(rows), write(ctx) }
 }
 
-// stepFigures is what a counted step's line states of it (runStep.counted), each as `name=value`
+// stepFigures is what a shape step's line states of it, each as `name=value`
 // so a log is read by its fields: the seconds it took, the rows it wrote or settled, and the
 // milliseconds each row took, `-` for a step of no row.
 func stepFigures(took time.Duration, rows int64) string {
@@ -157,18 +154,12 @@ func stepFigures(took time.Duration, rows int64) string {
 // runSteps runs steps in order, reporting how long each took, and stops at the first that fails,
 // naming it. After each step it checkpoints the server (checkpoint), and the step's line says how
 // much of its time that checkpoint took, so a slow step's log tells its own statements from the
-// write-ahead log they left. A counted step's line then states its figures (stepFigures), which
+// write-ahead log they left. With reportRows its line then states its figures (stepFigures), which
 // leave the checkpoint out.
-func (r *seedRun) runSteps(ctx context.Context, steps []runStep) error {
+func (r *seedRun) runSteps(ctx context.Context, reportRows bool, steps []runStep) error {
 	for _, step := range steps {
 		started := time.Now()
-		var rows int64
-		var err error
-		if step.counted != nil {
-			rows, err = step.counted(ctx)
-		} else {
-			err = step.run(ctx)
-		}
+		rows, err := step.run(ctx)
 		if err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)
 		}
@@ -182,7 +173,7 @@ func (r *seedRun) runSteps(ctx context.Context, steps []runStep) error {
 			checkpoint = fmt.Sprintf(" (its checkpoint %s)", done.Sub(checkpointed).Round(time.Millisecond))
 		}
 		figures := ""
-		if step.counted != nil {
+		if reportRows {
 			figures = ": " + stepFigures(checkpointed.Sub(started), rows)
 		}
 		fmt.Fprintf(r.out, "%s: done in %s%s%s\n", step.name, done.Sub(started).Round(time.Millisecond), checkpoint, figures)
@@ -256,25 +247,25 @@ func (r *seedRun) do(ctx context.Context) error {
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
 
-	if err := r.runSteps(ctx, []runStep{
-		{name: "projects", run: r.writeProjects},
-		{name: "architecture", run: r.writeArchitecture},
-		{name: "issues", run: r.writeIssues},
-		{name: "issue links", run: r.writeIssueLinks},
-		{name: "issue components", run: r.writeIssueComponents},
-		{name: "priorities", run: r.writePriorities},
-		{name: "documents", run: r.writeDocuments},
-		{name: "asks", run: r.writeAsks},
-		{name: "comments", run: r.writeComments},
-		{name: "messages", run: r.writeMessages},
-		{name: "events", run: r.writeEvents},
-		{name: "deliveries", run: r.writeDeliveries},
-		{name: "event counters", run: r.settleEventCounters},
-		{name: "keyword fill", run: r.settleKeywordFill},
-		{name: "owed work", run: r.settleOwedWork},
-		{name: "embeddings", run: r.writeEmbeddings},
-		{name: "term statistics", run: r.buildTermStatistics},
-		{name: "vacuum", run: r.vacuum},
+	if err := r.runSteps(ctx, false, []runStep{
+		{name: "projects", run: rowsOf(0, r.writeProjects)},
+		{name: "architecture", run: rowsOf(0, r.writeArchitecture)},
+		{name: "issues", run: rowsOf(0, r.writeIssues)},
+		{name: "issue links", run: rowsOf(0, r.writeIssueLinks)},
+		{name: "issue components", run: rowsOf(0, r.writeIssueComponents)},
+		{name: "priorities", run: rowsOf(0, r.writePriorities)},
+		{name: "documents", run: rowsOf(0, r.writeDocuments)},
+		{name: "asks", run: rowsOf(0, r.writeAsks)},
+		{name: "comments", run: rowsOf(0, r.writeComments)},
+		{name: "messages", run: rowsOf(0, r.writeMessages)},
+		{name: "events", run: rowsOf(0, r.writeEvents)},
+		{name: "deliveries", run: rowsOf(0, r.writeDeliveries)},
+		{name: "event counters", run: rowsOf(0, r.settleEventCounters)},
+		{name: "keyword fill", run: rowsOf(0, r.settleKeywordFill)},
+		{name: "owed work", run: rowsOf(0, r.settleOwedWork)},
+		{name: "embeddings", run: rowsOf(0, r.writeEmbeddings)},
+		{name: "term statistics", run: rowsOf(0, r.buildTermStatistics)},
+		{name: "vacuum", run: rowsOf(0, r.vacuum)},
 	}); err != nil {
 		return err
 	}

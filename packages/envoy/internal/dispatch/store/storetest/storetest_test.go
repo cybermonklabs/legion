@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +29,9 @@ func TestMain(m *testing.M) {
 			os.Exit(2)
 		}
 	}
+	if os.Getenv(serverTemplateProcessEnv) != "" {
+		os.Exit(serverTemplateProcess())
+	}
 	os.Exit(Main(m))
 }
 
@@ -44,7 +48,7 @@ type rowOpenSet struct {
 }
 
 // useRowOpenSet puts the set raw holds in place of Open's (openSet): its scheme, its digest, and a
-// migrate that waits for its gate where it names one (testwait.InMain) and then creates one table,
+// migrate that waits for its gate under the caller's context and then creates one table,
 // storetest_row_set. It refuses a set whose prefix is not a row's (storetest_row_), which a sweep
 // of the row's could then share with a real template's; one that leaves out its build lock class
 // or its hold class, or names production's, whose build lock the row's builds would then wait on
@@ -66,23 +70,28 @@ func useRowOpenSet(raw string) error {
 	}
 	openSet.scheme = scheme{prefix: set.Prefix, buildClass: set.BuildClass, holdClass: set.HoldClass}
 	openSet.digest = func() (string, error) { return set.Digest, nil }
-	openSet.migrate = func(databaseURL string) error { return migrateRowSet(databaseURL, set.Gate) }
+	openSet.migrate = func(ctx context.Context, databaseURL string) error { return migrateRowSet(ctx, databaseURL, set.Gate) }
 	return nil
 }
 
 // migrateRowSet is a row's fake migrate: where gate names a file it waits until the file exists,
 // then creates the one table storetest_row_set in the database databaseURL names, on a connection
 // it closes before it returns.
-func migrateRowSet(databaseURL, gate string) error {
+func migrateRowSet(ctx context.Context, databaseURL, gate string) error {
 	if gate != "" {
-		if err := testwait.InMain("the gate file "+gate+" to exist", func() bool {
-			_, err := os.Stat(gate)
-			return err == nil
-		}); err != nil {
-			return err
+		tick := time.NewTicker(testwait.Poll)
+		defer tick.Stop()
+		for {
+			if _, err := os.Stat(gate); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("wait for the gate file %s: %w", gate, context.Cause(ctx))
+			case <-tick.C:
+			}
 		}
 	}
-	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("connect to the build: %w", err)

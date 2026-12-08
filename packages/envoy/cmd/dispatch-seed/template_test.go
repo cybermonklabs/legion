@@ -268,7 +268,7 @@ func TestCloneFromMakesTheStacksDatabaseFromTheShapeTemplate(t *testing.T) {
 }
 
 // TestTemplateStepOverItsBoundExitsAndNamesIt: with DISPATCH_SEED_BOUND_SCALE at 0.0001, every
-// bound of R5 a ten-thousandth of itself, the ci template step runs past its seed's bound, exits 1
+// bound a ten-thousandth of itself, the ci template step runs past its seed's bound, exits 1
 // and names ci, seed and the bound; at 1 it passes, and its shape-seed line carries every field,
 // the free bytes before and after above 0. DISPATCH_E2E_SHAPE_DISK names the row's own directory,
 // since the pod's and CI's test logins may not read SHOW data_directory.
@@ -348,7 +348,7 @@ func templateServer(t *testing.T) (string, url.URL) {
 // migratedTemplate is the server's migrated template, which TestMain resolved (storetest.MainEager).
 func migratedTemplate(t *testing.T, server string) storetest.ServerTemplateUse {
 	t.Helper()
-	use, err := storetest.ServerTemplate(t.Context(), server)
+	use, err := storetest.ServerTemplate(testwait.Context(t), server)
 	if err != nil {
 		t.Fatalf("find the server's migrated template: %v", err)
 	}
@@ -397,7 +397,7 @@ func (r stepResult) String() string {
 func runTemplate(t *testing.T, step templateStep) stepResult {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := step.run(t.Context(), &stdout, &stderr)
+	code := step.run(testwait.Context(t), &stdout, &stderr)
 	return stepResult{code, stdout.String(), stderr.String()}
 }
 
@@ -405,7 +405,7 @@ func runTemplate(t *testing.T, step templateStep) stepResult {
 func runClone(t *testing.T, args ...string) stepResult {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), args, &stdout, &stderr)
+	code := run(testwait.Context(t), args, &stdout, &stderr)
 	return stepResult{code, stdout.String(), stderr.String()}
 }
 

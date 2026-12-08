@@ -19,7 +19,7 @@ import (
 // it, refs.IndexItem and the comments' queued plans of it clear each item's owed_at and store its
 // body_sha256, and refs.WriteDocumentWindows, refs.WriteItemWindows and its queued form for the
 // comments (refs.ItemIndexing.QueueWindows) write the windows those blocks stand in, which no
-// write of this build writes for itself any more (INFRA-988) - and this settles what is left,
+// write of this build writes for itself any more - and this settles what is left,
 // then proves the invariant rather than trusting it.
 //
 // A server that drained owed work would rewrite the seeded rows: its boot's document_search fill

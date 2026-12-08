@@ -39,7 +39,8 @@ A binary is a copy where that variable names another process that holds a slot f
 A variable left over from a binary that ended, or a pid the system gave another process, holds no lock, so it exempts nothing.
 A copy writes `testdb: a copy of pid <p>, which holds slots on <host:port>: taking none`.
 
-`testdb.TakeProcessSlot(ctx, adminURL)` takes exactly one slot for a process with no tests or registered testing flags.
+`testdb.TakeProcessSlot(ctx, adminURL, serverID)` takes exactly one slot for a process with no tests or registered testing flags.
+With a nonempty `serverID` it takes nothing if the server's identifier differs; an empty identifier takes the slot unconditionally.
 It uses the same server identity, directory, gate, kernel leases and copy rules as `TakeSlots`, keeps the slot until process exit, and returns the first result on repeated calls.
 Its discovery connection, settings read and slot wait use the caller's context rather than the test binary's deadline.
 Cancellation releases the partial take and gate, with an error naming the connection budget, requested slots and slots free at cancellation.

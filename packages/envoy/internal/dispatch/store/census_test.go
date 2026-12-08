@@ -1537,7 +1537,7 @@ func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
 	requireCensusAdmitsLateIndexes(t, 20261119020700, 20261119020800, 20261119020900, 20261119021000, 20261206200000)
 }
 
-// The node marker of the issues and the documents (dispatch://INFRA-7740/spec R3): its columns,
+// The node marker of the issues and the documents: its columns,
 // and the partial index on null markers of each table.
 const (
 	objectMarkerVersion             = 20261207024205
@@ -1579,7 +1579,7 @@ func TestCensusAdmitsTheObjectMarkerMigrationsAtAnyTableSize(t *testing.T) {
 	}
 }
 
-// The partial index of dispatch://INFRA-7740/spec R3 through which the decisions step's catch-up
+// The partial index through which the decisions step's catch-up
 // reads the events of its types (events_catch_up).
 const catchUpEventsIndexVersion = 20261207024209
 
@@ -1598,7 +1598,7 @@ func TestCensusAdmitsTheCatchUpIndexAtAnyTableSize(t *testing.T) {
 	}
 }
 
-// The queue of the document nodes the orphan sweep owes a read (dispatch://INFRA-7740/spec R3):
+// The queue of the document nodes the orphan sweep owes a read:
 // the table with its trigger on artifacts, and the seed of the orphans that stand before it.
 const (
 	orphanQueueVersion     = 20261207024210

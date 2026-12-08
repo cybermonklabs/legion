@@ -23,23 +23,19 @@ type ServerTemplateUse struct {
 	Took   time.Duration
 }
 
-// ServerTemplate finds or makes Open's template, the server's one migrated template (INFRA-7309
-// R1), on the server serverURL names, for a process that is not a test binary: dispatch-seed's
-// template step clones a shape's template from it. It runs Open's own find-or-make path
+// ServerTemplate finds or makes Open's template, the server's one migrated template, on the
+// server serverURL names, for a process that is not a test binary: dispatch-seed's template
+// step clones a shape's template from it. It runs Open's own find-or-make path
 // (findOrMakeOpenOn: the process's template connection, serverTemplate, buildUnderLock), so the
 // template it finds is the one every test process of that server and login clones, and one it
 // makes is the one they would make; and the process keeps its hold on the template on that
 // connection (openConn) until it exits, as a test binary keeps it. The URL's database is not read:
 // the template connection is to the server's postgres database.
 //
-// ctx's deadline is the end each bounded wait of the path takes (the connect, the wait for the
-// build lock, the migrate's connects), in place of a test binary's -timeout less testwait's
-// margin, which a process outside go test does not have. ctx's end returns the call at once with
-// ctx's cause, and leaves the path to the process's exit, which closes its connections. A process
-// that calls it parses flag.CommandLine first, with no arguments where its own flags are on a flag
-// set of its own: the build's wait for its last sessions (endSessionsOn) reads its bound through
-// testwait.MainGiveUpAt, which parses flag.CommandLine where nothing has, and would exit 2 on an
-// argument it does not define.
+// ctx bounds the common build path, including migration statements and the wait for the
+// build's last sessions. Cancellation ends that work and closes its template connection before
+// returning ctx's cause. A successful call keeps the connection and its hold until process exit.
+// A test caller supplies a context carrying its test binary's deadline and timeout margin.
 //
 // It refuses a server or a login other than those the process's template connection is already
 // open on, since that connection answers for its own (templateConnection), and a URL that does not
@@ -56,11 +52,15 @@ func ServerTemplate(ctx context.Context, serverURL string) (ServerTemplateUse, e
 		return ServerTemplateUse{}, errors.New("the server's connection settings are invalid")
 	}
 	use := ServerTemplateUse{Server: serverTemplateAddress(*server, config)}
-	openConn.Lock()
+	if err := lockTemplate(ctx, &openConn.Mutex); err != nil {
+		return use, err
+	}
 	open := openConn.conn
 	openConn.Unlock()
 	if open != nil {
-		open.mu.Lock()
+		if err := lockTemplate(ctx, &open.mu); err != nil {
+			return use, err
+		}
 		held := open.conn.Config()
 		open.mu.Unlock()
 		if !sameServerTemplateConnection(held, config) {
@@ -68,29 +68,14 @@ func ServerTemplate(ctx context.Context, serverURL string) (ServerTemplateUse, e
 		}
 	}
 	end, bounded := ctx.Deadline()
-	type answer struct {
-		name string
-		made bool
-		err  error
-	}
-	answered := make(chan answer, 1)
 	began := time.Now()
-	go func() {
-		name, made, _, err := findOrMakeOpenOn(server, end, bounded)
-		answered <- answer{name, made, err}
-	}()
-	select {
-	case got := <-answered:
-		use.Took = time.Since(began)
-		if got.err != nil {
-			return use, got.err
-		}
-		use.Name, use.Found = got.name, !got.made
-		return use, nil
-	case <-ctx.Done():
-		use.Took = time.Since(began)
-		return use, fmt.Errorf("find or make the migrated template on %s: %w", use.Server, context.Cause(ctx))
+	name, made, _, err := findOrMakeOpenOn(ctx, server, end, bounded)
+	use.Took = time.Since(began)
+	if err != nil {
+		return use, fmt.Errorf("find or make the migrated template on %s: %w", use.Server, err)
 	}
+	use.Name, use.Found = name, !made
+	return use, nil
 }
 
 // serverTemplateAddress names the effective host pgx reads, with the port where the URL supplies

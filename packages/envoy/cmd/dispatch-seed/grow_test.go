@@ -30,8 +30,8 @@ import (
 // first and the last, as its shape-seed-document line names them from the store's answers.
 type editingRoomSpan struct{ first, last int64 }
 
-// TestCountsGrowsADocumentPastTheNewDocumentLimit is R3's grow row (dispatch://INFRA-7740/spec R3,
-// Verification c-seed-ci): it grows the smallest copy document heavier than a new document may be
+// TestCountsGrowsADocumentPastTheNewDocumentLimit grows the smallest copy document heavier than
+// a new document may be
 // by the seed's own writer (writeLiveSpec, growLiveDocument) twice, each time on a database of its
 // own, one after the other. Each time it reads back from the database what the grow stored - the
 // blocks, the rendering and its weight, the structs of the stored state - finds that the same
@@ -259,6 +259,7 @@ func (f *seedLockFixture) nextCopyDocument(number, blocks int) int {
 	f.run.plan.documents = append(f.run.plan.documents, documentPlan{
 		ID:   fmt.Sprintf("5eed0000-0000-4000-c000-%012d", f.batches),
 		Slug: slug, RefKey: seedLockIssue + "/" + slug, Issue: 0, Project: 0, Versions: 1, Chain: -1,
+		CreatedAt: f.run.plan.rowTime(len(f.run.plan.documents), len(f.run.plan.documents)+1),
 		LiveSpec: &liveSpecPlan{
 			Actor: seedAuthor, Markdown: copyDocumentMarkdown(number, blocks), Name: slug + ".md",
 			Blocks: blocks, CopyNumber: number,
@@ -278,7 +279,7 @@ func countArtifact(t *testing.T, database *store.Store, id string) int {
 }
 
 // requireDocumentLine is the one shape-seed-document line of out, the output of grow attempt, which
-// must name document, with each field R5 names. It fails the test, naming the document, where out
+// must name document, with each field of documentLine. It fails the test, naming the document, where out
 // holds no such line, or another number of them.
 func requireDocumentLine(t *testing.T, attempt int, out string, document documentPlan) documentLine {
 	t.Helper()

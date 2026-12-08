@@ -190,8 +190,8 @@ func (r *seedRun) writeLiveDocuments(ctx context.Context, indexes []int) error {
 // answer route answers a block ask (answerQuestion), in the order of its question blocks, then
 // has the document service settle the spec again, since each answer armed a settlement of it
 // (KeepAskBlockInStep), and drains the block index again. The questions are among the issue's
-// answered asks (#4259's issue-page-t-scale.ts: `ownAsks = LARGEST_SHAPE.asks -
-// LARGEST_SHAPE.questions`, its questions answered), so none of them is left open.
+// answered asks: the issue has `LARGEST_SHAPE.asks - LARGEST_SHAPE.questions` other asks,
+// with its questions answered, so none of the questions is left open.
 func (r *seedRun) answerShapeQuestions(ctx context.Context, shape *shapePlan) error {
 	if len(shape.questions) == 0 {
 		return nil

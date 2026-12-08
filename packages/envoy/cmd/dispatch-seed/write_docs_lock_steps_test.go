@@ -191,6 +191,7 @@ func (f *seedLockFixture) nextDocument() int {
 		ID:   fmt.Sprintf("5eed0000-0000-4000-9000-%012d", f.batches),
 		Slug: fmt.Sprintf("seed-lock-document-%d", f.batches), Issue: 0, Project: 0,
 		Versions: 1, Chain: -1,
+		CreatedAt: f.run.plan.rowTime(len(f.run.plan.documents), len(f.run.plan.documents)+1),
 	})
 	return len(f.run.plan.documents) - 1
 }

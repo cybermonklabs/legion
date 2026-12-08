@@ -10,8 +10,7 @@
 -- a sequential scan of all 1,482,534 events, in 0.885 s to 1.054 s by what was in memory. This
 -- index holds the ids of the events of those types, and only those, so the read reads them alone,
 -- from where it starts: the whole first catch-up took 0.033 s to 0.089 s at production-10x
--- (dispatch://INFRA-7740/comment/cc706e0b-ca5c-40c7-8292-a9ba749e7840,
--- docs.TestTheFirstCatchUpReadsItsEventsThroughTheirTypesIndex).
+-- (docs.TestTheFirstCatchUpReadsItsEventsThroughTheirTypesIndex).
 --
 -- The predicate must stay the read's word for word: caughtUpRead names it as `type in` the list
 -- of docs' caughtUpTypes, in the same order. When they do not agree, the answer stays correct,

@@ -113,6 +113,13 @@ const DSNSetting = "DATABASE_URL"
 // URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
 // since Dispatch logs it.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
+	return OpenSized(ctx, databaseURL, sharedPoolSize)
+}
+
+// OpenSized is Open with a caller-selected shared pool limit. Like Open, it refuses a DSN's
+// pool_max_conns rather than silently overriding it, installs the store's tracers, and verifies
+// the database is reachable. Minimum connection counts cannot exceed the selected limit.
+func OpenSized(ctx context.Context, databaseURL string, maxConns int32) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -122,14 +129,16 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code (store.sharedPoolSize). Remove the parameter",
-			poolSizeParam, sharedPoolSize)
+			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code. Remove the parameter",
+			poolSizeParam, maxConns)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sharedPoolSize
+	config.MaxConns = maxConns
+	config.MinConns = min(config.MinConns, config.MaxConns)
+	config.MinIdleConns = min(config.MinIdleConns, config.MaxConns)
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {

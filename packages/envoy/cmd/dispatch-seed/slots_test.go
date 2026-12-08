@@ -26,7 +26,7 @@ const seedBudgetChildEnv = "DISPATCH_SEED_BUDGET_CHILD"
 
 // seedBudgetChild runs before the test harness, and holds a real process slot until stdin ends.
 func seedBudgetChild() int {
-	slots, err := testdb.TakeProcessSlot(context.Background(), os.Getenv(storetest.DatabaseURLEnv))
+	slots, err := testdb.TakeProcessSlot(context.Background(), os.Getenv(storetest.DatabaseURLEnv), "")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

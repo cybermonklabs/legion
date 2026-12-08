@@ -33,8 +33,8 @@ type ProjectCounts struct {
 	OpenIssues int `json:"open_issues"`
 }
 
-// LargestIssueCounts are the INFRA-1196-shaped issue: each kind of #4259's LARGEST_SHAPE, as the
-// census reads it (e2e/shapes/census.ts's readLargestIssue), and its open asks. Its spec holds
+// LargestIssueCounts are the INFRA-1196-shaped issue: each kind the census reads
+// (e2e/shapes/census.ts's readLargestIssue), and its open asks. Its spec holds
 // the requirement, decision, ask (Questions), heading, paragraph and table blocks; its Verification
 // document the check blocks; its plan the plan_task blocks. Asks are its asks in every state,
 // AnsweredAsks, ResolvedAsks and OpenAsks together, its
@@ -62,7 +62,7 @@ type LargestIssueCounts struct {
 
 // CopyCounts are one copy of COPIES of e2e/scale-seed.ts: its comments, asks and messages, its
 // documents (its role documents among them), the blocks of all of them together and of its
-// largest, its files (uploads of an image), and the floors of R2: its children, the replies to its
+// largest, its files (uploads of an image), and the layout's floors: its children, the replies to its
 // oldest comment (among its comments), the root messages its threads are (beside its messages,
 // each from a session of the roster) and its asks that wait on the reader (among its asks).
 type CopyCounts struct {
@@ -245,7 +245,7 @@ func (c ShapeCounts) messages() int {
 }
 
 // validate refuses counts the shape cannot be written from, naming each count it reads: a count
-// below 0, and every rule of R2 that the layout (newShapePlan) rests on.
+// below 0, and every rule that the layout (newShapePlan) rests on.
 func (c ShapeCounts) validate() error {
 	for _, count := range c.counts() {
 		if count.value < 0 {
@@ -454,7 +454,7 @@ const (
 	shapeLargestIndex   = 3
 	shapeFirstCopyIndex = 4
 	// shapeLargestThread is the replies of the INFRA-1196-shaped issue's first post, the one
-	// thread of 20 that #4259 lays out; the other replies go one to a post, in turn.
+	// thread of 20; the other replies go one to a post, in turn.
 	shapeLargestThread = 20
 	// shapeEventsDay is the day the day's events are dated in: 2026-12-31, the last whole UTC day
 	// of seedSpan, which runs from baseTime for 365 days (ids.go).
@@ -703,6 +703,13 @@ func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 		}
 		addDocument(index, shapeSpecSlug, true, nil)
 	}
+	for index := range documents {
+		document := &documents[index]
+		document.CreatedAt = shapeTimeAt(index, len(documents))
+		if document.LiveSpec == nil && document.Primary && document.Issue >= 0 {
+			document.CreatedAt = issues[document.Issue].CreatedAt
+		}
+	}
 
 	// The asks, each dated a minute after the one before it.
 	askPlans := make([]askPlan, 0, counts.SubjectIssue.Asks+counts.OtherOpenAsks+largestCounts.Asks+
@@ -893,7 +900,7 @@ func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 	}
 
 	shape.plan = &seedPlan{
-		vocabulary: newVocabulary(), random: newRandom(), hub: -1, shapeDates: true,
+		vocabulary: newVocabulary(), random: newRandom(), hub: -1, span: shapeEnd.Sub(baseTime),
 		projects: projects, issues: issues, documents: documents, asks: askPlans, comments: comments,
 		messages: messages, sessions: roster,
 	}
@@ -1021,7 +1028,7 @@ func largestSpecMarkdown(counts LargestIssueCounts, questions []string) string {
 }
 
 // largestCheckServes is how many requirements check n (from 0) of the INFRA-1196-shaped issue
-// serves: one to seven, in turn, as #4259's shape does, and never more than the spec holds.
+// serves: one to seven, in turn, and never more than the spec holds.
 func largestCheckServes(n, requirements int) int {
 	return min(1+n%7, requirements)
 }

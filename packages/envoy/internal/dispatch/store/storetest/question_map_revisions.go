@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"io/fs"
@@ -43,7 +44,7 @@ func OpenAtQuestionMapRevisionsPending(t testing.TB) *store.Store {
 		if err != nil {
 			return err
 		}
-		return migrateWith(databaseURL, set)
+		return migrateWith(context.Background(), databaseURL, set)
 	})
 }
 
@@ -60,7 +61,7 @@ func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 		if err != nil {
 			return err
 		}
-		return migrateWith(databaseURL, set)
+		return migrateWith(context.Background(), databaseURL, set)
 	})
 }
 

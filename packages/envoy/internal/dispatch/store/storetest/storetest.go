@@ -34,7 +34,7 @@
 // (testdb.MainSlots): every Dispatch test binary on a machine shares one budget per server, a slot
 // for each test at work, one for the binary's harness and one for each Dispatch process
 // (RunProcesses), so binaries that run at once wait for each other's slots rather than spend the
-// server's max_connections. docs/testing.md, "The test connection budget", says how it is counted.
+// server's max_connections. docs/testing/the-test-connection-budget.md says how it is counted.
 //
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
@@ -127,8 +127,8 @@ func Open(t testing.TB) *store.Store {
 // embedded set (store.Migrations), and then runs each of templateSteps on it, in order: a build of
 // Open's template (migrateWith). It closes its pool before it returns, so the build is left with
 // no connection.
-func migrateWithThisTree(databaseURL string) error {
-	return migrateWith(databaseURL, store.Migrations())
+func migrateWithThisTree(ctx context.Context, databaseURL string) error {
+	return migrateWith(ctx, databaseURL, store.Migrations())
 }
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
@@ -137,8 +137,8 @@ func migrateWithThisTree(databaseURL string) error {
 // (migrateWithThisTree), OpenAtSendRequestKeyColumn's template, and the question revision
 // templates, over the sets of their database histories. It closes its pool before it returns, so
 // the database is left with no connection.
-func migrateWith(databaseURL string, set fs.FS) error {
-	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
+func migrateWith(ctx context.Context, databaseURL string, set fs.FS) error {
+	return throughStore(ctx, databaseURL, func(ctx context.Context, database *store.Store) error {
 		if err := database.MigrateSet(ctx, set); err != nil {
 			return err
 		}
@@ -155,8 +155,7 @@ func migrateWith(databaseURL string, set fs.FS) error {
 // store's pool before it returns, so write leaves the database with no connection of the store's:
 // a template's migrate (migrateWith), and a Filled's Fill, which runs on a second store
 // opened beside this one (fillThroughStore).
-func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
-	ctx := context.Background()
+func throughStore(ctx context.Context, databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
@@ -211,7 +210,7 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, database *store.Store) error) ([]int32, error) {
 	var closed closedConnections
 	var held heldConnections
-	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
+	err := throughStore(context.Background(), databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
 		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
 			closed.record(connection.Conn())
 			connection.Release()

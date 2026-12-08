@@ -902,7 +902,7 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 // largest document holds largest_document_blocks itself, with none of its blocks moved into the
 // others, and the documents the seed grows past the new-document limit (growLiveDocument), those
 // heavier than a new document may be, are the largest of INFRA-3149's copy at production-10x
-// alone: its 56,000 blocks (dispatch://INFRA-7740/spec R2).
+// alone: its 56,000 blocks.
 func TestCountsCopyDocumentsKeepTheirTotalsAndTheirLargest(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"ci", "production", "production-10x", "empty"} {
@@ -978,7 +978,7 @@ func TestShapePlanPutsEachParentBeforeItsChildren(t *testing.T) {
 
 // leftOutValue is a value the repeat row leaves out of its comparison of two seeds of one counts
 // file: a value a writer of the server makes by itself on its write path, with no input from the
-// seed (R3), in the column column of table, or the part of it part names. rows, where set, picks
+// seed, in the column column of table, or the part of it part names. rows, where set, picks
 // the rows whose value that writer makes, for a column whose other rows hold a value the seed
 // chose; where unset, every row's. keep, where set, is the part of the value the comparison keeps,
 // for a composed value; where unset, the whole value is left out.
@@ -1017,7 +1017,7 @@ const leftOutMark = "<left out>"
 // event's id among them. The ids the document service mints with no input from the seed - a block
 // ask's (gen_random_uuid in its settlement), a block's whose markdown names none (pmdoc's
 // newBlockID, a random UUID) and a version's it writes (gen_random_uuid) - are compared under
-// their natural keys wherever they stand (mintedNames), as R3 names such a row.
+// their natural keys wherever they stand (mintedNames).
 var leftOut = []leftOutValue{
 	{table: "artifacts", column: "created_at", rows: uploadedDocument,
 		writer: "the upload's docs.QueueNewArtifact, which reads graphstore.StatementTime from the database clock under the issue's owner lock (api.CreateIssueDocument); the plan's id, slug, name and author remain compared"},
@@ -1605,7 +1605,7 @@ func canonicalRows(t *testing.T, table *shapeTable) []string {
 	return texts
 }
 
-// assertSameShapeRows is R3's repeat row: every column of every table that holds a row after
+// assertSameShapeRows checks that every column of every table that holds a row after
 // either seed holds the same values in both, the values leftOut names aside. Its inventory comes
 // first: each table pg_class lists with a row that the comparison does not read fails, by name,
 // so a table a later writer fills cannot be left out unseen. A table whose rows differ is named,
