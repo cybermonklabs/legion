@@ -68,6 +68,20 @@ def recover_checkpoint(directory, meta, state):
     return ["-recover", str(target)]
 
 
+def remove_generations(directory):
+    """Remove checkpoint generations after a durable done receipt. A failure is a diagnostic alone."""
+    try:
+        generations = [path for path in Path(directory).iterdir() if path.is_dir() and re.fullmatch(r"g[0-9]+", path.name)]
+    except OSError as error:
+        print("model-process: cannot list checkpoints: " + str(error), file=sys.stderr)
+        return
+    for generation in generations:
+        try:
+            shutil.rmtree(generation)
+        except OSError as error:
+            print("model-process: cannot remove checkpoint: " + str(error), file=sys.stderr)
+
+
 class Credit:
     """An unclosed epoch spends its prepaid credit, not an unrecorded wall time."""
 
@@ -103,6 +117,7 @@ class Credit:
         self.ack = 0.0
         self.issued = 0.0
         self.epoch = None
+        self.exhausted = False
 
     @staticmethod
     def nonnegative(value):
@@ -119,9 +134,11 @@ class Credit:
         self.issued = min(self.slice, self.remaining)
         atomic(self.epoch / "credit.json", {"Credit": round(self.issued * 1e9)})
         self.ack = self.issued
-        # The first write also spends credit. A late acknowledgement cannot revive it.
+        # The first write also spends credit. A late acknowledgement cannot revive it. Losing the
+        # whole remaining bound exhausts the row; losing one slice of it is a stall.
         if time.monotonic() >= self.started + self.ack - 0.1:
             self.expired = True
+            self.exhausted = self.ack >= self.remaining
             raise TimeoutError("ledger could not acknowledge initial runtime credit")
         self.renewal = threading.Thread(target=self.renew, daemon=True)
         self.renewal.start()
@@ -210,6 +227,8 @@ def supervise(options, held):
                 with stderr.open("rb") as stream:
                     shutil.copyfileobj(stream, sys.stderr.buffer)
             atomic(options.result, done)
+            # A copy that a stop left in flight can leave generations behind. The receipt stays as it is.
+            remove_generations(directory)
             return done["code"]
         credit = Credit(directory / "ledger", bound)
         if credit.remaining <= 0:
@@ -238,6 +257,7 @@ def supervise(options, held):
     finished = threading.Event()
     stderr_finished = threading.Event()
     copying = threading.Lock()
+    stopping = threading.Event()
     longest = [0.0]
     distinct = [None]
     stdout_path = Path(options.result).with_suffix(".stdout")
@@ -258,6 +278,9 @@ def supervise(options, held):
         began = time.monotonic()
         try:
             with copying:
+                # Once the run stops, no new generation starts. One already copying may finish.
+                if stopping.is_set():
+                    return False
                 os.killpg(child.pid, signal.SIGSTOP)
                 publish_checkpoint(directory, Path(options.tlc_meta) / run, state, distinct[0])
                 return True
@@ -321,8 +344,14 @@ def supervise(options, held):
         error_reader = thread
     except (OSError, ValueError, RuntimeError) as error:
         # A checker that never started spends the measured time, not the epoch's prepaid credit.
-        # An unacknowledged credit store is a ledger stall, which a later Job resumes.
-        reason = "ledger" if credit and credit.expired else "infrastructure"
+        # A lost whole remaining bound is a terminal timeout; a lost slice is a ledger stall that a
+        # later Job resumes with the unused bound of the same row.
+        if credit and credit.exhausted:
+            reason, code = "timeout", 124
+        elif credit and credit.expired:
+            reason, code = "ledger", 125
+        else:
+            reason, code = "infrastructure", 125
         kill()
         if child is not None:
             # A started reader closes its own pipe. Reap the killed child.
@@ -341,8 +370,12 @@ def supervise(options, held):
                 # The unclosed epoch keeps its conservative prepaid charge.
                 print("model-process: cannot close runtime ledger: " + str(close_error), file=sys.stderr)
         print("model-process: the checker did not start: " + str(error), file=sys.stderr)
-        atomic(options.result, {"code": 125, "reason": reason, "elapsed": elapsed})
-        return 125
+        result = {"code": code, "reason": reason, "elapsed": elapsed}
+        if reason == "timeout":
+            result.update(measured=credit.measured + elapsed, charged=credit.charged + elapsed)
+            atomic(directory / "done.json", result)
+        atomic(options.result, result)
+        return code
     reason = "completed"
     try:
         while child.poll() is None:
@@ -360,8 +393,10 @@ def supervise(options, held):
             else:
                 time.sleep(0.02)
                 continue
+            stopping.set()
             kill()
             break
+        stopping.set()
         code = child.wait()
         if reason != "completed":
             code = 124 if reason == "timeout" else 125
@@ -392,13 +427,13 @@ def supervise(options, held):
             shutil.copyfile(stdout_path, directory / "stdout")
             shutil.copyfile(stderr_path, directory / "stderr")
             atomic(directory / "done.json", result)
-            # Persist the result first. Cleanup failure cannot change a completed verdict.
-            for generation in directory.iterdir():
-                if generation.is_dir() and re.fullmatch(r"g[0-9]+", generation.name):
-                    try:
-                        shutil.rmtree(generation)
-                    except OSError as error:
-                        print("model-process: cannot remove checkpoint: " + str(error), file=sys.stderr)
+            # Persist the result first. A checkpoint copy still in flight keeps its generations, and a
+            # later replay removes them; this run never waits for it.
+            if copying.acquire(blocking=False):
+                try:
+                    remove_generations(directory)
+                finally:
+                    copying.release()
         atomic(options.result, result)
         return code if code >= 0 else 128 - code
     finally:

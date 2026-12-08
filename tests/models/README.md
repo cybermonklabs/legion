@@ -203,8 +203,10 @@ Each invocation writes a durable `outcome.json` with identity, `Status`, `ExitCo
 `continues` requests another invocation.
 A checker stop that leaves unused row credit, after a Job deadline, a stalled credit store or an interruption, is `continues`.
 Only an exhausted row bound gives a terminal timeout.
+That includes an initial credit write that loses the whole remaining bound, and a remaining bound within the 0.1-second acknowledgement guard.
 A checker that never starts closes its credit epoch with the measured time.
 A stop during a long checkpoint copy keeps its cause, and recovery uses the last complete generation.
+A done receipt is written before cleanup, which skips generations while a copy is in flight; a replay of the receipt removes them.
 A missing outcome, unknown status, unreadable record, identity mismatch or start newer than the outcome requires operator action.
 An ended Job newer than its outcome cannot inherit that outcome.
 The submitter deletes only matching ended Jobs after reading coherent durable evidence and retaining their actual manager-API Job records.

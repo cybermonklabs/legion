@@ -8,9 +8,11 @@ python3 - <<'PY'
 import importlib.util
 import base64
 import copy
+import http.server
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -296,6 +298,133 @@ class NativeRuntime(unittest.TestCase):
         self.assertEqual(json.loads((directory/'checkpoint.json').read_text())['Generation'], 1)
         self.assertEqual((directory/'g1'/'run-1'/'states').read_text(), 'checkpoint')
 
+    def test_losing_the_whole_remaining_bound_is_terminal_but_a_lost_slice_resumes(self):
+        original_atomic, original_credit = runtime.atomic, runtime.Credit
+        def run(name, bound, slice_seconds, credit_delay, recovered=0.0):
+            store = self.root/name
+            output = self.root/(name + '.json')
+            sentinel = self.root/(name + '.started')
+            def slow(path, value):
+                if Path(path).name == 'credit.json':
+                    time.sleep(credit_delay)
+                original_atomic(path, value)
+            def credit(directory, credit_bound):
+                if recovered:
+                    Path(directory).mkdir(parents=True, exist_ok=True)
+                    original_atomic(Path(directory)/'legacy.json', {'Elapsed': round(recovered * 1e9)})
+                return original_credit(directory, credit_bound, beat=60, slice_seconds=slice_seconds)
+            options = SimpleNamespace(timeout=bound, result=str(output), save=[], tlc_meta=None, tlc_main=None,
+                                      command=['--', sys.executable, '-c', 'from pathlib import Path; Path(' + repr(str(sentinel)) + ').touch()'])
+            env = {'MODEL_CHECKPOINT_DIR': str(store), 'MODEL_STEP_ID': name, 'MODEL_SOURCE_KEY': 'source'}
+            with patch.dict(os.environ, env), patch.object(runtime, 'atomic', slow), patch.object(runtime, 'Credit', credit):
+                code = runtime.process(options)
+            self.assertFalse(sentinel.exists())  # No checker starts without acknowledged credit.
+            return code, json.loads(output.read_text()), next((store/'checks').iterdir())
+        # A recovered allowance within the acknowledgement guard is exhausted, with no sleep.
+        code, value, directory = run('recovered', 30.0, 600, 0, recovered=29.95)
+        self.assertEqual((code, value['reason']), (124, 'timeout'))
+        self.assertEqual(json.loads((directory/'done.json').read_text())['reason'], 'timeout')
+        self.assertGreater(original_credit(directory/'ledger', 30.0).charged, 29.9)
+        # An initial credit write that outlasts the whole remaining bound exhausts it.
+        code, value, directory = run('whole', 0.3, 600, 0.3)
+        self.assertEqual((code, value['reason']), (124, 'timeout'))
+        self.assertTrue((directory/'done.json').exists())
+        # A slow write of one slice leaves the unused bound of the same row, its time measured.
+        code, value, directory = run('slice', 30.0, 0.2, 0.25)
+        self.assertEqual((code, value['reason']), (125, 'ledger'))
+        self.assertFalse((directory/'done.json').exists())
+        self.assertTrue((directory/'ledger'/'e1'/'closed.json').exists())
+        self.assertGreater(original_credit(directory/'ledger', 30.0).remaining, 29)
+        self.assertEqual(jobs.row_status([{'verdict':'none','result_kind':'ledger'}], 0), 'continues')
+        self.assertEqual(jobs.row_status([{'verdict':'none','result_kind':'timeout'}], 0), 'noresult')
+
+    def test_a_timeout_during_a_checkpoint_copy_records_done_first_and_a_replay_removes_its_generations(self):
+        store = self.root/'store'
+        meta = self.root/'meta'
+        (meta/'run-1').mkdir(parents=True)
+        (meta/'run-1'/'states').write_text('checkpoint')
+        output = self.root/'timeout.json'
+        marker = self.root/'starts'
+        program = ('import time; from pathlib import Path; p=Path(' + repr(str(marker)) + '); p.write_text(p.read_text()+"x" if p.exists() else "x"); '
+                   'print("Checkpointing of run states/run-1", flush=True); '
+                   'print("Checkpointing completed at (2026-12-08)", flush=True); time.sleep(60)')
+        options = SimpleNamespace(timeout=1.0, result=str(output), save=[], tlc_meta=str(meta), tlc_main=str(self.root/'Main.tla'),
+                                  command=['--', sys.executable, '-c', program])
+        copying, release = threading.Event(), threading.Event()
+        original_copy = runtime.shutil.copytree
+        def slow_copy(source, target, *args, **kwargs):
+            copying.set()
+            release.wait(30)
+            return original_copy(source, target, *args, **kwargs)
+        env = {'MODEL_CHECKPOINT_DIR': str(store), 'MODEL_STEP_ID': 'timeout-copy', 'MODEL_SOURCE_KEY': 'source'}
+        with patch.dict(os.environ, env):
+            with patch.object(runtime.shutil, 'copytree', slow_copy):
+                try:
+                    code = runtime.process(options)
+                    directory = next((store/'checks').iterdir())
+                    self.assertTrue(copying.is_set())
+                    self.assertEqual((code, json.loads(output.read_text())['reason']), (124, 'timeout'))
+                    done = json.loads((directory/'done.json').read_text())
+                    self.assertEqual(done['reason'], 'timeout')
+                finally:
+                    release.set()
+                for thread in threading.enumerate():
+                    if thread.name in ('model-process-stdout', 'model-process-stderr'):
+                        thread.join(10)
+                        self.assertFalse(thread.is_alive())
+            # The copy released after the timeout finished after the receipt, which it never replaces.
+            self.assertEqual((directory/'g1'/'run-1'/'states').read_text(), 'checkpoint')
+            self.assertEqual(json.loads((directory/'done.json').read_text()), done)
+            replay = SimpleNamespace(**dict(vars(options), result=str(self.root/'replay.json')))
+            self.assertEqual(runtime.process(replay), 124)
+        self.assertEqual(json.loads((self.root/'replay.json').read_text()), done)
+        self.assertFalse([path for path in directory.iterdir() if path.is_dir() and re.fullmatch(r'g[0-9]+', path.name)])
+        self.assertEqual(marker.read_text(), 'x')
+
+    def test_snapshot_comparison_reads_only_githubs_not_available_refusal_as_not_contained(self):
+        answers = {
+            'a'*40: (422, b'{"message":"Server Error: Sorry, this diff is taking too long to generate.","errors":[{"resource":"Comparison","field":"","code":"not_available"}]}'),
+            'b'*40: (422, b'{"message":"private-body-marker","errors":[{"resource":"Comparison","code":"invalid"}]}'),
+            'c'*40: (200, b'{"status":"behind"}'),
+            'd'*40: (200, b'{"status":"ahead"}'),
+            'e'*40: (500, b'{"message":"private-body-marker"}'),
+            'f'*40: (200, b'private-body-marker is not JSON'),
+            '0'*40: (422, b'private-body-marker is not JSON'),
+            '1'*40: (200, b'null'),
+            '2'*40: (200, b'[]'),
+        }
+        seen = []
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get('Authorization')))
+                status, body = answers[self.path.split('...')[1].split('?')[0]]
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        base = 'http://127.0.0.1:' + str(server.server_address[1])
+        with patch.dict(os.environ, {'GITHUB_API_URL': base, 'no_proxy': '*', 'NO_PROXY': '*'}):
+            github = records.GitHub('example/repo', 'private-token-value')
+            self.assertFalse(github.contains('main', 'a'*40))
+            self.assertTrue(github.contains('main', 'c'*40))
+            self.assertFalse(github.contains('main', 'd'*40))
+            for sha in ('b'*40, 'e'*40, 'f'*40, '0'*40, '1'*40, '2'*40):
+                with self.assertRaises(ValueError) as refused:
+                    github.contains('main', sha)
+                for private in ('private-token-value', 'private-body-marker', '127.0.0.1', 'compare'):
+                    self.assertNotIn(private, str(refused.exception))
+        self.assertEqual(seen[0], ('/repos/example/repo/compare/refs%2Fheads%2Fmain...' + 'a'*40 + '?per_page=1&page=2',
+                                   'Bearer private-token-value'))
+
     def proof_record(self, commit='a'*40):
         job = {'apiVersion':'batch/v1','kind':'Job','metadata':{
             'name':'model-native-proof','uid':'8d51920b-85ed-48ad-b97f-237eb92d1038',
@@ -381,7 +510,7 @@ class NativeRuntime(unittest.TestCase):
         directory.mkdir()
         (directory/'job.json').write_text('{broken')
         with self.assertRaises(ValueError):
-            records.read_records(directory, required=True)
+            records.read_snapshot(directory, required=True)
 
     def test_an_ended_job_is_not_retired_before_its_record_is_archived(self):
         source = self.root / 'repo'

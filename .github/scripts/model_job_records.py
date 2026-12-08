@@ -141,10 +141,6 @@ def read_snapshot(directory, required=False):
     return records, deliveries, settled
 
 
-def read_records(directory, required=False):
-    return read_snapshot(directory, required)[0]
-
-
 def newest(records):
     """The newest record of each model, commit and row. A newer Job of a row supersedes an older one."""
     chosen = {}
@@ -209,16 +205,32 @@ class GitHub:
         self.repository = repository
         self.token = token
 
-    def request(self, url):
+    def request(self, url, comparison=False):
+        """Answer decoded JSON and the Link header. A failure names no URL, body or token.
+
+        With comparison, GitHub's 422 not_available answer is (None, ""), as githubapp.CommitOnBranch reads it.
+        """
         request = urllib.request.Request(url, headers={"Authorization": "Bearer " + self.token,
                                                        "Accept": "application/vnd.github+json"})
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
-                return json.load(response), response.headers.get("Link", "")
+                value = json.load(response)
+                if comparison and not isinstance(value, dict):
+                    raise ValueError("GitHub Job-record snapshot comparison is not a JSON object")
+                return value, response.headers.get("Link", "")
         except urllib.error.HTTPError as error:
-            raise ValueError("GitHub Job-record artifact read: HTTP " + str(error.code)) from None
+            with error:
+                body = b""
+                if comparison and error.code == 422:
+                    try:
+                        body = error.read(1 << 20)
+                    except OSError:
+                        body = b""
+                if compare_not_available(body):
+                    return None, ""
+                raise ValueError("GitHub Job-record snapshot read: HTTP " + str(error.code)) from None
         except (OSError, ValueError):
-            raise ValueError("GitHub Job-record artifact read failed or returned unreadable JSON") from None
+            raise ValueError("GitHub Job-record snapshot read failed or returned unreadable JSON") from None
 
     def pages(self, path, key):
         url = self.base + "/repos/" + self.repository + path
@@ -242,8 +254,31 @@ class GitHub:
         """Compare with the fully qualified branch, without fetching the files on compare page one."""
         base = urllib.parse.quote("refs/heads/" + branch, safe="")
         value, _ = self.request(self.base + "/repos/" + self.repository + "/compare/" + base
-                                + "..." + urllib.parse.quote(sha, safe="") + "?per_page=1&page=2")
+                                + "..." + urllib.parse.quote(sha, safe="") + "?per_page=1&page=2", comparison=True)
+        if value is None:
+            return False  # GitHub cannot build this comparison, so containment is not proven.
+        if not isinstance(value, dict):
+            raise ValueError("GitHub Job-record snapshot comparison is not a JSON object")
         return value.get("status") in ("behind", "identical")
+
+
+def compare_not_available(body):
+    """GitHub's 422 for a comparison it cannot build: an errors item of resource Comparison, code not_available.
+
+    Like githubapp's compareNotAvailable, a body that is not that JSON shape, or names no such item, is not it.
+    """
+    try:
+        answer = json.loads(body) if body else None
+    except ValueError:
+        return False
+    if not isinstance(answer, dict):
+        return False
+    errors = answer.get("errors", [])
+    if not isinstance(errors, list) or not all(isinstance(item, dict) for item in errors):
+        return False
+    if any(not isinstance(item.get(key, ""), str) for item in errors for key in ("resource", "code")):
+        return False
+    return any(item.get("resource") == "Comparison" and item.get("code") == "not_available" for item in errors)
 
 
 def find_snapshot(github, default_branch, current_run):
