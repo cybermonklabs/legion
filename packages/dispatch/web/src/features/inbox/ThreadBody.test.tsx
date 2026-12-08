@@ -164,7 +164,7 @@ function renderCard(thread: MyReplyRow): QueryClient {
 /** The reading column a thread is drawn in, and where its first unread message is drawn down
  *  it: happy-dom lays nothing out, computes no overflow and scrolls nothing, so what
  *  `whatScrolls` reads to find the box and the rectangles the placement measures are stated
- *  here (`features/doc/readers-place.ts`). */
+ *  here (`@legion/design/shell/readers-place`). */
 const COLUMN_TOP = 40;
 const COLUMN_HEIGHT = 600;
 const UNREAD_BELOW = 500;
@@ -246,7 +246,7 @@ test("a thread opened at its first unread message is the page's own move", async
     await screen.findByTestId("inbox-thread-comment");
 
     // The thread opening where the reader left off is the page placing what it draws, written
-    // through the one call that records it (`placeInView`, `features/doc/readers-place.ts`): it
+    // through the one call that records it (`placeInView`, `@legion/design/shell/readers-place`): it
     // measures what the browser's own `scrollIntoView({ block: "start" })` would do and then
     // writes it through the recorded call, so a landing correction watching the same column
     // goes on watching (`refocus-when-settled.ts`).
@@ -947,7 +947,7 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
     reply("comment-4", "Third reply.", 3),
     reply("comment-5", "Fourth reply.", 4),
   ]);
-  // The thread's open is written through `placeInView` (`features/doc/readers-place.ts`), which
+  // The thread's open is written through `placeInView` (`@legion/design/shell/readers-place`), which
   // measures the column and moves it rather than calling `scrollIntoView`. So the column is laid
   // out with its first unread turn `UNREAD_BELOW` down it, and where the column stands says
   // where the page put the reader.

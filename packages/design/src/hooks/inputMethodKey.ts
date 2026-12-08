@@ -14,7 +14,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
  * into a text field - an input, a textarea or a contenteditable - React's `onKeyDown` and a
  * native listener alike, the field's own or one on the document or the window that a field's key
  * reaches, and every handler that passes over a composition, the key registry's among them
- * (`features/shell/keymap.ts`), which the page's bound keys go through, and the shared panel's
+ * (`@legion/design/shell/keymap`), which the page's bound keys go through, and the shared panel's
  * Escape (`components/AnchoredPanel.tsx`), the display menu's Enter and Space
  * (`components/DisplayMenu.tsx`) and the trigger's arrows (`components/PanelTrigger.tsx`), which
  * an input method's key can reach as it reaches a field. A listener that only notes that a key

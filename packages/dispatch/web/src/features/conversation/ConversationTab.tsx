@@ -1013,11 +1013,11 @@ function TargetedMessageTurn({
 
 /**
  * The issue's Conversation. Its groups, in this order (the layout rule of
- * `packages/dispatch/web/src/AGENTS.md`, dispatch://INFRA-5200):
+ * `packages/design/AGENTS.md`, "Layout", point 1):
  *
  * 1. Composer: the docked `MentionComposer`. From `sm` up it sticks to the top of the column;
  *    below `sm` it is fixed at the foot of the screen, in the foot's page layer
- *    (`hooks/useFootInset.ts`), and grows upward with a refusal's row rather than sideways.
+ *    (`@legion/design/hooks/useFootInset`), and grows upward with a refusal's row rather than sideways.
  * 2. Filter: All / Open / Closed, one segmented control at the right of its own row. Its three
  *    buttons stay together at every width; they never split across lines.
  * 3. Floating jump action: `Jump to latest`, one fixed button, a float of the foot's top layer.
@@ -1286,7 +1286,7 @@ export function ConversationTab({
   // leaves every mode unknown, never "not supported".
   const agents = agentsCurrent ? listedAgents : undefined;
   const scrolledToFocus = useRef<string | undefined>(undefined);
-  // `Jump to latest` is a float of the foot's top layer (`hooks/useFootInset.ts` lists the foot's
+  // `Jump to latest` is a float of the foot's top layer (`@legion/design/hooks/useFootInset` lists the foot's
   // layers and the elements in each) while it shows, which is only once the reads have loaded and
   // while no part of the newest card is in the visible band: a reader who sees the card the pill
   // carries them to has nothing to jump to, and the pill would cover that card
@@ -1484,7 +1484,7 @@ export function ConversationTab({
       {/* The pill floats at an edge the docked composer leaves free, so it covers none of the
           composer's controls; below `sm` that edge is the right edge of the content column
           itself rather than a margin outside it, which is why a card under the pill is covered
-          at all. The pill is a float of the foot's top layer (`web/src/hooks/useFootInset.ts`
+          at all. The pill is a float of the foot's top layer (`@legion/design/hooks/useFootInset`
           lists the foot's layers and the elements in each): it stands 1rem above the status
           layer's property, which the hook chooses so the pill lies over no foot element and
           stays on the screen, however a refusal's row grows a composer, and never lower than its

@@ -58,9 +58,8 @@ function Page({ taken }: { taken: string[] }) {
   );
 }
 
-// INFRA-3135's review round 1, follow-up F5: the display menu replaced a select, where a page's
-// single keys did nothing, with radios, which take no text; with the menu open, `j` on its radio
-// walked the table behind it.
+// The display menu's radios take no text, so nothing but the keymap keeps a page's single keys
+// from them: with the menu open, `j` on its radio must not walk the table behind it.
 test("with the display menu open and its radio focused, the page's keys fire nothing, the arrows walk the radios, Escape closes it, and a key on the page with it open still fires", async () => {
   const user = userEvent.setup();
   const taken: string[] = [];
@@ -137,9 +136,8 @@ function DismissedPanel({ dismissals }: { dismissals: PanelDismissal[] }) {
   );
 }
 
-// INFRA-3135, round 12: the Agents composer's Issue list hands the reader to the row on Escape
-// alone, so the panel the list stands in tells its host what dismissed it, and carries the id its
-// anchor names it by.
+// The Agents composer's Issue list hands the reader to the row on Escape alone, so the panel the
+// list stands in tells its host what dismissed it, and carries the id its anchor names it by.
 test("a panel tells its host what dismissed it: Escape, Tab past its end, a press outside, its anchor gone", async () => {
   const user = userEvent.setup();
   const dismissals: PanelDismissal[] = [];
@@ -224,9 +222,9 @@ function PanelBesideAStoppedPress({ dismissals }: { dismissals: PanelDismissal[]
   );
 }
 
-// INFRA-3135, round 12: the panel listened for a press outside it as the press bubbled up to the
-// document, so a control that stopped its press on the way - the ask card's hand-on, keeping it
-// from the row under it - kept every open panel open.
+// The panel hears a press outside it at the document's capture phase, so a control that stops its
+// press on the way - the ask card's hand-on, which keeps the press from the row under it - still
+// closes every open panel.
 test("a press outside on a control that stops it from propagating still closes the panel", async () => {
   const user = userEvent.setup();
   const dismissals: PanelDismissal[] = [];
@@ -581,9 +579,9 @@ test("a panel opened in the commit that opens a dialog drawn inside the panel it
   }
 });
 
-// INFRA-3135, round 26: Firefox left a control the Tab key reached partly outside a scrolled
-// panel's box - Remove Assignee: everyone filter in the Inbox's Filter panel, 19 px below it -
-// where Chromium and WebKit scroll it in themselves. Here no engine scrolls the panel itself.
+// Firefox can leave a control the Tab key reached partly outside a scrolled panel's box, where
+// Chromium and WebKit scroll it in themselves, so the panel scrolls it in. Here no engine scrolls
+// the panel itself.
 test("a control the focus reaches in a panel stands whole in the panel's box, which scrolls the least that shows it, and nothing else scrolls", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -627,11 +625,9 @@ test("a control the focus reaches in a panel stands whole in the panel's box, wh
   }
 });
 
-// INFRA-3135, round 26's goal red team: a pointer press focuses its control as the pointer goes
-// down, and a scroll then moves the control under the pointer before it comes up - 24 px on a chip
-// cut by the bottom of the Inbox's +N more panel, in Chromium, Firefox and WebKit (builds Job
-// infra-3135-probe1-8lssx). So the focus a press makes scrolls nothing, and the next control a key
-// reaches is still shown whole.
+// A pointer press focuses its control as the pointer goes down, and a scroll then would move the
+// control out from under the pointer before it comes up. So the focus a press makes scrolls
+// nothing, and the next control a key reaches is still shown whole.
 test("a control a pointer press focuses in a panel scrolls nothing while the press is down, and a key's focus after it still shows its control whole", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -750,12 +746,12 @@ test("a control in a scroll box of its own inside the panel: the panel scrolls t
   }
 });
 
-// INFRA-3135, round 26: the shared list's text box and its Clear foot are children of the panel's
-// own box, stuck to its top and its bottom, and its rows scroll under both; a row that took the
-// focus under either, as a screen reader's cursor puts it there, stood covered, since the panel
-// counted its whole box as in view. A control the focus reaches stands whole in the part of the
-// box neither covers, and a control inside one of them, which stands where it sticks whatever the
-// panel's scroll, scrolls nothing.
+// The shared list's text box and its Clear foot are children of the panel's own box, stuck to its
+// top and its bottom, and its rows scroll under both. A row that takes the focus under either, as a
+// screen reader's cursor puts it there, would stand covered if the panel counted its whole box as
+// in view. So a control the focus reaches stands whole in the part of the box neither covers, and a
+// control inside one of them, which stands where it sticks whatever the panel's scroll, scrolls
+// nothing.
 test("a control the focus reaches in a panel stands whole between the panel's sticky top and bottom children, and one inside such a child scrolls nothing", async () => {
   const user = userEvent.setup();
   const view = render(

@@ -5567,7 +5567,7 @@ test("a bulk Dismiss lets the row it is taking away go though the hand-off parke
 
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     // The bar goes while the rows are still listed, so the focus is parked on the mark of the row
-    // marked last, which the press is taking away (`components/SelectionBar.tsx`).
+    // marked last, which the press is taking away (`@legion/design/components/SelectionBar`).
     await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(parked));
     // The write is still out, and the rows go all the same.
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
@@ -5615,7 +5615,7 @@ test("a bulk Snooze lets the row it is taking away go though the hand-off parked
     await pickIn(user, () => picker, "Tomorrow");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
     // The row is still in its band while the write is out, so the focus is parked on its own mark
-    // (`components/SelectionBar.tsx`).
+    // (`@legion/design/components/SelectionBar`).
     const parked = markOf(marked);
     await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(parked));
 
@@ -5909,7 +5909,7 @@ test("after a refused bulk Dismiss, Clear selection lands on a row that came bac
     await user.click(markOf(back));
     await screen.findByText("1 selected");
     await user.click(screen.getByRole("button", { name: "Clear selection" }));
-    // The landing waits for the foot's own pass alone (`hooks/useFootInset.ts`), not for a name.
+    // The landing waits for the foot's own pass alone (`@legion/design/hooks/useFootInset`), not for a name.
     await afterFrameAndTasks();
     expect(screen.queryByText("1 selected")).toBeNull();
     expect(markOf(back)).toHaveFocus();
@@ -6138,7 +6138,7 @@ test("a bulk Dismiss of the last unread threads, whose going takes Mark all read
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
     expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
-    // The landing waits for the foot's own pass (`hooks/useFootInset.ts`).
+    // The landing waits for the foot's own pass (`@legion/design/hooks/useFootInset`).
     await afterFrameAndTasks();
     const landing = shortRow(order[8] as string);
     await waitFor(() => expect(landing).toHaveFocus());
@@ -13137,7 +13137,7 @@ async function snoozeMarkedCardsOnAPhone(
 // while its write is out over that ask (`SnoozeControl`). A double click on a marked card's held
 // Snooze, or a click on it and then Enter, presses a control the bar's running action holds in a
 // marked row: it takes nothing but the hold, and the bar's pick stays the cause
-// (`components/focus-place.ts`'s `holds`, which reads the list the bar stands over for that case
+// (`@legion/design/components/focus-place`'s `holds`, which reads the list the bar stands over for that case
 // alone). So once the write lands and the bar goes with the two cards, the focus goes where the
 // pick alone puts it: on the card after the two. Were the second press the reader's next act,
 // it would end the pick's press, the

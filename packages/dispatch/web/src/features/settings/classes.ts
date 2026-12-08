@@ -7,7 +7,7 @@ import {
 } from "@legion/design/theme/shell-classes";
 
 /** The recipes every Settings section's form shares, so the sections stay in step. The table
- *  each section draws is `components/TableShell.tsx`, which owns its box, head and rows. */
+ *  each section draws is `@legion/design/components/TableShell`, which owns its box, head and rows. */
 /** A form field: its words over its control. `min-w-0` and the one `minmax(0,1fr)` column let
  *  the field shrink with the form's grid track, and the control with the field, so a long value
  *  - a long project name on a list's trigger - never pushes the form's last control past the

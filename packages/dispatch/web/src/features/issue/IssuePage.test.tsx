@@ -4345,7 +4345,7 @@ test("IssuePage shows its not-found view for an id prefix that names nothing", a
 
 // A reader returning to a tab lands where they left it, which is the page moving what it draws
 // rather than the reader moving themselves: it goes through the one call that records the write
-// (`putTheBoxAt`, `features/doc/readers-place.ts`), so a landing correction armed on this page
+// (`putTheBoxAt`, `@legion/design/shell/readers-place`), so a landing correction armed on this page
 // goes on watching (`refocus-when-settled.ts`).
 test("a tab put back where the reader left it is the page's own move", async () => {
   const user = userEvent.setup();
@@ -4392,7 +4392,7 @@ test("a tab put back where the reader left it is the page's own move", async () 
 // The same page drawn in a reading column - an issue opened in a pane of its own - where the
 // window's offset is a number the reader never moves. A tab's place is read down the box that
 // scrolls the page and put back down the same box (`whereTheReaderIs` and `putTheBoxAt`,
-// `features/doc/readers-place.ts`); read from the window there, every tab would be recorded at
+// `@legion/design/shell/readers-place`); read from the window there, every tab would be recorded at
 // the same place and every return would land at the column's top. The row above is the same
 // page on its own page, where that box is the page itself and the numbers are unchanged.
 test("a tab's place is read down the column that scrolls the page, and put back down it", async () => {

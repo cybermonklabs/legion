@@ -203,7 +203,7 @@ class WebSocketStub {
 globalThis.WebSocket = WebSocketStub as unknown as typeof WebSocket;
 
 // happy-dom loads no style sheet, so a script that reads a colour token's value off the root
-// element (`theme/color-tokens.ts`: a collaborator's presence colour, the delivery charts) would
+// element (`@legion/design/theme/color-tokens`: a collaborator's presence colour, the delivery charts) would
 // read "" in every unit test. The tokens such a script reads are those of `styles.css`'s
 // `@theme static` block, so each of them is set on the root element's own style, with the light
 // scheme's value as that block declares it: read from the style sheet itself, so no test keeps a

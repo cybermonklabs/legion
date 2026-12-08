@@ -362,7 +362,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   };
   // `capture`, so an input is read before the page answers it: the registry's own listener
   // takes a shortcut's key and moves its chord on, and the table reads the key as the registry
-  // stands before that (`effectOf`, `features/shell/keymap.ts`).
+  // stands before that (`effectOf`, `@legion/design/shell/keymap`).
   for (const type of heard) {
     window.addEventListener(type, acted, { capture: true, passive: true });
   }

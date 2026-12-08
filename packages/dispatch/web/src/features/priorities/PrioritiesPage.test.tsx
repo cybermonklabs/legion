@@ -2066,7 +2066,7 @@ test("a grouped table counts each group in the plural its rows are called by", a
     [issue("CORE-1"), issue("CORE-2")]
   );
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  // Group by is a section of each table's own display menu (`components/DisplayMenu.tsx`), the
+  // Group by is a section of each table's own display menu (`@legion/design/components/DisplayMenu`), the
   // same one the project List draws.
   const groupBy = async (region: string, column: string) => {
     await user.click(

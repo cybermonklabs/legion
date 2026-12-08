@@ -99,9 +99,9 @@ test("a counted tab shows the count as a pill and is named `<label> <count>`", (
 });
 
 // The issue's ten tabs outrun a phone and the issue page beside its comment margin. The tablist
-// wraps onto a further line there rather than scrolling (dispatch://INFRA-5200, the layout rule's
+// wraps onto a further line there rather than scrolling (the layout rule's point
 // 4: nothing scrolls sideways), so it is no scroll box, and every tab stays a tab of it, reached
-// from the keyboard as before. `e2e/artifacts.e2e.ts` reads the lines it wraps onto in a browser.
+// from the keyboard. `packages/dispatch/e2e/artifacts.e2e.ts` reads the lines it wraps onto in a browser.
 test("the issue's tablist wraps its tabs rather than scrolling them, and the keyboard still reaches each", async () => {
   const user = userEvent.setup();
   const view = render(

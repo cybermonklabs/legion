@@ -62,7 +62,7 @@ function themeColorTokens(): Set<string> {
   );
 }
 
-/** The utilities a colour is named in, as `theme/raw-color-pattern.ts` lists them. */
+/** The utilities a colour is named in, as `@legion/design/checks/raw-color-pattern` lists them. */
 const COLOR_UTILITIES = [
   "text",
   "bg",

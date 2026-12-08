@@ -120,6 +120,7 @@ bun run docs:dev
 | `packages/daemon/` | The Legion daemon and the `legion` CLI, in Go, with the role prompts the binary embeds, and the worker image's Dockerfile. |
 | `packages/envoy/` | Go: the Envoy listener, Dispatch's server (`cmd/dispatch`), the Secrets Broker (`cmd/cipherd`) and its `agent-secrets` clients. |
 | `packages/dispatch/` | Dispatch's web app, in React, which Dispatch's server serves. |
+| `packages/design/` | The design package `@legion/design`, which Dispatch's web app imports: the theme, the Inter font, the shared controls, and the design checks each app runs over its own source and build. `consumer/` is an independent app that imports only its public entries. |
 | `packages/proof-editor/` | Dispatch's document editor, copied from [proof-sdk](https://github.com/EveryInc/proof-sdk). |
 | `packages/contracts/` | The event contracts and the Dispatch specs the `dispatch` command is built from, which the packages share, and the Go code generated from them. |
 | `packages/envoy-client/` | The HTTP client, the `dispatch` command, the Envoy tool contract and the message renderer the three Envoy clients share. |
@@ -201,7 +202,9 @@ container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packa
 
 The Bun test scripts that run a package's files side by side name their worker count:
 `--parallel=4` in `packages/pi-legion`, and `--parallel=8` in `packages/dispatch`'s `test:web` and
-`test:harness`. A bare `--parallel` starts one worker per CPU. On a 180-CPU machine whose user may
+`test:harness` and in `packages/design`'s `test`.
+A bare `--parallel` starts one worker per CPU.
+On a 180-CPU machine whose user may
 run 4,096 tasks, that failed every file of `test:web` (176 workers, each ended by SIGABRT) and 27
 rows of pi-legion's (threads refused with EAGAIN). On CI's 4-CPU runners eight workers take no
 longer than four: `test:web` 100 s against 101 s, `test:harness` 78 s against 113 s (medians of

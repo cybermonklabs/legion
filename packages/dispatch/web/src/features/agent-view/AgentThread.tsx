@@ -934,7 +934,7 @@ export function AgentThread({
   const referenceKeys = useRef<ReferenceKeys | null>(null);
   // The composer sits at the foot of a page that fills the screen, in its flow, above the rows
   // under it, and `Jump to latest` floats just above it while the reader is back in the
-  // transcript: both are in the foot's page layer (`hooks/useFootInset.ts` lists the foot's
+  // transcript: both are in the foot's page layer (`@legion/design/hooks/useFootInset` lists the foot's
   // layers and the elements in each), so the floats of the layers above keep clear of their
   // bands. The rows under the composer are an element of that layer of their own
   // (`AgentConversationPage`). Only the view in front: one the shell keeps behind it is laid

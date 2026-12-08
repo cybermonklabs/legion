@@ -80,6 +80,13 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
+After `bun run build:web`, `bun run check:classes` (`web/scripts/check-classes.ts`) holds each class of the design package's class modules and of Dispatch's own to a rule in the built stylesheet, and each colour token of the stylesheet to the build's light and dark rules.
+`bun run check:font-hash` holds the Inter file that the build links for `"Dispatch Inter"` to the design package's subset, by its SHA-256.
+`bun run copy-search` reads `web/src`, `e2e`, the stylesheet and `web/public` for a copy of the design package: a shared swatch, token table, font file or control, a re-export of a package entry, or a structural copy of package source.
+`web/scripts/design-app.ts` gives `check:classes` and `copy-search` Dispatch's paths and exceptions.
+`check:font-hash` reads `web/dist` directly.
+`packages/design/README.md` ("Checks") says what each check refuses.
+
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
 (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
@@ -204,7 +211,7 @@ A baseline comes only from the pinned container, through
 `e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
 machine with no container.
 
-A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout"), and
+A third layer holds every page to the layout rule of `packages/design/AGENTS.md` ("Layout"), and
 `bun run e2e:layout` runs all of it. It reads the routes of `e2e/layout-routes.ts` - every
 reviewed route, the excluded ones whose reason argues only against a shot or a scan, two pages a
 reader's choice in this browser draws another way (the new issue page, the project's board), and
@@ -217,7 +224,7 @@ the Inbox's first item opened and left, and the stress layer's approval of a spe
 Verification document opened by its own row, whatever item the Inbox lists first). A state is
 read once what it opened is drawn.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
-`measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
+`measureLayout` (`@legion/design/layout/measure`) in the page: a page that scrolls sideways, a box that
 does for anything but a code block, one picture wider than the box, a data table or a board's
 lanes, something cut off at a side with no ellipsis (a code block's text, a picture and a fixed
 layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
@@ -232,7 +239,7 @@ recorded as every stubbed row's are, and the document and live sockets beside th
 (`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
 a change to the stress layer. Before the next width, the row moves the pointer to the viewport
 origin so a resize does not open a link preview at the previous click's position.
-The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds
+The rows draw the app's font stacks in faces committed under `packages/design/layout-fonts/` (each directory holds
 its licence), the faces CI resolves for them: the root's
 `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
 in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
@@ -254,7 +261,7 @@ route's own `minElements`). Nothing lets a breach through: a page that breaks th
 the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
 page.
 
-Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
+Point 5 of the layout rule in `packages/design/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
 property that seems to serve no reader in place until that page's owner decides otherwise and the
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the

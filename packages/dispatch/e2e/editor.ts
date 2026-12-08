@@ -97,7 +97,7 @@ export async function barAction(page: Page, label: "Comment" | "Suggest" | "Ask"
  *  that never opened rather than by whatever the row reaches for next.
  *
  *  The link, not the `g i` and `g a` chords: the keymap drops a half-typed chord one second
- *  after its first key (`CHORD_TIMEOUT_MS`, `web/src/features/shell/keymap.ts`), and the two
+ *  after its first key (`@legion/design/shell/keymap#CHORD_TIMEOUT_MS`), and the two
  *  keys of a chord are two round trips to the engine — on the Agents page, measured in WebKit on
  *  an idle machine, 281-382 ms of that second passes between the `g` and the `i`. A loaded
  *  machine lands the second key after the chord is gone, where `i` on its own opens the inbox

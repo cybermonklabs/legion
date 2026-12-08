@@ -100,7 +100,7 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
  * spans, and the box measured is the box of all of them. Only the column is moved, so the focus
  * stays where it was, and it is moved through `moveTheBox`, so the document's landing correction,
  * which watches this same column, reads the move as the page's own rather than as the reader
- * taking the column over (`features/doc/readers-place.ts`).
+ * taking the column over (`@legion/design/shell/readers-place`).
  */
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
   const spans = content.querySelectorAll(`[data-id="${CSS.escape(markId)}"]`);

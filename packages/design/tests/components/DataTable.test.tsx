@@ -516,9 +516,9 @@ test("says the caller's own words when no row is listed", async () => {
   expect(screen.getByText("No deploys match.")).toBeInTheDocument();
 });
 
-// The caller that asked for it: the project List stores under `dispatch.project-table.<project>`,
-// and the priorities page of dispatch://INFRA-2947 under a key of its own. The key is the
-// caller's whole string, which the core prefixes nothing to and reads nothing out of.
+// The caller decides the key: the project List stores under `dispatch.project-table.<project>`,
+// and Dispatch's priorities page under a key of its own. The key is the caller's whole string,
+// which the core prefixes nothing to and reads nothing out of.
 test("keeps its own columns' widths, order and visibility under the whole key it is given", async () => {
   const stored = {
     order: ["region", "deploy"],
@@ -625,8 +625,8 @@ test("a view change scrolls the box to its top and a data change keeps it where 
   expect(box.scrollTop).toBe(0);
 });
 
-// The caller that asked for it: the priorities page of dispatch://INFRA-2947, whose fault lists
-// fit one page and show no line counting them.
+// The caller decides whether a pager is drawn: Dispatch's priorities page, whose fault lists fit
+// one page, shows no line counting them.
 test("a table given no pager draws none", async () => {
   draw(<Deploys pager={null} />);
 
@@ -701,7 +701,7 @@ const BESIDE_NAMES: DataTableNames = {
   keymap: { ...DEPLOY_NAMES.keymap, moveFrom: "row" },
 };
 
-// INFRA-3135's review round 1, R10: a page that draws several tables over the same keys answers
+// A page that draws several tables over the same keys answers
 // each key from the table the focus is in. A table beside the main one walks its own rows from one of
 // them; the main one walks its rows from anywhere the focus is in no table, and from its own.
 // The keymap answers a key with the first registration whose `when` holds, so this holds in
@@ -750,14 +750,12 @@ for (const order of [
   });
 }
 
-// R10, one test per thing a caller of the core decides. Each names the caller that asked for
-// it: the priorities page of dispatch://INFRA-2947, the evals tab of dispatch://INFRA-2918, or
-// the project List, which is the page this change moves onto the shared controls.
+// One test per thing a caller of the core decides, each with the caller it serves: Dispatch's
+// priorities page, its evals tab, or the project List.
 
-// The caller that asked for it: the priorities page of dispatch://INFRA-2947, whose column
-// filter reads a registry of facets with a count against each value, and the evals tab of
-// dispatch://INFRA-2918, whose filter reads the column's own values. The header cell draws what
-// it is given and chooses nothing.
+// The caller decides the header cell's filter: Dispatch's priorities page reads a registry of
+// facets with a count against each value, and its evals tab reads the column's own values. The
+// header cell draws what it is given and chooses nothing.
 test("a header cell draws the filter its caller gives it, not one of its own", async () => {
   const user = userEvent.setup();
   draw(
@@ -963,7 +961,7 @@ test("a table hands its size to its pager and its header's filter, and draws its
   expect(comfortable.header).toBe(compact.header);
 });
 
-/** A row of the priorities page of dispatch://INFRA-2947: a priority, who owns it and how much
+/** A row of Dispatch's priorities page: a priority, who owns it and how much
  *  work stands under it. Nothing here is an issue, and nothing selects. */
 interface Priority {
   id: string;
@@ -1075,9 +1073,9 @@ function Priorities({ layoutKey = "priorities" }: { layoutKey?: string }): React
   );
 }
 
-// The caller that asked for it: the priorities page of dispatch://INFRA-2947, which hands the
-// core one layout object — its own column ids, the column it opens hidden, each column's
-// starting width and the smallest it is drawn at — and pins nothing.
+// The caller decides the layout: Dispatch's priorities page hands the core one layout object -
+// its own column ids, the column it opens hidden, each column's starting width and the smallest it
+// is drawn at - and pins nothing.
 test("the layout is the one object the caller gives, pins and all", async () => {
   draw(<Priorities />, 1400);
 
@@ -1126,9 +1124,9 @@ test("the pins the caller names are held on a wide screen and on a phone", async
   ]);
 });
 
-// The caller that asked for it: the priorities page of dispatch://INFRA-2947, which lists one
-// row per priority and acts on none of them in bulk. A table given no selection selects nothing
-// when asked.
+// The caller decides whether rows are selected: Dispatch's priorities page lists one row per
+// priority and acts on none of them in bulk. A table given no selection selects nothing when
+// asked.
 test("a table given no selection selects nothing when asked", async () => {
   const user = userEvent.setup();
   draw(<Priorities />);
@@ -1187,10 +1185,9 @@ const places = (table: HTMLElement) =>
     line.getAttribute("aria-rowindex")
   );
 
-// INFRA-3135's review round 1 (thread PRRT_kwDORFy7ds63p6zF): the table draws only the lines near
-// its box, so it says how many rows it has, drawn or not, and each drawn line where it sits among
-// them with the header's row first, as the Delivery list did before it was drawn here: a screen
-// reader hears "row 40 of 61" rather than the drawn rows alone. Every table takes them, the
+// The table draws only the lines near its box, so it says how many rows it has, drawn or not, and
+// each drawn line where it sits among them with the header's row first: a screen reader hears "row
+// 40 of 61" rather than the drawn rows alone. Every table takes them, the Delivery list, the
 // project List and the priorities tables too. A grouped table counts its headings among its
 // rows, and a paged one the lines of the page it shows, with the heading a group carried over
 // from the page before.

@@ -1376,7 +1376,7 @@ function NodeReference({
     ) : deletedLine !== undefined ? (
       // Each part is held whole on its own line and the space between them may break, so in a
       // narrow row the deleted line moves to the next line inside the chip (the layout rule's
-      // point 2, `web/src/AGENTS.md`).
+      // point 2, `packages/design/AGENTS.md`).
       <span className="italic whitespace-normal" data-post-deleted="" {...pageChrome}>
         <span className="whitespace-nowrap" {...authorText}>{`${name} ·`}</span>{" "}
         <span className="whitespace-nowrap">

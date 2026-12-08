@@ -977,7 +977,7 @@ test("the no-tracked-work link filters the tree to those components, wherever th
 
 /** Where the opened component's details stand on the page, how tall they are, and how tall the
  *  window is: happy-dom lays nothing out and scrolls nothing, so the rectangle the placement
- *  measures and the page's own scroll are stated here (`features/doc/readers-place.ts`). The
+ *  measures and the page's own scroll are stated here (`@legion/design/shell/readers-place`). The
  *  page's placing port is `documentElement.clientHeight` - the window less a horizontal
  *  scrollbar, and there is none here - which happy-dom lays out as 0 and the row states with
  *  the window's height. */
@@ -1019,7 +1019,7 @@ test("the opened component's details being brought into view is the page's own m
 
     // The details of the component the address names open below the fold, and the page brings
     // them into view. That is the page moving what it draws, written through the one call that
-    // records it (`placeInView`, `features/doc/readers-place.ts`), which measures what the
+    // records it (`placeInView`, `@legion/design/shell/readers-place`), which measures what the
     // browser's own `scrollIntoView({ block: "nearest" })` would do - the panel is shorter than
     // the window, so its bottom edge comes to the bottom of the window and no further - so a
     // landing correction watching the page goes on watching (`refocus-when-settled.ts`).

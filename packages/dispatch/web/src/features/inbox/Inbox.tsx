@@ -4126,7 +4126,7 @@ function InboxBody({
     // for the selection bar's hand-off, so it is named.
     //
     // The box the column scrolls in has the browser's own scroll anchoring off, as the project
-    // List's box has (`components/DataTable.tsx`): the anchor keeps the reader's row in it, and
+    // List's box has (`@legion/design/components/DataTable`): the anchor keeps the reader's row in it, and
     // the anchor gives the box this value back when its hold after a press ends
     // (`ViewportAnchor`'s `releaseNativeAnchoring`). With it on, WebKit at 1440 px scrolled the
     // box 134 px after the bar's Snooze of two rows above the view, once the hold had ended and

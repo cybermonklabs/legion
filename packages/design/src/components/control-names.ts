@@ -76,10 +76,10 @@ export const NARROW_BELOW = 640;
  *  filters, pager and selection bar, and the chips inside the project List's filter panel
  *  (`features/project/issues-table-page.tsx`). `toolbar` is the compact size of a table toolbar
  *  whose controls stand at one height from 1280 px up: the project List's control row and the
- *  priorities pages' toolbars (dispatch://INFRA-2947, R15). */
+ *  priorities pages' toolbars. */
 export type ControlSize = "comfortable" | "compact" | "toolbar";
 
-/** The 34 px height a table toolbar's controls share from 1280 px up (dispatch://INFRA-2947, R15);
+/** The 34 px height a table toolbar's controls share from 1280 px up;
  *  `xl:min-h-0` lifts each control's 44 px phone minimum there. */
 export const toolbarHeight = "xl:h-8.5 xl:min-h-0";
 

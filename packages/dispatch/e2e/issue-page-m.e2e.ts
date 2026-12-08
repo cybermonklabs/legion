@@ -2905,7 +2905,7 @@ function bandHeadings(page: Page): Locator {
 /** Takes the reader's hand - the focus and the pointer - off the list they read, the Inbox list
  *  or the history, so the place the list keeps is the row at its centre rather than one under
  *  the hand, and a row the server moved is drawn where it is (`interacted` in
- *  `web/src/features/shell/ViewportAnchor.tsx`). */
+ *  `@legion/design/shell/ViewportAnchor#ViewportAnchor.interacted`). */
 async function handsOff(page: Page): Promise<void> {
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -7769,7 +7769,7 @@ function entryAtPoint(page: Page, x: number, y: number): Promise<{ id: string; t
  * the history draws the heading of a day between two of their entries, and the view's middle can
  * stand on it. The page then keeps the entry below the heading in its place, since its own search
  * for the row at the view's middle looks down first (`rowAtCenter`,
- * `features/shell/ViewportAnchor.tsx`).
+ * `@legion/design/shell/ViewportAnchor#rowAtCenter`).
  */
 function readerPoint(page: Page, x: number, y: number, bottom: number): Promise<number> {
   return page.evaluate(

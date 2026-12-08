@@ -1023,7 +1023,7 @@ test("Agents draws four counted groups, the empty ones among them", async () => 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 3: a group whose length comes from data shows ten
+// The Layout rule (`packages/design/AGENTS.md`), point 3: a group whose length comes from data shows ten
 // entries, then one "+N" that shows the rest in place, and folds them back. A session's roles and
 // the composer's recipients are two such groups; each keeps every entry one press away.
 test("an Agents row shows ten roles and a +N for the rest, and the composer ten recipients", async () => {
@@ -1063,7 +1063,7 @@ test("an Agents row shows ten roles and a +N for the rest, and the composer ten 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: the recipients the reader opened past their
+// The Layout rule (`packages/design/AGENTS.md`), point 6: the recipients the reader opened past their
 // "+N" stay open when an agent list that comes back empty takes the composer away while the
 // selection stands, and the composer comes back with the list.
 test("the composer's opened recipients are still open after an empty agent list takes it away and it comes back", async () => {
@@ -6229,7 +6229,7 @@ test("a row the reader opened keeps its draft when the window scrolls past it", 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: a row's roles the reader opened past their
+// The Layout rule (`packages/design/AGENTS.md`), point 6: a row's roles the reader opened past their
 // "+N" stay open when the window stops drawing the row and draws it again. The row is not opened,
 // so the window unmounts it with the scroll; the page, not the row, holds the roles' state.
 test("a row's opened roles are still open when the window scrolls past the row and back", async () => {

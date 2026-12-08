@@ -576,7 +576,7 @@ class PreservingPaintRunner {
  * A body that formats after its commit must not move the reader, and nothing else measures a
  * second time: `ViewportAnchor` measures once per commit and `use-follow-latest.ts` places the
  * reader once. So the late paint keeps the reader's place itself, for as long as it is landing
- * - the page's own keeper and no copy of it (`features/doc/readers-place.ts`'s
+ * - the page's own keeper and no copy of it (`@legion/design/shell/readers-place`'s
  * `keepTheReadersPlace`), so a body formatting in the Inbox's reading column holds the reader
  * by scrolling that column rather than the page it does not move. It answers every batch where
  * the batch is seen and holds to wherever the reader has scrolled to meanwhile, and tells

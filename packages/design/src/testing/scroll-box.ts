@@ -22,7 +22,7 @@ export interface WatchedScroll {
 /**
  * Tells `note` of every scroll the page is asked for, in order, until what it answers is run: of
  * the page itself, by `window.scrollBy` or `window.scrollTo` - which the page's own scrolls move
- * it by (`features/doc/readers-place.ts`) - and of an element, by its own `scrollBy` or
+ * it by (`@legion/design/shell/readers-place`) - and of an element, by its own `scrollBy` or
  * `scrollTo`, a write of its `scrollTop` or its `scrollLeft` - which `readers-place.ts`'s
  * `moveTheBox` makes, down and across - or a scroll into view. A call is only noted, as happy-dom
  * scrolls nothing; a write of either is made as well. A write to an element that holds a

@@ -498,7 +498,7 @@ test("the compensation in a scroller is the page's own move, and the reader's sc
 
     // Rows arriving above the hand's row push it down, and this anchor puts it back. That is
     // the page moving what it draws, written through the one call that records it (`moveTheBox`,
-    // `features/doc/readers-place.ts`), so a landing correction watching the same box goes on
+    // `@legion/design/shell/readers-place`), so a landing correction watching the same box goes on
     // watching rather than reading the compensation as the reader taking the list over
     // (`refocus-when-settled.ts`).
     view.rerender(<List rows={["new-a", "new-b", ...ids(12)]} scroller={scrollerRef} />);

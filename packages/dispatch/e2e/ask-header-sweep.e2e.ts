@@ -1103,7 +1103,7 @@ test("the answered, resolved, retracted and declined records' headers hold their
 });
 
 /** Makes both of the page's copy paths refuse - the Clipboard API and `execCommand("copy")`
- *  (`web/src/lib/clipboard.ts`) - so that a press of a copy control reports a failure, whose
+ *  (`@legion/design/lib/clipboard`) - so that a press of a copy control reports a failure, whose
  *  words print the whole reference for the reader to select. */
 async function failCopies(page: Page): Promise<void> {
   await page.addInitScript(() => {

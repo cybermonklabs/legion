@@ -1137,7 +1137,7 @@ export class ViewportAnchor extends Component<
   /** Moves what scrolls the rows, the box the host named or the window, by `delta`, and marks
    *  the offset that left it at as this anchor's own (`ownScroll`). The move goes through the one
    *  call that records it as the page's own place-keeping (`moveTheBox`,
-   *  `features/doc/readers-place.ts`): a row put back under the reader's hand is the page moving
+   *  `@legion/design/shell/readers-place`): a row put back under the reader's hand is the page moving
    *  what it draws, so a landing correction watching the same box reads it as such rather than
    *  as the reader taking the list over (`refocus-when-settled.ts`). The mark stays this
    *  component's own: it tells the anchor's own scroll listener, which hears the page's every
@@ -1940,7 +1940,7 @@ export class ViewportAnchor extends Component<
     // back there (`contentResized`), and scroll the whole list back by their height. In the Inbox
     // at 1440x900, with the pointer resting on a row below the rows the bar's Snooze took and the
     // focus on the mark the bar's hand-off parked it on, that moved the row the hand-off had just
-    // landed on by 134 px (builds Job `infra-3135-i-h5-g6tnd`).
+    // landed on by 134 px.
     if (pressMoved && this.held?.id !== place.id) this.keepPlace(null);
     // The rows a press of the reader's took away moved this row up, or the rows it brought in
     // moved it down, and a focus in it must end in the reader's sight. So must a focus this

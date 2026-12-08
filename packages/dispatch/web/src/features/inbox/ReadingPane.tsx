@@ -193,7 +193,7 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
 /**
  * The box under an approval's question and the replies on its ask, held to the tallest it has
  * drawn, so nothing above a reader's place in the column moves while a read of what it draws is
- * out (point 6 of "Layout", `web/src/AGENTS.md`). The box draws its loading skeleton, then the
+ * out (point 6 of "Layout", `packages/design/AGENTS.md`). The box draws its loading skeleton, then the
  * document's own loading line, then the document, and each is shorter than another on some
  * document: a reader at the foot of a long question was pulled up at every step. Its
  * `data-approval-held` attribute names it: the unit and browser rows find it by that.

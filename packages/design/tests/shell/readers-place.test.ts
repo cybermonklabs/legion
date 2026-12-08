@@ -686,11 +686,11 @@ test("the page's port is what its document element shows, not the window a scrol
 
 /** Where the next row's fixed list stands: a box the page's own scroll does not move, holding
  *  a list that ends on the window's last line - the search palette's shape
- *  (`fixed inset-x-0 top-12 bottom-0`, `features/search/SearchPalette.tsx`). */
+ *  (`fixed inset-x-0 top-12 bottom-0`, `packages/dispatch/web/src/features/search/SearchPalette.tsx`). */
 const FIXED_LIST_TOP = window.innerHeight - LIST_HEIGHT;
 
 /** How much of the page's own bottom a scroll may not land content in, below 1280px
- *  (`html { scroll-padding-bottom: 5rem }`, `web/src/styles.css`), which holds the fixed review
+ *  (`html { scroll-padding-bottom: 5rem }`, `packages/dispatch/web/src/styles.css`), which holds the fixed review
  *  sheet's height clear of whatever the page scrolls to. */
 const PAGE_SCROLL_PADDING = 80;
 

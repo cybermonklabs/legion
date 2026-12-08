@@ -459,7 +459,7 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
 }
 
 /**
- * The filtered pull requests as the application's one table (`components/DataTable.tsx`),
+ * The filtered pull requests as the application's one table (`@legion/design/components/DataTable`),
  * coloured by the same facet as the timeline; only the rows the box holds are drawn. A row
  * opens the DrillDown, and a deployed row's "deployed" opens its deploy run's. No row is a Tab
  * stop (each is `tabIndex={-1}`): a row takes the focus from a press on it, and Tab reaches the

@@ -451,13 +451,11 @@ export function useMediaQuery(query: string): boolean {
  *  the navigation type alone cannot tell apart, so the rule turns on the address. A replace that
  *  moves the address is the page correcting itself under a reader who has not moved - a route
  *  settling in place, a filter or a selection writing itself into the address - and leaves the
- *  overlay open; closing on a key change alone shut the command bar a reader opened over a
- *  project page still redirecting its bare path (dispatch://INFRA-2452). A replace that leaves
- *  the address unchanged is the reader moving: React Router makes a `<Link>` click a replace
- *  whenever the link's target equals the address already shown, as the Inbox drawer's owner link
- *  to the issue being read is, and that click closes the overlay. Key and address are both
- *  recorded on every run, so the next navigation is compared against the location the reader is
- *  on. */
+ *  overlay open. Closing on a key change alone would close the overlay during those corrections.
+ *  A replace that leaves the address unchanged is the reader moving: React Router makes a
+ *  `<Link>` click a replace whenever the link's target equals the address already shown, and that
+ *  click closes the overlay. Key and address are both recorded on every run, so the next
+ *  navigation is compared against the location the reader is on. */
 export function useCloseOnNavigation(open: boolean, onClose: () => void): void {
   const lastLocationKey = useRef<string | undefined>(undefined);
   const lastAddress = useRef<string | undefined>(undefined);

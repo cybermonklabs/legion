@@ -818,7 +818,7 @@ test("a group of radios is one Tab stop: Tab from the chosen radio of the panel'
   }
 });
 
-// INFRA-3135's review round 1, R10: opening a panel puts the focus on its first control by the
+// Opening a panel puts the focus on its first control by the
 // rule its Tab stops and every dialog's trap follow (`focusableIn`): a disabled button takes no
 // focus, so the focus goes on to the first control that does - a link included - and a panel
 // with no control takes the focus itself, so the reader is in the panel they opened either way.
@@ -879,9 +879,8 @@ function layOut(trigger: HTMLElement, top: number, panelHeight: number): () => v
   };
 }
 
-// INFRA-3135, review round 1: a list low in the Delivery page's Filter panel was pushed up over
-// its own trigger to fit the window, so a press on the trigger landed on the list's search box
-// and the list could not be closed by the control that opened it.
+// A panel low in the window must not open over its own trigger to fit: a press on the trigger
+// would land on the panel's search box, and the control that opened the panel could not close it.
 test("a panel with no room under its trigger opens over it, never on it", async () => {
   const user = userEvent.setup();
   const view = render(<Host />);

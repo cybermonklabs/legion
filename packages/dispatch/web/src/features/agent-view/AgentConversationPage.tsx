@@ -516,7 +516,7 @@ export function AgentConversationPage({
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   // The rows under the message box - the row of pickers and the switch lines - sit at the foot of
   // a page that fills the screen, so the one box that holds them is in the foot's page layer
-  // (`hooks/useFootInset.ts` lists the foot's layers and the elements in each), and the floats
+  // (`@legion/design/hooks/useFootInset` lists the foot's layers and the elements in each), and the floats
   // above that layer keep clear of the pickers, the question mark and the lines. Only the view
   // in front: one the shell keeps behind it is laid over the page, invisible.
   const footerRef = useRef<HTMLDivElement>(null);

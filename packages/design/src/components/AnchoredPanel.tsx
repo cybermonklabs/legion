@@ -468,13 +468,13 @@ export function AnchoredPanel({
     // A pointer press focuses the control under it as the pointer goes down, in Chromium, Firefox
     // and WebKit alike. A scroll then moves the control under the pointer before it comes up: on a
     // chip of the Inbox's +N more panel cut 20 px by the panel's bottom at 390x664, the panel
-    // scrolled 24 px between the pointer's down and up in all three (builds Job
-    // infra-3135-probe1-8lssx). The reader pressed what they saw, so while a press in the panel is
+    // scrolled 24 px between the pointer's down and up in all three. The reader pressed what they
+    // saw, so while a press in the panel is
     // down no focus scrolls the panel, the press's own focus included. A focus by a key, or one a
     // script hands on once the press is over - a press's own hand-off in the click that the
     // pointer's up makes included - still shows its control whole, since the reader cannot see
     // where it went. A press is the one `hearPresses` reads
-    // (`features/issue-page/focus-keeper.ts`), from its `pointerdown` in the panel: it ends at the
+    // (`src/shell/hear-presses.ts`), from its `pointerdown` in the panel: it ends at the
     // `pointerup` once the press has moved the focus, or where it is of a button other than the
     // primary one, which sends no click; else at its click, before the click's own handlers, so a
     // touch, which focuses its control at the `mousedown` the browser makes after the finger has

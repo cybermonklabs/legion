@@ -41,7 +41,7 @@ export interface KeyBinding {
    * What `run` does to the reader, which every binding declares where it binds its key: the
    * page's watches over the reader's place read a key the registry acts on by this and nothing
    * else (`effectOf`, read by the table of the reader's inputs in
-   * `features/doc/readers-scroll.ts`). A binding that moves the focus, opens a dialog or a
+   * `@legion/design/shell/readers-scroll`). A binding that moves the focus, opens a dialog or a
    * palette that takes it, switches a tab or goes to another page moves the reader, and the
    * page lets go of their place for it; one that changes nothing their place or focus hangs on -
    * a write, a toggle, a copy - moves nothing, and the page goes on keeping their place through
@@ -312,7 +312,7 @@ export function commitsOnBlur(element: Element): boolean {
  * while the reader types (`inEditable`) may take it: a control that takes typed text
  * (`takesText`), a `<select>`, the trigger of an option list, or anything at all inside an open
  * panel. The table of the reader's inputs reads it as the field that takes Space, the arrows,
- * Home and End for itself (`features/doc/readers-scroll.ts`).
+ * Home and End for itself (`@legion/design/shell/readers-scroll`).
  *
  * A panel - the display menu, a filter panel and the lists opened from it, a column filter, a
  * control's own list such as Edit labels' - stands over the page, and its keys are its own

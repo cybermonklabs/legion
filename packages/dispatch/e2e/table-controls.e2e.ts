@@ -1061,7 +1061,7 @@ async function walkRowRange(
 /** The chip `pick` finds among the remove controls of the bar `row`'s chips, where a reader finds
  *  it: in the bar's line where it fits whole, else among the chips the panel of the line's one
  *  `+N more` lists, which this opens. The line draws a chip only whole (`chipsThatFit`,
- *  `components/ControlRow.tsx`), so a chip wider than the line's room stands behind `+N more`. */
+ *  `@legion/design/components/ControlRow`), so a chip wider than the line's room stands behind `+N more`. */
 async function barChip(
   page: Page,
   row: Locator,
@@ -1465,7 +1465,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   expect(after?.width ?? 0, "the Epic column did not resize").toBeGreaterThan(before.width + 20);
 
   // The column reorder. The header moves a column on HTML5 drag events - `dragstart` on its
-  // sort button, `dragover` and `drop` on the header it lands in (`components/DataTable.tsx`) -
+  // sort button, `dragover` and `drop` on the header it lands in (`@legion/design/components/DataTable`) -
   // which a synthesised mouse drag never produces, so the events are dispatched as the browser
   // would, sharing one `DataTransfer` so the drop reads what the start wrote.
   const order = async () =>
@@ -2498,7 +2498,7 @@ function hitOwners(bar: Locator): Promise<string[]> {
 // - Keys: in the box, ArrowDown and ArrowUp move the highlight (:685-700) and Enter opens it
 //   (:701-704); Tab narrows the scope to the block being written in and Backspace on an empty
 //   box widens it to the project (`features/search/useBarScope.tsx:72-90`); `$mod+k` shuts the
-//   bar (`SearchPalette.tsx:433-441`) and so does Escape (`features/shell/useDialog.ts:124-137`);
+//   bar (`SearchPalette.tsx:433-441`) and so does Escape (`@legion/design/shell/useDialog#useDialog`);
 //   and the three global bindings that open it, `$mod+k`, `/` and `g p` (`app.tsx:547-597`).
 //   Each pressed and what it did read.
 // - Stored for the reader: the recent items, in local storage under `search.recents`
@@ -2741,7 +2741,7 @@ async function shutDisplay(root: Locator): Promise<void> {
 //   list with no reading pane, `x` (:1310-1321), `e` (:1322-1338), `h` (:1339-1362), Escape out
 //   of the bulk picker (:1363-1374), Escape clearing the selection (:1375-1390), `f`
 //   (:1391-1401) and Escape out of the search box (:1402-1415); the dialog's own Escape
-//   (`features/shell/useDialog.ts:124-137`); and `i`, the global binding that opens the drawer
+//   (`@legion/design/shell/useDialog#useDialog`); and `i`, the global binding that opens the drawer
 //   (`app.tsx:598-606`). Each pressed and what it did read.
 // - Stored for the reader, in local storage and read by the page and the drawer alike: the thread
 //   order (`features/threads/thread-order.ts:23-30`) and the folded bands
@@ -4884,7 +4884,7 @@ const MEASURES_ROW_HEIGHT = 21;
 // INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z;
 // measured in builds Jobs infra-3135-s-h-z2mdn at 3fce6150 and infra-3135-s-b-h4hh4 at
 // 143b57a7): the measures table of `features/delivery/MeasuresPanel.tsx`, in the Delivery page's
-// Definitions & alternatives fold, was drawn at 3fce6150 through `components/TableShell.tsx`'s
+// Definitions & alternatives fold, was drawn at 3fce6150 through `@legion/design/components/TableShell`'s
 // compact recipe, whose cells are `py-1` where main's own were `py-0.5`; it now draws the
 // shell's `tight` density, whose cells are `py-0.5`. Over the measures fixture at 1440x900 in
 // Chromium, rows 1 to 28 of 29 were 25 px tall and the last 24.5 px at 3fce6150, against 21 and
@@ -5056,7 +5056,7 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
 // 1440x900 and 390x664, at both commits. A read that holds no answer yet is another path, which
 // this row does not take: TanStack sets it back to pending the moment Retry sends, so the line and
 // Retry go in the press's own render. The rule: a control held while the read its press started is
-// out is held through components/held-press.ts, never natively disabled, so it keeps the keyboard
+// out is held through `@legion/design/components/held-press`, never natively disabled, so it keeps the keyboard
 // focus (its own doc comment). A focused control disabled under the press, which each engine
 // moves to the body at its own time: the clause of the `webkit` and `firefox` projects that names
 // the page-own focus row (e2e/README.md, "The Playwright configuration").
@@ -5178,7 +5178,7 @@ declare global {
 // on the wall clock, as the row that Save delivery settings keeps the keyboard focus through a
 // save whose re-read the browser cannot send does. The page's own clock fakes
 // `requestAnimationFrame`, on which the bar's frame and an armed press's wait of a frame and a
-// task both rest (`afterComponents`, components/focus-place.ts), and on it WebKit's landing does
+// task both rest (`afterComponents`, `@legion/design/components/focus-place`), and on it WebKit's landing does
 // not show: in builds Job infra-3135-dred-k5lxv at 3fce6150 this row on the page's clock passed
 // 3 of 3 in WebKit, and failed in Chromium and Firefox at 1440 on the frame alone. The row counts
 // the page's animation frames from the press on, as the measurements above did. Without that
@@ -5646,7 +5646,7 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
 //   on `TABLE:Project issues table`, the list's own stop, in all three engines at both widths.
 //   `moveTo` returns at that answer before any action begins a hold on what answers the press
 //   (features/project/issues-table-actions.ts:284-289), so nothing marks the press answered, and
-//   `writeOut` (components/focus-place.ts:882-883) keeps counting Move's own hold, begun after the
+//   `writeOut` (`@legion/design/components/focus-place#armPress`) keeps counting Move's own hold, begun after the
 //   arm, up to the 30 s write deadline: the press stays live, and the bar reads its going as the
 //   reader's (`causedByReader`).
 // The refused Move is the control: the row asserts that the closed-issues path ends where the
@@ -5795,8 +5795,8 @@ test("a Move with only closed issues marked keeps no press live: a live update t
 // and WebKit, and the untick moves it back to its own place, below what the box shows in Chromium
 // (scrolled 39 px) and Firefox (scrolled back to its top at the tick). At 34dc6a07 the arrows
 // scrolled the box nothing, so the active option stood below the box before the Enter already. The
-// cause: Enter ticks or unticks the active option (components/MultiSelect.tsx:574-581, :349-353),
-// the first tick draws the Clear foot (:805-821) and the Delivery page orders the picked values
+// cause: Enter ticks or unticks the active option (`@legion/design/components/MultiSelect#handleKeyDown`, `choose`),
+// the first tick draws the Clear foot (`MultiSelect`) and the Delivery page orders the picked values
 // first (features/delivery/DeliveryPage.tsx:411), and nothing shows the active option again once
 // the list has redrawn: only the arrows and a single pick's open scroll the box to it
 // (`showOption`). The rule (the architect's ruling of 2026-11-24 08:07Z on round 25's Status row):
@@ -6317,8 +6317,8 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
 // Start next, and once the writes land and take the row away the focus is on the body; the same
 // press with no second one puts it on the checkbox of the row after the marked two. The focus is
 // then on the row's Start next and not in the bar, so the bar's hand-off has nothing to hand on
-// (components/SelectionBar.tsx:375-381), and the List's row hand-off reads the loss as no press of
-// the reader's (components/focus-place.ts:296): `causedByReader` (:1142-1144) reads the lost
+// (`@legion/design/components/SelectionBar#SelectionBar`), and the List's row hand-off reads the loss as no press of
+// the reader's (`@legion/design/components/focus-place#useFocusPlace`): `causedByReader` reads the lost
 // control, its rows and its region, which hold neither Take out of epic nor a root it was armed
 // at, so nothing lands the focus. With the focus put back on Take out of epic after the clicks, as
 // Safari's click leaves it, 8e7e463a lands on the row after the marked two and 34dc6a07 on the
@@ -6457,9 +6457,9 @@ test("a double click or two clicks on a marked row's held Start next while Take 
 // cut by 30% of its height at the bottom edge of the table's scroll box, Take out of epic lands the
 // focus on the checkbox of the row now at its place, "Select CORE-21", top 458 to bottom 471 in a
 // box whose visible bottom is at 467, and scrolls nothing. The selection bar's hand-off takes the
-// focus with no scroll and never shows its landing whole (components/SelectionBar.tsx:137), where
+// focus with no scroll and never shows its landing whole (`@legion/design/components/SelectionBar#SelectionBar`), where
 // the other hand-offs of this pull request land through `land`, which shows a control partly in
-// sight whole at its nearest edge (components/focus-place.ts:486-503). This row makes the same cut
+// sight whole at its nearest edge (`@legion/design/components/focus-place#land`). This row makes the same cut
 // at 1440x900 too.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
@@ -7069,10 +7069,10 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
 // and varied at 390; in this row's own view it failed every run of infra-3135-f-red3-8hflf at
 // 7deb75af (746 to 758 under 736, 510 to 522 under 460), six of six. The return goes to the table's own focus of a row it has not drawn
 // (features/project/IssuesTable.tsx:324, `model.focusRow`), which scrolls the virtualizer to the
-// row with `align: "auto"` (components/table-keys.ts:107, components/DataTable.tsx:304) and focuses
-// the checkbox with no scroll once the row is drawn (components/table-keys.ts:134). The
-// virtualizer measures its rows from the box's top (DataTable.tsx:286-294, no `scrollMargin`),
-// while the box draws the sticky header row above them (:651), so a row aligned to the box's end
+// row with `align: "auto"` (`@legion/design/components/table-keys#useRowKeymap`, `@legion/design/components/DataTable#useDataTable`) and focuses
+// the checkbox with no scroll once the row is drawn (`@legion/design/components/table-keys#useRowKeymap`). The
+// virtualizer measures its rows from the box's top (`@legion/design/components/DataTable#useDataTable`, no `scrollMargin`),
+// while `DataTable` draws the sticky header row above them, so a row aligned to the box's end
 // stands one header row below it.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
@@ -7188,9 +7188,9 @@ test("Clear selection with the row marked last below the view and not drawn by t
 // is passed over: at the bottom edge the focus goes to the checkbox of the row before it, and
 // under the header to the table itself, with no scroll. The hand-off takes a row's mark only
 // where the centre of the mark is in the window and what the page draws there is that row
-// (components/SelectionBar.tsx:341-343, `markShown`); the sticky header, or the box's clipped
-// edge, stands over the centre of a mark cut by 70%, so the row at the place is passed over for
-// the nearest row before it in sight (:278) and else the list's own stop (:155).
+// (`@legion/design/components/SelectionBar#markShown`); the sticky header, or the box's clipped
+// edge, stands over the centre of a mark cut by 70%, so `useLastMarkedPlace` passes over the row at the place for
+// the nearest row before it in sight and else the list's own stop (`focusListStop`).
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): sixty seeded issues, and eight Take out of epic presses read once the box settles.

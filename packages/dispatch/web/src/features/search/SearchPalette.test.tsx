@@ -2502,7 +2502,7 @@ test("the page's project is the search's context, not a chip narrowing it", asyn
 /** The list's own box, and the row the arrows reach below its fold: happy-dom lays nothing
  *  out, computes no overflow and scrolls nothing, so what `whatScrolls` reads to find the box
  *  and the rectangles the placement measures are stated here
- *  (`features/doc/readers-place.ts`). */
+ *  (`@legion/design/shell/readers-place`). */
 const LIST_TOP = 100;
 const LIST_HEIGHT = 300;
 const ROW_BELOW = 400;
@@ -2539,7 +2539,7 @@ test("the palette keeping its highlighted row in view is the page's own move", a
 
     // The arrows move the highlight while the focus stays in the input, so the list scrolls the
     // highlighted row into its own view. That is the page moving what it draws, written through
-    // the one call that records it (`placeInView`, `features/doc/readers-place.ts`), which
+    // the one call that records it (`placeInView`, `@legion/design/shell/readers-place`), which
     // measures what the browser's own `scrollIntoView({ block: "nearest" })` would do: the row
     // is below the fold, so its bottom edge comes to the list's bottom edge and no further.
     await user.keyboard("{ArrowDown}");

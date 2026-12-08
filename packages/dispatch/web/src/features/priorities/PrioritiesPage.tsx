@@ -183,7 +183,7 @@ export function PrioritiesPage(): ReactNode {
   }, [unknownTab, update]);
   // The keys this page's tables are walked with (`j`, `k`, `o`, Enter, and `x` in a table that
   // selects rows), which each of them registers in the `project` scope. The registry holds one
-  // table's per page (`components/table-keys.ts`), and each tab draws exactly one table, so the
+  // table's per page (`@legion/design/components/table-keys`), and each tab draws exactly one table, so the
   // keys are that table's: the priorities, or a fault list. The work under a priority is on its
   // own page, which turns the scope on for that table alone.
   useKeymapScope("project");

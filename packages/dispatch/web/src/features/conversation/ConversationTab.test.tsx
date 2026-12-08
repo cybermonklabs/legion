@@ -3120,7 +3120,7 @@ test("a Conversation turn links the `#q2` the question map of its message names"
 
 /** Where the card a link names is drawn in the page, how tall it is, and how tall the window
  *  is: happy-dom lays nothing out and scrolls nothing, so the rectangle the landing measures
- *  and the page's own scroll are stated here (`features/doc/readers-place.ts`). The page's
+ *  and the page's own scroll are stated here (`@legion/design/shell/readers-place`). The page's
  *  placing port is `documentElement.clientHeight` - the window less a horizontal scrollbar,
  *  and there is none here - which happy-dom lays out as 0 and the row states with the window's
  *  height. */
@@ -3174,7 +3174,7 @@ test("landing on the card a link names is the page's own move, and the reader's 
 
     // The card a comment link names is brought to the middle of the window. That is the page
     // moving what it draws, written through the one call that records it (`placeInView`,
-    // `features/doc/readers-place.ts`), which measures what the browser's own
+    // `@legion/design/shell/readers-place`), which measures what the browser's own
     // `scrollIntoView({ block: "center" })` would do, so a landing correction watching the page
     // goes on watching rather than reading the landing as the reader taking the page over
     // (`refocus-when-settled.ts`).

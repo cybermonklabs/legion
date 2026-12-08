@@ -7,7 +7,7 @@ import { expect, type Page } from "@playwright/test";
 export const LARGE_FONT = 20;
 
 /** Tailwind's `xl` in rem (`--breakpoint-xl` in its `theme.css`, the `80rem` of
- *  `READING_PANE_QUERY` in `web/src/features/shell/useDialog.ts`): from it the Inbox draws its
+ *  `READING_PANE_QUERY` in `web/src/features/shell/viewport-queries.ts`): from it the Inbox draws its
  *  reading column beside the list. Under it the shell draws its compact bar with its Menu
  *  (`COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`). Where a pointer of the device is coarse, every
  *  button takes the 44 px touch floor (`web/src/styles.css`, that query with `(any-pointer: coarse)`).

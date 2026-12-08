@@ -323,7 +323,7 @@ test("opening a Labels facet does not pass its values through another column's f
   expect(screen.getByRole("option", { name: "frontend, 1 issue" })).toBeDefined();
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 2: a label with no break in it shortens inside its
+// The Layout rule (`packages/design/AGENTS.md`), point 2: a label with no break in it shortens inside its
 // own pill, with the whole label as its title, rather than running past the Labels cell.
 test("a long label shortens to an ellipsis inside its pill, with the whole label as its title", async () => {
   const long = "dispatchlayoutruleaverylonglabelnobreak1";
@@ -334,7 +334,7 @@ test("a long label shortens to an ellipsis inside its pill, with the whole label
   expect(words.className).toContain("truncate");
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 3: a row's labels are a list as long as the
+// The Layout rule (`packages/design/AGENTS.md`), point 3: a row's labels are a list as long as the
 // issue's data, so the cell shows ten and one "+N" that shows the rest in place. A row the search
 // hides and shows again is drawn from nothing, and the labels the reader opened are still open.
 test("a row shows ten of its labels and a +N, and its opened labels stay open when the row is drawn again", async () => {
@@ -3776,7 +3776,7 @@ test("Clear filters restores the default view rather than loading every closed i
 // the keyboard focus in it, and the skeleton stands in for the table alone. **Clear filters**
 // sets every narrowing back, and goes with them, since nothing it sets back differs any more; it
 // hands its focus to the bar's filter trigger beside it, which is the rule for it on every page
-// (`components/ControlRow.tsx`); what must not happen is the focus dropping to the page's body.
+// (`@legion/design/components/ControlRow`); what must not happen is the focus dropping to the page's body.
 test("a press in the toolbar that sends the List off to read its issues keeps the toolbar, and the focus in it", async () => {
   const user = userEvent.setup();
   // Opened on the closed issues, whose listing answers. The open issues' listing is still out
@@ -4300,7 +4300,7 @@ test("after a partly refused Take out of epic, Clear selection lands on the issu
   );
 
   await user.click(clear());
-  // The landing waits for the foot's own pass alone (`hooks/useFootInset.ts`), not for a name.
+  // The landing waits for the foot's own pass alone (`@legion/design/hooks/useFootInset`), not for a name.
   await afterFrameAndTasks();
   expect(screen.queryByRole("toolbar", { name: "Selected issues" })).toBeNull();
   expect(focusedName()).toBe("Select CORE-2");
@@ -5519,7 +5519,7 @@ test("the list put back at its own start when the controls change is the page's 
 
   // Clearing the filters lists different issues, so the list starts again at its own top. That
   // is the page moving what it draws, written through the one call that records it
-  // (`putTheBoxAt`, `features/doc/readers-place.ts`), so a landing correction watching the same
+  // (`putTheBoxAt`, `@legion/design/shell/readers-place`), so a landing correction watching the same
   // box goes on watching rather than reading the list's own scroll as the reader taking it over
   // (`refocus-when-settled.ts`).
   await user.click(screen.getByRole("button", { name: "Clear filters" }));

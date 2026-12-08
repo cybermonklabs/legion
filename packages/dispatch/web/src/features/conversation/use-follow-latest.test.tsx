@@ -386,7 +386,7 @@ test("the jump to the newest turn is the page's own move, and the reader's scrol
     unmount = render(<Harness itemSeqs={[1]} ownSendCount={0} />).unmount;
 
     // Pinning the newest turn under the composer is the page moving what it draws, and it goes
-    // through the one call that records it (`putTheBoxAt`, `features/doc/readers-place.ts`): a
+    // through the one call that records it (`putTheBoxAt`, `@legion/design/shell/readers-place`): a
     // landing correction watching the same page reads the placement as the page's own and goes
     // on watching, rather than as the reader taking the page over (`refocus-when-settled.ts`).
     expect(window.scrollY).toBe(RESTING_SCROLL_Y);
@@ -482,7 +482,7 @@ function installColumnLayoutMocks(): {
 }
 
 // The conversation drawn in the Inbox's reading column: every reading of where the reader is
-// is taken down that column (`whereTheReaderIs`, `features/doc/readers-place.ts`). Read from
+// is taken down that column (`whereTheReaderIs`, `@legion/design/shell/readers-place`). Read from
 // the window instead, the placement would be written to a page the column does not move, and
 // the window's own offset - a number this reader never moves - would say they were still at
 // the newest turn whatever they had scrolled past.

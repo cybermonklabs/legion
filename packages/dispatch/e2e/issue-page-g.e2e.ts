@@ -492,7 +492,7 @@ async function seedDeletedComment() {
 
 // A tie's chip naming a post its author deleted draws the post's citation and then its deleted
 // line, each cut to a chip's 32 characters, and in a narrow row the deleted line moves to the next
-// line inside the chip, so the chip stays inside its row (the layout rule, `web/src/AGENTS.md`).
+// line inside the chip, so the chip stays inside its row (the layout rule, `packages/design/AGENTS.md`).
 // No edge of the tree names a comment today: a decision's shaped links name blocks of the spec
 // alone. So the row answers the page's decisions read with one more shaped link than the server
 // sends, from a decision to the deleted comment, in the shape of the link the decision has.

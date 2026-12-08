@@ -464,7 +464,7 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
     body: walks.join("\n"),
     contentType: "text/plain",
   });
-  // The row's own promise (components/ControlRow.tsx): the Tab key reaches the chips the line
+  // The row's own promise (`@legion/design/components/ControlRow`): the Tab key reaches the chips the line
   // draws in place, and the rest in the panel `+N more` opens, each shown whole. A reader who
   // cannot see the chip they are on cannot tell which narrowing Enter takes off, which the chips
   // showed whole before this change.
@@ -1060,7 +1060,7 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
     }
 
     // The project List binds no Escape to clearing its selection (`issues-table-page.tsx`,
-    // `IssuesTable.tsx`, `components/table-keys.ts`), so its bar goes by its button alone.
+    // `IssuesTable.tsx`, `@legion/design/components/table-keys`), so its bar goes by its button alone.
     where = `project List at ${size.width}x${size.height}`;
     await openSurface(page, "project List", scene);
     const issueRows = page.locator("[data-issue-row]");
@@ -2113,7 +2113,7 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
 // resolves it, so the filter takes the turn away, a loss the reader did not cause. At e9ed2743
 // and at 90fa8211 the focus goes into the next turn - its Pin, its Reply, its Expand thread or its
 // body - at 1440 and at 390 px in Chromium, Firefox and WebKit, six runs of six: a turn carries no
-// row marker (`components/row-marker.ts`), so a generic hand-off could mistake the next
+// row marker (`@legion/design/components/row-marker`), so a generic hand-off could mistake the next
 // turn's controls for controls in the same turn.
 // The architect's rule of 2026-11-19: a loss the reader did not cause moves the focus into no
 // other row of a list. A focused control taken away, for which Firefox and WebKit fire no
@@ -3009,7 +3009,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 
 // SLOW(>=2s): twenty-six lists on nine pages, each list opened three times at each of two widths.
 // R3: "Every list of options a reader picks from holds a text box that narrows the options."
-// The row covers the twenty-five single picks of the shared list (`components/MultiSelect.tsx`),
+// The row covers the twenty-five single picks of the shared list (`@legion/design/components/MultiSelect`),
 // the lists whose options grow with the project among them: the search bar's Project and Status,
 // the List's Move to epic and Rows per page (`Pager`), an epic's Merge into another epic, the
 // priority of a List row, a Board card and an Inbox question (`PriorityControl`), the Inbox's
@@ -3384,7 +3384,7 @@ function longValueDrawing(trigger: Locator): Promise<string[]> {
 // INFRA-3135, round 12: below 1280 px `styles.css` makes every button a flex box, whose own text
 // ends in no ellipsis (`TruncatedText`), so a list's trigger cut a long picked value mid-word; no
 // trigger showed that it opens a list, as a `<select>`'s arrow did. At 1024x768, between `md`
-// and `xl`, three lists of the shared list (`components/MultiSelect.tsx`) each pick a value
+// and `xl`, three lists of the shared list (`@legion/design/components/MultiSelect`) each pick a value
 // longer than their trigger - the List's Move to epic, an epic's Merge into another epic, and
 // the Spec tab's Version: the element holding the value cuts it and ends it in an ellipsis, and
 // the chevron is whole at the trigger's end. (Priority to advance became the fixed `+` multi-pick
@@ -4400,7 +4400,7 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
 // Reaches 1, the focus is on a control in sight, in all three engines at 3fce6150; without the Tab
 // it is on the Resize reading pane divider at 3fce6150 and on the next card's Reaches 1 at
 // da0804df. The rules: a control held while the write its press started is out is held through
-// components/held-press.ts, never natively disabled, so it keeps the keyboard focus
+// `@legion/design/components/held-press`, never natively disabled, so it keeps the keyboard focus
 // (its own doc comment); a focus never leaves an open modal dialog, whose own stop
 // takes it (the architect's correction of 2026-11-22 02:2xZ); and in the reading column the focus
 // goes to the column's own focus stop, whoever caused the loss (2026-11-19 13:0xZ, open-items.md,
@@ -4525,7 +4525,7 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
 // 1440x900 and 390x664, at both commits. A read that holds no answer yet is another path, which
 // this row does not take: TanStack sets it back to pending the moment Retry sends, so the line and
 // Retry go in the press's own render. The rule: a control held while the read its press started is
-// out is held through components/held-press.ts, never natively disabled, so it keeps the keyboard
+// out is held through `@legion/design/components/held-press`, never natively disabled, so it keeps the keyboard
 // focus (its own doc comment). A focused control disabled under the press, which each
 // engine moves to the body at its own time: the clause of the `webkit` and `firefox` projects that
 // names the page-own focus row (e2e/README.md, "The Playwright configuration").
@@ -4623,13 +4623,13 @@ test("the Inbox card's Referenced by Retry keeps the keyboard focus while its re
 // Enter on the replier's Unfollow, or on the subscriber's Unsubscribe, and Enter on the dialog's
 // Confirm, with the write held. Confirm closes the dialog in the same press
 // (AskRecipients.tsx:484-485, :501-502), and the dialog gives the focus back to the control that
-// opened it (features/shell/useDialog.ts:180-184), which is natively disabled while the write is
+// opened it (`@legion/design/shell/useDialog#useDialog`), which is natively disabled while the write is
 // out (`disabled={unfollow.isPending}`, features/inbox/AskRecipients.tsx:365, every Unfollow of the
 // card; `disabled={unsubscribe.isPending}`, :420), so the focus falls to the body and the app-wide
 // hand-off those commits had lands it: after Unfollow on the subscriber's Unsubscribe, after
 // Unsubscribe at 1440 on the subscriber's own name link, and at 390 on another question's Select
 // checkbox, outside the card, in Chromium, Firefox and WebKit at both commits. The rule: a control
-// held while the write its press started is out is held through components/held-press.ts, never
+// held while the write its press started is out is held through `@legion/design/components/held-press`, never
 // natively disabled, so it keeps the keyboard focus, and the dialog's hand-back finds it (its own
 // doc comment). A focused control disabled under the press, which each engine moves to the body
 // at its own time, and Confirm taken away with its dialog, for which Firefox and WebKit fire no
@@ -4813,10 +4813,10 @@ test("Change answer opens the answer form with its first choice whole in the win
 // so it shows five of them; at the sixth, Testing, the option the list marks active (its text
 // box's `aria-activedescendant`) stands below what the box shows, and so do Needs review and
 // Retro, in Chromium, Firefox and WebKit at 1440x900 and 390x664. Enter there picks an option the
-// reader cannot see (components/MultiSelect.tsx:436-442); a pointer reaches the three by
+// reader cannot see (`@legion/design/components/MultiSelect#handleKeyDown`); a pointer reaches the three by
 // scrolling the box. At 3fce6150 the Status was a native select, whose popup the browser draws
 // and scrolls. The cause: the shared list's ArrowDown and ArrowUp move its active row and scroll
-// nothing (components/MultiSelect.tsx:424-435), in a panel capped at `max-h-72` (:548), and
+// nothing (`@legion/design/components/MultiSelect#handleKeyDown`), in a panel capped at `max-h-72` (`MultiSelect`), and
 // 20f534c5 made the Status that list (features/issue/IssueHeader.tsx:538-563). The rule: a list
 // the reader walks with the arrows shows the option it marks active, as the select it replaced
 // did (the round's item 6: every option of an open list can be reached).
@@ -4932,15 +4932,15 @@ test("the issue header's Status list keeps the option its arrows mark active who
 // puts it on a row's checkbox at 1440 and on the Inbox list's own stop at 390, as the bar's
 // hand-off says. At 3fce6150 the page's focus rescue put it on Answered by you, a row's checkbox
 // or the Inbox list. The cause: the pick's Enter arms the bar's hand-off on the list's text box
-// (the shared list picks at that box's keydown, components/MultiSelect.tsx:436-443, and puts the
-// focus on its trigger, :312-318), which the pick takes away. A second Enter on the held trigger
+// (the shared list picks at that box's keydown, `@legion/design/components/MultiSelect#handleKeyDown`,
+// and `choose` puts the focus on its trigger), which the pick takes away. A second Enter on the held trigger
 // is a press on another control: armHandOff keeps the first press only for a press on its
-// control or inside a control that press holds (components/focus-place.ts:782-795), read by
-// `heldControl`, which answers null for an element gone from the page (:664-666). So it ends the
+// control or inside a control that press holds (`@legion/design/components/focus-place#armHandOff`), read by
+// `heldControl`, which answers null for an element gone from the page. So it ends the
 // pick's press and arms one on the trigger, held already at the arm, which nothing keeps live
-// (:900-905), and when the snooze lands the bar's hand-off (components/SelectionBar.tsx:371-380)
+// (`armPress`), and when the snooze lands the bar's hand-off (`@legion/design/components/SelectionBar#SelectionBar`)
 // finds nothing armed. The rules: a repeated Enter on a held control keeps the first press as the
-// cause (components/focus-place.ts:744-747), and a shared control whose own press takes the
+// cause (`@legion/design/components/focus-place#armHandOff`), and a shared control whose own press takes the
 // focused control away and drops the focus onto the body, where its code arms a hand-off, fails
 // (the architect's ruling of 2026-11-23 21:2xZ, open-items.md, "#3729 sheds the rescue").
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
@@ -5069,8 +5069,8 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
 
 // INFRA-3135, round 25 (the tester's): the panel `+N more` opens lists the chips the line has no
 // room for in a box at most 20rem tall that scrolls what it cannot hold (`MORE_PANEL_CLASS`,
-// web/src/components/ControlRow.tsx:36, over `PANEL_FRAME`, web/src/components/PanelTrigger.tsx:12-13,
-// drawn at ControlRow.tsx:524-552). At 390x664 these eleven narrowings put ten chips in it, 528 px
+// `@legion/design/components/ControlRow#MORE_PANEL_CLASS`, over
+// `@legion/design/components/PanelTrigger#PANEL_FRAME`, drawn by `ControlRow`). At 390x664 these eleven narrowings put ten chips in it, 528 px
 // of chips in a box 318 px tall, so the Tab key walks onto chips that start out of sight. Chromium
 // and WebKit scroll each chip the focus lands on wholly into the box. Firefox scrolls the panel to
 // 183 of the 210 px it can go and leaves the last chip, Waiting on you, 19 of its 44 px below the
@@ -5199,18 +5199,18 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
 // in infra-3135-f-b-ch-6v9q6, infra-3135-f-b-fi-scqg8 and infra-3135-f-b-we-mx5fq): on the Inbox at
 // 390x664, narrowed to its questions with threads waiting above them, the window scrolled 30 px
 // with the control row in sight, Enter on the only chip hands the focus to the Filter trigger
-// (components/ControlRow.tsx:438-439), and in the same commit the Inbox's anchor holds the row
+// (`@legion/design/components/ControlRow#ControlRow`), and in the same commit the Inbox's anchor holds the row
 // nearest the list's centre in place once the window is scrolled at all
-// (features/shell/ViewportAnchor.tsx:541-549, mounted at features/inbox/Inbox.tsx:2634) and
+// (`@legion/design/shell/ViewportAnchor#ViewportAnchor.centerRow`, mounted by `features/inbox/Inbox.tsx#Inbox`) and
 // scrolls the window by every row the cleared narrowing draws above that row
-// (ViewportAnchor.tsx:744-748). The window went from 30 px to 797 px and the trigger stood at
+// (`@legion/design/shell/ViewportAnchor#ViewportAnchor.componentDidUpdate`). The window went from 30 px to 797 px and the trigger stood at
 // -668 px; Enter on Clear filters took it from 30 px to 1,740 px, the trigger at -1,611 px.
 // This row, run at 683f1fdf in builds Job infra-3135-f-red-62spp over three threads, read 30 px
 // -> 1,269 px with the trigger at -1,140 px after either press (Firefox: 1,265.7 px, -1,137 px).
 // Chromium, Firefox and WebKit alike; with the window at 0 the anchor holds no row and the trigger
 // stays wholly in sight. A shared control's own press that lands the focus out of sight is a
 // failure of this pull request's controls (open-items.md, the rescue's removal, 2026-11-23 21:2xZ).
-// WebKit's own scroll anchoring adjusts a layout late (features/shell/ViewportAnchor.tsx:328-332),
+// WebKit's own scroll anchoring adjusts a layout late (`@legion/design/shell/ViewportAnchor#ViewportAnchor.releaseAfterRendering`),
 // beside the anchor's, so the row runs in all three engines.
 // The panel stays open after its last chip is removed. Check its first field after the list's
 // scroll settles so a later scroll cannot leave the focused control out of view.
@@ -5346,7 +5346,7 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
 // see. At 34dc6a07 the arrows scrolled the box nothing, so a walk never took the box off its top; a
 // box the reader scrolled with PageDown left the first option out of sight the same way once the
 // word was cleared. The cause: a change of the text box's word sets no active value
-// (components/MultiSelect.tsx:704-711), so the list marks its first row active (:322), and only the
+// (`@legion/design/components/MultiSelect#MultiSelect`), so the list marks its first row active (`active`), and only the
 // arrows and a single pick's open scroll the box to the option they mark (`showOption`). The rule
 // (the architect's ruling of 2026-11-24 08:07Z on round 25's Status row): the shared list shows the
 // option it marks active, on every list it draws.
@@ -5504,7 +5504,7 @@ test("the shared list keeps the option it marks active wholly inside its box whe
 // bottom. Cut by the window's top edge, the same press scrolls the cut alone. 5ae79d88
 // (infra-3135-f-b1-q7ttr, infra-3135-f-b2-jwrlv) centred the checkbox instead, 372 px and 369 px.
 // The landing shows the checkbox with `scrollIntoView({ block: "nearest" })`
-// (components/focus-place.ts:528, through `landWhole` from components/SelectionBar.tsx:314), and
+// (`@legion/design/components/focus-place#landWhole`, from `@legion/design/components/SelectionBar#useLastMarkedPlace`), and
 // the engine keeps clear of the root's `scroll-padding-bottom: 5rem`, which main sets below
 // 1280 px for the review sheet at the foot of the screen (web/src/styles.css:415).
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
@@ -5672,7 +5672,7 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
 // instead moves back by the rows the Dismiss took away - 162 px in the box, 940 px in the window
 // - and the focus is left on that checkbox wholly below the reader's sight (its top at 1027 px
 // under a box that ends at 876, at 1593 px in a window 664 px high), with no scroll to show it:
-// `ViewportAnchor.showFocused` (features/shell/ViewportAnchor.tsx:679) leaves a control wholly out
+// `@legion/design/shell/ViewportAnchor#ViewportAnchor.showFocused` leaves a control wholly out
 // of sight where it is, and by the time it reads the landing, the anchoring has moved it out.
 // The race is WebKit's: this row failed 4 of 6 WebKit repeats at 5a444912 (builds Jobs
 // infra-3135-infra-3135-red28-krw9f and -final28-wglpb), both widths together in a failing run,
@@ -6493,8 +6493,8 @@ test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands
 // the other row the press took, and when that row goes the focus falls to the page body, 12 of 12.
 // At 53f87411 the focus stood on the next row's checkbox before the rows went and `j` took it to the
 // row after, where it stayed, 12 of 12 (infra-3135-i-b7-7t2sw). The park
-// (components/SelectionBar.tsx:363-372) puts the reader's `j` inside the rows being taken, and the
-// act's own check (:199) answers only a focus left on the parked checkbox itself. The bar's Snooze
+// (`@legion/design/components/SelectionBar#useLastMarkedPlace`) puts the reader's `j` inside the rows being taken, and the
+// act's own check (`readerActed`) answers only a focus left on the parked checkbox itself. The bar's Snooze
 // is the second case, one bar and one rule on both (the architect, 14:10Z); it ends on the body at
 // both heads.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
@@ -6627,7 +6627,7 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
 // in builds Job infra-3135-i-h5-g6tnd, at 1440x900, Chromium once and WebKit three times, flat and
 // grouped: with two asks marked above the reader's row and the pointer travelling over the list, the
 // bar's Snooze lands the focus on the checkbox of the row now at the place, and 11 to 16 ms later the
-// scroll anchor (`ViewportAnchor.contentResized`, features/shell/ViewportAnchor.tsx:453-470) scrolls
+// scroll anchor (`@legion/design/shell/ViewportAnchor#ViewportAnchor.contentResized`) scrolls
 // the list's box back by the 134 px the snoozed rows freed, so the landed row and the reader's row
 // move 134 px down after the landing. The Inbox names a snoozed row to the anchor only while its write
 // is out (`snoozing.has(id) || bulkSnoozing.has(id)`, features/inbox/Inbox.tsx:2757-2764), where the

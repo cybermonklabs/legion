@@ -114,7 +114,7 @@ export function restoreKeyboardLiveEnd(element: HTMLElement): void {
 /**
  * The topmost turn the viewport shows any part of, with its offset from the viewport's top edge.
  * A hit test just inside that edge rather than a `getBoundingClientRect` scan over every turn,
- * the choice `features/shell/ViewportAnchor.tsx`'s `rowAtCenter` documents for the issue list and
+ * the choice `@legion/design/shell/ViewportAnchor#rowAtCenter` documents for the issue list and
  * for the same reason: this runs on every scroll event a scrolled-back reader makes, and a scan
  * forces a layout read per turn above them. A point that lands between two turns walks downward
  * in small steps, so the answer there is the turn below - the one being read into.
@@ -482,7 +482,7 @@ export function useLiveFollow({
         return;
       }
       // The turn survived: put it back where the reader had it, the compensation
-      // `features/shell/ViewportAnchor.tsx` performs for the issue list.
+      // `@legion/design/shell/ViewportAnchor` performs for the issue list.
       const viewportTop = element.getBoundingClientRect().top;
       const delta = turn.getBoundingClientRect().top - viewportTop - place.top;
       const current = scrollLanding(landing.current);

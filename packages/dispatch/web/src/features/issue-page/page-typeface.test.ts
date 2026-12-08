@@ -5,8 +5,8 @@ import { subsetRanges } from "@legion/design/fonts/subset-script";
 import * as ts from "typescript";
 
 /**
- * The page draws its own words in its typeface, the cut of Inter that `fonts/inter/subset.sh`
- * writes, whose `unicode-range` is that script's UNICODES (`fonts/inter/subset.test.ts`). A
+ * The page draws its own words in its typeface, the cut of Inter that `packages/design/fonts/inter/subset.sh`
+ * writes, whose `unicode-range` is that script's UNICODES (`packages/design/tests/fonts/subset.test.ts`). A
  * character outside UNICODES is drawn in a face of the reader's own machine, at that face's
  * width, or in none. So every string, template and JSX text of the page's own source - each file
  * of this directory but its tests and fixtures, `page-words.ts` among them, and the shared files

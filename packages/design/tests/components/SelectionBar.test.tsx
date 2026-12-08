@@ -193,7 +193,7 @@ function windowWidth(width: number): () => void {
   return () => window_.happyDOM.setViewport({ width: was });
 }
 
-// By the architect's ruling of 2026-11-27 18:42Z (INFRA-3135): the compact line, the project
+// The compact line, the project
 // List's, wraps at every width, in its groups, and nothing in it scrolls sideways, which the
 // layout rule reads as a breach; from `sm` up its bar stands at the foot, where the List keeps
 // room for its whole height. The comfortable line, the Inbox's, keeps one line that scrolls
@@ -262,8 +262,7 @@ test("every bar stands under the header below sm and at the foot from sm up, the
 // inset: how far above the screen's bottom edge the bar's top stands, its whole height and the
 // 1rem under it, published while the bar is drawn (`SELECTION_BAR_TOP_PROPERTY`), so a bar that
 // wraps onto three lines gives the List room of that height. The comfortable bar, the Inbox's,
-// publishes its band too (the architect's goal red team of 530b6eb4..b9c9b69a,
-// dispatch://INFRA-3135/comment/1e143e25-65aa-40b4-a213-a1ded5602b85): the room the Inbox keeps
+// publishes its band too: the room the Inbox keeps
 // after its list, which the Inbox's bar publishes under a property of its own (`roomProperty`,
 // the case of two bars below).
 test("from sm up the bar publishes how far above the screen's foot its top stands while it is drawn, the room of its whole height, the compact bar and the comfortable one alike", () => {
@@ -441,12 +440,10 @@ test("phone overflow actions are only in More selection actions, and running one
  *  (`SelectionBarProps`'s `roomProperty`), as the Inbox's bar is given its own. */
 const OWN_ROOM_PROPERTY = "--own-selection-bar-top";
 
-// A list keeps room at its end only for the selection bar that stands over it (the architect's
-// rule, dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a). With rows of the
-// project List marked, the Inbox drawer opened over the List, which covers the List's bar, padded
-// its own list by that bar's band - 73.8 px below its last row against 15.8 px with none marked -
-// since both bars published under `SELECTION_BAR_TOP_PROPERTY` (the last row of
-// `e2e/table-controls.e2e.ts`, 75c2e232). So each bar publishes its band under its own property
+// A list keeps room at its end only for the selection bar that stands over it. With rows of the
+// project List marked, the Inbox drawer opens over the List and covers the List's bar: were both
+// bars to publish under `SELECTION_BAR_TOP_PROPERTY`, the drawer would pad its own list by the
+// List's band. So each bar publishes its band under its own property
 // alone (`roomProperty`), the List's under the default and the drawer's under its own, and the
 // one that goes leaves the other's property standing.
 test("two bars at the foot each publish their band under their own property alone, the default one and one given its own, and the one that goes leaves the other's standing", () => {
@@ -738,7 +735,7 @@ test("a control the reader moved the focus off moves nothing when it later goes 
   }
 });
 
-// INFRA-3135's review round 1, R10: the bar's hand-off keeps its sight rule. The bar's line of
+// The bar's hand-off keeps its sight rule. The bar's line of
 // actions scrolls sideways, and the reader pressed Clear selection, then, while the press's write
 // was out, scrolled the line so far that the focused Clear selection was out of their sight when
 // the selection emptied and took the bar away. The bar hands the focus to no row, so the list is
@@ -809,11 +806,11 @@ function MarkedTable({
   );
 }
 
-// INFRA-3135's review round 1, follow-up F4: a refetch, not the reader, empties the selection and
+// A refetch, not the reader, empties the selection and
 // takes the bar away while it holds the focus. With no press of the reader's on the bar or on a
 // row's mark before it, the bar hands the focus to no row, so the list is not scrolled to one they
-// did not pick: nothing armed the bar's hand-off (`causedByReader`). As the page did before it had
-// any hand-off, the focus stays on the body, nothing scrolls, and the page is never asked where it
+// did not pick: nothing armed the bar's hand-off (`causedByReader`). As with no hand-off at all,
+// the focus stays on the body, nothing scrolls, and the page is never asked where it
 // goes. One row of the state table of `focus-place.test.ts` (do).
 test("the bar emptied by a refetch with no press hands the focus to no row", () => {
   let asked = 0;
@@ -855,15 +852,11 @@ test("the bar emptied by the reader's Clear selection hands the focus to what re
   }
 });
 
-// INFRA-3135, round 18 (the tester's): emptied by the reader's press on the last marked row's
-// mark, the bar hands the focus on too (`pressOnRowMark`). The click arms the bar's hand-off while
-// the bar is drawn, though the mark stands outside the bar, and leaves the checkbox unfocused, as
-// WebKit does, so the focus is still on Clear selection when the press takes the last row away,
-// and the press is on no control of the bar. With `pressOnRowMark` answering false in a scratch
-// copy of e9ed2743, this file, `DataTable.test.tsx`, `Inbox.test.tsx` and `IssuesTable.test.tsx`
-// passed 254 of 254, and so did the page-own press row, then in `e2e/table-controls.e2e.ts` and
-// now in `e2e/table-controls-interactions.e2e.ts`, in WebKit and Firefox (builds Job
-// infra-3135-r18mk): no test read the rule.
+// Emptied by the reader's press on the last marked row's mark, the bar hands the focus on too
+// (`pressOnRowMark`). The click arms the bar's hand-off while the bar is drawn, though the mark
+// stands outside the bar, and leaves the checkbox unfocused, as WebKit does, so the focus is still
+// on Clear selection when the press takes the last row away, and the press is on no control of the
+// bar.
 test("the bar emptied by the reader's press on the last row's mark hands the focus to what returnFocus names", () => {
   let asked = 0;
   const returnFocus = () => {
@@ -1082,7 +1075,7 @@ async function eachTakenOut(
   return { got, want };
 }
 
-// INFRA-3135, round 27 (the tester's 7d2a23eb): with Take out of epic's writes out, a click or a
+// With Take out of epic's writes out, a click or a
 // double click on the held Start next of a marked row takes nothing but its hold, so the bar's
 // press stays the cause (`armHandOff`), and it moves the focus out of the bar: onto that Start
 // next, as Chromium's and Firefox's click does, or, where a pointer's press focuses no button, as
@@ -1091,9 +1084,7 @@ async function eachTakenOut(
 // focus goes where Take out of epic alone puts it, to what the page names - the mark of CORE-4,
 // the row now at the place of the row marked last - and not to the body, from which a keyboard
 // reader would start again at the page's first link. So it does whether or not a render of the
-// bar came between the click and the bar's going. In builds Job infra-3135-r27-selection-nh8z7,
-// this case's browser row (`e2e/table-controls.e2e.ts`) passed in Chromium and Firefox, and one
-// WebKit double click at 1440 left the focus on the body.
+// bar came between the click and the bar's going.
 test("a click or a double click on a marked row's held Start next while Take out of epic's writes are out hands the focus to what returnFocus names once the bar goes with that row", async () => {
   const handedOn = { asked: 1, landed: "Select CORE-4" };
   const { got, want } = await eachTakenOut({
@@ -1750,7 +1741,7 @@ test("a press that takes away the row marked last, with the row now at its place
   }
 });
 
-// INFRA-3135, rounds 28 and 29 (the tester's red rows `8b8476d5` and `35bec491`): the rows a press
+// The rows a press
 // is taking away are still listed when the bar goes, so no place is the place yet. The hand-off
 // owes the landing while the list names a row as leaving - the list's own stop holds the focus
 // meanwhile, so no row of the reader's is landed on and then taken from them - and lands once the
@@ -1793,7 +1784,7 @@ test("the hand-off owes its landing while the press's rows are still listed, and
   }
 });
 
-// INFRA-3135, round 29 (the architect's condition (b) of 2026-11-26 05:5xZ): the park puts the
+// The park puts the
 // focus on the mark of the row marked last, and a mark the reader cannot see would be a checkbox
 // their Space toggles out of their sight. The reader marked a row near the list's top and scrolled
 // far down it, so its mark stands above the window: the list's own stop holds the focus while the
@@ -1866,7 +1857,7 @@ function afterTask(): Promise<void> {
   return new Promise((settle) => setTimeout(settle, 0));
 }
 
-// INFRA-3135, round 29 (the architect's red team of 2026-11-26 07:3xZ, F2): where the reader's act
+// Where the reader's act
 // left the focus is read once the act has been answered, and nothing moves the focus before then.
 // A page's keymap on the window answers `j` by moving the focus to the row after the one that holds
 // it, so a move made before it, on the document's capture, would leave it no row to start from: it
@@ -2275,7 +2266,7 @@ test("window blur ends a press's wait so a later pointerup does not owe the land
   }
 });
 
-// INFRA-3135, round 29 (N2a): a modifier pressed alone acts on nothing - it only changes the key
+// A modifier pressed alone acts on nothing - it only changes the key
 // pressed with it - so it is none of the reader's acts. Shift on the parked mark of a leaving row
 // moves nothing and ends nothing: the landing is still owed, and the commit that takes the press's
 // rows away makes it.
@@ -2479,7 +2470,7 @@ function handOffApart(): RenderHookResult<MarkedPlace, unknown> {
   );
 }
 
-// INFRA-3135, round 29 (N4): the read of where the reader's act left the focus is still to come a
+// The read of where the reader's act left the focus is still to come a
 // task after a wheel, and until its keyup after a key, which never comes where the window loses the
 // focus first. A settle before it - the hook's unmount, or a new landing owed - ends it unmade, so
 // nothing moves the focus after it. The hook runs here without its host and over a list drawn
@@ -2576,7 +2567,7 @@ test.each(["the hook's unmount", "a new landing owed"] as const)(
   }
 );
 
-// INFRA-3135, round 29 (F8): with nothing leaving, the hand-off lands at once and parks nothing,
+// With nothing leaving, the hand-off lands at once and parks nothing,
 // so the focus moves once, onto the mark the landing chose, and never to the list's stop and
 // back.
 test("a landing with nothing leaving moves the focus once, onto its mark", () => {
@@ -2601,7 +2592,7 @@ test("a landing with nothing leaving moves the focus once, onto its mark", () =>
   }
 });
 
-// INFRA-3135, round 29 (F7): the park reads the reader's sight as the landing does, below the
+// The park reads the reader's sight as the landing does, below the
 // list's sticky head. The row marked last stands at the window's top, under a 60 px head drawn
 // over its mark's centre, so its mark is no place the reader can see, and the list's own stop
 // holds the focus while its row is leaving.
@@ -3092,7 +3083,7 @@ test.each([
   }
 );
 
-// INFRA-3135, round 29 (the architect's rulings of 2026-11-26 04:0xZ): a landing is owed only
+// A landing is owed only
 // until the reader's own next action (`READER_ACTS`), which is the invariant that keeps this
 // hand-off from being an app-wide rescue of every focus a page drops. The reader acts while the
 // press's rows are still listed, and the act ends what is owed at once, so the commit that takes
@@ -3159,7 +3150,7 @@ test.each([
   }
 );
 
-// INFRA-3135, round 28 (the tester's red row `4d4d86f3`): what the page draws where the bar stood
+// What the page draws where the bar stood
 // takes the room the bar's foot had, which moves the box's own edges in around rows that stayed.
 // The landing is read against the box as it stands when it is made, so a mark that room leaves out
 // of the reader's sight is never the landing: the nearest row before it that they can see takes
@@ -3494,9 +3485,8 @@ test.each([
 );
 
 // A landing reads only the host's own bar (`MarkedList`'s `bar`): its top edge where it stays
-// under the mark, and nothing where it stands beside the mark or has gone (the architect's rule,
-// dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a). The fixture draws the other
-// list's bar first in the document to check that it does not count as this list's cover.
+// under the mark, and nothing where it stands beside the mark or has gone. The fixture draws the
+// other list's bar first in the document to check that it does not count as this list's cover.
 test("a landing of one host's bar reads that bar's top edge alone as the cover at the foot, and none of another host's bar drawn first in the document over the same place", async () => {
   /** Where the landing on the checkbox of CORE-11, the row marked last and laid out from 600 to
    *  700 px (`layRowsOut`), leaves it on a window 640 px wide, and every scroll of the window. The

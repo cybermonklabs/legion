@@ -78,7 +78,7 @@ const SECTION_TOP_UNDER_GRANTS = 1300;
 
 /** The page's layout and its own scroll. happy-dom lays nothing out and scrolls nothing, so the
  *  rectangle the placement measures and the page's scroll are stated here: Settings brings the
- *  section into view through `placeInView` (`features/doc/readers-place.ts`), which measures
+ *  section into view through `placeInView` (`@legion/design/shell/readers-place`), which measures
  *  what the browser's own `scrollIntoView()` would do and writes it through the page's
  *  `scrollBy`. `placements` is where each of those writes left the page. */
 function installPageLayout(): { placements: number[]; restore: () => void } {

@@ -291,7 +291,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const page = useRef<HTMLElement>(null);
   /** The box that scrolls this page: the column of a reading pane, or the page itself (`null`)
    *  where the page scrolls it. A tab's place is recorded down that box and put back down the
-   *  same one (`whereTheReaderIs`, `features/doc/readers-place.ts`); recorded from the window
+   *  same one (`whereTheReaderIs`, `@legion/design/shell/readers-place`); recorded from the window
    *  in a column it would be a number the reader never moves, and every tab would come back at
    *  the same place. */
   const theBoxThatScrollsIt = useCallback(

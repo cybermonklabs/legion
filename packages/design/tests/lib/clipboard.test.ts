@@ -2,7 +2,6 @@ import { expect, spyOn, test } from "bun:test";
 
 import { copyText } from "@legion/design/lib/clipboard";
 
-// INFRA-3135 round 16, the tester's, from the class search of review round 2's third finding.
 // The legacy copy, which runs where the Clipboard API is missing or refuses, appends a text box
 // to the end of the body and selects it, and Chromium's `select()` moves the keyboard focus into
 // that box (measured in Chromium 156.0.8078.4: the focus went from the pressed button to the

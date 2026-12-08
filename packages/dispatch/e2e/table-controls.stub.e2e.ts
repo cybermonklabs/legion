@@ -159,14 +159,14 @@ const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'button "Close"'] as con
 
 /** The height each size draws a control at from `md` up and at 1280 px and over, where
  *  `web/src/styles.css` stops raising every button to 44 px (`@media (max-width: 1279px)`): the
- *  three recipes of `controlPadding` in `web/src/components/control-names.ts`, whose `min-h-11`
+ *  three recipes of `controlPadding` in `@legion/design/components/control-names`, whose `min-h-11`
  *  is 44 px, whose compact `md:min-h-8` is 32 px and whose toolbar `xl:h-8.5` is 34 px, at
  *  Tailwind's 4 px a step. A column filter's funnel takes the compact two (`glyphTarget`, in the
  *  same file). */
 const CONTROL_HEIGHT: Record<ControlSize, number> = { comfortable: 44, compact: 32, toolbar: 34 };
 
 /** The padding of the selection bar's own box at each size - top, right, bottom and left - as
- *  `BAR_BOX` in `web/src/components/SelectionBar.tsx` draws it: `px-4 py-2`, and `px-2 py-1` at
+ *  `BAR_BOX` in `@legion/design/components/SelectionBar` draws it: `px-4 py-2`, and `px-2 py-1` at
  *  the compact and toolbar sizes. */
 const BAR_PADDING: Record<ControlSize, string> = {
   comfortable: "8px 16px 8px 16px",

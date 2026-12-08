@@ -49,7 +49,7 @@ import {
 } from "@legion/design/hooks/useFootInset";
 import { expect, type Page } from "@playwright/test";
 
-/** The names by which the hook marks the page (`web/src/hooks/useFootInset.ts`): the attribute of
+/** The names by which the hook marks the page (`@legion/design/hooks/useFootInset`): the attribute of
  *  a scroller that holds end room, the custom property that holds that room, the attribute of
  *  the element whose content the document scrolls, and the custom property of each layer of the
  *  foot that has one, from the bottom up. Each read of the page that reads a mark or a layer
@@ -167,7 +167,7 @@ declare global {
  * hook reads it). The document is a scroller where it overflows, or where an element carries
  * `names.documentScroll`: that is the page's statement that the document scrolls that element's
  * content, which the hook reads in place of a height the layout sets, since no box metric tells a
- * bounded `main` from one the document scrolls (`FOOT_LAYERS` in `web/src/hooks/useFootInset.ts`,
+ * bounded `main` from one the document scrolls (`FOOT_LAYERS` in `@legion/design/hooks/useFootInset`,
  * "Why the page says where the document's content ends"). On a page that fills the screen and
  * states neither, the document scrolls nothing, and only the scrollers inside it are read.
  *
@@ -225,7 +225,7 @@ export async function readFootEnds(names: FootNames): Promise<FootEnds> {
   };
   // Scroller: "a box whose block overflow scrolls and that overflows or whose height the layout
   // sets". This is a copy of `contentFoot` and `scrollsOnBlockAxis` in
-  // `web/src/hooks/useFootInset.ts`, read the same two ways, since a read in the page can import
+  // `@legion/design/hooks/useFootInset`, read the same two ways, since a read in the page can import
   // nothing: change them together. The hook leaves its own room out of the overflow; here that is
   // the room `names.clearance` holds, the one room the page states apart.
   const contentFoot = (parent: Element, lowest: number): number | undefined => {
@@ -605,7 +605,7 @@ export async function readFootElements(): Promise<FootElements> {
       .map(([name, selector]) => [name, document.querySelector(selector)] as const)
       .filter((entry): entry is readonly [string, Element] => shown(entry[1]));
     // Every foot element of the page layer a page of the rows that read the foot can show
-    // (`FOOT_LAYERS` in `web/src/hooks/useFootInset.ts`), each by a selector that matches it and
+    // (`FOOT_LAYERS` in `@legion/design/hooks/useFootInset`), each by a selector that matches it and
     // no other element of those pages, and the Conversation's and the live view's `Jump to latest`.
     // `readFootElements` leaves out each one a page does not show. The selection bar is the shared
     // one, found by its mark (`CONTROL.selectionBar`): it is a named toolbar, as the new issue

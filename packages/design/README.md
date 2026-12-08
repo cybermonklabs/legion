@@ -1,0 +1,283 @@
+# @legion/design
+
+The design package of this repository's React, Vite and Tailwind apps.
+It holds the palette, the light and dark colour roles, the token stylesheet, the Inter font and its licence, the shared controls of twelve families and their support code, the design checks each app runs, and the layout instruments.
+Dispatch's web app (`packages/dispatch`) imports it.
+`consumer/` is an independent app that imports only the public entries, so that its build, checks and browser run prove the package works without Dispatch.
+`AGENTS.md` has the design rules every app follows.
+
+The package is source only.
+Each entry of the `exports` of `package.json` names its `.ts`, `.tsx` or `.css` source, so an app's Vite build bundles it, a Bun test imports it and Playwright's Node run transforms it.
+Each public module has an entry of its own, and no entry is a pattern: import a module by its full entry, such as `@legion/design/components/DataTable`.
+The package imports no product code, and `biome.json` refuses such an import under `packages/design/**`.
+Its peer dependencies are `react`, `react-dom`, `react-router-dom`, `@tanstack/react-table` and `@tanstack/react-virtual`.
+
+## Public entries
+
+The twelve control families, each entry under `@legion/design/components/` except the dialog hook:
+
+| Family | Entries |
+| --- | --- |
+| Tables | `TableShell`, `DataTable`, `ColumnsMenu`, `table-layout`, `table-keys`, `table-storage`, `table-meta` (the one `ColumnMeta` augmentation of TanStack Table), `useScrollEnds` |
+| Pager | `Pager` |
+| Tabs | `Tabs` |
+| Search | `SearchBox` |
+| Filters | `ColumnFilter`, `MultiSelect`, `DisplayMenu`, `ControlRow`, `PanelTrigger`, `MoreMenu`, `ViewPanel`, `filter-chips`, `AnchoredPanel`, `bar-look` |
+| Segmented controls | `SegmentedControl` |
+| Chips | `Chip`, `CappedGroup` |
+| Badges | `Badge` (`AttentionBadge`), `Pill` (`Pill`, `LabelPill`, `StatusPill`) |
+| Buttons | `StepButton`, `RefusableButton`, `CopyButton`, `BarAction` (`BarAction`, `PanelAction`), `copy-button-classes` |
+| Selection bars | `SelectionBar` |
+| Empty states | `EmptyState` |
+| Dialogs | `ConfirmDialog`, and the dialog hook `@legion/design/shell/useDialog` (`useDialog`, `useCloseOnNavigation`, `useMediaQuery`) |
+
+The other entries:
+
+| Entries | What they hold |
+| --- | --- |
+| `@legion/design/components/` `DisclosureToggle`, `TruncatedText`, `control-names`, `focus-place`, `held-press`, `panel-nesting`, `row-marker`, `surface` | The support code of the controls: the disclosure toggle, truncated text, the control marks (`CONTROL`), the focus hand-off of a press, the hold on a control that cannot be pressed now, nested panels, what counts as a row, and the surface looks. |
+| `@legion/design/shell/` `keymap`, `KeymapProvider`, `ChordIndicator`, `roving`, `ViewportAnchor`, `readers-place`, `readers-scroll`, `hear-presses` | The keyboard registry and its provider, the chord indicator, roving focus, the anchor that keeps the reader's row in place across a commit, and the reader's place and scroll. |
+| `@legion/design/hooks/` `inputMethodKey`, `observe-strip`, `useCopyFeedback`, `useFootInset` | The hooks the controls use. |
+| `@legion/design/lib/clipboard` | `copyText`, the clipboard write. |
+| `@legion/design/config` | `configureDesign`, `designConfig` and `DesignNotConfigured` (section "Host configuration"). |
+| `@legion/design/theme/` `palette`, `classes`, `shell-classes`, `color-tokens`, `contrast` | The swatches, the class recipes, the contrast registry (`CONTRAST_CHECKS`, `pair`, `registerText`), `THEME_COLORS` and the colour conversions. |
+| `@legion/design/fonts/subset-script` | `subsetScriptValue` and `subsetRanges`, which read `fonts/inter/subset.sh`. |
+| `@legion/design/css/` `variants.css`, `foot.css`, `tokens.css`, `base.css`, `controls.css`, `theme.css` | The shared stylesheet (section "CSS"). |
+| `@legion/design/checks/` `design-app`, `no-raw-colors`, `theme-tokens`, `contrast`, `text-on-background`, `styles-pin`, `one-definition`, `classes-in-build-css`, `font-hash`, `copy-search` | The design checks (section "Checks"). |
+| `@legion/design/checks/` `css-source`, `css-colors`, `raw-color-pattern`, `built-css-tokens`, `strip-comments`, `class-strings`, `stylesheet-sources` | The readers the checks use: CSS blocks and colours, the raw-colour pattern, a build's linked stylesheets and tokens, comments, class strings, and the files an entry stylesheet imports. |
+| `@legion/design/layout/measure`, `@legion/design/layout/check` | The layout instruments: `measureLayout` and `LAYOUT_WIDTHS`, and the pinned faces, `judgeReading` and `measureSettledPage` for Playwright. |
+| `@legion/design/testing/` `act-rule`, `armed-press`, `chips-line`, `control-size`, `deploy-table`, `document-order`, `fake-clock`, `foot-float`, `frames`, `held-count`, `input-method-keys`, `laid-out-rows`, `list-picks`, `readers-place-harness`, `same-elements`, `scroll-box`, `table-shell`, `user` | The act rule of a test preload (`installActRule`, `quietConsoleError`) and the test helpers that the package's tests and an app's tests share. |
+
+## CSS
+
+A new app imports Tailwind and then the whole shared stylesheet:
+
+```css
+@import "tailwindcss";
+@import "@legion/design/css/theme.css";
+```
+
+`css/theme.css` imports the five shared files in this order:
+
+1. `variants.css`: the `narrow-or-short`, `short`, `refused` and `touch-floor` variants.
+
+2. `foot.css`: `@property --foot-clearance` and the spacer of a scroller marked `data-foot-clearance="after"`.
+
+3. `tokens.css`: the package's source registration, its `--color-*` tokens and their dark values.
+
+4. `base.css`: the root's font stack, colours and colour scheme, the body margin, the transition of buttons and links, the `"Dispatch Inter"` face and its eight fallback faces.
+
+5. `controls.css`: `--copy-box` and the sizes of the bar controls.
+
+Tailwind replaces each `@import` where it stands, so the rules keep this order.
+Dispatch imports the five files one at a time, each where its rules stood in Dispatch's stylesheet, and keeps its own rules between them (`packages/dispatch/web/src/styles.css`).
+Dispatch declares its own tokens in a `@theme` block right after its import of `tokens.css`, and the copy search refuses an app's declaration of a package token.
+
+## Source registration
+
+`css/tokens.css` starts with `@source "../src";`.
+Tailwind reads an `@source` path from the directory of the sheet that holds it, so each app that imports `tokens.css`, directly or through `theme.css`, generates the classes of the package's source, wherever the app's own stylesheet is.
+An app's automatic class detection reads its own Vite root, which does not hold the package, so without this line the package's controls draw classes that have no rule.
+The registration names `src/` alone: the package's `tests/` are not read for classes.
+
+## Font
+
+`css/base.css` declares the face `"Dispatch Inter"`: `fonts/inter/InterVariable-subset.woff2`, weights 400 to 700, for the characters of its `unicode-range`.
+It also declares the fallback families `"Inter fallback"` and `"Inter fallback DejaVu"`.
+It activates none of them: the root's stack is `Inter, ui-sans-serif, system-ui, sans-serif`, which names no face the package ships, so a page requests the font file only where a rule of the app names `"Dispatch Inter"`.
+
+An app opts in with a rule for its own scope.
+The consumer's rule (`consumer/src/styles.css`):
+
+```css
+[data-consumer] {
+  font-family: "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", sans-serif;
+}
+```
+
+Dispatch activates the face only on its new issue page (`html:has([data-issue-page])`, `packages/dispatch/web/src/styles.css`).
+
+`fonts/inter/LICENSE.txt` is the font's licence, the SIL Open Font License 1.1.
+`fonts/inter/package.json` is what `scripts/third-party-notices.ts` reads to list the typeface in a build's notices.
+`fonts/inter/subset.sh` cuts the file from the Inter release and holds its SHA-256 (`SUBSET_SHA256`), which the font-hash check compares.
+
+## Host configuration
+
+An app calls `configureDesign` (`@legion/design/config`) once in each browser realm before its first render, and once in each test preload.
+The package has no default for any value: before the call, `designConfig()` throws `DesignNotConfigured`, so a control that reads a value fails.
+
+- `actionBounds`: `{ sendMs, requestMs }`, the app's write and read deadlines in milliseconds.
+  The focus hand-off of a press (`components/focus-place.ts`) reads them at each press.
+  A control held after the press keeps the press live for at most `sendMs` from the press.
+  At `sendMs + requestMs` from the press, or from the last write its action began, the press stops counting what is still on.
+
+- `searchMaxLength`: the default `maxLength` of `SearchBox`, a number, or `null` for none.
+
+- `hoverCard`, optional: `{ contains(target), openedIn(row) }`, which say whether an event target is inside the app's hover card and whether the card was opened from a row.
+  While the pointer is on the card a row opened, `ViewportAnchor` keeps that row as the row under the pointer.
+  Without `hoverCard`, no hover card holds a row.
+
+Dispatch passes its own constants and its reference preview's predicates (`packages/dispatch/web/src/main.tsx`):
+
+```ts
+configureDesign({
+  actionBounds: { sendMs: SEND_DEADLINE_MS, requestMs: REQUEST_DEADLINE_MS },
+  searchMaxLength: SEARCH_QUERY_MAX,
+  hoverCard: { contains: refPreviewCardContains, openedIn: refPreviewOpenedIn },
+});
+```
+
+## Keymap scopes
+
+`useKeymap` and `useKeymapScope` (`@legion/design/shell/keymap`) take a `KeymapScope`, a key of the interface `KeymapScopes`.
+The package declares the scopes `global` and `dialog`.
+While a `dialog` scope is on the stack, it is the only scope the registry reads.
+An app adds its own scopes with a module declaration, in a file that each of its TypeScript programs includes:
+
+```ts
+import "@legion/design/shell/keymap";
+
+declare module "@legion/design/shell/keymap" {
+  interface KeymapScopes {
+    inbox: true;
+  }
+}
+```
+
+Dispatch declares its page scopes in `packages/dispatch/web/src/features/shell/keymap-scopes.ts`.
+A scope that no declaration names does not compile.
+
+The app and the package's own controls share one registry, `appKeymap`, which `KeymapProvider` binds to `window`.
+A unit test builds a registry of its own with `createKeymap`.
+
+## Surface looks
+
+`SurfaceProvider` (`@legion/design/components/surface`) gives the controls under it the host's looks, a `SurfaceLooks` value.
+`SurfaceLooks` has one member for each of the six controls that read it: `chip`, `copyButton`, `multiSelect`, `pill`, `refusableButton` and `searchBox`, each holding class strings.
+Under the provider, those controls draw with the host's class strings, keep full values visible and draw no pointer tooltip (`useTooltips()` is `false`).
+Without a provider, they draw with their own classes and may carry tooltips.
+Dispatch builds its value in `packages/dispatch/web/src/features/issue-page/page-looks.ts`, and `features/issue-page/NoTooltips.tsx` mounts the provider with it.
+
+## DesignApp
+
+The checks that inspect an app's source, stylesheet or emitted classes take a `DesignApp` (`@legion/design/checks/design-app`).
+An app declares it in a module of its own that exports it as `designApp`, with absolute paths resolved from that module (`import.meta.dir`), so no package code names an app path.
+Dispatch's is `packages/dispatch/web/scripts/design-app.ts`, and the consumer's is `consumer/design-app.ts`.
+
+- `sourceRoots`: the trees the source checks read.
+  The raw-colour, theme-token and text-on-background checks also read the package's `src/`.
+
+- `testRoots`, optional: trees of assertions, where the copy search allows a swatch value and still finds every other kind of copy.
+
+- `stylesheet`: the app's entry stylesheet.
+  The checks follow each of its imports of a relative path or a `@legion/design/` entry (`stylesheetSources`).
+
+- `assetRoots`: the app's own asset trees, which the copy search reads.
+  A root that does not exist is read as empty.
+
+- `classModules`: the app's own class modules, read beside the package's `theme/classes.ts` and `theme/shell-classes.ts`.
+
+- `builtDir`: the app's production output, whose `index.html` the built-class and font-hash checks read.
+
+- `functionBranches`: the explicit branches of each class function, each a label and the class string it returns, such as `inputClasses(true)` and `inputClasses(false)`.
+
+- `exemptions`: the checks' app-specific scan settings and exceptions.
+  `rawColorDirectories` excludes directories from the raw-colour scan.
+  `literalFiles` permits source colour literals in named files, and `tokenExcludeRoots` excludes trees from the theme-token scan.
+  `textIdentifiers` excludes named recipes from text/background classification, and `pairs` excuses `textIdentifier|backgroundIdentifier` pairs.
+  `chip` and `apiQueries` excuse exact source elements or expressions by file, matching text and reason.
+  `addressFeatures` enables the address rules for named feature directories, and `controlRoots` selects the one-definition scan's roots.
+  `swatchModules` adds the app's swatches to the stylesheet pin check.
+  `structural` approves a structural match by its app file, its original package file and a reason.
+
+- `minimums`: each check's guard count, so a check that read too little fails.
+  `contrast` is the least number of registered pairs.
+  Each other count must be exceeded: `rawColors`, `themeTokens`, `components` and `controls` count the app's files the check read, `backgrounds`, `texts` and `registeredPairs` count the text-on-background check's composites and pairs, and `classes` counts the class tokens of the built-class check.
+
+- `local`: the approved product-local definitions, each a file, a symbol or a CSS selector, and a reason.
+  The copy search permits those named local values or definitions even when they equal a shared one, but never an override of a package token.
+
+## Checks
+
+Most checks take a `DesignApp` and return findings.
+`findCopies` also returns its file count, while `checkFontHash` takes a file or built directory and throws on a hash mismatch.
+An app runs each in its own tests and commands.
+
+| Check | Function | What it refuses |
+| --- | --- | --- |
+| `checks/no-raw-colors` | `checkRawColors` | A palette colour utility in source, and a class built from a dynamic part in a class module. |
+| `checks/theme-tokens` | `checkThemeTokens` (async) | A `dark:` variant, a palette colour utility or a literal colour in source, except a literal in a swatch module (`literalFiles`), a literal colour of the stylesheet outside its token declarations, and a colour utility whose role no `@theme` block declares. |
+| `checks/contrast` | `checkContrast` (async) | A registered pair below its ratio in the light or the dark scheme. |
+| `checks/text-on-background` | `checkTextOnBackground` (async) | A text recipe drawn on a background recipe with no registered pair, and an element or a class string that gives one property two colours. |
+| `checks/styles-pin` | `checkStylesPin` (async) | A stylesheet colour with no swatch annotation, and one that differs from its swatch. |
+| `checks/one-definition` | `checkOneDefinition` | A page's own copy of a shared control (`AGENTS.md`). |
+| `checks/classes-in-build-css` | `checkClassesInBuildCss` (async) | A class of a class module with no rule in the built stylesheet, and a `@theme` or dark-scheme token missing from the build. |
+| `checks/font-hash` | `checkFontHash`, `checkFontSourceHash` | A font file, a built app's `"Dispatch Inter"` file, or a stylesheet's face whose SHA-256 is not `SUBSET_SHA256`. |
+| `checks/copy-search` | `findCopies` (async) | A copy of a shared swatch, a token table or a token override, the font's bytes, a definition of a shared export, a re-export of a package entry, and a structural copy of package source (jscpd, 50 tokens and 5 lines). |
+
+`checkThemeTokens` reads the app's current `@theme` declarations on each call and gives them to Tailwind's own class reader, which tells which utilities take a colour.
+The copy search prints the number of files it read, and it fails on a run that read no file.
+
+## Commands
+
+Each command below is one that CI or the consumer driver runs as written.
+A command runs from the directory the table names.
+
+| Directory | Command | CI step | Needs |
+| --- | --- | --- | --- |
+| `packages/design` | `bun run test` | `dispatch-ui / dispatch-ui`, "Test design" | No build: the tests run under happy-dom, in random order. |
+| `packages/design` | `bun run typecheck` | `dispatch-ui / dispatch-ui-harness`, "Typecheck design" | No build. |
+| `packages/design/consumer` | `bun run build` | `dispatch-ui / dispatch-ui`, "Build the design consumer" | Writes `consumer/dist`. |
+| `packages/design/consumer` | `bun run test` | `dispatch-ui / dispatch-ui`, "Check the design consumer" | No build: it runs `families.test.tsx`, one row for each control family, and `design-checks.test.ts`, each check of the consumer's source and stylesheet. |
+| `packages/design/consumer` | `bun run check:classes` | `dispatch-ui / dispatch-ui`, "Check the design consumer" | The consumer's build. |
+| `packages/design/consumer` | `bun run check:font-hash` | `dispatch-ui / dispatch-ui`, "Check the design consumer" | The consumer's build. |
+| `packages/design/consumer` | `bun run copy-search` | `dispatch-ui / dispatch-ui`, "Search the dashboard and the design consumer for copies of the design package" | No build. |
+| `packages/design/consumer` | `bun run typecheck` | `dispatch-ui / dispatch-ui-harness`, "Typecheck the design consumer" | No build. |
+| `packages/dispatch` | `bun run check:font-hash` | `dispatch-ui / dispatch-ui`, "Check the dashboard's font" | Dispatch's build (`bun run build:web`). |
+| `packages/dispatch` | `bun run check:classes` | `dispatch-ui / dispatch-ui`, "Check dispatch dashboard CSS classes" | Dispatch's build. |
+| `packages/dispatch` | `bun run copy-search` | `dispatch-ui / dispatch-ui`, "Search the dashboard and the design consumer for copies of the design package" | No build. |
+| `packages/dispatch` | `bun run check:programs` | `dispatch-ui / dispatch-ui-harness`, "Check every TypeScript file is a root of exactly one program" | No build. |
+
+No command in the table needs a browser.
+`bun run check:programs` holds each tracked TypeScript file of the package to exactly one program: the package's own (`tsconfig.json`) or the consumer's (`consumer/tsconfig.json`).
+No command lints the package alone: the lint job's Biome check of the whole tree covers it.
+Dispatch's clone gate (`bun run check:clones` in `packages/dispatch`) also reads `packages/design/src`.
+
+Dispatch's `copy-search` script runs `src/checks/copy-search.ts` with `--app web/scripts/design-app.ts`, and its `check:font-hash` script runs `src/checks/font-hash.ts` with `--built web/dist`.
+A check's command loads the `designApp` export of the module that its `--app` option names (`designAppFromArgs`).
+The consumer's scripts run the same checks through `consumer/driver.ts`.
+
+### The consumer driver
+
+The driver runs only in an authorized builds Job: it builds two apps and starts Chromium through Playwright.
+It runs from any directory, since each script changes to its own.
+
+```bash
+packages/design/consumer/run-driver.sh
+packages/design/consumer/run-driver.sh --faults
+packages/design/consumer/dispatch-faults.sh
+```
+
+`run-driver.sh` does these steps in order, and prints one `PASS step` line for each:
+
+1. A frozen install (`bun install --frozen-lockfile`).
+
+2. Dispatch's build (`bun run build:web` in `packages/dispatch`) and the consumer's (`bun run build`).
+
+3. The module graph of each build, read from its source maps: one root each for `react`, `react-dom` and `react/jsx-runtime`, and no product module in the consumer's build.
+
+4. The package's import closure, read from the file list TypeScript gives for the package's program and the consumer's, and from every import of the package's source, tests and consumer: no product module.
+
+5. Each portable check over the consumer, and the font hash of its build.
+
+6. The copy search over Dispatch (`bun run copy-search` in `packages/dispatch`) and over the consumer.
+
+7. A static server for the consumer's build, and Chromium in the light and the dark scheme at 360, 900, 1280, 1440 and 1920 px.
+   In each scheme and at each width, the page loads the font, drives every control family, and runs the layout instrument.
+
+With `--faults`, it then plants each fault of `consumer/faults.ts` in a scratch copy of the checkout under `TMPDIR`, and requires the check that the fault names to refuse it with that check's diagnostic.
+Its last line names each step and each refused fault.
+
+`dispatch-faults.sh` plants each Dispatch fault in a fresh clone of the checkout: a changed visual baseline, five copies in Dispatch's source, a raw colour in a shared control, a `fireEvent` import in a package test, and a removed package export and an incompatible prop at a Dispatch caller.
+For each fault it requires a nonzero exit and a diagnostic that names the planted file or symbol.
+It also needs `TMPDIR` for its scratch clones.

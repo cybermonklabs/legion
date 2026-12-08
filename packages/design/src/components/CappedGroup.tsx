@@ -2,8 +2,11 @@ import { Children, isValidElement, type ReactNode, useId, useMemo, useState } fr
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../theme/classes";
 import { focusVisibleRing } from "../theme/shell-classes";
 
-/** The most entries a group whose length comes from data shows before its "+N" control, the
- *  layout rule's cap (`packages/dispatch/web/src/AGENTS.md`, Layout; INFRA-1196's R13). */
+/** The most entries a group whose length comes from data shows before its "+N" control: the
+ *  layout rule's cap (`packages/design/AGENTS.md`, Layout, point 3). A closed group shows at most
+ *  this many, and its "+N" shows the rest in place in one press. `measureLayout`
+ *  (`src/layout/measure.ts`) refuses a closed group that shows more, or that declares a cap
+ *  other than a whole number from 1 to 10. */
 export const LAYOUT_GROUP_MAX = 10;
 
 /** Who keeps whether the group is open: its host, which passes both props, or the group itself,
@@ -49,7 +52,7 @@ export function useOpenedGroups(): OpenedGroups {
  * focus across the press.
  *
  * Each direct child of the group element is one entry, except the one "+N" control, which is
- * marked `data-layout-more`: that is what `e2e/layout-measure.ts` counts against the cap. So
+ * marked `data-layout-more`: that is what `src/layout/measure.ts` counts against the cap. So
  * each child must be one chip. A child that draws several chips - a Fragment, or a component
  * that renders a few - is still one entry, and the group can show more chips than its cap and
  * pass. The group element carries `data-layout-group={name}`, and `data-layout-max` whenever

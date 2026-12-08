@@ -58,7 +58,7 @@ import {
  * grey; the quoted words the page's words inside its rule, as the page's own Change quotes them;
  * a refusal the failed red. Keep, Change and Cancel are the page's compact secondary and Send
  * change its primary, each refused as the page refuses: they are `RefusableButton`'s own page
- * looks (`components/RefusableButton.tsx`'s `PAGE_LOOKS`), the one source of both, so the card's
+ * looks (`features/issue-page/page-looks.ts#PAGE_LOOKS`), the one source of both, so the card's
  * buttons draw as every page button of those looks does. The Change box is the page's field,
  * which keeps `main`'s focus rule. Each other pair is one `theme/classes.ts` registers for the
  * page.

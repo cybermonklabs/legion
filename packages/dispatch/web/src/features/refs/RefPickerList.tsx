@@ -393,7 +393,7 @@ export function RefPickerList({
       onMouseDown={(event) => event.preventDefault()}
       onMouseEnter={() => picker.highlight(one.id)}
       // The active row is kept in view through the call that records the move (`placeInView`,
-      // `features/doc/readers-place.ts`): a composer draws this list in the page's own flow, so a
+      // `@legion/design/shell/readers-place`): a composer draws this list in the page's own flow, so a
       // row near the list's edge can move the page or the Inbox's reading column, which a landing
       // correction watches.
       ref={

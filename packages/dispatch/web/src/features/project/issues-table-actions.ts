@@ -424,7 +424,7 @@ export function useIssueTableActions({
       // The bar's going and its hand-off are one render. This line runs outside any event of the
       // reader's - the turn a write's answer takes, or the read's own bound - so React would
       // commit it at normal priority and run the bar's hand-off, a passive effect
-      // (`components/SelectionBar.tsx`), in a later task: a frame would paint with the focus on
+      // (`@legion/design/components/SelectionBar`), in a later task: a frame would paint with the focus on
       // the page's body. The press ends a frame and a task from here (`endHold`,
       // `afterComponents`), which can come before that hand-off and leave it reading a press
       // already answered, so it would move nothing. `flushSync` commits the going here and runs

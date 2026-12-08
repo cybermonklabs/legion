@@ -39,7 +39,7 @@ let quiet: Mock<typeof console.error> | undefined;
 const STACK_FRAME = /^\s*at (?:(.+?) \()?(.+?):(\d+):\d+\)?$/;
 
 // A frame names the code a fix wraps, so a record keeps a few. A test's own frame comes first,
-// since it names the call to wrap; product code under `/web/src/` comes after it.
+// since it names the call to wrap; product code under the preload's source roots comes after it.
 const KEPT_FRAMES = 3;
 let sourceRoots: readonly string[] = [];
 const TEST_FILE = /\.test\.[^/]*$/;

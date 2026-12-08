@@ -331,7 +331,7 @@ html:has([data-issue-page]) {
 
 /* Compact layouts reserve vertical space for the fixed review sheet. Keep controls touch-sized
    through tablet widths so the sheet remains directly operable. Below `xl`, as
-   `COMPACT_VIEWPORT_QUERY` (`features/shell/useDialog.ts`) is, and in its unit. */
+   `COMPACT_VIEWPORT_QUERY` (`features/shell/viewport-queries.ts`) is, and in its unit. */
 @media (width < 80rem) {
   input,
   select,
@@ -984,7 +984,7 @@ html:has([data-issue-page])
    one place that is neither over the sheet nor off the screen: 12 px above the sheet's top edge,
    by the height the sheet publishes (`--margin-sheet-height`,
    `features/margin/MarginSheet.tsx`). The sheet is a modal dialog, so it is no element of the
-   foot's layers (`hooks/useFootInset.ts`) and publishes its own height for this one reader.
+   foot's layers (`@legion/design/hooks/useFootInset`) and publishes its own height for this one reader.
    `!important` beats the inline `top` and `left` the library writes beside a selection; the
    docked styling is the library's own, for the bar that is already docked. */
 @media (width < 80rem) {

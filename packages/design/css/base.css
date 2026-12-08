@@ -22,7 +22,7 @@ a {
 }
 
 /* The new issue page's typeface: Inter, the face every width of that page's spec and pictures
-   is measured in (dispatch://INFRA-1196 R36), shipped in the bundle so that no reader of it is
+   is measured in, shipped in the bundle so that no reader of it is
    drawn in whatever face their machine happens to hold. It is declared under a family name of
    its own, `Dispatch Inter`, which only that page's stack names (the rule after the palette in
    Dispatch's stylesheet): every other page keeps the root's stack, whose `Inter` can only be a face

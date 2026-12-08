@@ -4,7 +4,7 @@
  *
  * The app reads the layout from the viewport's width: `useMediaQuery(Q)` and
  * `window.matchMedia(Q).matches` for a width query Q (the `*_QUERY` constants holding a width,
- * in `features/shell/useDialog.ts`), and Tailwind's responsive classes (`xl:block`), which the
+ * in `features/shell/viewport-queries.ts`), and Tailwind's responsive classes (`xl:block`), which the
  * stylesheet switches at the same widths. What is computed from a read is the layout's too: a
  * local, a prop a caller passes one in, a hook's argument and what the hook answers, and a state
  * set under a branch on one. The forms list, for each host and each component above a mount up

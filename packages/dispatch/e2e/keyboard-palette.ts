@@ -13,7 +13,7 @@ export async function openIssue(page: Page, issueKey: string, title: string): Pr
 }
 
 /** The key a page's `$mod` is, read from that page's own user agent as the app reads it (`IS_MAC`,
- *  `web/src/features/shell/keymap.ts`): `Meta` (Cmd) where it names a Mac, which the `webkit`
+ *  `@legion/design/shell/keymap#IS_MAC`): `Meta` (Cmd) where it names a Mac, which the `webkit`
  *  project's Desktop Safari and the phone projects' iPhone 13 both do, and `Control` elsewhere.
  *  Playwright's `ControlOrMeta` cannot stand in for it: that picks by the machine the browser runs
  *  on, not by the user agent the page reads. */

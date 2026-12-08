@@ -726,7 +726,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  // The status corner is the one float of the foot's status layer (`hooks/useFootInset.ts` lists
+  // The status corner is the one float of the foot's status layer (`@legion/design/hooks/useFootInset` lists
   // the foot's layers and the elements in each). The hook holds its height and its floor, so the
   // top layer's floats keep clear of the whole corner rather than sit over the pending-writes
   // indicator or the connection pill. An empty corner has no box, so it counts nothing.
@@ -761,7 +761,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
   const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
-  // Each binding says what it does to the reader (`effect`, `features/shell/keymap.ts`): every
+  // Each binding says what it does to the reader (`effect`, `@legion/design/shell/keymap`): every
   // one that opens a dialog, the bar or the drawer, or goes to another page, moves them, and so
   // does `Shift+M` in the new issue page's frame, which opens Details with the focus on its Close
   // and closes it giving the focus back (`Margin.tsx`); the sidebar's toggle and the margin's only
@@ -1025,7 +1025,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         </a>
         {/* The shell's status corner: the pending-writes indicator and the word on drafts the tab
             cannot keep for a reload above the connection pill. It is a float of the foot's status
-            layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
+            layer (`@legion/design/hooks/useFootInset` lists the foot's layers and the elements in each): it
             stands 1rem above the banner layer's property, which the hook chooses so the corner
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
@@ -1200,7 +1200,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             hover (R6). Outside the frame, on a page that does not fill the screen, `main`
             carries `data-document-scroll`, so the foot's end room goes here; in the frame the
             column beside the Contents pane carries it (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
-            `hooks/useFootInset.ts` says why). */}
+            `@legion/design/hooks/useFootInset` says why). */}
         <main
           className={
             issueFrame

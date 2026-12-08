@@ -194,7 +194,7 @@ export function BroadcastComposer({
     }
   };
   // On a narrow or short screen this section is what sticks to the foot of the page's scroll
-  // (`BroadcastFoot` has no box there), in the foot's page layer (`hooks/useFootInset.ts` lists
+  // (`BroadcastFoot` has no box there), in the foot's page layer (`@legion/design/hooks/useFootInset` lists
   // the foot's layers and the elements in each). Elsewhere that wrapper holds it and sticks
   // instead, and the wrapper's band holds the section's, so the section's band changes no inset
   // and no ceiling there: it registers on every screen.

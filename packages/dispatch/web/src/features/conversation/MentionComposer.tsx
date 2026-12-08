@@ -1119,7 +1119,7 @@ export function MentionComposer({
     closeOrAskNow,
   });
   // A composer fixed at the foot of the screen - the docked one below `sm`, or one a host's frame
-  // places there - is in the foot's page layer (`hooks/useFootInset.ts` lists the foot's layers
+  // places there - is in the foot's page layer (`@legion/design/hooks/useFootInset` lists the foot's layers
   // and the elements in each), and the hook holds its band, its box on the screen, so the floats
   // keep clear of its controls; a refusal's row grows it upward. One with neither lays out in the
   // page.

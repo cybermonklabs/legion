@@ -338,7 +338,7 @@ export type ReadersStep =
   | { readonly type: "scroll" | "touchmove" | "touchstart" | "wheel" };
 
 /** One input of an entry of the table of the reader's inputs (`THE_READERS_INPUTS`,
- *  `features/doc/readers-scroll.ts`), named by the entry it is, and whether it moves the reader -
+ *  `@legion/design/shell/readers-scroll`), named by the entry it is, and whether it moves the reader -
  *  stated here rather than read from the table, so an entry reverted to the other effect turns
  *  every suite's rows for it red. An entry whose effect is unknown until it moves is read as
  *  moving nothing at its start, which is the whole of what that effect asks of either watch: a

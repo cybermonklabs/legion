@@ -100,7 +100,7 @@ function firstElementNaming(where: string, stacks: ElementStack[], held: string[
 
 // The row carries `@phone` because the elements it reads differ by viewport: on a phone the shell
 // mounts components of its own, `MarginSheet`'s phone layout among them, by `PHONE_VIEWPORT_QUERY`
-// in `web/src/features/shell/useDialog.ts`, so the phone's pages hold elements whose stacks the
+// in `web/src/features/shell/viewport-queries.ts`, so the phone's pages hold elements whose stacks the
 // desktop width never draws.
 // SLOW(>=2s): three pages loaded one after another, the last a project document whose editor
 // opens its live room, each read for every element's stack after its fonts are ready.

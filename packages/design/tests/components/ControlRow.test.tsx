@@ -1736,7 +1736,7 @@ function LivePage({ names }: { names: readonly string[] }) {
   );
 }
 
-// INFRA-3135's review round 1, R10: a live update - the last unread item read in another tab -
+// A live update - the last unread item read in another tab -
 // takes Mark all read away while it holds the focus, after the reader scrolled it out of their
 // sight. The bar's hand-off hands the focus to no control - a live update is no press of the
 // reader's - so neither the next action takes it nor the page is scrolled back to the bar.

@@ -98,7 +98,7 @@ export function IssueAddMenu({
       }
     };
     // Escape belongs to whatever the reader is in, as an anchored panel takes it
-    // (`components/AnchoredPanel.tsx`): the menu takes a press from inside it or from Add,
+    // (`@legion/design/components/AnchoredPanel`): the menu takes a press from inside it or from Add,
     // closes and gives the focus back to Add. It reads the press in the capture phase and marks
     // it taken, so neither the phone's Details sheet, which holds the menu, nor Details' own
     // Escape at every other width closes Details on it.

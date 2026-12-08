@@ -104,7 +104,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide:
   // under a view the stage has 1328 px inside its insets, and beside the 260 px pane 1068 px.
   // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
-  // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
+  // (`FOOT_LAYERS` in `@legion/design/hooks/useFootInset` says why).
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>

@@ -343,7 +343,7 @@ const inboxBackToList: LayoutState = {
 
 /** The lists of chips today's issue page draws from the stress issue's data: its 13 labels, its
  *  13 components, its 15 pull requests, and its links that are no pull request. Each is a list of
- *  R3, which `components/CappedGroup.tsx` marks with these names. The header draws the labels as
+ *  R3, which `@legion/design/components/CappedGroup` marks with these names. The header draws the labels as
  *  the page loads; the components, the pull requests and the links are rows of its Details, which
  *  the reader opens (`issueDetailsOpen`). */
 const ISSUE_HEADER_GROUPS = ["labels"];

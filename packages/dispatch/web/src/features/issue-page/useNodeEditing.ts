@@ -149,7 +149,7 @@ export function nodeEditable(
  *
  * Escape leaves the caret for the row it came from. The editor calls `preventDefault` on the
  * key before it reaches the page's keyboard registry, which drops every binding of the press
- * (`features/shell/keymap.ts`'s `handleKeyDown`), so the row listens for it in the capture
+ * (`@legion/design/shell/keymap#appKeymap.handleKeyDown`), so the row listens for it in the capture
  * phase while it is being edited in - before the editor sees it - for an Escape pressed inside
  * the row, its editor's box included. Any other Escape in the tree is left to the registry: on
  * another row it leaves the outline, and on a link or a control `f` stopped on it gives that

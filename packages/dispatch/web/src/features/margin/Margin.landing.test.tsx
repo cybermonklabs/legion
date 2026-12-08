@@ -138,7 +138,7 @@ function renderCommentLinkLanding(comments: Comment[] = [comment], asks: Ask[] =
   );
 }
 
-/** One rendering frame (`__tests__/frames.ts`), inside `act`, so whatever the reply composer
+/** One rendering frame (`@legion/design/testing/frames`), inside `act`, so whatever the reply composer
  *  draws in the frame - its field taking focus, a timer of its own landing - draws inside it. A
  *  frame is the unit the hold's relayout window counts. */
 async function nextFrame(): Promise<void> {

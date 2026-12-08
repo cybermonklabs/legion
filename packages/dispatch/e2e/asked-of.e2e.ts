@@ -68,7 +68,7 @@ function bandHeadings(page: Page): Locator {
 /**
  * Takes the reader's hand off the Inbox list. A row the reader's focus or pointer is on is kept
  * where they last saw it until they move on (`interacted` in
- * `web/src/features/shell/ViewportAnchor.tsx`), so a list the reader's hand is still in keeps
+ * `@legion/design/shell/ViewportAnchor#ViewportAnchor.interacted`), so a list the reader's hand is still in keeps
  * drawing a row the server has moved; the counts beside it, which read the answer itself, move
  * straight away. Every row below reads a list after the hand that pressed something in it has
  * left, which is what a reader does next.

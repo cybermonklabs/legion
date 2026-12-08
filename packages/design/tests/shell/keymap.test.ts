@@ -205,7 +205,7 @@ test("a chord fires within the timeout, shows its pending prefix, and expires af
 });
 
 // The page's watches over the reader's place read a key the registry acts on by what its binding
-// declares, before the registry's own listener answers it (`features/doc/readers-scroll.ts`):
+// declares, before the registry's own listener answers it (`@legion/design/shell/readers-scroll`):
 // so the reading has to be the registry's own resolution - the chord, the scope, `when()`, a
 // field - and has to run nothing and move no chord on.
 test("effectOf reads a press as the binding it would run declares, and runs nothing", () => {
@@ -423,9 +423,9 @@ function openPanel(): { controls: HTMLElement[]; panel: HTMLElement; radio: HTML
   return { controls: [radio, checkbox, button, grouped], panel, radio };
 }
 
-// INFRA-3135's review round 1, follow-up F5: the display menu and the filter panels replaced
-// selects, where a page's single keys did nothing, with radios and checkboxes, which take no
-// text; with a panel open, `j` on its radio walked the table behind it.
+// The display menu and the filter panels draw radios and checkboxes, which take no text, so
+// nothing but the keymap keeps a page's single keys from them: with a panel open, `j` on its
+// radio must not walk the table behind it.
 test("a key pressed anywhere inside an open panel fires only inEditable bindings, whatever control of it holds the focus", () => {
   const { keymap, press } = harness();
   const next = binding("next", "j");
@@ -464,9 +464,9 @@ test("only a key pressed inside a panel is masked: a panel standing open with th
   }
 });
 
-// INFRA-3135's review round 2: an option list's trigger replaced a `<select>` or a text box,
-// where a page's single keys did nothing; a plain button, it let them through, so a digit on the
-// issue header's Assignee wrote the priority. Closed or open, the trigger takes a select's keys.
+// An option list's trigger is a plain button, which would let a page's single keys through, so
+// a digit on the issue header's Assignee would write the priority. Closed or open, the trigger
+// takes a select's keys.
 test("a key pressed on an option list's trigger fires only inEditable bindings, open or closed", () => {
   const { keymap, press } = harness();
   const next = binding("next", "j");

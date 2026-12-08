@@ -350,7 +350,7 @@ test("a refused save shows the server's message as it wrote it, and the draft st
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: another writer's save changes the record under
+// The Layout rule (`packages/design/AGENTS.md`), point 6: another writer's save changes the record under
 // the form. The field the reader changed keeps what they typed, and the fields they did not touch
 // take the new record.
 test("another writer's save keeps the fields the reader changed and refreshes the rest", async () => {

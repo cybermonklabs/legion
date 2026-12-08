@@ -37,9 +37,8 @@ import type {
 import { render, screen } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 
-// INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z):
-// spec v8, R2, "Each control takes its size from the page, comfortable or compact, as a value the
-// page passes and never as a copy of the component". `SearchBox`, `PanelTrigger`, `Chip`,
+// Each control takes its size from the page, comfortable or compact, as a value the page passes
+// and never as a copy of the component. `SearchBox`, `PanelTrigger`, `Chip`,
 // `ColumnsMenu` and `ControlRow` take `size`, and so do `Pager`, `SelectionBar`, `ColumnFilter`
 // and `DataTable`: each test here draws one of these four at `compact` and at `comfortable`, and
 // fails on what it draws, the classes of every element, which are the same where the size is not

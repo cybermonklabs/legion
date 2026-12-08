@@ -972,7 +972,7 @@ function afterAnswer(
  *  The park is the mark of the row the reader marked last, while the list draws that row and the
  *  reader can see part of the mark below whatever the page draws over the list, as the landing
  *  judges a mark (`markShown`): their own row is where the page reads their place from, which a
- *  list's anchor keeps the view against (`features/shell/ViewportAnchor.tsx`). A mark they cannot
+ *  list's anchor keeps the view against (`@legion/design/shell/ViewportAnchor`). A mark they cannot
  *  see would be a checkbox their Space toggles out of their sight, so the list's own stop takes
  *  the focus there, as it does once that row has gone. The landing itself is still owed either way:
  *  the commit that takes the press's rows away makes it, wherever the park left the focus.
@@ -1212,7 +1212,7 @@ export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactN
  *  and its own size at every size. The comfortable and toolbar lines are one line that scrolls
  *  sideways where it must. The compact line, the project List's, wraps onto as many lines as its
  *  groups need at every width, each group whole and none wider than the line, so nothing in it
- *  scrolls sideways, which the layout rule reads as a breach (`e2e/layout-measure.ts`). From `sm`
+ *  scrolls sideways, which the layout rule reads as a breach (`src/layout/measure.ts`). From `sm`
  *  up its bar stands at the foot of the screen, where the list keeps room at its end for the
  *  bar's whole height (`SELECTION_BAR_TOP_PROPERTY`), so the wrapped bar covers no row the reader
  *  acts on. Below `sm` it stands under the header, over the top of the page - at the page's start
@@ -1246,9 +1246,8 @@ const BAR_BOX: Record<ControlSize, string> = {
 };
 
 /** Tailwind's `sm` itself: true exactly when the bar's `sm:` classes put it at the foot of the
- *  screen rather than under the header. In `rem`, for `MD_VIEWPORT_QUERY`'s reason
- *  (`features/shell/useDialog.ts`): Tailwind declares `sm` as `40rem`, so only a `rem` query
- *  switches with those classes at any default font size. */
+ *  screen rather than under the header. In `rem`: Tailwind declares `sm` as `40rem`, so only a
+ *  `rem` query switches with those classes at any default font size. */
 const SM_VIEWPORT_QUERY = "(min-width: 40rem)";
 
 /** The bar's own arming of its hand-off at its root, for a key: what every component's root arms

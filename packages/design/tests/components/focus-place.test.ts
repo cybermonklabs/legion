@@ -38,7 +38,7 @@ import { createPortal } from "react-dom";
 // hand-off (`useFocusPlace`), in a line of buttons React draws (`HandOffLine`, `ArmedLine`) or a
 // list (`RecipientsList`, `ArmedRows`), armed by the reader's press at its root (`armOnPress`).
 // A focused element taken away fires a `focusout` in Chromium while it is still in the page, and
-// none at all in Firefox (measured, INFRA-3135 round 7) nor in happy-dom: `lose` fires it as
+// none at all in Firefox (measured) nor in happy-dom: `lose` fires it as
 // Chromium does before the element goes, and a bare `remove()` is the Firefox case. A `blur()`
 // fires its own.
 
@@ -665,7 +665,7 @@ test("a component's hand-off for a control taken away with a control before it l
 // as the reader's only while a press that armed it is still live (`armHandOff`, armed at a
 // component's root by `armOnPress`), and leaves every other loss as the page did before it had any
 // hand-off: the focus on the body, and nothing scrolled. Each case is one row of the state table
-// of INFRA-3135's t31: the state the press left, the event, and where the focus goes.
+// the hand-off follows: the state the press left, the event, and where the focus goes.
 
 /** What an `ArmedLine` draws: one button per label, `held` ones held while their write is out
  *  (`aria-disabled`, as `heldPress` holds one), `disabled` ones disabled, after a disabled
@@ -1401,7 +1401,7 @@ function droppingPress(element: HTMLElement): void {
   fireEvent.click(element);
 }
 
-// INFRA-3135, round 29 (the architect's ruling of 2026-11-26 06:18Z, rule (3)): what the bar's
+// What the bar's
 // hand-off reads to tell the reader's next act from a press the armed press counts as its own
 // (`pressIsArmedOwn`), the test the armed press itself ends on: a press on its own control, or on a
 // control its write holds - the held Start next of Take out of epic's run - is its own; a press on

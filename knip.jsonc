@@ -98,7 +98,8 @@
     },
     "packages/dispatch": {
       "entry": [
-        // web/src/__tests__/act-warnings.test.ts runs each under bun test.
+        // web/src/__tests__/act-warnings.final-hook.test.ts runs act-rule-final-hook.fixture.tsx,
+        // the one file this matches, under bun test.
         "web/src/__tests__/act-rule*.fixture.tsx",
         // package.json's test:web:cold and test:web:late-reads preload them.
         "web/src/__tests__/hold-lazy-loads.ts",
@@ -213,6 +214,9 @@
       "entry": [
         // package.json's test runs each under bun test, with the two preloads below.
         "tests/**/*.test.{ts,tsx}",
+        // tests/testing/act-warnings.test.ts runs each under bun test, and
+        // packages/dispatch/web/src/__tests__/act-rule-preload.test.ts runs act-rule.fixture.tsx.
+        "tests/testing/act-rule*.fixture.tsx",
         // package.json's test preloads both, and so does consumer/package.json's test.
         "tests/preload/register-dom.ts",
         "tests/preload/setup.ts",
