@@ -318,6 +318,9 @@ func (r *forceStackRig) capacityCases(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := r.result(r.call("personal", "POST", forceStackPath(target), map[string]any{}), "started", "")
+			if immediate := r.issue(target); immediate.Rank != daemonBefore.Rank || immediate.Priority != daemonBefore.Priority || !reflect.DeepEqual(immediate.Resolved, daemonBefore.Resolved) {
+				t.Fatal("Force start changed the daemon's rank or merge ordering priority")
+			}
 			r.firstPrompt(result, r.actors["personal"], "personal_token")
 			r.noStart(ordinary)
 			var activeAfter int
