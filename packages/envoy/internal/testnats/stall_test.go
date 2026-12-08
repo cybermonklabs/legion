@@ -22,13 +22,13 @@ import (
 // connection as stale, about four minutes later, and every client of the server would wait that
 // long behind the Reload. The StallRelay forwards only whole operations (toServer).
 //
-// Each subtest starts a server of its own (ownAccountServer), so its Reload holds no other test's
+// Each subtest starts a server of its own (accountsServer), so its Reload holds no other test's
 // clients, and connects one client through a StallRelay and another straight to the server's URL,
 // which subscribes to the message. It stalls the relay, with Stall or with Freeze, has the first
 // client write the message into its socket, and waits until the relay's reader has stopped at its
-// stall. It reloads the server with twice the accounts, as URL's hand-out does once every account
-// is handed out, on a goroutine of its own, and once the Reload holds the server's clients (or has
-// returned) requires the other client's flush to be answered and the Reload to return. It then
+// stall. It deliberately reloads the server with twice the configured accounts on a goroutine of
+// its own, and once the Reload holds the server's clients (or has returned) requires the other
+// client's flush to be answered and the Reload to return. It then
 // moves the relay and requires the message to reach the subscriber whole, and on the frozen link,
 // which keeps what the server sends (Freeze), the first client's flush to be answered too. A
 // stalled link drops what the server sends for good (Stall), so no flush on it can be answered.
@@ -50,8 +50,8 @@ func TestAStallRelayStalledPartWayThroughAMessageHoldsNoReloadOfItsServer(t *tes
 		t.Run(link.name, func(t *testing.T) {
 			t.Parallel()
 			const accounts = 1
-			server := ownAccountServer(t, accounts)
-			uri := server.url(t)
+			server, users := accountsServer(t, accounts)
+			uri := users[0]
 			stall := StartStallRelay(t, uri)
 			through := Connect(t, stall.URL())
 			t.Cleanup(through.Close)
@@ -85,9 +85,9 @@ func TestAStallRelayStalledPartWayThroughAMessageHoldsNoReloadOfItsServer(t *tes
 			reloaded := make(chan struct{})
 			go func() {
 				defer close(reloaded)
-				refused = server.srv.Reload(reload, accountsConfig(2*accounts))
+				refused = server.Reload(reload, accountsConfig(2*accounts))
 			}()
-			held := server.srv.relay
+			held := server.relay
 			testwait.Until(t, "the Reload to hold the server's clients, or to return", func() (string, bool) {
 				select {
 				case <-reloaded:
