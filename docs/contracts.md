@@ -133,6 +133,16 @@ An `origin/main` that `git rev-parse --verify` cannot read fails the check, nami
 CI's `contracts / check` job points `origin/main` at the commit the run's tree lands onto before the check runs, since its checkout holds none.
 The rows of `scripts/contracts/cases.test.ts` hold each of these, running the command.
 
+## Replay recordings
+
+An entry with `compatibility: replay` names its repository-relative `pin` file and its `record` command; no other compatibility names those fields.
+Its recordings live in `contracts/replay/<id>/<pinned version>/`, with each `/`, `:` and `@` of the pin value replaced by `_` in the version directory.
+`bun run contracts:check` refuses a changed or deleted recording against `origin/main`, naming it, and a current pin with no recording directory, naming the pin and the directory it expects (`scripts/contracts/replay.ts#replayProblems`).
+Added recordings pass.
+`contracttest.Replay(t, id, read)` and `replay(id, read)` of `@legion/test-fixtures/contracts` pass every recording of every version through the entry's readers as committed, with no unknown member added.
+Each row is named by its version directory and file, and a reader error fails that row naming the recording; an id with no recordings fails.
+The `TestReplay*` rows of `packages/envoy/contracttest` and the `replay` rows of `packages/test-fixtures/src/contracts.test.ts` exercise the two pins of `contracts-test-replay`, and `scripts/contracts-replay.test.ts` holds the command's replay rules through the fixture register.
+
 ## One direction
 
 A shape goes from Go, to the document Go emits (OpenAPI or JSON Schema), to the TypeScript generated from that document.

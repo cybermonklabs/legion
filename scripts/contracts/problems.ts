@@ -11,6 +11,7 @@ export type ProblemKind =
   | "tracking"
   | "header"
   | "cases"
+  | "replay"
   | "base"
   | "report"
   | "copies";

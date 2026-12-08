@@ -10,7 +10,7 @@
 // A field the register requires (owner, release, ...) may be left out here, and
 // `bun run contracts:check` names each one left out.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 
@@ -149,81 +149,106 @@ const CaseTableSchema = z.strictObject({
  * and, where the file declares that name more than once, the trimmed text of its first line. */
 const declaration = { path: text, symbol: text, at: text.optional() };
 
-const EntrySchema = z.strictObject({
-  id: z.string().optional(),
-  family: z.string().optional(),
-  owner: z.string().optional(),
-  release: z.array(z.string()).optional(),
-  baseline_path: z.union([z.string(), reason]).optional(),
-  source: z
-    .strictObject({ symbol: z.string().optional(), paths: z.array(z.string()).optional() })
-    .optional(),
-  /** The name of the root of the entry's JSON Schema documents where the root carries no
-   * `title`: the copy scan reads it as one of the entry's schema names. */
-  root_name: text.optional(),
-  steps: z.array(StepSchema).default([]),
-  writers: z.array(PlaceSchema).optional(),
-  readers: z.array(PlaceSchema).optional(),
-  compatibility: z.union([z.enum(COMPATIBILITY), reason]).optional(),
-  /** The schemas of the entry's document a TypeScript reader checks: as an answer, opened, and
-   * as a request, as the document states it. */
-  checks: z
-    .strictObject({ answers: z.array(text).default([]), requests: z.array(text).default([]) })
-    .optional(),
-  /** Each report part the entry turns off, with the reason it is off. */
-  report_off: z
-    .partialRecord(
-      z.enum(REPORT_PARTS, {
-        error:
-          "no report part of that name: the parts are closed-objects, closed-sets and unbounded-integers",
-      }),
-      z
-        .string({ error: "a report part is off with no reason: write why it is off" })
-        .trim()
-        .min(1, "a report part is off with no reason: write why it is off")
-    )
-    .default({}),
-  cases: z.array(CaseTableSchema).default([]),
-  /** The hand copies of the entry's schemas, each with the child that deletes it. */
-  copies: z.array(z.strictObject({ ...declaration, schema: text, child: text })).default([]),
-  /** The declarations that bear a schema's name and hold another concept. */
-  kept_names: z.array(z.strictObject({ ...declaration, reason: text })).default([]),
-  /** The declarations the structural rule matches that hold another contract, among them a
-   * former released reader frozen with the provenance of the bytes it holds. */
-  kept_matches: z
-    .array(
-      z.strictObject({
-        ...declaration,
-        schema: text,
-        reason: text,
-        frozen_reader: z
-          .strictObject({
-            release: text,
-            provenance: z.union(
-              [
-                z.strictObject({
-                  commit: z
-                    .string()
-                    .regex(/^[0-9a-f]{40}$/, "a provenance commit is 40 hex digits"),
-                }),
-                z.strictObject({
-                  sha256: z
-                    .string()
-                    .regex(/^[0-9a-f]{64}$/, "a provenance sha256 is 64 hex digits"),
-                }),
-              ],
-              {
-                error:
-                  "a frozen reader names the provenance of the bytes it holds: {commit: <40 hex digits>} or {sha256: <64 hex digits>}",
-              }
-            ),
-          })
-          .optional(),
-      })
-    )
-    .default([]),
-  notes: z.string().optional(),
-});
+const EntrySchema = z
+  .strictObject({
+    id: z.string().optional(),
+    family: z.string().optional(),
+    owner: z.string().optional(),
+    release: z.array(z.string()).optional(),
+    baseline_path: z.union([z.string(), reason]).optional(),
+    source: z
+      .strictObject({ symbol: z.string().optional(), paths: z.array(z.string()).optional() })
+      .optional(),
+    /** The name of the root of the entry's JSON Schema documents where the root carries no
+     * `title`: the copy scan reads it as one of the entry's schema names. */
+    root_name: text.optional(),
+    steps: z.array(StepSchema).default([]),
+    writers: z.array(PlaceSchema).optional(),
+    readers: z.array(PlaceSchema).optional(),
+    compatibility: z.union([z.enum(COMPATIBILITY), reason]).optional(),
+    pin: text
+      .refine(
+        (path) => !isAbsolute(path) && !path.split("/").includes("..") && !path.includes("\\"),
+        "a pin names a repository-relative file"
+      )
+      .optional(),
+    record: text.optional(),
+    /** The schemas of the entry's document a TypeScript reader checks: as an answer, opened, and
+     * as a request, as the document states it. */
+    checks: z
+      .strictObject({ answers: z.array(text).default([]), requests: z.array(text).default([]) })
+      .optional(),
+    /** Each report part the entry turns off, with the reason it is off. */
+    report_off: z
+      .partialRecord(
+        z.enum(REPORT_PARTS, {
+          error:
+            "no report part of that name: the parts are closed-objects, closed-sets and unbounded-integers",
+        }),
+        z
+          .string({ error: "a report part is off with no reason: write why it is off" })
+          .trim()
+          .min(1, "a report part is off with no reason: write why it is off")
+      )
+      .default({}),
+    cases: z.array(CaseTableSchema).default([]),
+    /** The hand copies of the entry's schemas, each with the child that deletes it. */
+    copies: z.array(z.strictObject({ ...declaration, schema: text, child: text })).default([]),
+    /** The declarations that bear a schema's name and hold another concept. */
+    kept_names: z.array(z.strictObject({ ...declaration, reason: text })).default([]),
+    /** The declarations the structural rule matches that hold another contract, among them a
+     * former released reader frozen with the provenance of the bytes it holds. */
+    kept_matches: z
+      .array(
+        z.strictObject({
+          ...declaration,
+          schema: text,
+          reason: text,
+          frozen_reader: z
+            .strictObject({
+              release: text,
+              provenance: z.union(
+                [
+                  z.strictObject({
+                    commit: z
+                      .string()
+                      .regex(/^[0-9a-f]{40}$/, "a provenance commit is 40 hex digits"),
+                  }),
+                  z.strictObject({
+                    sha256: z
+                      .string()
+                      .regex(/^[0-9a-f]{64}$/, "a provenance sha256 is 64 hex digits"),
+                  }),
+                ],
+                {
+                  error:
+                    "a frozen reader names the provenance of the bytes it holds: {commit: <40 hex digits>} or {sha256: <64 hex digits>}",
+                }
+              ),
+            })
+            .optional(),
+        })
+      )
+      .default([]),
+    notes: z.string().optional(),
+  })
+  .superRefine((entry, context) => {
+    for (const field of ["pin", "record"] as const) {
+      if (entry.compatibility === "replay" && entry[field] === undefined) {
+        context.addIssue({
+          code: "custom",
+          path: [field],
+          message: `compatibility replay requires ${field}`,
+        });
+      } else if (entry.compatibility !== "replay" && entry[field] !== undefined) {
+        context.addIssue({
+          code: "custom",
+          path: [field],
+          message: `only compatibility replay names ${field}`,
+        });
+      }
+    }
+  });
 
 export type Step = z.infer<typeof StepSchema>;
 export type Place = z.infer<typeof PlaceSchema>;
@@ -281,13 +306,14 @@ function issueLines(document: unknown, issues: readonly z.core.$ZodIssue[]): str
 
 /** Every register file of the register `dirs` names in the tree at `root`, a directory at a time
  * in that order and each in name order, parsed. A file that is not YAML, or whose shape is wrong,
- * throws, naming it, and so does every other entry of a register directory: a register file is
- * named `<id>.yaml`, and two files of one id, a fixture's and a production entry's among them,
+ * throws, naming it. A register file is named `<id>.yaml`; another file is allowed only where a
+ * replay entry names it as its pin. Two files of one id, a fixture's and a production entry's,
  * throw, naming both. contracts/register must exist; a fixture root the tree does not hold yet
  * holds no entry. */
 export function loadRegister(root: string, dirs: RegisterDirs = PRODUCTION_REGISTER): Entry[] {
   const entries: Entry[] = [];
   const files = new Map<string, string>();
+  const otherFiles: string[] = [];
   for (const dir of dirs) {
     const absolute = join(root, dir);
     if (!existsSync(absolute)) {
@@ -296,7 +322,11 @@ export function loadRegister(root: string, dirs: RegisterDirs = PRODUCTION_REGIS
     }
     for (const name of readdirSync(absolute).sort()) {
       const file = `${dir}/${name}`;
-      if (!name.endsWith(".yaml") || !statSync(join(root, file)).isFile()) {
+      if (!name.endsWith(".yaml")) {
+        otherFiles.push(file);
+        continue;
+      }
+      if (!statSync(join(root, file)).isFile()) {
         throw new Error(`${file} is not a register file: name each entry's file <id>.yaml`);
       }
       const id = basename(name, ".yaml");
@@ -306,6 +336,12 @@ export function loadRegister(root: string, dirs: RegisterDirs = PRODUCTION_REGIS
       }
       files.set(id, file);
       entries.push(parseRegisterFile(file, readFileSync(join(root, file), "utf8")));
+    }
+  }
+  const pins = new Set(entries.flatMap((entry) => (entry.pin === undefined ? [] : [entry.pin])));
+  for (const file of otherFiles) {
+    if (!pins.has(file) || !isFile(root, file)) {
+      throw new Error(`${file} is not a register file: name each entry's file <id>.yaml`);
     }
   }
   return entries;
@@ -336,10 +372,11 @@ export function parseRegisterFile(file: string, text: string): Entry {
   return { ...parsed.data, file };
 }
 
-/** The fields the case and copy rules read from the base register.
+/** The fields the case, replay and copy rules read from the base register.
  * Key presence is kept before the current reader can default an absent list to []. */
 export interface BaseEntry extends SchemaEntry {
   id: string;
+  compatibility?: string;
   cases: { path: string }[];
   hasCopies: boolean;
   hasCopyLists: boolean;
@@ -366,9 +403,11 @@ export function parseBaseRegisterFile(file: string, contents: string): BaseEntry
   const source = field(document, "source");
   const symbol = field(source, "symbol");
   const rootName = field(document, "root_name");
+  const compatibility = field(document, "compatibility");
   return {
     file,
     id: typeof id === "string" ? id : basename(file, ".yaml"),
+    ...(typeof compatibility === "string" ? { compatibility } : {}),
     cases: list(field(document, "cases")).flatMap((row) => {
       const path = field(row, "path");
       return typeof path === "string" ? [{ path }] : [];

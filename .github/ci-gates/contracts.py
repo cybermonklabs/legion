@@ -20,6 +20,9 @@ GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP) + [fixture_
     (f"{CONTRACTS_REGISTER}/**", f"{CHECK_STEP}: `bun run contracts:check` reads every register file"),
     ("scripts/contracts.ts", f"{CHECK_STEP} runs it"),
     ("scripts/contracts/**", f"{CHECK_STEP} runs its modules, and {at('check', COMMAND_TESTS, CONTRACTS_FILE)} runs its tests"),
+    ("scripts/contracts-replay.test.ts", f"{at('check', COMMAND_TESTS, CONTRACTS_FILE)} runs the replay rules through the fixture register in temporary Git checkouts"),
+    ("contracts/replay/**", f"{CHECK_STEP}: scripts/contracts/replay.ts compares each replay entry's recordings with origin/main; scripts/contracts-replay.test.ts reads the fixture recordings"),
+    ("packages/envoy/contracttest/testdata/register/**", f"{at('check', COMMAND_TESTS, CONTRACTS_FILE)}: the fixture register reads its replay entry and pin"),
     ("tools/contractscan/**", f"{CHECK_STEP}: the copy scan runs its Go half, `GOWORK=off go -C tools run ./contractscan`, from it (`scripts/contracts/declarations.ts#goScan`), and {at('check', COMMAND_TESTS, CONTRACTS_FILE)}'s scan rows run it"),
     ("**/*.go", f"{CHECK_STEP}: the copy scan parses every Go file `git ls-files -z -co --exclude-standard` lists (tools/contractscan)"),
     # The supported suffix glob includes .ts, .mts and .cts without a dead extension-only glob.

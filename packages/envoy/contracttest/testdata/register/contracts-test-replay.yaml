@@ -1,0 +1,16 @@
+id: contracts-test-replay
+family: fixture
+owner: contracts
+release: [legion-envoy-v]
+baseline_path: {none: "a replay fixture: its recordings are the records"}
+source:
+  symbol: packages/envoy/contracttest/internal/replayfixture/replayfixture.go#Record
+  paths: [packages/envoy/contracttest/internal/replayfixture]
+writers:
+  - {path: packages/envoy/contracttest/internal/replayfixture, releases: []}
+readers:
+  - {path: packages/envoy/contracttest/replay_test.go, releases: []}
+  - {path: packages/test-fixtures/src/contracts.test.ts, releases: []}
+compatibility: replay
+pin: packages/envoy/contracttest/testdata/register/contracts-test-replay.pin
+record: go -C packages/envoy run ./contracttest/internal/replayfixture/cmd/record --root ../..

@@ -18,5 +18,7 @@ GATE = gate("test_fixtures", "test-fixtures",
                                       "steps.ts's inputs.ts imports the types of contracts-stamp.ts"),
     (f"{CONTRACTS_REGISTER}/**", f"{at('test-fixtures', TEST_STEP)}: src/contracts.test.ts's loadRegister reads the "
                                  "fixture register, every production register file first"),
+    ("contracts/replay/**", f"{at('test-fixtures', TEST_STEP)}: src/contracts.test.ts replays every recording of the replay fixture entry through its TypeScript reader"),
+    ("packages/envoy/contracttest/testdata/register/**", f"{at('test-fixtures', TEST_STEP)}: src/contracts.test.ts loads the fixture register's replay entry and pin"),
 ) + bun_job("test-fixtures") + bun_test_run("test-fixtures", TEST_STEP)
   + setup_go("test-fixtures", f"{ENVOY}/go.mod"))

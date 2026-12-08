@@ -11,6 +11,7 @@
     "src/**/*.ts",
     "scripts/**/*.ts",
     "../../scripts/contracts.ts",
+    "../../scripts/contracts-replay.test.ts",
     "../../scripts/contracts/**/*.ts"
   ]
 }

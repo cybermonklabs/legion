@@ -120,6 +120,7 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
         (ENVOY, ["./cmd/listener/"], "go test -tags natslive ./cmd/listener/", {"tags": "natslive"}),
     ], workflow=ENVOY_GO_FILE),
 ], reads=reads(
+    ("contracts/replay/**", f"{at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)}: contracttest.Replay reads every recording of the replay fixture entry through its Go reader"),
     (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),
     (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
     (ROUNDTRIPS_SCRIPT, f"run by {ROUNDTRIPS_STARTS} and {ROUNDTRIPS_REPORTS}"),

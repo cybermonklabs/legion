@@ -26,6 +26,7 @@ import { drift, inventory } from "./drift";
 import { goDirectoriesOf, resolveInputs, tsClosure } from "./inputs";
 import { formatProblems, type Problem } from "./problems";
 import { checkRegister, NO_ENTRY } from "./register-check";
+import { replayProblems } from "./replay";
 import { reportProblems } from "./report";
 import { type CopyScan, copyScan } from "./scan";
 import { sourcePathProblems } from "./sources";
@@ -217,6 +218,7 @@ export async function checkContracts(
   const registered = [
     ...checkRegister(root, entries, resolved),
     ...caseProblems(root, entries, dirs),
+    ...replayProblems(root, entries, dirs),
   ];
   const out = mkdtempSync(join(tmpdir(), "contracts-check-"));
   try {

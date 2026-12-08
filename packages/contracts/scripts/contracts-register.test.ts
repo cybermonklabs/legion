@@ -275,6 +275,63 @@ steps:
   }
 });
 
+describe("the replay register fields", () => {
+  test("loads pin and record only for replay, including a named pin beside its entry", () => {
+    const pin = `${FIXTURE_ROOTS[1]}/fixture-replay.pin`;
+    const root = registerTree({
+      [`${FIXTURE_ROOTS[1]}/fixture-replay.yaml`]: `id: fixture-replay
+compatibility: replay
+pin: ${pin}
+record: go run ./record
+`,
+      [pin]: "fixture:replay/test@2\n",
+    });
+    const [entry] = loadRegister(root, FIXTURE_REGISTER);
+    expect(entry?.pin).toBe(pin);
+    expect(entry?.record).toBe("go run ./record");
+    expect(loadRegister(root)).toEqual([]);
+  });
+
+  test.each(["pin", "record"] as const)("refuses replay without %s, naming the field", (field) => {
+    const fields = { pin: "fixture.pin", record: "go run ./record" };
+    const message = refusal(
+      `compatibility: replay\n${Object.entries(fields)
+        .filter(([name]) => name !== field)
+        .map(([name, value]) => `${name}: ${value}\n`)
+        .join("")}`
+    );
+    expect(message).toContain(`at ${field}`);
+    expect(message).toContain("replay");
+  });
+
+  test.each(["pin", "record"] as const)("refuses %s on every other compatibility", (field) => {
+    for (const compatibility of ["oasdiff", "corpus", "cases", '{none: "one reader"}', undefined]) {
+      const message = refusal(
+        `${compatibility === undefined ? "" : `compatibility: ${compatibility}\n`}${field}: fixture\n`
+      );
+      expect(message).toContain(`at ${field}`);
+      expect(message).toContain("only");
+    }
+  });
+
+  test.each(["", "/absolute.pin", "../outside.pin", "pins/../outside.pin"])(
+    "refuses a pin that is not a repository-relative file: %s",
+    (pin) => {
+      expect(
+        refusal(`compatibility: replay\npin: ${JSON.stringify(pin)}\nrecord: go run ./record\n`)
+      ).toContain("at pin");
+    }
+  );
+
+  test("still refuses an unclaimed non-register file beside an entry", () => {
+    const root = registerTree({
+      [`${REGISTER_DIR}/fixture.yaml`]: "id: fixture\n",
+      [`${REGISTER_DIR}/stray.pin`]: "unclaimed\n",
+    });
+    expect(() => loadRegister(root)).toThrow(`${REGISTER_DIR}/stray.pin is not a register file`);
+  });
+});
+
 // The fixture register is the production register with each entry of the two fixture roots
 // beside it, read by the same reader; the production register alone is what `bun run contracts`
 // and `bun run contracts:check` read.

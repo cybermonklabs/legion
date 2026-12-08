@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { runSteps } from "../../../scripts/contracts/steps";
 import { FIXTURE_REGISTER, fileId, loadRegister } from "../../contracts/scripts/contracts-register";
-import { answer, cases, routeOf } from "./contracts";
+import { replayDirectory } from "../../contracts/scripts/contracts-replay";
+import { answer, cases, replay, routeOf } from "./contracts";
 import { temporaryDirectories, temporaryDirectory } from "./temporary-directories";
 
 // The rows of @legion/test-fixtures/contracts, the TypeScript twin of the Go package
@@ -375,5 +376,103 @@ cases(${JSON.stringify(ROUTE_TABLE)}, (input) => {
     expect(output).toContain(` ${listed.length} pass`);
     expect(output).toContain(" 0 fail");
     expect(exitCode).toBe(0);
+  }, 60_000);
+});
+
+describe("the replay pin directory table", () => {
+  cases("packages/test-fixtures/testdata/cases/replay-directory.json", (input) => {
+    if (typeof input !== "string") throw new Error("a pin is a string");
+    return replayDirectory("example", input);
+  });
+});
+
+function readReplayFixture(recording: Uint8Array): void {
+  const value: unknown = JSON.parse(new TextDecoder().decode(recording));
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Object.keys(value).join() !== "pin" ||
+    !("pin" in value) ||
+    typeof value.pin !== "string" ||
+    !["fixture:replay/test@1", "fixture:replay/test@2"].includes(value.pin)
+  ) {
+    throw new Error("the replay fixture reader requires its recorded pin alone");
+  }
+}
+
+describe("replay, on the replay fixture", () => {
+  replay("contracts-test-replay", readReplayFixture);
+
+  test("refuses an array-valued pin through the fixture reader", () => {
+    const recording = new TextEncoder().encode('{"pin":["fixture:replay/test@1"]}');
+    expect(() => readReplayFixture(recording)).toThrow(
+      "the replay fixture reader requires its recorded pin alone"
+    );
+  });
+});
+
+describe("replay", () => {
+  const makeDirectory = temporaryDirectories("test-fixtures-contracts-replay");
+
+  function runRecordings(recordings: Record<string, string>) {
+    const repository = makeDirectory("recordings");
+    mkdirSync(join(repository, ".git"));
+    for (const [path, contents] of Object.entries(recordings)) {
+      const file = join(repository, "contracts/replay/echo", path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, contents);
+    }
+    const file = join(repository, "replay.test.ts");
+    writeFileSync(
+      file,
+      `import { replay } from ${JSON.stringify(join(import.meta.dir, "contracts.ts"))};
+replay("echo", (recording) => {
+  if (new TextDecoder().decode(recording) !== "kept\\n") throw new Error("reader refused bytes");
+});
+`
+    );
+    const report = join(repository, "replay.xml");
+    const done = Bun.spawnSync(
+      [process.execPath, "test", file, "--reporter=junit", `--reporter-outfile=${report}`],
+      { cwd: repository, env: process.env }
+    );
+    return {
+      output: `${done.stdout.toString()}${done.stderr.toString()}`,
+      exitCode: done.exitCode,
+      report: readFileSync(report, "utf8"),
+    };
+  }
+
+  test("runs every version and file without adding or changing bytes", () => {
+    const { output, exitCode, report } = runRecordings({
+      "first/a.txt": "kept\n",
+      "first/b.txt": "kept\n",
+      "second/a.txt": "kept\n",
+    });
+    expect(exitCode).toBe(0);
+    for (const path of ["first/a.txt", "first/b.txt", "second/a.txt"]) {
+      // JUnit retains passing row names even when console output shows failures alone.
+      expect(report).toContain(path);
+    }
+    expect(output).toContain("3 pass");
+  }, 60_000);
+
+  test("fails a reader's refused recording, naming its version and file", () => {
+    const { output, exitCode, report } = runRecordings({
+      "first/answer.txt": "kept\n",
+      "second/refused.txt": "refused\n",
+    });
+    expect(exitCode).not.toBe(0);
+    expect(output).toContain("1 pass");
+    expect(report).toContain("first/answer.txt");
+    expect(output).toContain("(fail) contracts/replay/echo > second/refused.txt");
+    expect(output).toContain("contracts/replay/echo/second/refused.txt: reader refused bytes");
+  }, 60_000);
+
+  test("fails an id with no recordings, naming it", () => {
+    const { output, exitCode } = runRecordings({});
+    expect(exitCode).not.toBe(0);
+    expect(output).toContain("contracts/replay/echo");
+    expect(output).toContain("no recordings");
   }, 60_000);
 });

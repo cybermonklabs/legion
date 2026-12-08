@@ -144,7 +144,7 @@ jobs:
       - name: Write the generated contract files
         run: bun run contracts
       - name: Test the contracts command
-        run: .github/scripts/bun_test_run.py contracts-command bun test ./scripts/contracts/
+        run: .github/scripts/bun_test_run.py contracts-command bun test ./scripts/contracts/ ./scripts/contracts-replay.test.ts
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       - name: Test the independent Go contract reader
