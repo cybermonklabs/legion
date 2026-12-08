@@ -13,6 +13,8 @@ Neither guard nor default comes from a deparser, and the proof executes no store
 A trigger replacement can keep its OID while a deparser reads a newer guard outside that snapshot.
 It models SQL TRUE, FALSE and NULL separately from unsupported or unknown expressions, and refuses unknown input anywhere in a guard.
 Only plain text constants, deterministic text equality, identity text casts and the supported boolean/null tests are modeled.
-Within the unreviewed-body fallback, every enabled BEFORE ROW INSERT trigger must also be non-firing, since a bounded-body review does not promise preservation of guard inputs; a table whose enabled triggers are all reviewed keeps its reviewed-body admission.
+Within the unreviewed-body fallback, every enabled BEFORE ROW INSERT trigger must also be non-firing, unless its reviewed entry explicitly claims that the body returns NEW unchanged (`preservesNew`, false by default), since a bounded-body review alone does not promise preservation of guard inputs; a table whose enabled triggers are all reviewed keeps its reviewed-body admission.
+An admission's report keeps the neutral list of enabled triggers and, beside it, names each unreviewed row trigger the proof showed cannot run for every admitted statement, with its reason: by event for one whose events exclude INSERT, or by guard for one whose stored guard is FALSE or NULL for every row.
+A reviewed trigger, a preserving BEFORE ROW one included, is never named as non-firing.
 Unreviewed statement triggers, partition/inheritance routing and unsupported type, operator, cast or collation semantics remain refused under this fallback.
 `packages/envoy/cmd/dispatch/README.md`, “Pre-deploy census”, describes the admission and refusal rules.

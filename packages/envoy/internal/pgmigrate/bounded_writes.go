@@ -53,13 +53,31 @@ type writeReading struct {
 }
 
 // boundedVerdict is what boundedWrites answers for one table: where it admits the table, the
-// number of the migration's statements that touch it, each a bounded write, and the table's
-// enabled triggers; where it does not, why, in words that follow "and".
+// number of the migration's statements that touch it, each a bounded write, the table's enabled
+// triggers, and nonFiringTriggers, those of them whose bodies are unreviewed and that the proof
+// showed cannot run for any statement it admits; where it does not, why, in words that follow
+// "and".
 type boundedVerdict struct {
-	statements int
-	triggers   []string
-	why        string
+	statements        int
+	triggers          []string
+	nonFiringTriggers []nonFiringTrigger
+	why               string
 }
+
+// nonFiringTrigger is one unreviewed row trigger of a table admitted for bounded writes that the
+// proof showed cannot run for any statement the migration admits, and reason, how: by event,
+// where its events hold no INSERT (nonFiringByEvent), or by guard, where its stored WHEN condition
+// is FALSE or NULL for every inserted row (nonFiringByGuard). A reviewed trigger is never one,
+// whatever its body does: its admission is its review.
+type nonFiringTrigger struct {
+	name, reason string
+}
+
+// The reasons of a nonFiringTrigger, as the report prints them after the trigger's name.
+const (
+	nonFiringByEvent = "by event"
+	nonFiringByGuard = "by guard"
+)
 
 // boundedWrites says whether table, found by oid above the size limit, is admitted for bounded
 // writes. Every parsed write target is resolved by identity, including data-modifying CTEs, while
@@ -120,7 +138,10 @@ type boundedVerdict struct {
 // catalog stores them (pg_trigger.tgtype and tgqual, pg_attrdef.adbin) and read in the census's
 // own snapshot, with no deparser (readInstalledGuards), that no unread body can run
 // (nonFiringInsert). This proof also excludes every BEFORE ROW trigger that could change NEW
-// before another guard sees it.
+// before another guard sees it: each must be non-firing too, unless its reviewedTriggers entry
+// claims that its body leaves NEW as it found it (preservesNew). The verdict of an admission
+// names each unreviewed row trigger the proof showed cannot run (nonFiringTriggers), which the
+// report prints with its reason.
 // A foreign key of the table checks each written row against the table it references, by that
 // table's key, and the census reads that table as one the key reaches. A statement that only reads
 // the table, a select of it or an insert into another table from it, is no touch (TouchedTables),
@@ -215,6 +236,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	case facts.rowSecurity:
 		return boundedVerdict{why: table + " has row-level security, whose policies can read any table for each row a write meets"}, nil
 	}
+	var nonFiring []nonFiringTrigger
 	if unreviewed != "" {
 		var guards *installedGuards
 		for _, number := range touching {
@@ -234,19 +256,28 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 				return boundedVerdict{why: fmt.Sprintf("%s; statement %d of the migration: %s", unreviewed, number+1, why)}, err
 			}
 		}
+		// Every touching statement is an insert that nonFiringInsert passed, so each trigger
+		// readInstalledGuards attributed is shown unable to run for every one of them.
+		nonFiring = guards.nonFiring
 	}
 	if w.admittedOIDs == nil {
 		w.admittedOIDs = make(map[uint32]bool)
 	}
 	w.admittedOIDs[oid] = true
-	return boundedVerdict{statements: len(touching), triggers: facts.triggers}, nil
+	return boundedVerdict{statements: len(touching), triggers: facts.triggers, nonFiringTriggers: nonFiring}, nil
 }
 
 // reviewedTrigger is one enabled trigger boundedWrites admits a table above the limit beside: the
 // table, the trigger's name, and why its body reads and writes a bounded number of rows for each
-// row a bounded write writes.
+// row a bounded write writes. preservesNew is a second claim, false unless an entry sets it: that
+// a person read the body of the trigger, a BEFORE ROW one, and found that it returns NEW with
+// every column as it found it, so a later trigger's WHEN condition reads the values the insert
+// gave. A bounded-body review alone claims no preservation. An entry that sets it pins the
+// definition and body it read as every entry does, by a store's own test
+// (TestTheReviewedTriggersAreTheOnesTheStoreHolds).
 type reviewedTrigger struct {
 	table, trigger, bounded string
+	preservesNew            bool
 }
 
 // reviewedTriggers names bodies the census admits as bounded. A trigger can read any table, and
@@ -315,9 +346,19 @@ func unreviewedTriggers(table string, triggers []string, reviewed []reviewedTrig
 }
 
 func isReviewed(reviewed []reviewedTrigger, table, trigger string) bool {
-	return slices.ContainsFunc(reviewed, func(entry reviewedTrigger) bool {
+	_, found := reviewedEntry(reviewed, table, trigger)
+	return found
+}
+
+// reviewedEntry is reviewed's entry of table's trigger, found false where it holds none.
+func reviewedEntry(reviewed []reviewedTrigger, table, trigger string) (reviewedTrigger, bool) {
+	at := slices.IndexFunc(reviewed, func(entry reviewedTrigger) bool {
 		return entry.table == table && entry.trigger == trigger
 	})
+	if at < 0 {
+		return reviewedTrigger{}, false
+	}
+	return reviewed[at], true
 }
 
 // statementKinds name, for a refusal, the kinds of statement that touch a table and are no bounded

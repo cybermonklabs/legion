@@ -413,8 +413,9 @@ func maxFieldNumber(md protoreflect.MessageDescriptor) protoreflect.FieldNumber 
 // later PostgreSQL grammar or libpg_query adds is refused until a caller reads it. This test holds
 // the reader's registry to the fixture lists (use, kind, and field JSONNames), requires each real
 // parsed node at its recorded path to be admitted, and requires every declared field outside each
-// list to be refused. For every list with no outside field, it builds a test-only descriptor with
-// one more declared field, proving that admits refuses a newly declared field by descriptor name.
+// list to be refused. It holds the kinds that declare no field outside their list to an expected
+// set, in the fixtures' order, and for each of them builds a test-only descriptor with one more
+// declared field, proving that admits refuses a newly declared field by descriptor name.
 func TestTheTypedReaderRefusesAFieldOutsideItsList(t *testing.T) {
 	t.Parallel()
 
@@ -464,6 +465,12 @@ func TestTheTypedReaderRefusesAFieldOutsideItsList(t *testing.T) {
 		}
 	}
 
+	wantZeroOutside := []string{
+		"A_Const", "RangeVar", "InsertStmt", "InferClause", "List",
+		"UpdateStmt", "A_Expr", "ColumnRef", "TypeCast",
+	}
+	var gotZeroOutside []string
+
 	for _, want := range allowListFixtures {
 		md := pg_query.File_pg_query_proto.Messages().ByName(protoreflect.Name(want.kind))
 		if md == nil {
@@ -475,6 +482,9 @@ func TestTheTypedReaderRefusesAFieldOutsideItsList(t *testing.T) {
 			if !slices.Contains(want.fields, fd.JSONName()) {
 				outside = append(outside, fd)
 			}
+		}
+		if len(outside) == 0 {
+			gotZeroOutside = append(gotZeroOutside, want.kind)
 		}
 		t.Run(want.use, func(t *testing.T) {
 			list := registered[want.use]
@@ -570,6 +580,10 @@ func TestTheTypedReaderRefusesAFieldOutsideItsList(t *testing.T) {
 				t.Errorf("use %q (%s): dynamicpb message with extra declared field %q set was admitted", want.use, want.kind, extraField)
 			}
 		})
+	}
+
+	if !slices.Equal(gotZeroOutside, wantZeroOutside) {
+		t.Errorf("zero-outside kinds = %v, want %v", gotZeroOutside, wantZeroOutside)
 	}
 }
 

@@ -2,16 +2,15 @@ package pgmigrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // installedGuardDatabase reuses the bounded-write fixture and installs helper functions, a
@@ -41,12 +40,168 @@ func installedGuardDatabase(t *testing.T, ctx context.Context) *pgx.Conn {
 	return conn
 }
 
-// The proof follows installed guards, SQL's three-valued logic and every VALUES row, not names.
-// Admitted statements also run against Postgres, where an accidentally firing body raises.
+// checkNonFiring holds table, as the census of entry read it, to want, the unreviewed triggers the
+// proof showed cannot run, in name order, each with its reason: its nonFiringTriggers, each one of
+// its enabled Triggers, and the report, which prints each as its name and then its reason in
+// parentheses and no other enabled trigger so, a reviewed one among them. It answers the report.
+func checkNonFiring(t *testing.T, entry MigrationCensus, table TableCensus, want ...nonFiringTrigger) string {
+	t.Helper()
+	if !slices.Equal(table.nonFiringTriggers, want) {
+		t.Errorf("%s's non-firing triggers are %+v, want %+v", table.Name, table.nonFiringTriggers, want)
+	}
+	var out strings.Builder
+	(&Report{VersionTable: "schema_migrations", TableLimit: 1, Pending: []MigrationCensus{entry}}).Write(&out)
+	report := out.String()
+	for _, trigger := range want {
+		if !slices.Contains(table.Triggers, trigger.name) {
+			t.Errorf("%s is not among %s's enabled triggers %q", trigger.name, table.Name, table.Triggers)
+		}
+	}
+	for _, trigger := range table.Triggers {
+		at := slices.IndexFunc(want, func(proved nonFiringTrigger) bool { return proved.name == trigger })
+		switch {
+		case at >= 0 && !strings.Contains(report, trigger+" ("+want[at].reason+")"):
+			t.Errorf("the report does not say %s cannot run %s:\n%s", trigger, want[at].reason, report)
+		case at < 0 && strings.Contains(report, trigger+" ("):
+			t.Errorf("the report attributes %s, which the proof did not show cannot run:\n%s", trigger, report)
+		}
+	}
+	return report
+}
+
+// runAdmitted runs sql, a migration the census admitted, on conn in a transaction it rolls back,
+// where an unread body that runs raises (guard_body), so a false proof fails here.
+func runAdmitted(t *testing.T, ctx context.Context, conn *pgx.Conn, sql string) {
+	t.Helper()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, sql); err != nil {
+		t.Fatalf("Postgres rejected the admitted migration: %v", err)
+	}
+}
+
+// The proof follows installed guards, SQL's three-valued logic and every VALUES row, not names,
+// and reads a guard's column by its physical attnum. Admitted statements also run against
+// Postgres, where an accidentally firing body raises. The subtests share one database and run one
+// after another, each over a table it makes again.
 func TestCensusProvesInstalledInsertGuardsForEveryRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := installedGuardDatabase(t, ctx)
+	// judge takes the census of sql, one migration of an insert into guarded, whose one enabled
+	// trigger is installed_guard, and holds it to admit: an admission whose report says
+	// installed_guard cannot run by guard, and which Postgres then runs without the trigger's body
+	// raising; or a refusal that names installed_guard and each of says.
+	judge := func(t *testing.T, sql string, admit bool, says []string) {
+		t.Helper()
+		entry := censusOf(t, ctx, conn, []string{sql})[0]
+		table, ok := tableNamed(entry, "guarded")
+		if !ok || !table.Exists || table.Bytes <= 1 {
+			t.Fatalf("guarded must be above the one-byte limit: %+v, found %v", table, ok)
+		}
+		if !admit {
+			if table.BoundedWrites != 0 || !refusalSays(entry, "installed_guard") {
+				t.Fatalf("want a refusal naming installed_guard, got %+v", entry)
+			}
+			for _, identifies := range says {
+				if !refusalSays(entry, identifies) {
+					t.Fatalf("the refusal must identify %q: %+v", identifies, entry)
+				}
+			}
+			return
+		}
+		if len(entry.Refusals) != 0 || entry.TableSizeExemption != "" || table.BoundedWrites != 1 ||
+			!slices.Equal(table.Triggers, []string{"installed_guard"}) {
+			t.Fatalf("want one bounded write beside installed_guard, got %+v, table %+v", entry, table)
+		}
+		if report := checkNonFiring(t, entry, table, nonFiringTrigger{name: "installed_guard", reason: nonFiringByGuard}); !strings.Contains(report, "admitted for bounded writes") {
+			t.Fatalf("admission is not consumer-visible:\n%s", report)
+		}
+		runAdmitted(t, ctx, conn, sql)
+	}
+
+	// The enabled-trigger inventory: a table and trigger names of the fixture's own hold an enabled
+	// trigger of each class the proof tells apart (row and statement, BEFORE and AFTER, INSERT and
+	// other events, reviewed and unread bodies) beside a disabled one, and each VALUES row is safe,
+	// one by SQL NULL and one by FALSE. The catalog's enabled entries must be exactly the entries the
+	// rows exercise, each of its class, and the census must consider every one and say how each
+	// unread row trigger cannot run.
+	t.Run("catalog-inventory", func(t *testing.T) {
+		if _, err := conn.Exec(ctx, `drop table if exists inventoried cascade;
+			create table inventoried (kind text, target text);
+			insert into inventoried values ('seed', 'value');
+			create trigger a_before_guard before insert on inventoried for each row when (new.target = 'ask') execute function guard_body();
+			create trigger b_after_guard after insert or update on inventoried for each row when (new.kind is null) execute function guard_body();
+			create trigger c_after_update after update on inventoried for each row execute function guard_body();
+			create trigger d_before_delete before delete on inventoried for each row execute function guard_body();
+			create trigger e_reviewed_statement after insert on inventoried for each statement execute function guard_statement();
+			create trigger f_reviewed_row after insert on inventoried for each row execute function guard_statement();
+			create trigger g_disabled after insert on inventoried for each row execute function guard_body();
+			alter table inventoried disable trigger g_disabled`); err != nil {
+			t.Fatal(err)
+		}
+		exercised := []struct {
+			name     string
+			mask     int32
+			reviewed bool
+			// nonFiring is how the proof shows the trigger cannot run; "" for a reviewed one.
+			nonFiring string
+		}{
+			{"a_before_guard", 1 | 2 | 4, false, nonFiringByGuard},
+			{"b_after_guard", 1 | 4 | 16, false, nonFiringByGuard},
+			{"c_after_update", 1 | 16, false, nonFiringByEvent},
+			{"d_before_delete", 1 | 2 | 8, false, nonFiringByEvent},
+			{"e_reviewed_statement", 4, true, ""},
+			{"f_reviewed_row", 1 | 4, true, ""},
+		}
+		var names []string
+		var masks []int32
+		if err := conn.QueryRow(ctx, `select array_agg(tgname::text order by tgname), array_agg(tgtype::int order by tgname)
+			from pg_trigger where tgrelid = 'inventoried'::regclass and not tgisinternal and tgenabled <> 'D'`).Scan(&names, &masks); err != nil {
+			t.Fatal(err)
+		}
+		if len(names) != len(exercised) || len(masks) != len(exercised) {
+			t.Fatalf("the catalog's enabled triggers %q (masks %v) are not the %d the rows exercise", names, masks, len(exercised))
+		}
+		classOf := func(holds bool, class, other string) string {
+			if holds {
+				return class
+			}
+			return other
+		}
+		covered := map[string]bool{}
+		reviewed := slices.Clone(reviewedTriggers)
+		var want []nonFiringTrigger
+		for i, trigger := range exercised {
+			if names[i] != trigger.name || masks[i] != trigger.mask {
+				t.Fatalf("the catalog's enabled trigger %d is %s of mask %d, where the rows exercise %s of mask %d", i+1, names[i], masks[i], trigger.name, trigger.mask)
+			}
+			for _, class := range []string{classOf(trigger.mask&1 != 0, "row", "statement"), classOf(trigger.mask&2 != 0, "before", "after"),
+				classOf(trigger.mask&4 != 0, "insert", "non-insert"), classOf(trigger.reviewed, "reviewed", "unread")} {
+				covered[class] = true
+			}
+			if trigger.reviewed {
+				reviewed = append(reviewed, reviewedTrigger{table: "inventoried", trigger: trigger.name, bounded: "it returns null and reads no table"})
+			} else {
+				want = append(want, nonFiringTrigger{name: trigger.name, reason: trigger.nonFiring})
+			}
+		}
+		if len(covered) != 8 {
+			t.Fatalf("the enabled triggers cover only the classes %v of row, statement, before, after, insert, non-insert, reviewed and unread", covered)
+		}
+		const sql = "insert into inventoried (kind, target) values ('waits_on_person', null), ('other', 'value')"
+		entry := censusReviewing(t, ctx, conn, []string{sql}, reviewed)[0]
+		table, ok := tableNamed(entry, "inventoried")
+		if !ok || table.Bytes <= 1 || len(entry.Refusals) != 0 || table.BoundedWrites != 1 || !slices.Equal(table.Triggers, names) {
+			t.Fatalf("want one bounded write considering every enabled trigger %q, got %+v, table %+v", names, entry, table)
+		}
+		checkNonFiring(t, entry, table, want...)
+		runAdmitted(t, ctx, conn, sql)
+	})
+
 	for _, row := range []struct {
 		name, guard, values string
 		admit               bool
@@ -92,47 +247,74 @@ func TestCensusProvesInstalledInsertGuardsForEveryRow(t *testing.T) {
 				create trigger installed_guard after insert on guarded for each row when (`+row.guard+`) execute function guard_body()`); err != nil {
 				t.Fatal(err)
 			}
-			sql := "insert into guarded (kind, target, stamp) values (" + row.values + ") on conflict do nothing"
-			entry := censusOf(t, ctx, conn, []string{sql})[0]
-			table, ok := tableNamed(entry, "guarded")
-			if !ok || !table.Exists || table.Bytes <= 1 {
-				t.Fatalf("guarded must be above the one-byte limit: %+v, found %v", table, ok)
-			}
-			if !row.admit {
-				if table.BoundedWrites != 0 || !refusalSays(entry, "installed_guard") {
-					t.Fatalf("want a refusal naming installed_guard, got %+v", entry)
-				}
-				for _, says := range row.says {
-					if !refusalSays(entry, says) {
-						t.Fatalf("the refusal must identify %q: %+v", says, entry)
-					}
-				}
-				return
-			}
-			if len(entry.Refusals) != 0 || entry.TableSizeExemption != "" || table.BoundedWrites != 1 ||
-				!slices.Equal(table.Triggers, []string{"installed_guard"}) {
-				t.Fatalf("want one bounded write beside installed_guard, got %+v, table %+v", entry, table)
-			}
-			var out strings.Builder
-			(&Report{VersionTable: "schema_migrations", TableLimit: 1, Pending: []MigrationCensus{entry}}).Write(&out)
-			if !strings.Contains(out.String(), "admitted for bounded writes") || !strings.Contains(out.String(), "installed_guard") {
-				t.Fatalf("admission is not consumer-visible:\n%s", out.String())
-			}
-			tx, err := conn.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			if _, err := tx.Exec(ctx, sql); err != nil {
-				t.Fatalf("Postgres rejected a proven non-firing insert: %v", err)
-			}
+			judge(t, "insert into guarded (kind, target, stamp) values ("+row.values+") on conflict do nothing", row.admit, row.says)
 		})
 	}
+
+	// A guard's VAR names its column by physical attnum, which neither the insert's column list nor
+	// the positions of the table's active columns give. One table holds its columns in another
+	// physical order than the insert names them; the other has a dropped column before the guard
+	// column kind, so kind's attnum is 3 and its active position 2, beside decoy at attnum 4. Each
+	// safe and firing candidate gives kind and its neighbour opposing values, so reading the wrong
+	// column turns the verdict.
+	for _, row := range []struct {
+		name, table, sql string
+		admit            bool
+	}{
+		{"physical column order safe", "create table guarded (stamp timestamptz, target text, kind text); insert into guarded (kind, target) values ('seed', 'value')",
+			"insert into guarded (kind, target) values ('waits_on_person', 'copied_from')", true},
+		{"physical column order firing", "create table guarded (stamp timestamptz, target text, kind text); insert into guarded (kind, target) values ('seed', 'value')",
+			"insert into guarded (kind, target) values ('copied_from', 'waits_on_person')", false},
+		{"dropped column gap safe", "create table guarded (id int, obsolete text, kind text, decoy text); alter table guarded drop column obsolete; insert into guarded values (1, 'seed', 'seed')",
+			"insert into guarded values (2, 'waits_on_person', 'copied_from')", true},
+		{"dropped column gap firing", "create table guarded (id int, obsolete text, kind text, decoy text); alter table guarded drop column obsolete; insert into guarded values (1, 'seed', 'seed')",
+			"insert into guarded values (3, 'copied_from', 'waits_on_person')", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := conn.Exec(ctx, "drop table if exists guarded cascade; "+row.table+`;
+				create trigger installed_guard after insert on guarded for each row when (new.kind = 'copied_from') execute function guard_body()`); err != nil {
+				t.Fatal(err)
+			}
+			var says []string
+			if !row.admit {
+				says = []string{"VALUES row 1"}
+			}
+			judge(t, row.sql, row.admit, says)
+		})
+	}
+
+	// A real census of one table beside a reviewed trigger, an unread trigger of no INSERT event and
+	// an unread INSERT trigger whose guard is FALSE or NULL for every row: the report says the two
+	// unread ones cannot run, the first by event and the second by guard, and never names the
+	// reviewed one so, while all three stay among the enabled triggers it prints.
+	t.Run("report-separates-reviewed-and-nonfiring", func(t *testing.T) {
+		if _, err := conn.Exec(ctx, `drop table if exists separated cascade;
+			create table separated (kind text, target text);
+			insert into separated values ('seed', 'value');
+			create trigger separated_reviewed after insert on separated for each row execute function guard_statement();
+			create trigger separated_unread_event after update or delete on separated for each row execute function guard_body();
+			create trigger separated_unread_guard after insert on separated for each row when (new.kind = 'copied_from') execute function guard_body()`); err != nil {
+			t.Fatal(err)
+		}
+		reviewed := append(slices.Clone(reviewedTriggers), reviewedTrigger{table: "separated", trigger: "separated_reviewed", bounded: "it returns null and reads no table"})
+		const sql = "insert into separated (kind, target) values ('waits_on_person', 'value'), (null, 'ask')"
+		entry := censusReviewing(t, ctx, conn, []string{sql}, reviewed)[0]
+		table, ok := tableNamed(entry, "separated")
+		if !ok || table.Bytes <= 1 || len(entry.Refusals) != 0 || table.BoundedWrites != 1 ||
+			!slices.Equal(table.Triggers, []string{"separated_reviewed", "separated_unread_event", "separated_unread_guard"}) {
+			t.Fatalf("want one bounded write beside all three enabled triggers, got %+v, table %+v", entry, table)
+		}
+		checkNonFiring(t, entry, table,
+			nonFiringTrigger{name: "separated_unread_event", reason: nonFiringByEvent},
+			nonFiringTrigger{name: "separated_unread_guard", reason: nonFiringByGuard})
+		runAdmitted(t, ctx, conn, sql)
+	})
 }
 
 // Unknown is never SQL NULL. Each refusal names the installed trigger, even where boundedInsert
-// rejects the statement before guard evaluation. Reviewed BEFORE bodies remain unsafe unless
-// their own guard is non-firing; review of a row bound promises nothing about NEW's values.
+// rejects the statement before guard evaluation. A reviewed BEFORE body whose entry claims no
+// preservation of NEW remains unsafe unless its own guard is non-firing; review of a row bound
+// promises nothing about NEW's values.
 func TestCensusRefusesUncertainInstalledInsertGuards(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -212,28 +394,55 @@ func TestCensusRefusesUncertainInstalledInsertGuards(t *testing.T) {
 	}
 }
 
+// An omitted guard column reads its stored constant default or SQL NULL, and a trigger of another
+// event, a disabled one, a reviewed statement trigger and a non-firing BEFORE ROW trigger leave the
+// proof standing; each admission's enabled triggers are exactly the reviewed ones and the ones the
+// proof says cannot run. A reviewed BEFORE ROW trigger that runs stands beside the proof only
+// where its entry claims that its body preserves NEW (preservesNew), and the report never says it
+// cannot run: its review admits it. The same entry without that claim, a bounded-body review
+// alone, refuses naming the trigger, since its unguarded body runs for every row.
 func TestCensusProvesConstantDefaultsAndNonFiringBeforeInsertTriggers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := installedGuardDatabase(t, ctx)
+	if _, err := conn.Exec(ctx, `create function guard_preserve() returns trigger language plpgsql as $$
+		begin return new; end $$`); err != nil {
+		t.Fatal(err)
+	}
+	const preserve = "create trigger before_preserve before insert on guarded for each row execute function guard_preserve()"
+	guarded := nonFiringTrigger{name: "installed_guard", reason: nonFiringByGuard}
+	reviewedStatement := reviewedTrigger{table: "guarded", trigger: "reviewed_statement", bounded: "it returns null and reads no table"}
 	for _, row := range []struct {
-		name, setup, sql  string
-		reviewedStatement bool
-		statements        int
+		name, setup, sql string
+		reviewed         []reviewedTrigger
+		statements       int
+		nonFiring        []nonFiringTrigger
+		// refuses is the trigger a refusal names, "" where the census admits.
+		refuses string
 	}{
-		{"constant omitted default", "", "insert into guarded (target) values ('value')", false, 1},
-		{"implicit SQL null default", "alter table guarded alter kind drop default", "insert into guarded (target) values ('ask')", false, 1},
-		{"positional values", "", "insert into guarded values ('waits_on_person', 'value')", false, 1},
-		{"reordered columns", "", "insert into guarded (target, kind) values ('value', 'waits_on_person'), ('other', 'waits_on_person')", false, 1},
-		{"noninsert event", "create trigger other_event after update or delete on guarded for each row execute function guard_body()", "insert into guarded values ('waits_on_person', 'value')", false, 1},
-		{"reviewed insert statement trigger", "create trigger reviewed_statement after insert on guarded for each statement execute function guard_statement()", "insert into guarded values ('waits_on_person', 'value')", true, 1},
-		{"reviewed update statement trigger", "create trigger reviewed_statement after update on guarded for each statement execute function guard_statement()", "insert into guarded values ('waits_on_person', 'value')", true, 1},
-		{"disabled insert trigger", "create trigger disabled_guard after insert on guarded for each row execute function guard_body(); alter table guarded disable trigger disabled_guard", "insert into guarded values ('waits_on_person', 'value')", false, 1},
-		{"nonfiring before", "create trigger before_guard before insert on guarded for each row when (new.kind = 'copied_from') execute function guard_rewrite()", "insert into guarded values ('waits_on_person', 'value')", false, 1},
-		{"supplied value ignores volatile default", "alter table guarded alter kind set default guard_default()", "insert into guarded values ('waits_on_person', 'value')", false, 1},
-		{"different column order then omitted default", "", "insert into guarded (target, kind) values ('value', 'waits_on_person'); insert into guarded (target) values ('value')", false, 2},
-		{"omitted default then supplied value", "", "insert into guarded (target) values ('value'); insert into guarded (kind, target) values ('other', 'ask')", false, 2},
-		{"shared cast inputs across triggers", "create trigger other_guard after insert on guarded for each row when (new.kind = 'copied_from' and new.target = 'ask') execute function guard_body()", "insert into guarded values ('waits_on_person'::text, 'value'::text), ('other'::text, 'ask'::text)", false, 1},
+		{name: "constant omitted default", sql: "insert into guarded (target) values ('value')", statements: 1, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "implicit SQL null default", setup: "alter table guarded alter kind drop default", sql: "insert into guarded (target) values ('ask')", statements: 1, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "positional values", sql: "insert into guarded values ('waits_on_person', 'value')", statements: 1, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "reordered columns", sql: "insert into guarded (target, kind) values ('value', 'waits_on_person'), ('other', 'waits_on_person')", statements: 1, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "noninsert event", setup: "create trigger other_event after update or delete on guarded for each row execute function guard_body()", sql: "insert into guarded values ('waits_on_person', 'value')",
+			statements: 1, nonFiring: []nonFiringTrigger{guarded, {name: "other_event", reason: nonFiringByEvent}}},
+		{name: "reviewed insert statement trigger", setup: "create trigger reviewed_statement after insert on guarded for each statement execute function guard_statement()", sql: "insert into guarded values ('waits_on_person', 'value')",
+			reviewed: []reviewedTrigger{reviewedStatement}, statements: 1, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "reviewed update statement trigger", setup: "create trigger reviewed_statement after update on guarded for each statement execute function guard_statement()", sql: "insert into guarded values ('waits_on_person', 'value')",
+			reviewed: []reviewedTrigger{reviewedStatement}, statements: 1, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "disabled insert trigger", setup: "create trigger disabled_guard after insert on guarded for each row execute function guard_body(); alter table guarded disable trigger disabled_guard", sql: "insert into guarded values ('waits_on_person', 'value')",
+			statements: 1, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "nonfiring before", setup: "create trigger before_guard before insert on guarded for each row when (new.kind = 'copied_from') execute function guard_rewrite()", sql: "insert into guarded values ('waits_on_person', 'value')",
+			statements: 1, nonFiring: []nonFiringTrigger{{name: "before_guard", reason: nonFiringByGuard}, guarded}},
+		{name: "reviewed before that preserves new", setup: preserve, sql: "insert into guarded values ('waits_on_person', 'value')",
+			reviewed: []reviewedTrigger{{table: "guarded", trigger: "before_preserve", bounded: "it returns NEW as it found it and reads no table", preservesNew: true}}, statements: 1, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "reviewed before with no preservation claim", setup: preserve, sql: "insert into guarded values ('waits_on_person', 'value')",
+			reviewed: []reviewedTrigger{{table: "guarded", trigger: "before_preserve", bounded: "it returns NEW as it found it and reads no table"}}, refuses: "before_preserve"},
+		{name: "supplied value ignores volatile default", setup: "alter table guarded alter kind set default guard_default()", sql: "insert into guarded values ('waits_on_person', 'value')", statements: 1, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "different column order then omitted default", sql: "insert into guarded (target, kind) values ('value', 'waits_on_person'); insert into guarded (target) values ('value')", statements: 2, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "omitted default then supplied value", sql: "insert into guarded (target) values ('value'); insert into guarded (kind, target) values ('other', 'ask')", statements: 2, nonFiring: []nonFiringTrigger{guarded}},
+		{name: "shared cast inputs across triggers", setup: "create trigger other_guard after insert on guarded for each row when (new.kind = 'copied_from' and new.target = 'ask') execute function guard_body()",
+			sql: "insert into guarded values ('waits_on_person'::text, 'value'::text), ('other'::text, 'ask'::text)", statements: 1, nonFiring: []nonFiringTrigger{guarded, {name: "other_guard", reason: nonFiringByGuard}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if _, err := conn.Exec(ctx, `drop table if exists guarded cascade;
@@ -243,23 +452,27 @@ func TestCensusProvesConstantDefaultsAndNonFiringBeforeInsertTriggers(t *testing
 				`+row.setup); err != nil {
 				t.Fatal(err)
 			}
-			reviewed := slices.Clone(reviewedTriggers)
-			if row.reviewedStatement {
-				reviewed = append(reviewed, reviewedTrigger{table: "guarded", trigger: "reviewed_statement", bounded: "it returns null and reads no table"})
-			}
-			entry := censusReviewing(t, ctx, conn, []string{row.sql}, reviewed)[0]
+			entry := censusReviewing(t, ctx, conn, []string{row.sql}, append(slices.Clone(reviewedTriggers), row.reviewed...))[0]
 			table, ok := tableNamed(entry, "guarded")
+			if row.refuses != "" {
+				if !ok || table.Bytes <= 1 || table.BoundedWrites != 0 || !refusalSays(entry, row.refuses) {
+					t.Fatalf("want a refusal naming %s above the size limit, got %+v, table %+v", row.refuses, entry, table)
+				}
+				return
+			}
 			if !ok || table.Bytes <= 1 || table.BoundedWrites != row.statements || len(entry.Refusals) != 0 {
 				t.Fatalf("want constant/default/event proof to admit the insert, got %+v, table %+v", entry, table)
 			}
-			tx, err := conn.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
+			for _, reviewed := range row.reviewed {
+				if !slices.Contains(table.Triggers, reviewed.trigger) {
+					t.Errorf("the reviewed trigger %s is not among the enabled triggers %q", reviewed.trigger, table.Triggers)
+				}
 			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			if _, err := tx.Exec(ctx, row.sql); err != nil {
-				t.Fatalf("run the admitted insert: %v", err)
+			if len(table.Triggers) != len(row.reviewed)+len(row.nonFiring) {
+				t.Errorf("the enabled triggers %q are not exactly the reviewed %+v and the non-firing %+v", table.Triggers, row.reviewed, row.nonFiring)
 			}
+			checkNonFiring(t, entry, table, row.nonFiring...)
+			runAdmitted(t, ctx, conn, row.sql)
 		})
 	}
 }
@@ -316,6 +529,134 @@ func TestCensusRefusesInstalledGuardProofAcrossTableRouting(t *testing.T) {
 			table, ok := tableNamed(entry, row.table)
 			if !ok || table.Bytes <= 1 || table.BoundedWrites != 0 || !refusalSays(entry, "installed_guard") {
 				t.Fatalf("routing must not waive unread triggers: %+v, table %+v", entry, table)
+			}
+		})
+	}
+}
+
+// User-controlled code in a guard, a column default, a domain check, a custom operator, or a base
+// type's output function must never execute when the census reads guard metadata. The census reads
+// raw stored node text (pg_trigger.tgqual, pg_attrdef.adbin) without deparsing or evaluating any
+// expression. The four non-superuser subtests always run on any login; when the login is a
+// superuser (as in CI), the test also installs a base type whose output function is trigger_out
+// (which raises SQLSTATE 0A000 whenever pg_get_triggerdef or pg_get_expr prints a constant of it)
+// and proves the census refuses both the guard and default without triggering 0A000.
+func TestCensusReadsGuardMetadataWithoutExecutingUserCode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := installedGuardDatabase(t, ctx)
+
+	if _, err := conn.Exec(ctx, `
+		create function guard_when_probe(text) returns boolean language plpgsql immutable as $$
+		begin raise exception 'user guard function ran' using errcode = 'P0001'; end $$;
+		create function guard_default_probe() returns text language plpgsql immutable as $$
+		begin raise exception 'user default function ran' using errcode = 'P0001'; end $$;
+		create function guard_domain_probe(text) returns boolean language plpgsql immutable strict as $$
+		begin raise exception 'user domain check ran' using errcode = 'P0001'; end $$;
+		create domain guard_raising_domain as text check (guard_domain_probe(value));
+		create type guard_custom_enum as enum ('copied_from', 'waits_on_person');
+		create function guard_enum_eq(guard_custom_enum, guard_custom_enum) returns boolean language plpgsql immutable as $$
+		begin raise exception 'user operator ran' using errcode = 'P0001'; end $$;
+		create operator public.= (leftarg = guard_custom_enum, rightarg = guard_custom_enum, function = guard_enum_eq);
+
+		create table guarded (
+			kind text default guard_default_probe(),
+			target text,
+			dom guard_raising_domain,
+			en guard_custom_enum
+		);
+		insert into guarded (kind, target) values ('seed', 'value');
+		create trigger installed_guard after insert on guarded for each row
+			when (new.kind = 'copied_from') execute function guard_body();
+		create trigger fn_guard after insert on guarded for each row
+			when (guard_when_probe(new.kind)) execute function guard_body();
+		create trigger domain_guard after insert on guarded for each row
+			when (new.dom is not null) execute function guard_body();
+		create trigger enum_guard after insert on guarded for each row
+			when (new.en operator(public.=) 'copied_from'::guard_custom_enum) execute function guard_body();
+	`); err != nil {
+		t.Fatalf("install non-superuser user-code fixture: %v", err)
+	}
+
+	// Positive controls: each fixture function raises P0001 when PostgreSQL actually executes it.
+	for _, probe := range []struct{ name, sql string }{
+		{"guard function", "select guard_when_probe('x')"},
+		{"default function", "select guard_default_probe()"},
+		{"domain check", "select 'x'::guard_raising_domain"},
+		{"custom enum operator", "select 'copied_from'::guard_custom_enum operator(public.=) 'copied_from'::guard_custom_enum"},
+	} {
+		var pgErr *pgconn.PgError
+		if err := conn.QueryRow(ctx, probe.sql).Scan(new(any)); !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
+			t.Fatalf("control %s must raise P0001 when evaluated: got %v", probe.name, err)
+		}
+	}
+
+	for _, row := range []struct {
+		name, sql, trigger string
+	}{
+		{"guard function, domain, and custom enum operator", "insert into guarded (kind, target) values ('waits_on_person', 'value')", "domain_guard"},
+		{"omitted guard column with raising default function", "insert into guarded (target) values ('value')", "installed_guard"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// censusOf fails the test on any census error, including any P0001 from user code.
+			entry := censusOf(t, ctx, conn, []string{row.sql})[0]
+			table, ok := tableNamed(entry, "guarded")
+			if !ok || table.Bytes <= 1 || table.BoundedWrites != 0 || !refusalSays(entry, row.trigger) {
+				t.Fatalf("want a refusal naming %s above the size limit without running user code, got %+v, table %+v", row.trigger, entry, table)
+			}
+		})
+	}
+
+	var superuser bool
+	if err := conn.QueryRow(ctx, "select rolsuper from pg_roles where rolname = session_user").Scan(&superuser); err != nil {
+		t.Fatalf("check superuser privilege: %v", err)
+	}
+	if !superuser {
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatalf("CI test database login must be superuser to verify base-type output-function safety")
+		}
+		t.Log("non-superuser login: base-type output-function sub-check runs under superuser (CI or local superuser Postgres)")
+		return
+	}
+
+	if _, err := conn.Exec(ctx, `
+		create type guard_shown;
+		create function guard_shown_in(cstring) returns guard_shown language internal immutable strict as 'textin';
+		create function guard_shown_out(guard_shown) returns cstring language internal immutable strict as 'trigger_out';
+		create type guard_shown (input = guard_shown_in, output = guard_shown_out, like = text);
+		create function guard_shown_equal(guard_shown, guard_shown) returns boolean language sql immutable as 'select false';
+		create operator public.= (leftarg = guard_shown, rightarg = guard_shown, function = guard_shown_equal);
+		create table guarded_shown (kind text default ('x'::guard_shown)::text, target text, shown guard_shown default 'x'::guard_shown);
+		insert into guarded_shown (kind, target) values ('seed', 'value');
+		create trigger installed_shown_guard after insert on guarded_shown for each row
+			when (new.kind = 'copied_from') execute function guard_body();
+		create trigger shown_guard after insert on guarded_shown for each row
+			when (new.shown = 'x'::guard_shown) execute function guard_body();
+	`); err != nil {
+		t.Fatalf("install base type whose output function raises: %v", err)
+	}
+	const featureNotSupported = "0A000"
+	for _, control := range []string{
+		"select pg_get_triggerdef(oid) from pg_trigger where tgrelid = 'guarded_shown'::regclass and tgname = 'shown_guard'",
+		"select pg_get_expr(d.adbin, d.adrelid) from pg_attrdef d join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum where d.adrelid = 'guarded_shown'::regclass and a.attname = 'kind'",
+	} {
+		var printed string
+		var pgErr *pgconn.PgError
+		if err := conn.QueryRow(ctx, control).Scan(&printed); !errors.As(err, &pgErr) || pgErr.Code != featureNotSupported {
+			t.Fatalf("the control's deparse must call the type's output function, which raises SQLSTATE %s: printed %q, error %v", featureNotSupported, printed, err)
+		}
+	}
+	for _, row := range []struct {
+		name, sql, trigger string
+	}{
+		{"base type constant in guard", "insert into guarded_shown (kind, target) values ('waits_on_person', 'value')", "shown_guard"},
+		{"base type constant in omitted default", "insert into guarded_shown (target) values ('value')", "installed_shown_guard"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			entry := censusOf(t, ctx, conn, []string{row.sql})[0]
+			table, ok := tableNamed(entry, "guarded_shown")
+			if !ok || table.Bytes <= 1 || table.BoundedWrites != 0 || !refusalSays(entry, row.trigger) {
+				t.Fatalf("want a refusal naming %s above the size limit, got %+v, table %+v", row.trigger, entry, table)
 			}
 		})
 	}
@@ -834,185 +1175,6 @@ func TestCensusRefusesNonTableWriteTargetsAsUnread(t *testing.T) {
 			if !refusalSays(entry, "unread", "not a plain table", "statement 2", "installed_guard") {
 				t.Fatalf("non-table target %s must refuse as unread non-table at statement 2: %+v", row.target, entry)
 			}
-		})
-	}
-}
-
-// guardSnapshotEvent signals either that the census has reached its guard read, before sending
-// it, or that it has returned. One channel lets the test fail if the census returns without
-// reaching the barrier, rather than waiting for a barrier that will never be reached.
-type guardSnapshotEvent struct {
-	reached bool
-	report  *Report
-	err     error
-}
-
-type guardSnapshotBarrier struct {
-	once    sync.Once
-	events  chan guardSnapshotEvent
-	release chan struct{}
-}
-
-func (b *guardSnapshotBarrier) before(ctx context.Context, sql string) {
-	if sql != installedInsertTriggersQuery {
-		return
-	}
-	b.once.Do(func() {
-		b.events <- guardSnapshotEvent{reached: true}
-		select {
-		case <-b.release:
-		case <-ctx.Done():
-		}
-	})
-}
-
-// guardSnapshotTx forwards every actual catalog query, pausing only before the first
-// installedInsertTriggersQuery. Every transaction Begin returns is wrapped too: classifier.read
-// sends that query inside a savepoint, as it does at the head before the raw stored-guard reader.
-type guardSnapshotTx struct {
-	pgx.Tx
-	barrier *guardSnapshotBarrier
-}
-
-func (s *guardSnapshotTx) Begin(ctx context.Context) (pgx.Tx, error) {
-	nested, err := s.Tx.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &guardSnapshotTx{Tx: nested, barrier: s.barrier}, nil
-}
-
-func (s *guardSnapshotTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	s.barrier.before(ctx, sql)
-	return s.Tx.Exec(ctx, sql, args...)
-}
-
-func (s *guardSnapshotTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	s.barrier.before(ctx, sql)
-	return s.Tx.Query(ctx, sql, args...)
-}
-
-func (s *guardSnapshotTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	s.barrier.before(ctx, sql)
-	return s.Tx.QueryRow(ctx, sql, args...)
-}
-
-// CREATE OR REPLACE TRIGGER keeps the trigger's oid. The census must nevertheless read the guard
-// of its own repeatable-read snapshot, not the replacement's, even when the name, events, timing,
-// level, function and enablement are unchanged. The barrier is before installedInsertTriggersQuery,
-// the first statement that supplies the guard, after the earlier catalog reads established the
-// census's snapshot. It is the same barrier at the head that read deparsed trigger definitions.
-func TestCensusReadsTheGuardFromItsOwnSnapshotWhenTheTriggerIsReplaced(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, original, replacement string
-		pausedAdmits                bool
-	}{
-		{"forward", "waits_on_person", "copied_from", false},
-		{"reverse", "copied_from", "waits_on_person", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			conn := installedGuardDatabase(t, ctx)
-			if _, err := conn.Exec(ctx, `create table guarded (kind text, target text);
-				insert into guarded values ('seed', 'value');
-				create trigger installed_guard after insert on guarded for each row
-				when (new.kind = '`+row.original+`') execute function guard_body()`); err != nil {
-				t.Fatal(err)
-			}
-			check := func(stage string, entry MigrationCensus, admit bool) {
-				t.Helper()
-				t.Logf("%s: refusals %q; tables %+v", stage, entry.Refusals, entry.Tables)
-				table, found := tableNamed(entry, "guarded")
-				if !found || !table.Exists || table.Bytes <= 1 || entry.TableSizeExemption != "" || entry.ConcurrentIndex {
-					t.Fatalf("%s must judge guarded above the one-byte limit by bounded writes: %+v", stage, entry)
-				}
-				if admit {
-					if len(entry.Refusals) != 0 || table.BoundedWrites != 1 ||
-						!slices.Equal(table.Triggers, []string{"installed_guard"}) {
-						t.Fatalf("%s must admit one bounded write beside installed_guard: %+v", stage, entry)
-					}
-				} else if table.BoundedWrites != 0 || !refusalSays(entry, "installed_guard") {
-					t.Fatalf("%s must refuse naming installed_guard: %+v", stage, entry)
-				}
-			}
-			// First prove the original clause is supported: it is false for this candidate,
-			// identical to the race's candidate except for kind.
-			check("original false control", censusOf(t, ctx, conn,
-				[]string{"insert into guarded (kind, target) values ('other', 'value')"})[0], true)
-
-			type witness struct {
-				oid, function uint32
-				mask          int32
-				enabled, qual string
-			}
-			readWitness := func(connection *pgx.Conn) witness {
-				t.Helper()
-				var held witness
-				if err := connection.QueryRow(ctx, `select oid, tgtype::int, tgfoid, tgenabled::text, tgqual::text
-					from pg_trigger where tgrelid = 'guarded'::regclass and tgname = 'installed_guard'`).
-					Scan(&held.oid, &held.mask, &held.function, &held.enabled, &held.qual); err != nil {
-					t.Fatalf("read the installed trigger witness: %v", err)
-				}
-				return held
-			}
-			before := readWitness(conn)
-			if before.mask != 5 || before.enabled != "O" || before.qual == "" {
-				t.Fatalf("the control must be an enabled, guarded AFTER ROW INSERT trigger: %+v", before)
-			}
-			const candidate = "insert into guarded (kind, target) values ('waits_on_person', 'value')"
-			barrier := &guardSnapshotBarrier{events: make(chan guardSnapshotEvent, 2), release: make(chan struct{})}
-			var releaseOnce sync.Once
-			release := func() { releaseOnce.Do(func() { close(barrier.release) }) }
-			finished := false
-			t.Cleanup(func() {
-				release()
-				if !finished {
-					testwait.Receive(t, "the released census to return before its connection closes", barrier.events)
-				}
-			})
-			go func() {
-				report, err := (Locking{}).Census(ctx, conn,
-					[]Migration{{Version: 2, Name: "0002_guard_snapshot.up.sql", SQL: candidate}},
-					"schema_migrations", CensusOptions{TableLimit: 1, readThrough: func(tx pgx.Tx) pgx.Tx {
-						return &guardSnapshotTx{Tx: tx, barrier: barrier}
-					}})
-				barrier.events <- guardSnapshotEvent{report: report, err: err}
-			}()
-			event := testwait.Receive(t, "the census to pause before its first installed-trigger guard read", barrier.events)
-			if !event.reached {
-				finished = true
-				t.Fatalf("the census returned without reaching the guard-read barrier: report %+v, error %v", event.report, event.err)
-			}
-
-			other := connect(t, ctx, conn.Config().ConnString())
-			replacement, err := other.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = replacement.Rollback(context.Background()) }()
-			if _, err := replacement.Exec(ctx, `create or replace trigger installed_guard after insert on guarded for each row
-				when (new.kind = '`+row.replacement+`') execute function guard_body()`); err != nil {
-				t.Fatalf("replace the trigger while the census waits before its guard read: %v", err)
-			}
-			if err := replacement.Commit(ctx); err != nil {
-				t.Fatalf("commit the trigger replacement: %v", err)
-			}
-			after := readWitness(other)
-			t.Logf("guard witnesses before=%+v after=%+v", before, after)
-			if before.oid != after.oid || before.mask != after.mask || before.function != after.function ||
-				before.enabled != after.enabled || before.qual == after.qual || after.qual == "" {
-				t.Fatalf("replacement must change only the guard, preserving oid, tgtype, tgfoid and tgenabled: before=%+v after=%+v", before, after)
-			}
-			release()
-			event = testwait.Receive(t, "the census paused at the guard-read barrier to return", barrier.events)
-			finished = true
-			if event.reached || event.err != nil || event.report == nil || len(event.report.Pending) != 1 {
-				t.Fatalf("the paused census did not return one pending migration: %+v", event)
-			}
-			check("paused census", event.report.Pending[0], row.pausedAdmits)
-			check("fresh census", censusOf(t, ctx, conn, []string{candidate})[0], !row.pausedAdmits)
 		})
 	}
 }

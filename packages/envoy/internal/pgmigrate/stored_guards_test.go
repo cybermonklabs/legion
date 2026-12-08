@@ -1,9 +1,12 @@
 package pgmigrate
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,26 +27,62 @@ var storedCaptureFiles = map[string]string{
 	"adbin":      "adbin-pg18.7.txt",
 }
 
-// storedCaptures reads every capture of storedCaptureFiles, keyed by the capture's name and the
-// first column of each row, "main/t_eq": the last column of an unaligned row (field separator
-// " ||| ") or an aligned one (" | "), which for a trigger or a column row is its stored node
-// string, "" where psql printed SQL NULL.
+// storedCaptures reads every row of each tgqual or adbin result set of the captures under
+// testdata/stored_nodes, keyed by the capture's name and the row's first column, "main/t_eq": its
+// last column, of an unaligned row (field separator " ||| ") or an aligned one (" | "), which is
+// the stored node string, "" where psql printed SQL NULL. Every capture file there must be one of
+// storedCaptureFiles, and each result set must hold the rows its footer counts, so no captured row
+// goes unread.
 func storedCaptures(t *testing.T) map[string]string {
 	t.Helper()
-	captured := map[string]string{}
+	names := make(map[string]string, len(storedCaptureFiles))
 	for capture, file := range storedCaptureFiles {
-		text, err := os.ReadFile(filepath.Join("testdata", "stored_nodes", file))
-		if err != nil {
-			t.Fatalf("read the capture %s: %v", file, err)
+		names[file] = capture
+	}
+	paths, err := filepath.Glob(filepath.Join("testdata", "stored_nodes", "*.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != len(storedCaptureFiles) {
+		t.Fatalf("testdata/stored_nodes holds the captures %q, where storedCaptureFiles names %d", paths, len(storedCaptureFiles))
+	}
+	captured := map[string]string{}
+	for _, path := range paths {
+		capture, named := names[filepath.Base(path)]
+		if !named {
+			t.Fatalf("the capture %s is not one of storedCaptureFiles, so none of its rows has an expectation", path)
 		}
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read the capture %s: %v", path, err)
+		}
+		rows, reading := 0, false
 		for _, line := range strings.Split(string(text), "\n") {
 			separator := " ||| "
 			if !strings.Contains(line, separator) {
 				separator = " | "
 			}
-			if fields := strings.Split(line, separator); len(fields) > 1 {
-				captured[capture+"/"+strings.TrimSpace(fields[0])] = strings.TrimSpace(fields[len(fields)-1])
+			fields := strings.Split(line, separator)
+			last := strings.TrimSpace(fields[len(fields)-1])
+			switch {
+			case !reading:
+				reading, rows = len(fields) > 1 && (last == "tgqual" || last == "adbin"), 0
+			case strings.HasPrefix(line, "("):
+				if line != fmt.Sprintf("(%d rows)", rows) && (rows != 1 || line != "(1 row)") {
+					t.Fatalf("%s: a result set of %d rows ends %q", path, rows, line)
+				}
+				reading = false
+			case len(fields) > 1:
+				key := capture + "/" + strings.TrimSpace(fields[0])
+				if _, again := captured[key]; again {
+					t.Fatalf("%s: the row %s is captured twice", path, key)
+				}
+				captured[key] = last
+				rows++
 			}
+		}
+		if reading {
+			t.Fatalf("%s: a result set has no footer", path)
 		}
 	}
 	return captured
@@ -80,6 +119,13 @@ var (
 		storedTextColumn("from_kind", 2), storedTextColumn("from_id", 3), storedTextColumn("kind", 4),
 		storedTextColumn("to_kind", 5), storedTextColumn("to_id", 6),
 	}
+	// storedCaptureColumns are the columns each tgqual capture's guards read against.
+	storedCaptureColumns = map[string][]guardColumn{
+		"main":       storedMainColumns,
+		"arrays":     storedMainColumns,
+		"collations": storedCollationsColumns,
+		"production": storedProductionColumns,
+	}
 )
 
 // storedLeaf is the insertGuard of one comparison or null test of column.
@@ -109,14 +155,202 @@ func storedColumnsWith(columns []guardColumn, column guardColumn) []guardColumn 
 	return out
 }
 
-// Each stored WHEN condition PostgreSQL 18.7 wrote for a supported guard decodes to the
-// insertGuard evaluate takes, VARs resolved by attnum against the table's columns; each form
-// outside the supported language and value domain, captured or derived from a capture by one
-// change (replace, cut or suffix), refuses with its class of reason; and a trigger that reads one
-// refuses naming the trigger. Each stored default decodes to the value an omitted column takes,
-// or refuses. The checks read behaviour only: the decoded guard or value, the refusal's class and
-// the trigger's name, never a refusal's words.
-func TestTheStoredGuardReaderReadsEachCapturedFormAndRefusesEveryOther(t *testing.T) {
+// capturedGuard is what one captured tgqual row must read as: guard, where reason is 0; a refusal
+// of class reason otherwise; and, where unguarded, no stored condition at all (psql's SQL NULL),
+// which a trigger's compilation refuses as running for every row.
+type capturedGuard struct {
+	guard     insertGuard
+	reason    storedReason
+	unguarded bool
+}
+
+// capturedDefault is what one captured adbin row must read as for an insert that leaves its
+// column out: known and value, and for a present default the reader does not take, the class of
+// its refusal. A column pg_attrdef holds no row for (psql's SQL NULL) reads as SQL NULL.
+type capturedDefault struct {
+	known  bool
+	value  guardValue
+	reason storedReason
+}
+
+// Every row each capture holds has an expectation here, and a captured row with none fails, as
+// does an expectation of no captured row. Each stored WHEN condition PostgreSQL 18.7 wrote for a
+// supported guard decodes to the insertGuard evaluate takes, VARs resolved by attnum against the
+// capture's columns, and a row INSERT trigger holding it compiles with the guard's inputs; each
+// captured form outside the supported language and value domain refuses with its class of reason,
+// and the trigger holding it refuses naming the trigger. Each stored default decodes to the value
+// an omitted column takes, or refuses with its class. The checks read behaviour only: the decoded
+// guard or value, the refusal's class and the trigger's name, never a refusal's words. No
+// database.
+func TestTheTriggerQualReaderDecodesEveryCapturedGuard(t *testing.T) {
+	t.Parallel()
+	captured := storedCaptures(t)
+	copiedFrom, ask, other, x := capturedText("copied_from"), capturedText("ask"), capturedText("other"), capturedText("x")
+	kindIsCopiedFrom := storedLeaf("=", "kind", copiedFrom)
+	decodes := func(guard insertGuard) capturedGuard { return capturedGuard{guard: guard} }
+	refuses := func(reason storedReason) capturedGuard { return capturedGuard{reason: reason} }
+	guards := map[string]capturedGuard{}
+	for _, row := range []struct {
+		from string
+		want capturedGuard
+	}{
+		{"main/t_130", refuses(storedNode)},
+		{"main/t_and", decodes(storedBoolean("and", kindIsCopiedFrom, storedLeaf("=", "to_kind", ask)))},
+		{"main/t_cast_col", refuses(storedNode)},
+		{"main/t_collate", refuses(storedNode)},
+		{"main/t_const_left", refuses(storedNode)},
+		{"main/t_custom_op", refuses(storedOperator)},
+		{"main/t_empty", decodes(storedLeaf("=", "kind", capturedText("")))},
+		{"main/t_eq", decodes(kindIsCopiedFrom)},
+		{"main/t_eq_null", decodes(storedLeaf("=", "kind", capturedNull))},
+		{"main/t_func", refuses(storedNode)},
+		{"main/t_gt", refuses(storedOperator)},
+		{"main/t_in", decodes(storedLeaf("=", "kind", copiedFrom, other))},
+		{"main/t_in_null", decodes(storedLeaf("=", "kind", copiedFrom, capturedNull))},
+		{"main/t_is_not_null", decodes(storedLeaf("not null", "kind"))},
+		{"main/t_is_null", decodes(storedLeaf("null", "kind"))},
+		{"main/t_ne", decodes(storedLeaf("<>", "kind", copiedFrom))},
+		{"main/t_not", decodes(storedBoolean("not", kindIsCopiedFrom))},
+		{"main/t_not_in", decodes(storedLeaf("not in", "kind", copiedFrom, other))},
+		{"main/t_not_in_null", decodes(storedLeaf("not in", "kind", capturedNull, copiedFrom))},
+		{"main/t_or", decodes(storedBoolean("or", kindIsCopiedFrom, storedLeaf("=", "to_kind", ask)))},
+		{"main/t_special", decodes(storedLeaf("=", "kind", capturedText("a b\\c\nd\"'\u00e9")))},
+		{"main/t_unguarded", capturedGuard{unguarded: true}},
+		{"main/t_upd", refuses(storedColumn)},
+		{"arrays/t_all_arr", decodes(storedLeaf("not in", "kind", copiedFrom, capturedNull))},
+		{"arrays/t_any_arr", decodes(storedLeaf("=", "kind", copiedFrom, other))},
+		{"arrays/t_any_const", refuses(storedNode)},
+		{"arrays/t_long", decodes(storedLeaf("=", "kind", capturedText(strings.Repeat("x", 136))))},
+		{"collations/t_any_one", decodes(storedLeaf("=", "kind", x))},
+		{"collations/t_before", refuses(storedNode)},
+		{"collations/t_c_eq", decodes(storedLeaf("=", "c_kind", x))},
+		{"collations/t_c_in", decodes(storedLeaf("=", "c_kind", x, capturedText("y")))},
+		{"collations/t_constraint", decodes(storedLeaf("=", "kind", x))},
+		{"collations/t_in_one", decodes(storedLeaf("=", "kind", x))},
+		{"collations/t_int", refuses(storedOperator)},
+		{"collations/t_nested", decodes(storedBoolean("not", storedBoolean("and", storedLeaf("=", "kind", x),
+			storedBoolean("or", storedLeaf("null", "kind"), storedLeaf("not in", "kind", capturedText("y"), capturedNull)))))},
+		{"collations/t_text_cast", decodes(storedLeaf("=", "kind", x))},
+		{"collations/t_varchar_cast", refuses(storedNode)},
+		{"collations/t_varchar_col", refuses(storedNode)},
+		{"production/graph_tuples_question_revisions_changed", refuses(storedColumn)},
+		{"production/graph_tuples_question_revisions_deleted", refuses(storedColumn)},
+		{"production/graph_tuples_question_revisions_inserted", decodes(storedBoolean("and", kindIsCopiedFrom, storedLeaf("=", "to_kind", ask)))},
+	} {
+		if _, again := guards[row.from]; again {
+			t.Fatalf("%s holds two expectations", row.from)
+		}
+		guards[row.from] = row.want
+	}
+	// The adbin capture's columns a to i are text under the default collation, but i, under "C"
+	// (950), whose default constant still holds the default collation. d has no pg_attrdef row.
+	defaults := map[string]capturedDefault{
+		"adbin/a": {known: true, value: capturedText("waits_on_person")},
+		"adbin/b": {known: true, value: x},
+		"adbin/c": {known: true, value: capturedText("")},
+		"adbin/d": {known: true, value: capturedNull},
+		"adbin/e": {reason: storedNode},
+		"adbin/f": {reason: storedNode},
+		"adbin/g": {reason: storedNode},
+		"adbin/h": {reason: storedNode},
+		"adbin/i": {known: true, value: capturedText("y")},
+	}
+	for _, from := range slices.Sorted(maps.Keys(captured)) {
+		text := captured[from]
+		capture, name, _ := strings.Cut(from, "/")
+		if want, ok := defaults[from]; ok {
+			column := storedTextColumn(name, 1)
+			if name == "i" {
+				column.collation = 950
+			}
+			if text != "" {
+				column.stored = &text
+				value, refused := storedDefaultOf(text)
+				switch {
+				case want.reason == 0 && (refused != nil || value != want.value):
+					t.Errorf("%s: read %+v, refused %+v; want %+v", from, value, refused, want.value)
+				case want.reason != 0 && (refused == nil || refused.reason != want.reason):
+					t.Errorf("%s: read %+v, refused %+v; want a refusal of class %d", from, value, refused, want.reason)
+				}
+			}
+			g := &installedGuards{columns: []guardColumn{column}, defaultValues: map[int]guardReading{}}
+			for range 2 { // the second read is the call's cached one
+				if reading := g.defaultOf(0); reading.known != want.known || reading.value != want.value {
+					t.Errorf("%s: the default reads %+v, want known %v, %+v", from, reading, want.known, want.value)
+				}
+			}
+			continue
+		}
+		want, ok := guards[from]
+		columns, read := storedCaptureColumns[capture]
+		switch {
+		case !ok:
+			t.Errorf("%s: a captured row with no expectation", from)
+			continue
+		case !read:
+			t.Errorf("%s: a capture with no columns its guards read against", from)
+			continue
+		case want.unguarded:
+			if text != "" {
+				t.Errorf("%s: captured %q, where the expectation holds no WHEN condition", from, text)
+			}
+			if entry := (&installedGuards{columns: columns}).compileTrigger(name, 5, false, nil); !strings.Contains(entry.why, "trigger "+name+" ") {
+				t.Errorf("%s: compiled with why %q, want a refusal naming the trigger", from, entry.why)
+			}
+			continue
+		case text == "":
+			t.Errorf("%s: captured no WHEN condition, where the expectation reads one", from)
+			continue
+		}
+		guard, refused := storedGuardOf(text, columns)
+		entry := (&installedGuards{columns: columns}).compileTrigger(name, 5, false, &text)
+		if want.reason == 0 {
+			if refused != nil || !reflect.DeepEqual(guard, want.guard) {
+				t.Errorf("%s: decoded %+v, refused %+v; want %+v", from, guard, refused, want.guard)
+			}
+			if entry.why != "" || !reflect.DeepEqual(entry.inputs, want.guard.columns(nil)) {
+				t.Errorf("%s: compiled with why %q and inputs %q, want the guard's inputs", from, entry.why, entry.inputs)
+			}
+			continue
+		}
+		if refused == nil || refused.reason != want.reason {
+			t.Errorf("%s: decoded %+v, refused %+v; want a refusal of class %d", from, guard, refused, want.reason)
+		}
+		if !strings.Contains(entry.why, "trigger "+name+" ") {
+			t.Errorf("%s: compiled with why %q, want a refusal naming the trigger", from, entry.why)
+		}
+	}
+	for _, expected := range [][]string{slices.Collect(maps.Keys(guards)), slices.Collect(maps.Keys(defaults))} {
+		for _, from := range expected {
+			if _, ok := captured[from]; !ok {
+				t.Errorf("%s: an expectation of no captured row", from)
+			}
+		}
+	}
+
+	// Production's inserted guard, as evaluate reads it: true for a copied_from ask tuple, false
+	// for the ask migration's waits_on_person value tuple.
+	inserted, refused := storedGuardOf(captured["production/graph_tuples_question_revisions_inserted"], storedProductionColumns)
+	if refused != nil {
+		t.Fatalf("production's inserted guard refused: %+v", refused)
+	}
+	if truth := inserted.evaluate(map[string]guardValue{"kind": copiedFrom, "to_kind": ask}); truth != guardTrue {
+		t.Errorf("production's inserted guard evaluates to %d for a copied_from ask tuple, want true", truth)
+	}
+	if truth := inserted.evaluate(map[string]guardValue{"kind": capturedText("waits_on_person"), "to_kind": capturedText("value")}); truth != guardFalse {
+		t.Errorf("production's inserted guard evaluates to %d for a waits_on_person value tuple, want false", truth)
+	}
+}
+
+// Controls built from captured rows by one change each (replace, cut or suffix), or read against
+// changed column facts: each form outside what the reader takes (an unknown node or field,
+// reordered, missing or extra fields, a type modifier, another type or collation, an unknown Datum
+// header or length, a non-canonical integer, truncated or trailing text) refuses with its class of
+// reason, and a row INSERT trigger holding it refuses naming the trigger. A trigger's own facts, an
+// INSTEAD OF mask and a constraint trigger, refuse a captured guard the reader takes, and a changed
+// stored default refuses with its class. The checks read behaviour only, never a refusal's words.
+// No database.
+func TestTheTriggerQualReaderRefusesAnUnknownNodeOrField(t *testing.T) {
 	t.Parallel()
 	captured := storedCaptures(t)
 	stored := func(t *testing.T, from string) string {
@@ -127,91 +361,34 @@ func TestTheStoredGuardReaderReadsEachCapturedFormAndRefusesEveryOther(t *testin
 		}
 		return text
 	}
-	copiedFrom, ask, other := capturedText("copied_from"), capturedText("ask"), capturedText("other")
-	kindIsCopiedFrom := storedLeaf("=", "kind", copiedFrom)
-
-	t.Run("supported guards", func(t *testing.T) {
-		t.Parallel()
-		for _, row := range []struct {
-			from    string
-			columns []guardColumn
-			guard   insertGuard
-		}{
-			{"main/t_eq", storedMainColumns, kindIsCopiedFrom},
-			{"main/t_ne", storedMainColumns, storedLeaf("<>", "kind", copiedFrom)},
-			{"main/t_eq_null", storedMainColumns, storedLeaf("=", "kind", capturedNull)},
-			{"main/t_empty", storedMainColumns, storedLeaf("=", "kind", capturedText(""))},
-			{"main/t_special", storedMainColumns, storedLeaf("=", "kind", capturedText("a b\\c\nd\"'\u00e9"))},
-			{"main/t_in", storedMainColumns, storedLeaf("=", "kind", copiedFrom, other)},
-			{"main/t_in_null", storedMainColumns, storedLeaf("=", "kind", copiedFrom, capturedNull)},
-			{"main/t_not_in", storedMainColumns, storedLeaf("not in", "kind", copiedFrom, other)},
-			{"main/t_not_in_null", storedMainColumns, storedLeaf("not in", "kind", capturedNull, copiedFrom)},
-			{"main/t_is_null", storedMainColumns, storedLeaf("null", "kind")},
-			{"main/t_is_not_null", storedMainColumns, storedLeaf("not null", "kind")},
-			{"main/t_and", storedMainColumns, storedBoolean("and", kindIsCopiedFrom, storedLeaf("=", "to_kind", ask))},
-			{"main/t_or", storedMainColumns, storedBoolean("or", kindIsCopiedFrom, storedLeaf("=", "to_kind", ask))},
-			{"main/t_not", storedMainColumns, storedBoolean("not", kindIsCopiedFrom)},
-			{"arrays/t_any_arr", storedMainColumns, storedLeaf("=", "kind", copiedFrom, other)},
-			{"arrays/t_all_arr", storedMainColumns, storedLeaf("not in", "kind", copiedFrom, capturedNull)},
-			{"arrays/t_long", storedMainColumns, storedLeaf("=", "kind", capturedText(strings.Repeat("x", 136)))},
-			{"collations/t_c_eq", storedCollationsColumns, storedLeaf("=", "c_kind", capturedText("x"))},
-			{"collations/t_c_in", storedCollationsColumns, storedLeaf("=", "c_kind", capturedText("x"), capturedText("y"))},
-			{"collations/t_in_one", storedCollationsColumns, storedLeaf("=", "kind", capturedText("x"))},
-			{"collations/t_text_cast", storedCollationsColumns, storedLeaf("=", "kind", capturedText("x"))},
-			{"collations/t_any_one", storedCollationsColumns, storedLeaf("=", "kind", capturedText("x"))},
-			{"collations/t_constraint", storedCollationsColumns, storedLeaf("=", "kind", capturedText("x"))},
-			{"collations/t_nested", storedCollationsColumns, storedBoolean("not", storedBoolean("and",
-				storedLeaf("=", "kind", capturedText("x")),
-				storedBoolean("or", storedLeaf("null", "kind"), storedLeaf("not in", "kind", capturedText("y"), capturedNull))))},
-			{"production/graph_tuples_question_revisions_inserted", storedProductionColumns, storedBoolean("and", kindIsCopiedFrom, storedLeaf("=", "to_kind", ask))},
-		} {
-			guard, refused := storedGuardOf(stored(t, row.from), row.columns)
-			if refused != nil || !reflect.DeepEqual(guard, row.guard) {
-				t.Errorf("%s: decoded %+v, refused %+v; want %+v", row.from, guard, refused, row.guard)
+	// changed is the capture from with each pair of replace (a substring of it and its
+	// replacement) made once, cut bytes dropped from its end and suffix appended.
+	changed := func(t *testing.T, from string, replace []string, cut int, suffix string) string {
+		t.Helper()
+		text := ""
+		if from != "" {
+			text = stored(t, from)
+		}
+		for i := 0; i+1 < len(replace); i += 2 {
+			if !strings.Contains(text, replace[i]) {
+				t.Fatalf("%s holds no %q to replace", from, replace[i])
 			}
+			text = strings.Replace(text, replace[i], replace[i+1], 1)
 		}
-		// Production's inserted guard, as evaluate reads it: true for a copied_from ask tuple,
-		// false for the ask migration's waits_on_person value tuple.
-		inserted, refused := storedGuardOf(stored(t, "production/graph_tuples_question_revisions_inserted"), storedProductionColumns)
-		if refused != nil {
-			t.Fatalf("production's inserted guard refused: %+v", refused)
-		}
-		if truth := inserted.evaluate(map[string]guardValue{"kind": copiedFrom, "to_kind": ask}); truth != guardTrue {
-			t.Errorf("production's inserted guard evaluates to %d for a copied_from ask tuple, want true", truth)
-		}
-		if truth := inserted.evaluate(map[string]guardValue{"kind": capturedText("waits_on_person"), "to_kind": capturedText("value")}); truth != guardFalse {
-			t.Errorf("production's inserted guard evaluates to %d for a waits_on_person value tuple, want false", truth)
-		}
-	})
+		return text[:len(text)-cut] + suffix
+	}
 
-	t.Run("refused guards", func(t *testing.T) {
+	t.Run("guards", func(t *testing.T) {
 		t.Parallel()
 		const eq = "main/t_eq"
 		for _, row := range []struct {
 			name, from string
 			columns    []guardColumn
-			// replace holds pairs of a substring of the capture and its replacement, each made once;
-			// cut drops that many bytes from the end, and suffix is appended.
-			replace []string
-			cut     int
-			suffix  string
-			reason  storedReason
+			replace    []string
+			cut        int
+			suffix     string
+			reason     storedReason
 		}{
-			{name: "a custom operator", from: "main/t_custom_op", reason: storedOperator},
-			{name: "text >", from: "main/t_gt", reason: storedOperator},
-			{name: "integer =", from: "collations/t_int", columns: storedCollationsColumns, reason: storedOperator},
-			{name: "a FUNCEXPR beside a comparison", from: "main/t_func", reason: storedNode},
-			{name: "a FUNCEXPR compared with", from: "main/t_130", reason: storedNode},
-			{name: "a COLLATEEXPR", from: "main/t_collate", reason: storedNode},
-			{name: "a RELABELTYPE of a cast column", from: "main/t_cast_col", reason: storedNode},
-			{name: "a RELABELTYPE of a varchar constant", from: "collations/t_varchar_cast", columns: storedCollationsColumns, reason: storedNode},
-			{name: "a RELABELTYPE of a varchar column", from: "collations/t_varchar_col", columns: storedCollationsColumns, reason: storedNode},
-			{name: "a DISTINCTEXPR", from: "collations/t_before", columns: storedCollationsColumns, reason: storedNode},
-			{name: "a CONST of type text[]", from: "arrays/t_any_const", reason: storedNode},
-			{name: "a CONST on the left", from: "main/t_const_left", reason: storedNode},
-			{name: "OLD in an update trigger", from: "main/t_upd", reason: storedColumn},
-			{name: "OLD in production's changed trigger", from: "production/graph_tuples_question_revisions_changed", columns: storedProductionColumns, reason: storedColumn},
-			{name: "OLD in production's deleted trigger", from: "production/graph_tuples_question_revisions_deleted", columns: storedProductionColumns, reason: storedColumn},
 			{name: "an unknown node", from: eq, replace: []string{"{OPEXPR ", "{WINDOWFUNC "}, reason: storedNode},
 			{name: "an unknown field", from: eq, replace: []string{":opno 98 ", ":opno 98 :opextra 0 "}, reason: storedField},
 			{name: "reordered fields", from: eq, replace: []string{":opno 98 :opfuncid 67 ", ":opfuncid 67 :opno 98 "}, reason: storedField},
@@ -252,10 +429,12 @@ func TestTheStoredGuardReaderReadsEachCapturedFormAndRefusesEveryOther(t *testin
 			{name: "a varattnosyn of another column", from: eq, replace: []string{":varattnosyn 2 ", ":varattnosyn 3 "}, reason: storedColumn},
 			{name: "a generated column", from: eq, columns: storedColumnsWith(storedMainColumns, guardColumn{name: "kind", attnum: 2, typ: 25, typmod: -1, collation: 100, deterministic: true, generated: "s"}), reason: storedColumn},
 			{name: "a VAR of another type", from: eq, replace: []string{":vartype 25 ", ":vartype 1043 "}, reason: storedType},
+			{name: "a VAR with a type modifier", from: eq, replace: []string{":vartypmod -1 ", ":vartypmod 9 "}, reason: storedType},
 			{name: "a column of another type", from: eq, columns: storedColumnsWith(storedMainColumns, guardColumn{name: "kind", attnum: 2, typ: 1043, typmod: -1, collation: 100, deterministic: true}), reason: storedType},
 			{name: "a column with a type modifier", from: eq, columns: storedColumnsWith(storedMainColumns, guardColumn{name: "kind", attnum: 2, typ: 25, typmod: 9, collation: 100, deterministic: true}), reason: storedType},
 			{name: "a result of another type", from: eq, replace: []string{":opresulttype 16 ", ":opresulttype 25 "}, reason: storedType},
 			{name: "a constant of another type", from: eq, replace: []string{":consttype 25 ", ":consttype 1043 "}, reason: storedType},
+			{name: "a constant with a type modifier", from: eq, replace: []string{":consttypmod -1 ", ":consttypmod 9 "}, reason: storedType},
 			{name: "a constant by value", from: eq, replace: []string{":constbyval false ", ":constbyval true "}, reason: storedType},
 			{name: "a set-returning operator", from: eq, replace: []string{":opretset false ", ":opretset true "}, reason: storedOperator},
 			{name: "a column of a nondeterministic collation", from: eq, columns: storedColumnsWith(storedMainColumns, guardColumn{name: "kind", attnum: 2, typ: 25, typmod: -1, collation: 100}), reason: storedCollation},
@@ -271,17 +450,7 @@ func TestTheStoredGuardReaderReadsEachCapturedFormAndRefusesEveryOther(t *testin
 			{name: "a row null test", from: "main/t_is_null", replace: []string{":argisrow false ", ":argisrow true "}, reason: storedOperator},
 			{name: "an empty text", reason: storedUnreadable},
 		} {
-			text := ""
-			if row.from != "" {
-				text = stored(t, row.from)
-			}
-			for i := 0; i+1 < len(row.replace); i += 2 {
-				if !strings.Contains(text, row.replace[i]) {
-					t.Fatalf("%s: %s holds no %q to replace", row.name, row.from, row.replace[i])
-				}
-				text = strings.Replace(text, row.replace[i], row.replace[i+1], 1)
-			}
-			text = text[:len(text)-row.cut] + row.suffix
+			text := changed(t, row.from, row.replace, row.cut, row.suffix)
 			columns := row.columns
 			if columns == nil {
 				columns = storedMainColumns
@@ -299,91 +468,38 @@ func TestTheStoredGuardReaderReadsEachCapturedFormAndRefusesEveryOther(t *testin
 
 	t.Run("triggers", func(t *testing.T) {
 		t.Parallel()
-		// A row INSERT trigger's compilation: what it refuses names the trigger, and a supported
-		// guard compiles with its inputs.
+		// A row INSERT trigger's own facts refuse a guard the reader takes, naming the trigger:
+		// an INSTEAD OF mask, and a constraint trigger, which the census does not prove.
 		for _, row := range []struct {
 			name, from string
 			columns    []guardColumn
 			mask       int32
 			constraint bool
-			refuses    bool
 		}{
-			{"t_and", "main/t_and", storedMainColumns, 5, false, false},
-			{"t_gt", "main/t_gt", storedMainColumns, 5, false, true},
-			{"t_upd", "main/t_upd", storedMainColumns, 5, false, true},
-			{"t_unguarded", "main/t_unguarded", storedMainColumns, 5, false, true},
-			{"t_instead", "main/t_eq", storedMainColumns, 64 | 4 | 1, false, true},
-			{"t_constraint", "collations/t_constraint", storedCollationsColumns, 5, true, true},
+			{"t_instead", "main/t_eq", storedMainColumns, 64 | 4 | 1, false},
+			{"t_constraint", "collations/t_constraint", storedCollationsColumns, 5, true},
 		} {
-			var qual *string
-			if text := captured[row.from]; text != "" {
-				qual = &text
-			} else if _, ok := captured[row.from]; !ok {
-				t.Fatalf("%s: no capture %s", row.name, row.from)
-			}
-			entry := (&installedGuards{columns: row.columns}).compileTrigger(row.name, row.mask, row.constraint, qual)
-			switch {
-			case row.refuses && !strings.Contains(entry.why, "trigger "+row.name+" "):
+			qual := stored(t, row.from)
+			entry := (&installedGuards{columns: row.columns}).compileTrigger(row.name, row.mask, row.constraint, &qual)
+			if !strings.Contains(entry.why, "trigger "+row.name+" ") {
 				t.Errorf("%s: compiled with why %q, want a refusal naming the trigger", row.name, entry.why)
-			case !row.refuses && (entry.why != "" || !reflect.DeepEqual(entry.inputs, []string{"kind", "to_kind"})):
-				t.Errorf("%s: compiled with why %q and inputs %q, want the guard's inputs kind and to_kind", row.name, entry.why, entry.inputs)
 			}
 		}
 	})
 
 	t.Run("defaults", func(t *testing.T) {
 		t.Parallel()
-		// The adbin capture's columns a to i: text under the default collation, but i, under "C"
-		// (950), whose default constant still holds the default collation. d has no pg_attrdef row.
-		var columns []guardColumn
-		for i, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} {
-			column := storedTextColumn(name, int32(i+1))
-			if name == "i" {
-				column.collation = 950
-			}
-			if text, ok := captured["adbin/"+name]; !ok {
-				t.Fatalf("no capture adbin/%s", name)
-			} else if text != "" {
-				column.stored = &text
-			}
-			columns = append(columns, column)
-		}
-		g := &installedGuards{columns: columns, defaultValues: map[int]guardReading{}}
-		for i, want := range []struct {
-			known bool
-			value guardValue
-		}{
-			{true, capturedText("waits_on_person")}, {true, capturedText("x")}, {true, capturedText("")},
-			{true, capturedNull}, {false, guardValue{}}, {false, guardValue{}}, {false, guardValue{}},
-			{false, guardValue{}}, {true, capturedText("y")},
-		} {
-			for range 2 { // the second read is the call's cached one
-				if reading := g.defaultOf(i); reading.known != want.known || reading.value != want.value {
-					t.Errorf("the default of %s reads %+v, want known %v, %+v", columns[i].name, reading, want.known, want.value)
-				}
-			}
-		}
 		for _, row := range []struct {
 			from    string
 			replace []string
 			reason  storedReason
 		}{
-			{"adbin/e", nil, storedNode},
-			{"adbin/f", nil, storedNode},
-			{"adbin/g", nil, storedNode},
-			{"adbin/h", nil, storedNode},
 			{"adbin/b", []string{":constisnull false ", ":constisnull true ", ":constvalue 5 [ 20 0 0 0 120 ]", ":constvalue <>"}, storedDatum},
 			{"adbin/a", []string{"19 [ 76 0 0 0 ", "19 [ 77 0 0 0 "}, storedDatum},
 			{"adbin/a", []string{":consttype 25 ", ":consttype 1043 "}, storedType},
 			{"adbin/a", []string{":location -1 ", ":location -1 :constextra 0 "}, storedField},
 		} {
-			text := stored(t, row.from)
-			for i := 0; i+1 < len(row.replace); i += 2 {
-				if !strings.Contains(text, row.replace[i]) {
-					t.Fatalf("%s holds no %q to replace", row.from, row.replace[i])
-				}
-				text = strings.Replace(text, row.replace[i], row.replace[i+1], 1)
-			}
+			text := changed(t, row.from, row.replace, 0, "")
 			if value, refused := storedDefaultOf(text); refused == nil || refused.reason != row.reason {
 				t.Errorf("%s with %q: read %+v, refused %+v; want a refusal of class %d", row.from, row.replace, value, refused, row.reason)
 			}

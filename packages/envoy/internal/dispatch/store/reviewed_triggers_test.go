@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -469,7 +471,11 @@ func installedGraphTuplesGuards(t *testing.T, ctx context.Context, store *Store)
 // The later question-map migrations can deploy before an older type migration. Leave the real
 // type migration unapplied while installing everything after it, then take the normal store
 // census with a one-byte limit. The unread graph_tuples bodies must be excluded by their actual
-// installed guards, while graph_nodes keeps its existing reviewed-body admission.
+// installed guards, while graph_nodes keeps its existing reviewed-body admission: the report says
+// graph_tuples_question_revisions_inserted cannot run by guard and its changed and deleted
+// triggers by event, and says none of graph_nodes' reviewed triggers cannot run. The refusals
+// that change only the candidate's text run beside each other, before those that change the
+// database.
 func TestCensusProvesThePendingAskMigrationBesideInstalledGraphTuplesGuards(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -494,7 +500,7 @@ func TestCensusProvesThePendingAskMigrationBesideInstalledGraphTuplesGuards(t *t
 		t.Fatalf("want later migrations installed, recorded maximum is %d", version)
 	}
 	url := store.Pool.Config().ConnString()
-	report, err := census(ctx, url, migrationFiles, pgmigrate.CensusOptions{TableLimit: 1})
+	report, err := censusOf(ctx, store.locking, url, shippedMigrations(t), pgmigrate.CensusOptions{TableLimit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,19 +538,55 @@ func TestCensusProvesThePendingAskMigrationBesideInstalledGraphTuplesGuards(t *t
 	if !strings.Contains(text, "admitted for bounded writes") || !strings.Contains(text, "graph_tuples_question_revisions_inserted") {
 		t.Fatalf("the report does not explain the admission:\n%s", text)
 	}
+	for table, want := range map[string]map[string]string{
+		"graph_nodes": {},
+		"graph_tuples": {
+			"graph_tuples_question_revisions_changed":  "by event",
+			"graph_tuples_question_revisions_deleted":  "by event",
+			"graph_tuples_question_revisions_inserted": "by guard",
+		},
+	} {
+		if got := nonFiringAttributed(t, text, table); !maps.Equal(got, want) {
+			t.Fatalf("the report says of %s's triggers that %v cannot run, want exactly %v:\n%s", table, got, want, text)
+		}
+	}
 	var recorded bool
 	if err := store.Pool.QueryRow(ctx, "select exists (select from schema_migrations where version = $1)", targetVersion).Scan(&recorded); err != nil || recorded {
 		t.Fatalf("the census must leave the older migration pending: recorded %v, error %v", recorded, err)
 	}
 
 	const inserted = "graph_tuples_question_revisions_inserted"
+	refusesNaming := func(t *testing.T, sql, trigger string) {
+		t.Helper()
+		changed := target
+		changed.SQL = sql
+		refused, err := censusOf(ctx, store.locking, url, []pgmigrate.Migration{changed}, pgmigrate.CensusOptions{TableLimit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(refused.Pending) != 1 || len(refused.Pending[0].Refusals) == 0 ||
+			!strings.Contains(strings.Join(refused.Pending[0].Refusals, "\n"), trigger) {
+			t.Fatalf("want refusal naming %s:\n%s", trigger, reportText(refused))
+		}
+	}
+	t.Run("read-only refusals", func(t *testing.T) {
+		for _, row := range []struct {
+			name, sql string
+		}{
+			{"copied_from ask", strings.ReplaceAll(target.SQL, "'waits_on_person', 'value'", "'copied_from', 'ask'")},
+			{"nonliteral value", strings.ReplaceAll(target.SQL, "now()", "clock_timestamp() + interval '1 second'")},
+			{"update same table", target.SQL + "\nupdate graph_tuples set asserted = false where seq = 1;"},
+			{"on conflict do update", strings.TrimSuffix(strings.TrimSpace(target.SQL), ";") + " on conflict (seq) do update set asserted = false;"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				refusesNaming(t, row.sql, inserted)
+			})
+		}
+	})
 	for _, row := range []struct {
 		name, setup, restore, sql, trigger string
 	}{
-		{"copied_from ask", "", "", strings.ReplaceAll(target.SQL, "'waits_on_person', 'value'", "'copied_from', 'ask'"), inserted},
-		{"nonliteral value", "", "", strings.ReplaceAll(target.SQL, "now()", "clock_timestamp() + interval '1 second'"), inserted},
-		{"update same table", "", "", target.SQL + "\nupdate graph_tuples set asserted = false where seq = 1;", inserted},
-		{"on conflict do update", "", "", strings.TrimSuffix(strings.TrimSpace(target.SQL), ";") + " on conflict (seq) do update set asserted = false;", inserted},
 		{"before row sets kind",
 			`create function proof_rewrite() returns trigger language plpgsql as $$ begin new.kind := 'copied_from'; return new; end $$;
 			create trigger proof_before before insert on graph_tuples for each row execute function proof_rewrite()`,
@@ -560,26 +602,15 @@ func TestCensusProvesThePendingAskMigrationBesideInstalledGraphTuplesGuards(t *t
 			strings.ReplaceAll(strings.ReplaceAll(target.SQL, "from_id, kind, to_kind", "from_id, to_kind"), "'ask', 'waits_on_person', 'value'", "'ask', 'value'"), inserted},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if row.setup != "" {
-				if _, err := store.Pool.Exec(ctx, row.setup); err != nil {
-					t.Fatal(err)
-				}
-				defer func() {
-					if _, err := store.Pool.Exec(ctx, row.restore); err != nil {
-						t.Fatal(err)
-					}
-				}()
-			}
-			changed := target
-			changed.SQL = row.sql
-			refused, err := censusOf(ctx, store.locking, url, []pgmigrate.Migration{changed}, pgmigrate.CensusOptions{TableLimit: 1})
-			if err != nil {
+			if _, err := store.Pool.Exec(ctx, row.setup); err != nil {
 				t.Fatal(err)
 			}
-			if len(refused.Pending) != 1 || len(refused.Pending[0].Refusals) == 0 ||
-				!strings.Contains(strings.Join(refused.Pending[0].Refusals, "\n"), row.trigger) {
-				t.Fatalf("want refusal naming %s:\n%s", row.trigger, reportText(refused))
-			}
+			defer func() {
+				if _, err := store.Pool.Exec(ctx, row.restore); err != nil {
+					t.Fatal(err)
+				}
+			}()
+			refusesNaming(t, row.sql, row.trigger)
 		})
 	}
 	installedGraphTuplesGuards(t, ctx, store)
@@ -589,4 +620,26 @@ func TestCensusProvesThePendingAskMigrationBesideInstalledGraphTuplesGuards(t *t
 	if err := store.Pool.QueryRow(ctx, "select exists (select from schema_migrations where version = $1)", targetVersion).Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("the runner must record the admitted migration: recorded %v, error %v", recorded, err)
 	}
+}
+
+// nonFiringReason matches a trigger the report says cannot run, as it prints each: the trigger's
+// name, then its reason in parentheses, by event or by guard.
+var nonFiringReason = regexp.MustCompile(`(\S+) \((by event|by guard)\)`)
+
+// nonFiringAttributed is each trigger the report's line of table's bounded-write admission says
+// cannot run, by name, with its reason. It fails t where the report holds no such line.
+func nonFiringAttributed(t *testing.T, report, table string) map[string]string {
+	t.Helper()
+	for _, line := range strings.Split(report, "\n") {
+		if !strings.Contains(line, " touches "+table+": ") || !strings.Contains(line, "admitted for bounded writes") {
+			continue
+		}
+		attributed := map[string]string{}
+		for _, match := range nonFiringReason.FindAllStringSubmatch(line, -1) {
+			attributed[match[1]] = match[2]
+		}
+		return attributed
+	}
+	t.Fatalf("the report holds no bounded-write admission of %s:\n%s", table, report)
+	return nil
 }

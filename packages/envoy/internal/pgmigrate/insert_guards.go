@@ -120,9 +120,13 @@ type guardColumn struct {
 
 // installedGuards keeps one table's catalog metadata and compiled guards for a boundedWrites
 // call. Defaults are read only when omitted, and strict text-cast names are resolved once.
+// nonFiring is each unreviewed row trigger of the table the proof excludes, in name order: by
+// event, one of no INSERT event, and by guard, each compiled one. It names only triggers that
+// cannot run once nonFiringInsert has passed every statement, which boundedWrites reads it after.
 type installedGuards struct {
 	c             *classifier
 	triggers      []installedGuard
+	nonFiring     []nonFiringTrigger
 	columns       []guardColumn
 	columnIndex   map[string]int
 	defaultValues map[int]guardReading
@@ -131,9 +135,11 @@ type installedGuards struct {
 
 // readInstalledGuards reads, in the census's snapshot, the triggers of table, whose enabled
 // triggers boundedTableQuery read in that snapshot as enabled, and compiles each row INSERT
-// trigger the proof must show non-firing: every BEFORE one, and every AFTER one that is not on the
-// reviewed list. It refuses an unreviewed statement trigger of any event, a database whose
-// encoding is not UTF8, and a table that routes rows to others.
+// trigger the proof must show non-firing: every BEFORE one but a reviewed one whose entry claims
+// that its body preserves NEW (preservesNew), and every AFTER one that is not on the reviewed
+// list. It records each unreviewed row trigger the proof excludes, by event or by guard
+// (nonFiring), and never a reviewed one. It refuses an unreviewed statement trigger of any event,
+// a database whose encoding is not UTF8, and a table that routes rows to others.
 func (w *writeReading) readInstalledGuards(table string, oid uint32, enabled []string) (*installedGuards, string, error) {
 	var names []string
 	var masks []int32
@@ -179,19 +185,31 @@ func (w *writeReading) readInstalledGuards(table string, oid uint32, enabled []s
 	}
 	for i, name := range names {
 		mask := masks[i]
-		reviewed := isReviewed(w.reviewed, table, name)
+		entry, reviewed := reviewedEntry(w.reviewed, table, name)
 		switch {
 		case mask&1 == 0 && !reviewed:
 			g.triggers = append(g.triggers, installedGuard{name: name,
 				why: "trigger " + name + " is a statement trigger that is not on the reviewed list"})
 			return g, "", nil
-		case mask&1 == 0, mask&4 == 0, mask&2 == 0 && reviewed:
-			continue // Reviewed statement trigger, non-INSERT row trigger, or reviewed AFTER row trigger.
+		case mask&1 == 0:
+			continue // A reviewed statement trigger.
+		case mask&4 == 0:
+			// A row trigger of no INSERT event runs for no row an insert writes: its guard is not
+			// read, and its body, where unreviewed, is excluded by its event.
+			if !reviewed {
+				g.nonFiring = append(g.nonFiring, nonFiringTrigger{name: name, reason: nonFiringByEvent})
+			}
+			continue
+		case reviewed && (mask&2 == 0 || entry.preservesNew):
+			continue // A reviewed AFTER row trigger, or a reviewed BEFORE one that preserves NEW.
 		}
 		trigger := g.compileTrigger(name, mask, constraints[i], quals[i])
 		g.triggers = append(g.triggers, trigger)
 		if trigger.why != "" {
 			break
+		}
+		if !reviewed {
+			g.nonFiring = append(g.nonFiring, nonFiringTrigger{name: name, reason: nonFiringByGuard})
 		}
 	}
 	return g, "", nil
@@ -225,9 +243,10 @@ func (g *installedGuards) compileTrigger(name string, mask int32, constraint boo
 
 // nonFiringInsert is a fallback only after boundedInsert admitted the entire statement. Every
 // guard input of every VALUES row must be a strict constant, and every omitted one a stored text
-// constant default. A bounded reviewed BEFORE trigger has no column-preservation promise, so it
-// too must be non-firing, regardless of name or order. storedGuardOf has already held each guard
-// input to a plain, non-generated text column of a deterministic collation.
+// constant default. A reviewed BEFORE trigger whose entry makes no claim that its body preserves
+// NEW (preservesNew) is compiled too, so it must be non-firing, regardless of name or order: a
+// bounded-body review promises nothing about NEW. storedGuardOf has already held each guard input
+// to a plain, non-generated text column of a deterministic collation.
 func (g *installedGuards) nonFiringInsert(insert *pg_query.InsertStmt) (string, error) {
 	positions := g.columnIndex
 	if len(insert.GetCols()) != 0 {
