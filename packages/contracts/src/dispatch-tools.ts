@@ -882,7 +882,8 @@ const ASK_BOUND_RULE =
 /**
  * Longest phase handoff body the Dispatch server accepts on
  * `POST /api/v1/issues/{key}/handoffs/{phase}`, in UTF-8 bytes: the text of one JSON object,
- * stored exactly as sent and read back byte for byte. Generated into Go as
+ * stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read
+ * back byte for byte as stored. Generated into Go as
  * `contracts.DispatchHandoffBodyMax`, which the server enforces as `413 CAP_EXCEEDED` naming it.
  */
 export const DISPATCH_HANDOFF_BODY_MAX = 262144;
@@ -3657,7 +3658,8 @@ export const dispatchToolSpecs = [
     },
     description:
       "Record this session's handoff for one phase of an issue: the body, one JSON object, is " +
-      "stored on the issue exactly as sent, under this session, and read back byte for byte. Each " +
+      "stored on the issue as sent with each CR LF and lone CR of its whitespace written as a line " +
+      "feed, under this session, and read back byte for byte as stored. Each " +
       "write is the next version (1, 2, ...) of that phase's handoff; earlier versions stay. Write " +
       "the body to a file outside your workspace and pass it with --body-file (- reads stdin). A " +
       "closed issue refuses it with 409 ISSUE_CLOSED, and a body over " +
@@ -3673,7 +3675,7 @@ export const dispatchToolSpecs = [
       body: z
         .string({ min: 1 })
         .describe(
-          `The handoff: one JSON object, at most ${DISPATCH_HANDOFF_BODY_MAX} bytes, stored and read back exactly as sent.`
+          `The handoff: one JSON object, at most ${DISPATCH_HANDOFF_BODY_MAX} bytes, stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read back as stored.`
         ),
     }),
     validation: handoffValidation,
