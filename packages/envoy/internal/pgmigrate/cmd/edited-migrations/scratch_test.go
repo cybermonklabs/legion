@@ -5,16 +5,23 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 	pgquery "github.com/wasilibs/go-pgquery"
 )
 
@@ -65,11 +72,11 @@ func TestTheCheckNeedsAServerOnlyForAJudgedFile(t *testing.T) {
 	saved := scratch
 	scratch = &scratchServer{}
 	defer func() { scratch = saved }()
-	judged := checkAddedMigrations(testDir, nil, nil, loadTestMigrations(t, map[string]string{testFile: "-- owner: issues\nselect 1;"}), records, records, nil)
+	judged := checkAddedMigrations(t.Context(), testDir, nil, loadTestMigrations(t, map[string]string{testFile: "-- owner: issues\nselect 1;"}), records, records, nil)
 	if judged.err == nil || !strings.Contains(judged.err.Error(), "pass --postgres <url>") {
 		t.Errorf("err = %v, want one naming --postgres", judged.err)
 	}
-	admitted := checkAddedMigrations(testDir, nil, nil, loadTestMigrations(t, map[string]string{testFile: "create table scratch (id int);"}), records, records,
+	admitted := checkAddedMigrations(t.Context(), testDir, nil, loadTestMigrations(t, map[string]string{testFile: "create table scratch (id int);"}), records, records,
 		map[string]bool{testDir + "/" + testFile: true})
 	if admitted.err != nil || len(admitted.admitted) != 1 || len(admitted.refusals) != 0 {
 		t.Errorf("admitted = %v, refusals = %v, err = %v, want the file admitted with no server", admitted.admitted, admitted.refusals, admitted.err)
@@ -690,7 +697,7 @@ func TestCopyProgramIsRefusedBeforeExecution(t *testing.T) {
 					Name: "20000000000000_admitted.up.sql",
 					SQL:  fmt.Sprintf(row.admitted, marker),
 				}
-				if err := run.runAdmitted(ctx, admittedMigration, records, map[[2]string]bool{}); err != nil {
+				if err := run.runAdmitted(ctx, admittedMigration, records, map[ownerObject]bool{}); err != nil {
 					t.Fatalf("admitted setup failed: %v", err)
 				}
 			}
@@ -733,5 +740,677 @@ func TestAWriteReachesEachTableItsRowsReach(t *testing.T) {
 			"-- owner: issues\nmerge into issues using (select 1 as id) s on issues.id = s.id when matched then update set id = 2;", ""},
 		{"insert into an inheritance parent", inheritance, records, records, "-- owner: issues\ninsert into issues values (1);", ""},
 		{"insert reaches a partition", partitions, records, records, "-- owner: issues\ninsert into issues values (1);", reach},
+	})
+}
+
+// holdBuildLock takes the server-wide template build lock on a separate connection to postgres
+// and returns the holder connection and its backend PID.
+func holdBuildLock(t *testing.T, serverURL string) (*pgx.Conn, int32) {
+	t.Helper()
+	tmp := &scratchServer{url: serverURL}
+	admin, err := tmp.databaseURL("postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), "select pg_advisory_unlock(hashtext($1), 0)", buildClass)
+		_ = conn.Close(context.Background())
+	})
+	if _, err := conn.Exec(ctx, "select pg_advisory_lock(hashtext($1), 0)", buildClass); err != nil {
+		t.Fatalf("acquire template build lock for test holder: %v", err)
+	}
+	return conn, int32(conn.PgConn().PID())
+}
+
+// pidHoldsTemplateLock reports whether backend pid currently holds the shared advisory lock for
+// templateName on the postgres database.
+func pidHoldsTemplateLock(t *testing.T, conn *pgx.Conn, pid int32, template string) bool {
+	t.Helper()
+	var held bool
+	if err := conn.QueryRow(context.Background(), `select exists (
+		select 1 from pg_catalog.pg_locks
+		where pid = $1
+			and locktype = 'advisory'
+			and mode = 'ShareLock'
+			and granted
+			and objsubid = 2
+			and classid = ((hashtext($2)::bigint + 4294967296) % 4294967296)::oid
+			and objid = ((hashtext($3)::bigint + 4294967296) % 4294967296)::oid
+	)`, pid, holdClass, template).Scan(&held); err != nil {
+		t.Fatalf("read pg_locks for template hold %s on pid %d: %v", template, pid, err)
+	}
+	return held
+}
+
+// dropTestTemplates removes temporary template databases created by a build-lock test after its
+// scratchServer has closed.
+func dropTestTemplates(t *testing.T, serverURL string, names ...string) {
+	t.Helper()
+	tmp := &scratchServer{url: serverURL}
+	admin, err := tmp.databaseURL("postgres")
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return
+	}
+	defer conn.Close(ctx)
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		_, _ = conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
+	}
+}
+
+func uniqueTemplatePair(t *testing.T) (prefix, next []pgmigrate.Migration) {
+	t.Helper()
+	tag, err := randomHex(6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pSQL := "create table em_lock_prefix_" + tag + " (id int);"
+	nSQL := "create table em_lock_next_" + tag + " (id int);"
+	prefix = loadTestMigrations(t, map[string]string{"0001_prefix.up.sql": pSQL})
+	next = loadTestMigrations(t, map[string]string{"0001_prefix.up.sql": pSQL, "0002_next.up.sql": nSQL})
+	return prefix, next
+}
+
+func TestBuildLockWaitBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		deadline time.Duration // time left at now; 0 means no deadline
+		canceled bool
+		limit    time.Duration
+		want     time.Duration
+		wantErr  error
+	}{
+		{name: "no deadline uses standalone 10m cap", limit: 0, want: 10 * time.Minute},
+		{name: "deadline longer than 10m uses 10m cap", deadline: 15 * time.Minute, limit: buildLockTimeoutCap, want: 10 * time.Minute},
+		{name: "deadline equal to 10m uses 10m", deadline: 10 * time.Minute, limit: buildLockTimeoutCap, want: 10 * time.Minute},
+		{name: "shorter caller deadline wins and truncates to ms", deadline: 3*time.Minute + 750*time.Microsecond, limit: buildLockTimeoutCap, want: 3 * time.Minute},
+		{name: "sub-millisecond remaining clamps to 1ms", deadline: 500 * time.Microsecond, limit: buildLockTimeoutCap, want: time.Millisecond},
+		{name: "expired deadline returns DeadlineExceeded", deadline: -time.Millisecond, limit: buildLockTimeoutCap, wantErr: context.DeadlineExceeded},
+		{name: "canceled context returns Canceled", canceled: true, limit: buildLockTimeoutCap, wantErr: context.Canceled},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// The context's own deadline is a day away, so its Err stays nil whatever the
+			// clock reads; now is chosen to leave row.deadline of it.
+			deadline := time.Now().Add(24 * time.Hour)
+			now := deadline.Add(-row.deadline)
+			ctx := context.Background()
+			var cancel context.CancelFunc
+			if row.deadline != 0 {
+				ctx, cancel = context.WithDeadline(ctx, deadline)
+				defer cancel()
+			}
+			if row.canceled {
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			got, err := buildLockWait(ctx, now, row.limit)
+			if row.wantErr != nil {
+				if !errors.Is(err, row.wantErr) {
+					t.Fatalf("err = %v, want %v", err, row.wantErr)
+				}
+				return
+			}
+			if err != nil || got != row.want {
+				t.Fatalf("buildLockWait = (%v, %v), want (%v, nil)", got, err, row.want)
+			}
+		})
+	}
+}
+
+// Holds the server-wide template build lock, so this test runs alone.
+func TestTemplateBuildLockTimesOutUnderShortCallerDeadline(t *testing.T) {
+	requireScratch(t)
+	prefix, next := uniqueTemplatePair(t)
+	srv := &scratchServer{url: scratch.url}
+	var prefixName, nextName string
+	t.Cleanup(func() {
+		srv.close()
+		dropTestTemplates(t, scratch.url, nextName, prefixName)
+	})
+	var err error
+	if prefixName, err = srv.template(context.Background(), prefix); err != nil {
+		t.Fatal(err)
+	}
+	waiterPID := int32(srv.hold.PgConn().PID())
+	holder, holderPID := holdBuildLock(t, scratch.url)
+
+	const deadline = 600 * time.Millisecond
+	waitCtx, cancel := context.WithTimeout(context.Background(), deadline)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := srv.template(waitCtx, next)
+		done <- err
+	}()
+
+	testwait.Until(t, "exact waiter backend to queue behind build-lock holder in pg_locks", func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("template returned before queueing on the build lock: %v", err)
+		default:
+		}
+		var queued bool
+		if err := holder.QueryRow(context.Background(), `select exists (
+			select 1 from pg_catalog.pg_stat_activity
+			where pid = $1
+				and `+lockwaittest.WaitingOn("advisory")+`
+				and $2 = any(pg_catalog.pg_blocking_pids(pid))
+		)`, waiterPID, holderPID).Scan(&queued); err != nil {
+			t.Fatalf("read pg_locks for waiter pid %d: %v", waiterPID, err)
+		}
+		return queued, queued
+	})
+
+	err = testwait.Receive(t, "template build-lock wait to time out under the short caller deadline", done)
+	if err == nil {
+		t.Fatal("template succeeded while the build lock was held")
+	}
+	var pgErr *pgconn.PgError
+	if !(errors.As(err, &pgErr) && pgErr.Code == "55P03") && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want SQLSTATE 55P03 or context.DeadlineExceeded", err)
+	}
+	if !strings.Contains(err.Error(), "template build lock") || !strings.Contains(err.Error(), "lock_timeout ") || strings.Contains(err.Error(), "10m0s") {
+		t.Errorf("diagnostic = %q, want it to name the template build lock and its caller-bounded lock_timeout (not 10m0s)", err)
+	}
+}
+
+// Holds the server-wide template build lock, so this test runs alone.
+func TestTemplateBuildLockServerTimeoutPreservesConnectionHoldsAndPreviousSetting(t *testing.T) {
+	requireScratch(t)
+	prefix, next := uniqueTemplatePair(t)
+	const shortBound = 250 * time.Millisecond
+	srv := &scratchServer{url: scratch.url, buildLockTimeout: shortBound}
+	var prefixName, nextName string
+	t.Cleanup(func() {
+		srv.close()
+		dropTestTemplates(t, scratch.url, nextName, prefixName)
+	})
+	var err error
+	if prefixName, err = srv.template(context.Background(), prefix); err != nil {
+		t.Fatal(err)
+	}
+	pidBefore := int32(srv.hold.PgConn().PID())
+	if _, err := srv.hold.Exec(context.Background(), "select pg_catalog.set_config('lock_timeout', '37s', false)"); err != nil {
+		t.Fatalf("set non-default previous lock_timeout: %v", err)
+	}
+	holder, holderPID := holdBuildLock(t, scratch.url)
+	if !pidHoldsTemplateLock(t, holder, pidBefore, prefixName) {
+		t.Fatalf("control: pid %d does not hold shared advisory lock on %s before wait", pidBefore, prefixName)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := srv.template(context.Background(), next)
+		done <- err
+	}()
+
+	testwait.Until(t, "exact waiter backend to queue behind build-lock holder in pg_locks", func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("template returned before queueing on the build lock: %v", err)
+		default:
+		}
+		var queued bool
+		if err := holder.QueryRow(context.Background(), `select exists (
+			select 1 from pg_catalog.pg_stat_activity
+			where pid = $1
+				and `+lockwaittest.WaitingOn("advisory")+`
+				and $2 = any(pg_catalog.pg_blocking_pids(pid))
+		)`, pidBefore, holderPID).Scan(&queued); err != nil {
+			t.Fatalf("read pg_locks for waiter pid %d: %v", pidBefore, err)
+		}
+		return queued, queued
+	})
+
+	err = testwait.Receive(t, "template build-lock wait to time out via server-side lock_timeout", done)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("err = %v, want PostgreSQL lock timeout (SQLSTATE 55P03)", err)
+	}
+	if !strings.Contains(err.Error(), "template build lock") || !strings.Contains(err.Error(), shortBound.String()) {
+		t.Errorf("diagnostic = %q, want it to name template build lock and %s", err, shortBound)
+	}
+	if srv.hold == nil || srv.hold.IsClosed() {
+		t.Fatal("ordinary server-side lock_timeout closed s.hold")
+	}
+	if gotPID := int32(srv.hold.PgConn().PID()); gotPID != pidBefore {
+		t.Errorf("hold connection PID changed from %d to %d", pidBefore, gotPID)
+	}
+	if !srv.held[prefixName] || !pidHoldsTemplateLock(t, holder, pidBefore, prefixName) {
+		t.Errorf("existing template hold on %s was lost after server-side lock_timeout (s.held=%v)", prefixName, srv.held)
+	}
+	var restored string
+	if err := srv.hold.QueryRow(context.Background(), "select pg_catalog.current_setting('lock_timeout')").Scan(&restored); err != nil {
+		t.Fatalf("read restored lock_timeout: %v", err)
+	}
+	if restored != "37s" {
+		t.Errorf("lock_timeout after timeout = %q, want previous setting %q", restored, "37s")
+	}
+
+	// Once the holder releases, the same connection builds the extended template cleanly.
+	if _, err := holder.Exec(context.Background(), "select pg_advisory_unlock(hashtext($1), 0)", buildClass); err != nil {
+		t.Fatal(err)
+	}
+	if nextName, err = srv.template(context.Background(), next); err != nil {
+		t.Fatalf("template after holder release: %v", err)
+	}
+	if gotPID := int32(srv.hold.PgConn().PID()); gotPID != pidBefore {
+		t.Errorf("hold connection PID after recovery = %d, want same PID %d", gotPID, pidBefore)
+	}
+}
+
+// Holds the server-wide template build lock, so this test runs alone.
+func TestTemplateBuildLockCancellationInvalidatesClosedHoldsAndReacquires(t *testing.T) {
+	requireScratch(t)
+	prefix, next := uniqueTemplatePair(t)
+	srv := &scratchServer{url: scratch.url}
+	var prefixName, nextName string
+	t.Cleanup(func() {
+		srv.close()
+		dropTestTemplates(t, scratch.url, nextName, prefixName)
+	})
+	var err error
+	if prefixName, err = srv.template(context.Background(), prefix); err != nil {
+		t.Fatal(err)
+	}
+	pidBefore := int32(srv.hold.PgConn().PID())
+	holder, holderPID := holdBuildLock(t, scratch.url)
+	if !pidHoldsTemplateLock(t, holder, pidBefore, prefixName) {
+		t.Fatalf("control: pid %d does not hold shared advisory lock on %s before cancellation", pidBefore, prefixName)
+	}
+
+	waitCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := srv.template(waitCtx, next)
+		done <- err
+	}()
+
+	testwait.Until(t, "exact waiter backend to queue behind build-lock holder in pg_locks", func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("template returned before queueing on the build lock: %v", err)
+		default:
+		}
+		var queued bool
+		if err := holder.QueryRow(context.Background(), `select exists (
+			select 1 from pg_catalog.pg_stat_activity
+			where pid = $1
+				and `+lockwaittest.WaitingOn("advisory")+`
+				and $2 = any(pg_catalog.pg_blocking_pids(pid))
+		)`, pidBefore, holderPID).Scan(&queued); err != nil {
+			t.Fatalf("read pg_locks for waiter pid %d: %v", pidBefore, err)
+		}
+		return queued, queued
+	})
+
+	cancel()
+	err = testwait.Receive(t, "template build-lock wait to stop on caller cancellation", done)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if !strings.Contains(err.Error(), "template build lock") || !strings.Contains(err.Error(), "10m0s") {
+		t.Errorf("diagnostic = %q, want it to name template build lock and 10m0s", err)
+	}
+	if srv.hold == nil {
+		if len(srv.held) != 0 {
+			t.Errorf("srv.held = %v after closed hold connection, want empty", srv.held)
+		}
+	} else if srv.hold.IsClosed() {
+		t.Fatal("closed s.hold was not invalidated")
+	}
+
+	if _, err := holder.Exec(context.Background(), "select pg_advisory_unlock(hashtext($1), 0)", buildClass); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := srv.template(context.Background(), prefix); err != nil || again != prefixName {
+		t.Fatalf("reacquire prefix template = (%q, %v), want (%q, nil)", again, err, prefixName)
+	}
+	if nextName, err = srv.template(context.Background(), next); err != nil {
+		t.Fatalf("build next template after release: %v", err)
+	}
+	if srv.hold == nil || srv.hold.IsClosed() {
+		t.Fatal("s.hold is not open after recovery")
+	}
+	pidAfter := int32(srv.hold.PgConn().PID())
+	for _, tmpl := range []string{prefixName, nextName} {
+		if !srv.held[tmpl] || !pidHoldsTemplateLock(t, holder, pidAfter, tmpl) {
+			t.Errorf("recovered connection pid %d does not hold valid advisory lock on %s (s.held=%v)", pidAfter, tmpl, srv.held)
+		}
+	}
+}
+
+// symlinkTreeExcept links sibling entries of src into dst along the directory chain of excludeRel
+// so a temporary git repository can hold its own migration files while tables.Load reads the
+// workspace's architecture notes and module paths.
+func symlinkTreeExcept(t *testing.T, dst, src, excludeRel string) {
+	t.Helper()
+	parts := strings.Split(filepath.ToSlash(excludeRel), "/")
+	curDst, curSrc := dst, src
+	for i, part := range parts {
+		entries, err := os.ReadDir(curSrc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if name == ".git" || name == ".jj" || name == part {
+				continue
+			}
+			if err := os.Symlink(filepath.Join(curSrc, name), filepath.Join(curDst, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		curDst = filepath.Join(curDst, part)
+		curSrc = filepath.Join(curSrc, part)
+		if err := os.MkdirAll(curDst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if i == len(parts)-1 {
+			return
+		}
+	}
+}
+
+func runIsolatedGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + t.TempDir(),
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+// Holds the server-wide template build lock, swaps scratch, and changes cwd, so this test runs alone.
+func TestCommandCancellationStopsWaitingForTemplateBuildLock(t *testing.T) {
+	requireScratch(t)
+	realRoot, err := filepath.Abs("../../../../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	symlinkTreeExcept(t, repo, realRoot, testDir)
+	tag, err := randomHex(6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrationsDir := filepath.Join(repo, filepath.FromSlash(testDir))
+	baseSQL := "create table em_cmd_cancel_" + tag + " (id int);"
+	if err := os.WriteFile(filepath.Join(migrationsDir, "0001_init.up.sql"), []byte(baseSQL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runIsolatedGit(t, repo, "init", "-q")
+	runIsolatedGit(t, repo, "add", testDir+"/0001_init.up.sql")
+	runIsolatedGit(t, repo, "commit", "-q", "-m", "base")
+	if err := os.WriteFile(filepath.Join(migrationsDir, "0002_added.up.sql"), []byte("-- owner: issues\nselect 1;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	saved := scratch
+	scratch = &scratchServer{}
+	t.Cleanup(func() {
+		scratch.close()
+		scratch = saved
+	})
+	holder, holderPID := holdBuildLock(t, saved.url)
+
+	app := "em_cmd_cancel_" + tag
+	parsedURL, err := url.Parse(saved.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := parsedURL.Query()
+	q.Set("application_name", app)
+	parsedURL.RawQuery = q.Encode()
+
+	t.Chdir(repo)
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout, stderr strings.Builder
+	done := make(chan int, 1)
+	go func() {
+		done <- run(runCtx, []string{"--base", "HEAD", "--postgres", parsedURL.String()}, &stdout, &stderr)
+	}()
+
+	testwait.Until(t, "real command backend to queue behind build-lock holder in pg_locks", func() (bool, bool) {
+		select {
+		case status := <-done:
+			t.Fatalf("run returned status %d before queueing on the build lock; stderr=%q", status, stderr.String())
+		default:
+		}
+		var queued bool
+		if err := holder.QueryRow(context.Background(), `select exists (
+			select 1 from pg_catalog.pg_stat_activity
+			where application_name = $1
+				and `+lockwaittest.WaitingOn("advisory")+`
+				and $2 = any(pg_catalog.pg_blocking_pids(pid))
+		)`, app, holderPID).Scan(&queued); err != nil {
+			t.Fatalf("read pg_locks for command backend %s: %v", app, err)
+		}
+		return queued, queued
+	})
+
+	cancel()
+	status := testwait.Receive(t, "run to stop after command context cancellation", done)
+	if status != 2 {
+		t.Fatalf("status = %d, want 2; stderr=%q", status, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "template build lock") || !strings.Contains(stderr.String(), "context canceled") {
+		t.Errorf("stderr = %q, want it to name template build lock and context canceled", stderr.String())
+	}
+	if scratch.hold != nil || len(scratch.held) != 0 {
+		t.Errorf("scratch hold state not invalidated after cancellation: hold=%v held=%v", scratch.hold, scratch.held)
+	}
+}
+
+func TestSessionCreateTargetAndConsolidatedOwnerLookup(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	t.Run("ownerKind lookup and entries", func(t *testing.T) {
+		set := recordSet(all, map[string]string{"issues": "issues", "items_remote": "graph"})
+		set.ViewOwners["graph_rollup"] = "graph"
+		set.SequenceOwners["free_seq"] = "deploys"
+		set.TypeOwners["edge_name"] = "graph"
+		set.FunctionOwners["graph_proc"] = "graph"
+		set.FunctionOwners["graph_agg"] = "graph"
+		for _, row := range []struct {
+			kind      pg.ObjectType
+			wantKind  ownerKind
+			name      string
+			wantOwner string
+		}{
+			{pg.ObjectType_OBJECT_TABLE, ownerTable, "issues", "issues"},
+			{pg.ObjectType_OBJECT_FOREIGN_TABLE, ownerTable, "items_remote", "graph"},
+			{pg.ObjectType_OBJECT_VIEW, ownerView, "graph_rollup", "graph"},
+			{pg.ObjectType_OBJECT_MATVIEW, ownerView, "graph_rollup", "graph"},
+			{sequenceObject, ownerSequence, "free_seq", "deploys"},
+			{pg.ObjectType_OBJECT_TYPE, ownerType, "edge_name", "graph"},
+			{pg.ObjectType_OBJECT_DOMAIN, ownerType, "edge_name", "graph"},
+			{pg.ObjectType_OBJECT_FUNCTION, ownerFunction, "graph_proc", "graph"},
+			{pg.ObjectType_OBJECT_PROCEDURE, ownerFunction, "graph_proc", "graph"},
+			{pg.ObjectType_OBJECT_ROUTINE, ownerFunction, "graph_proc", "graph"},
+			{pg.ObjectType_OBJECT_AGGREGATE, ownerFunction, "graph_agg", "graph"},
+			{indexObject, "", "issues", ""},
+		} {
+			gotKind := ownerKindOf(row.kind)
+			if gotKind != row.wantKind {
+				t.Errorf("ownerKindOf(%s) = %q, want %q", row.kind, gotKind, row.wantKind)
+			}
+			if got := gotKind.owner(set, row.name); got != row.wantOwner {
+				t.Errorf("%q.owner(set, %q) = %q, want %q", gotKind, row.name, got, row.wantOwner)
+			}
+			if got := gotKind.owner(nil, row.name); got != "" {
+				t.Errorf("%q.owner(nil, %q) = %q, want empty", gotKind, row.name, got)
+			}
+		}
+		gotTables := maps.Collect(ownerTable.entries(set))
+		if gotTables["issues"] != "issues" || gotTables["items_remote"] != "graph" || len(gotTables) != 2 {
+			t.Errorf("ownerTable.entries = %v", gotTables)
+		}
+		gotFuncs := maps.Collect(ownerFunction.entries(set))
+		if gotFuncs["graph_proc"] != "graph" || gotFuncs["graph_agg"] != "graph" || len(gotFuncs) != 2 {
+			t.Errorf("ownerFunction.entries = %v", gotFuncs)
+		}
+	})
+
+	t.Run("createTarget and catalog predicates on scratch session", func(t *testing.T) {
+		ctx := context.Background()
+		base := loadTestMigrations(t, map[string]string{"0001_objects.up.sql": `
+			create extension if not exists postgres_fdw;
+			create extension if not exists btree_gin;
+			create schema archive;
+			create schema "MixedCase";
+			create table issues (id int);
+			create table archive.moved_t (id int);
+			create table "MixedCase"."MyTable" (id int);
+			create server remote_srv foreign data wrapper postgres_fdw;
+			alter extension postgres_fdw add server remote_srv;
+			create foreign table items_remote (id int) server remote_srv options (table_name 'issues');
+			create materialized view graph_rollup as select id from issues;
+			create domain edge_name as text;
+			create procedure graph_proc(int) language sql as $$ select 1 $$;
+			create aggregate graph_agg(int) (sfunc = int4pl, stype = int, initcond = '0');
+			create sequence free_seq;
+			create table graph_src (id serial, a int, b int);
+			create index graph_src_ab_idx on graph_src (a, b);
+		`})
+		records := recordSet(all, map[string]string{
+			versionTable:   "platform",
+			"issues":       "issues",
+			"moved_t":      "issues",
+			"MyTable":      "graph",
+			"items_remote": "graph",
+			"graph_src":    "graph",
+		})
+		records.ViewOwners["graph_rollup"] = "graph"
+		records.TypeOwners["edge_name"] = "graph"
+		records.FunctionOwners["graph_proc"] = "graph"
+		records.FunctionOwners["graph_agg"] = "graph"
+		records.SequenceOwners["free_seq"] = "deploys"
+
+		template, err := scratch.template(ctx, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(records.Owners)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := run.close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		if err := run.markBase(ctx, records, records); err != nil {
+			t.Fatal(err)
+		}
+
+		s, err := run.openSession(ctx, false, run.roles["issues"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.finish(false) }()
+
+		// Verify markable objects exclude column-owned sequences and extension members while
+		// marking foreign tables, materialized views, domains, procedures, aggregates, and free sequences.
+		objects, err := s.markable(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byKey := map[ownerObject]string{}
+		for _, o := range objects {
+			byKey[ownerObject{o.registry(), o.name}] = run.owner(o.owner)
+		}
+		for key, want := range map[ownerObject]string{
+			{ownerTable, "items_remote"}:  "graph",
+			{ownerView, "graph_rollup"}:   "graph",
+			{ownerType, "edge_name"}:      "graph",
+			{ownerFunction, "graph_proc"}: "graph",
+			{ownerFunction, "graph_agg"}:  "graph",
+			{ownerSequence, "free_seq"}:   "deploys",
+		} {
+			if got := byKey[key]; got != want {
+				t.Errorf("markable[%+v] owner = %q, want %q", key, got, want)
+			}
+		}
+		if _, present := byKey[ownerObject{ownerSequence, "graph_src_id_seq"}]; present {
+			t.Errorf("column-owned sequence graph_src_id_seq must be excluded from markable")
+		}
+
+		// Verify consolidated relationColumns distinguishes owned sequences, free sequences, and multi-column indexes.
+		ownedSeq, err := s.relation(relation{name: "graph_src_id_seq"}, sequenceObject)
+		if err != nil || ownedSeq.table == nil || ownedSeq.table.name.name != "graph_src" || ownedSeq.owner != "graph" {
+			t.Errorf("owned sequence = %+v, %v; want table graph_src owned by graph", ownedSeq, err)
+		}
+		freeSeq, err := s.relation(relation{name: "free_seq"}, sequenceObject)
+		if err != nil || !freeSeq.freeSequence() || freeSeq.owner != "deploys" {
+			t.Errorf("free sequence = %+v, %v; want freeSequence owned by deploys", freeSeq, err)
+		}
+		idx, err := s.relation(relation{name: "graph_src_ab_idx"}, indexObject)
+		if err != nil || idx.kind != indexObject || idx.table == nil || idx.table.name.name != "graph_src" || idx.owner != "graph" {
+			t.Errorf("multi-column index = %+v, %v; want index on graph_src owned by graph", idx, err)
+		}
+
+		// Unqualified target uses current_schema(), temporary target uses pg_my_temp_schema().
+		schema, held, err := s.createTarget(relation{name: "issues"}, false)
+		if err != nil || schema != "public" || !held.found() || held.owner != "issues" {
+			t.Errorf("unqualified public createTarget = (%q, %+v, %v)", schema, held, err)
+		}
+		schema, held, err = s.createTarget(relation{name: "temp_existing"}, true)
+		if err != nil || schema != "pg_temp" || held.found() {
+			t.Errorf("temp createTarget before temp schema = (%q, %+v, %v)", schema, held, err)
+		}
+		if err := s.exec("create temp table temp_existing (id int)"); err != nil {
+			t.Fatal(err)
+		}
+		schema, held, err = s.createTarget(relation{name: "temp_existing"}, true)
+		if err != nil || !strings.HasPrefix(schema, "pg_temp_") || !held.found() {
+			t.Errorf("temp createTarget after temp table = (%q, %+v, %v)", schema, held, err)
+		}
+		schema, held, err = s.createTarget(relation{schema: "pg_temp", name: "temp_existing"}, false)
+		if err != nil || !strings.HasPrefix(schema, "pg_temp_") || !held.found() {
+			t.Errorf("pg_temp-qualified createTarget = (%q, %+v, %v)", schema, held, err)
+		}
+
+		// Explicit schemas (including quoted mixed-case) resolve directly without depending on current_schema().
+		if err := s.exec("set local search_path = ''"); err != nil {
+			t.Fatal(err)
+		}
+		schema, held, err = s.createTarget(relation{schema: "archive", name: "moved_t"}, false)
+		if err != nil || schema != "archive" || !held.found() || held.owner != "issues" {
+			t.Errorf("named archive createTarget with empty search_path = (%q, %+v, %v)", schema, held, err)
+		}
+		schema, held, err = s.createTarget(relation{schema: "MixedCase", name: "MyTable"}, false)
+		if err != nil || schema != "MixedCase" || !held.found() || held.owner != "graph" {
+			t.Errorf("quoted MixedCase createTarget = (%q, %+v, %v)", schema, held, err)
+		}
+		schema, held, err = s.createTarget(relation{schema: "MixedCase", name: "Absent"}, false)
+		if err != nil || schema != "MixedCase" || held.found() {
+			t.Errorf("absent MixedCase createTarget = (%q, %+v, %v)", schema, held, err)
+		}
 	})
 }

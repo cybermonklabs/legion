@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -368,7 +369,7 @@ func (w *writeReader) checkBodyOrder(stmt *pg.Node, source string, visiting map[
 				return c.pathChange, fmt.Errorf("it changes search_path and runs another command, and the check resolves the body's names before it runs")
 			}
 			for _, name := range c.changed {
-				if name != "" && contains(other.names, name) {
+				if name != "" && slices.Contains(other.names, name) {
 					return 0, fmt.Errorf("it renames, moves or drops relation %q, which another of its commands names, and the check resolves the body's names before it runs", name)
 				}
 			}
@@ -452,13 +453,4 @@ func bodyStatements(tree protoreflect.Message) []protoreflect.Message {
 		statements = append(statements, item.ProtoReflect())
 	}
 	return statements
-}
-
-func contains(names []string, name string) bool {
-	for _, n := range names {
-		if n == name {
-			return true
-		}
-	}
-	return false
 }

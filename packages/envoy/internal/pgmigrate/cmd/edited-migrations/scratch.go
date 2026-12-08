@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,15 @@ const (
 	holdClass  = "envoy edited-migrations template hold"
 	// versionTable is the table Dispatch's runner records each applied migration in.
 	versionTable = "schema_migrations"
+	// buildLockTimeoutCap is the standalone server-side lock_timeout cap for waiting on the
+	// template build lock.
+	buildLockTimeoutCap = 10 * time.Minute
+	// holdCleanupTimeout bounds lock_timeout restore, advisory unlock, and connection close when
+	// cleaning up after a canceled or timed-out caller context.
+	holdCleanupTimeout = 5 * time.Second
+	// runCleanupTimeout bounds dropping a scratch run's database and roles after the caller's
+	// context may already have ended.
+	runCleanupTimeout = 30 * time.Second
 )
 
 // versionTableDDL is the version table Dispatch's runner creates before it applies anything
@@ -67,6 +77,9 @@ var scratch = &scratchServer{}
 // takes the build lock, and the pool its runs make and drop their databases and roles through.
 type scratchServer struct {
 	url string
+	// buildLockTimeout caps the server-side lock_timeout for the template build lock; zero is
+	// buildLockTimeoutCap.
+	buildLockTimeout time.Duration
 
 	mu    sync.Mutex
 	hold  *pgx.Conn
@@ -82,19 +95,26 @@ func (s *scratchServer) configure(url string) {
 	s.url = url
 }
 
+// invalidateHold closes s.hold and clears every recorded template hold. s.mu is held.
+func (s *scratchServer) invalidateHold() {
+	if s.hold != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), holdCleanupTimeout)
+		_ = s.hold.Close(cleanupCtx)
+		cancel()
+		s.hold = nil
+	}
+	s.held = nil
+}
+
 // close closes the server's connections, which releases this process's holds on its templates.
 func (s *scratchServer) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.hold != nil {
-		_ = s.hold.Close(context.Background())
-		s.hold = nil
-	}
+	s.invalidateHold()
 	if s.admin != nil {
 		s.admin.Close()
 		s.admin = nil
 	}
-	s.held = nil
 }
 
 // databaseURL is the server's URL naming database.
@@ -180,6 +200,11 @@ func (s *scratchServer) template(ctx context.Context, set []pgmigrate.Migration)
 	if err := s.connect(ctx); err != nil {
 		return "", err
 	}
+	defer func() {
+		if s.hold != nil && s.hold.IsClosed() {
+			s.invalidateHold()
+		}
+	}()
 	digests := setDigests(set)
 	name := templateName(digests[len(set)])
 	if err := s.takeHold(ctx, name); err != nil {
@@ -216,12 +241,105 @@ func (s *scratchServer) exists(ctx context.Context, name string) (bool, error) {
 	return found, nil
 }
 
-func (s *scratchServer) build(ctx context.Context, name string, set []pgmigrate.Migration, digests []string) (err error) {
-	if _, err := s.hold.Exec(ctx, "select pg_advisory_lock(hashtext($1), 0)", buildClass); err != nil {
+func (s *scratchServer) buildLockCap() time.Duration {
+	if s.buildLockTimeout > 0 {
+		return s.buildLockTimeout
+	}
+	return buildLockTimeoutCap
+}
+
+// buildLockWait returns the server-side lock_timeout for acquiring the template build lock: the
+// lesser of limit (buildLockTimeoutCap when non-positive) and ctx's deadline measured from now,
+// truncated to whole milliseconds and clamped to at least 1 ms because PostgreSQL treats 0ms as
+// unbounded.
+func buildLockWait(ctx context.Context, now time.Time, limit time.Duration) (time.Duration, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if limit <= 0 {
+		limit = buildLockTimeoutCap
+	}
+	bound := limit
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := deadline.Sub(now)
+		if remaining <= 0 {
+			return 0, context.DeadlineExceeded
+		}
+		bound = min(bound, remaining)
+	}
+	if bound < time.Millisecond {
+		return time.Millisecond, nil
+	}
+	return bound.Truncate(time.Millisecond), nil
+}
+
+// acquireBuildLock acquires the server-wide template build lock on s.hold under a temporary
+// server-side lock_timeout bounded by buildLockWait. On an ordinary server-side lock timeout it
+// restores the connection's previous lock_timeout and preserves s.hold and its recorded template
+// holds. If cancellation or an error closes or breaks s.hold, it invalidates s.hold and s.held
+// before returning without overriding the primary failure.
+func (s *scratchServer) acquireBuildLock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("take the template build lock: %w", err)
 	}
+	var previous string
+	if err := s.hold.QueryRow(ctx, "select pg_catalog.current_setting('lock_timeout')").Scan(&previous); err != nil {
+		if s.hold.IsClosed() {
+			s.invalidateHold()
+		}
+		return fmt.Errorf("read lock_timeout before taking the template build lock: %w", err)
+	}
+	bound, err := buildLockWait(ctx, time.Now(), s.buildLockCap())
+	if err != nil {
+		return fmt.Errorf("take the template build lock: %w", err)
+	}
+	setting := strconv.FormatInt(bound.Milliseconds(), 10) + "ms"
+	if _, err := s.hold.Exec(ctx, "select pg_catalog.set_config('lock_timeout', $1, false)", setting); err != nil {
+		if s.hold.IsClosed() {
+			s.invalidateHold()
+		}
+		return fmt.Errorf("set lock_timeout %s for the template build lock: %w", bound, err)
+	}
+	_, lockErr := s.hold.Exec(ctx, "select pg_advisory_lock(hashtext($1), 0)", buildClass)
+	if s.hold.IsClosed() {
+		s.invalidateHold()
+		if lockErr != nil {
+			return fmt.Errorf("take the template build lock (lock_timeout %s): %w", bound, lockErr)
+		}
+		return fmt.Errorf("take the template build lock (lock_timeout %s): hold connection closed", bound)
+	}
+	restoreCtx, cancel := context.WithTimeout(context.Background(), holdCleanupTimeout)
+	_, restoreErr := s.hold.Exec(restoreCtx, "select pg_catalog.set_config('lock_timeout', $1, false)", previous)
+	cancel()
+	if restoreErr != nil {
+		s.invalidateHold()
+		if lockErr != nil {
+			return errors.Join(
+				fmt.Errorf("take the template build lock (lock_timeout %s): %w", bound, lockErr),
+				fmt.Errorf("restore lock_timeout: %w", restoreErr),
+			)
+		}
+		return fmt.Errorf("restore lock_timeout after taking the template build lock: %w", restoreErr)
+	}
+	if lockErr != nil {
+		return fmt.Errorf("take the template build lock (lock_timeout %s): %w", bound, lockErr)
+	}
+	return nil
+}
+
+func (s *scratchServer) build(ctx context.Context, name string, set []pgmigrate.Migration, digests []string) (err error) {
+	if err := s.acquireBuildLock(ctx); err != nil {
+		return err
+	}
 	defer func() {
-		if _, unlockErr := s.hold.Exec(context.Background(), "select pg_advisory_unlock(hashtext($1), 0)", buildClass); unlockErr != nil {
+		if s.hold == nil || s.hold.IsClosed() {
+			s.invalidateHold()
+			return
+		}
+		unlockCtx, cancel := context.WithTimeout(context.Background(), holdCleanupTimeout)
+		defer cancel()
+		if _, unlockErr := s.hold.Exec(unlockCtx, "select pg_advisory_unlock(hashtext($1), 0)", buildClass); unlockErr != nil {
+			s.invalidateHold()
 			err = errors.Join(err, fmt.Errorf("release the template build lock: %w", unlockErr))
 		}
 	}()
@@ -487,7 +605,8 @@ func (r *scratchRun) close() error {
 	if admin == nil {
 		return errors.New("the run's server connection is closed")
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), runCleanupTimeout)
+	defer cancel()
 	var errs []error
 	if _, err := admin.Exec(ctx, "drop database if exists "+pgx.Identifier{r.database}.Sanitize()+" with (force)"); err != nil {
 		errs = append(errs, fmt.Errorf("drop %s: %w", r.database, err))

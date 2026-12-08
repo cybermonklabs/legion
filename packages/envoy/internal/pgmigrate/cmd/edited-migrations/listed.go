@@ -2,52 +2,111 @@ package main
 
 import (
 	"fmt"
+	"iter"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 )
 
+// ownerKind is the kind under which Dispatch's table records and owner files name an object.
+type ownerKind string
+
+const (
+	ownerTable    ownerKind = "table"
+	ownerView     ownerKind = "view"
+	ownerSequence ownerKind = "sequence"
+	ownerType     ownerKind = "type"
+	ownerFunction ownerKind = "function"
+)
+
+// ownerObject identifies an object by the owner-registry kind and unqualified name under which a
+// table record or owner file names it.
+type ownerObject struct {
+	kind ownerKind
+	name string
+}
+
 func viewObject(kind pg.ObjectType) bool {
 	return kind == pg.ObjectType_OBJECT_VIEW || kind == pg.ObjectType_OBJECT_MATVIEW
 }
 
-// registryKind is the kind under which the records and owner files name an object of kind.
-func registryKind(kind pg.ObjectType) pg.ObjectType {
+// ownerKindOf maps a parsed PostgreSQL object kind to the authoritative owner-registry kind, or ""
+// for kinds that neither table records nor owner files name.
+func ownerKindOf(kind pg.ObjectType) ownerKind {
 	switch {
-	case kind == pg.ObjectType_OBJECT_FOREIGN_TABLE:
-		return pg.ObjectType_OBJECT_TABLE
+	case kind == pg.ObjectType_OBJECT_TABLE || kind == pg.ObjectType_OBJECT_FOREIGN_TABLE:
+		return ownerTable
 	case viewObject(kind):
-		return pg.ObjectType_OBJECT_VIEW
+		return ownerView
+	case kind == sequenceObject:
+		return ownerSequence
 	case typeObject(kind):
-		return pg.ObjectType_OBJECT_TYPE
-	case functionObject(kind):
-		return pg.ObjectType_OBJECT_FUNCTION
+		return ownerType
+	case functionObject(kind) || kind == pg.ObjectType_OBJECT_AGGREGATE:
+		return ownerFunction
 	default:
-		return kind
+		return ""
 	}
 }
 
-// declaredOwner returns the owner that set names for an object of kind named name: the table
-// record's owner, or the owner file that lists the view, the free sequence, the type or domain, or
-// the function.
-func declaredOwner(set *tables.Set, kind pg.ObjectType, name string) string {
+// ownersMap returns the owner-file map set holds for non-table kind k.
+func (k ownerKind) ownersMap(set *tables.Set) map[string]string {
 	if set == nil {
-		return ""
+		return nil
 	}
-	switch registryKind(kind) {
-	case pg.ObjectType_OBJECT_TABLE:
-		return set.Records[name].Owner
-	case pg.ObjectType_OBJECT_VIEW:
-		return set.ViewOwners[name]
-	case sequenceObject:
-		return set.SequenceOwners[name]
-	case pg.ObjectType_OBJECT_TYPE:
-		return set.TypeOwners[name]
-	case pg.ObjectType_OBJECT_FUNCTION:
-		return set.FunctionOwners[name]
+	switch k {
+	case ownerView:
+		return set.ViewOwners
+	case ownerSequence:
+		return set.SequenceOwners
+	case ownerType:
+		return set.TypeOwners
+	case ownerFunction:
+		return set.FunctionOwners
 	default:
-		return ""
+		return nil
+	}
+}
+
+// lookup returns the owner set declares for name under kind k and whether an entry exists.
+func (k ownerKind) lookup(set *tables.Set, name string) (string, bool) {
+	if set == nil {
+		return "", false
+	}
+	if k == ownerTable {
+		record, ok := set.Records[name]
+		return record.Owner, ok
+	}
+	owner, ok := k.ownersMap(set)[name]
+	return owner, ok
+}
+
+// owner returns the owner set names for an object of kind k named name, or "".
+func (k ownerKind) owner(set *tables.Set, name string) string {
+	owner, _ := k.lookup(set, name)
+	return owner
+}
+
+// entries yields each (name, owner) entry set declares for kind k without cloning its maps.
+func (k ownerKind) entries(set *tables.Set) iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		if set == nil {
+			return
+		}
+		if k == ownerTable {
+			for name, record := range set.Records {
+				if !yield(name, record.Owner) {
+					return
+				}
+			}
+			return
+		}
+		for name, owner := range k.ownersMap(set) {
+			if !yield(name, owner) {
+				return
+			}
+		}
 	}
 }
 
@@ -55,10 +114,11 @@ func declaredOwner(set *tables.Set, kind pg.ObjectType, name string) string {
 // that the base names. The head wins where the two name different owners: a change of owner is a
 // change of a record or an owner file, which the reviewer reads.
 func (w *writeReader) declared(kind pg.ObjectType, name string) string {
-	if owner := declaredOwner(w.headSet, kind, name); owner != "" {
+	k := ownerKindOf(kind)
+	if owner := k.owner(w.headSet, name); owner != "" {
 		return owner
 	}
-	return declaredOwner(w.baseSet, kind, name)
+	return k.owner(w.baseSet, name)
 }
 
 // creatorOf returns the owner of an object of kind that a statement creates, or names as the new

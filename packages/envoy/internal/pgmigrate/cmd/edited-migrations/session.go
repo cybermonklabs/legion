@@ -112,16 +112,15 @@ func postgresRefusal(statement int, err error) error {
 
 // relationColumns read a relation for a rule: its kind and name, its owner's role and whether an
 // extension owns it, and, for an index or a sequence a column owns, the table it belongs to.
-const relationColumns = `
+var relationColumns = `
 	select c.oid, c.relkind::text, n.nspname::text, c.relname::text, c.relowner,
-		exists (select from pg_catalog.pg_depend e where e.classid = 'pg_catalog.pg_class'::regclass and e.objid = c.oid and e.deptype = 'e'),
+		` + isExtensionMemberSQL("pg_class", "c.oid") + `,
 		coalesce(t.oid, 0), coalesce(t.relkind::text, ''), coalesce(tn.nspname::text, ''), coalesce(t.relname::text, ''), coalesce(t.relowner, 0)
 	from pg_catalog.pg_class c
 	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 	left join pg_catalog.pg_index i on i.indexrelid = c.oid
-	left join pg_catalog.pg_depend d on c.relkind = 'S' and d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid
-		and d.objsubid = 0 and d.refclassid = 'pg_catalog.pg_class'::regclass and d.refobjsubid > 0 and d.deptype in ('a', 'i')
-	left join pg_catalog.pg_class t on t.oid = coalesce(i.indrelid, d.refobjid)
+	left join (` + columnOwnedSequencesSQL + `) o on o.seq = c.oid
+	left join pg_catalog.pg_class t on t.oid = coalesce(i.indrelid, o.tab)
 	left join pg_catalog.pg_namespace tn on tn.oid = t.relnamespace`
 
 func (s *session) relations(where string, args ...any) ([]object, error) {
@@ -183,20 +182,15 @@ func (s *session) relation(name relation, _ pg.ObjectType) (object, error) {
 }
 
 func (s *session) createTarget(name relation, temporary bool) (string, object, error) {
-	var schema string
-	query := "select coalesce(pg_catalog.current_schema(), '')"
-	switch {
-	case name.schema != "":
-		query, schema = "select $1::text", name.schema
-	case temporary:
-		query = "select coalesce((select nspname::text from pg_catalog.pg_namespace where oid = pg_catalog.pg_my_temp_schema()), 'pg_temp')"
-	}
-	args := []any{}
-	if name.schema != "" {
-		args = append(args, schema)
-	}
-	if err := s.q().QueryRow(s.ctx, query, args...).Scan(&schema); err != nil {
-		return "", object{}, fmt.Errorf("read the creation schema: %w", err)
+	schema := name.schema
+	if schema == "" || schema == "pg_temp" {
+		query := "select coalesce(pg_catalog.current_schema(), '')"
+		if temporary || schema == "pg_temp" {
+			query = "select coalesce((select nspname::text from pg_catalog.pg_namespace where oid = pg_catalog.pg_my_temp_schema()), 'pg_temp')"
+		}
+		if err := s.q().QueryRow(s.ctx, query).Scan(&schema); err != nil {
+			return "", object{}, fmt.Errorf("read the creation schema: %w", err)
+		}
 	}
 	held, err := s.inSchema(schema, name.name)
 	return schema, held, err
@@ -217,17 +211,19 @@ func (s *session) children(table object, partitionsOnly bool) ([]object, error) 
 		) select oid from tree)`, table.oid, partitionsOnly)
 }
 
+var typeQuery = `
+	select t.oid, n.nspname::text, t.typname::text, t.typowner, t.typtype::text, coalesce(c.relowner, 0),
+		` + isExtensionMemberSQL("pg_type", "t.oid") + `
+	from pg_catalog.pg_type t join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+	left join pg_catalog.pg_class c on c.oid = t.typrelid and c.relkind <> 'c'
+	where t.oid = pg_catalog.to_regtype($1)`
+
 func (s *session) typ(name relation) (object, error) {
 	var o object
 	var owner, relationOwner uint32
 	var member bool
 	var typtype string
-	err := s.q().QueryRow(s.ctx, `
-		select t.oid, n.nspname::text, t.typname::text, t.typowner, t.typtype::text, coalesce(c.relowner, 0),
-			exists (select from pg_catalog.pg_depend e where e.classid = 'pg_catalog.pg_type'::regclass and e.objid = t.oid and e.deptype = 'e')
-		from pg_catalog.pg_type t join pg_catalog.pg_namespace n on n.oid = t.typnamespace
-		left join pg_catalog.pg_class c on c.oid = t.typrelid and c.relkind <> 'c'
-		where t.oid = pg_catalog.to_regtype($1)`, name.quoted()).Scan(&o.oid, &o.name.schema, &o.name.name, &owner, &typtype, &relationOwner, &member)
+	err := s.q().QueryRow(s.ctx, typeQuery, name.quoted()).Scan(&o.oid, &o.name.schema, &o.name.name, &owner, &typtype, &relationOwner, &member)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return object{}, nil
 	}
@@ -249,9 +245,9 @@ func (s *session) typ(name relation) (object, error) {
 
 // routineColumns read a function for a rule: its name, its owner's role, whether an extension owns
 // it, its language and the search_path its own settings give it.
-const routineColumns = `
+var routineColumns = `
 	select p.oid, n.nspname::text, p.proname::text, p.proowner,
-		exists (select from pg_catalog.pg_depend e where e.classid = 'pg_catalog.pg_proc'::regclass and e.objid = p.oid and e.deptype = 'e'),
+		` + isExtensionMemberSQL("pg_proc", "p.oid") + `,
 		l.lanname::text,
 		coalesce((select substr(setting, length('search_path=') + 1) from unnest(p.proconfig) setting where starts_with(setting, 'search_path=') limit 1), '')
 	from pg_catalog.pg_proc p

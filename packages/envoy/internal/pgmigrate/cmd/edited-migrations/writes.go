@@ -219,7 +219,7 @@ func (w *writeReader) createRelation(action string, kind pg.ObjectType, name rel
 	case !held.found():
 	case mode == createIfNotExists:
 		return false, w.checkHeld("create if not exists", name, held)
-	case registryKind(held.kind) != registryKind(kind):
+	case ownerKindOf(held.kind) != ownerKindOf(kind):
 		return false, fmt.Errorf("cannot %s %s %q: %s %q holds the name", action, objectKind(kind), name, objectKind(held.kind), name)
 	default:
 		return false, w.checkHeld(action, name, held)
@@ -229,12 +229,12 @@ func (w *writeReader) createRelation(action string, kind pg.ObjectType, name rel
 	}
 	for _, set := range []*tables.Set{w.headSet, w.baseSet} {
 		for _, declared := range relationKinds {
-			owner := declaredOwner(set, declared, name.name)
+			owner := declared.owner(set, name.name)
 			if owner == "" {
 				continue
 			}
-			if registryKind(declared) != registryKind(kind) {
-				return false, fmt.Errorf("cannot %s %s %q: the records and owner files name %s %q", action, objectKind(kind), name, objectKind(declared), name)
+			if declared != ownerKindOf(kind) {
+				return false, fmt.Errorf("cannot %s %s %q: the records and owner files name %s %q", action, objectKind(kind), name, declared, name)
 			}
 			return true, listedDiagnostic(w.checkOwner(action, objectKind(kind), name, owner), kind)
 		}
@@ -244,7 +244,7 @@ func (w *writeReader) createRelation(action string, kind pg.ObjectType, name rel
 
 // relationKinds are the kinds of relation that the records and owner files name, in the order in
 // which a new name reads them.
-var relationKinds = [...]pg.ObjectType{pg.ObjectType_OBJECT_TABLE, pg.ObjectType_OBJECT_VIEW, sequenceObject}
+var relationKinds = [...]ownerKind{ownerTable, ownerView, ownerSequence}
 
 // checkHeld refuses action on the relation held, which name names, unless the file's owner owns it.
 func (w *writeReader) checkHeld(action string, name relation, held object) error {

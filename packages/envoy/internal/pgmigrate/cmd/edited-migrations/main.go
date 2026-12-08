@@ -28,14 +28,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path"
 	"strings"
+	"syscall"
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -51,12 +54,14 @@ var stores = []struct{ name, dir, former string }{
 }
 
 func main() {
-	status := run(os.Args[1:], os.Stdout, os.Stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	status := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	scratch.close()
 	os.Exit(status)
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("edited-migrations", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	base := flags.String("base", "", "the commit the change is merged onto")
@@ -84,7 +89,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "edited-migrations: read PR #%d files: %v\n", *admitPR, err)
 		return 2
 	}
-	root, err := git("rev-parse", "--show-toplevel")
+	root, err := git(ctx, "rev-parse", "--show-toplevel")
 	if err != nil {
 		fmt.Fprintf(stderr, "edited-migrations: find the repository: %v\n", err)
 		return 2
@@ -97,7 +102,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var added addedMigrations
 	failed := false
 	for _, store := range stores {
-		baseSet, head, err := loadStore(repository, *base, store.dir, store.former)
+		baseSet, head, err := loadStore(ctx, repository, *base, store.dir, store.former)
 		if err != nil {
 			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 			return 2
@@ -117,12 +122,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "edited-migrations: load Dispatch table owners: %v\n", err)
 				return 2
 			}
-			baseRecords, err := loadBaseRecords(repository, *base)
+			baseRecords, err := loadBaseRecords(ctx, repository, *base)
 			if err != nil {
 				fmt.Fprintf(stderr, "edited-migrations: load Dispatch table owners at %s: %v\n", *base, err)
 				return 2
 			}
-			added = checkAddedMigrations(store.dir, baseSet, head, newFiles, baseRecords, records, admitted)
+			added = checkAddedMigrations(ctx, store.dir, baseSet, newFiles, baseRecords, records, admitted)
 			if added.err != nil {
 				fmt.Fprintf(stderr, "edited-migrations: check the added Dispatch migrations: %v\n", added.err)
 				return 2
@@ -144,9 +149,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // loadBaseRecords reads the base's YAML, not the embedded records from this tree.
-func loadBaseRecords(repository, base string) (*tables.Set, error) {
+func loadBaseRecords(ctx context.Context, repository, base string) (*tables.Set, error) {
 	const dir = "packages/envoy/internal/dispatch/tables"
-	listing, err := git("-C", repository, "ls-tree", "-rz", "--full-tree", "--name-only", base, "--", dir+"/records", dir+"/owners")
+	listing, err := git(ctx, "-C", repository, "ls-tree", "-rz", "--full-tree", "--name-only", base, "--", dir+"/records", dir+"/owners")
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +163,7 @@ func loadBaseRecords(repository, base string) (*tables.Set, error) {
 		if !strings.HasSuffix(name, ".yaml") {
 			continue
 		}
-		text, err := git("-C", repository, "cat-file", "blob", base+":"+name)
+		text, err := git(ctx, "-C", repository, "cat-file", "blob", base+":"+name)
 		if err != nil {
 			return nil, err
 		}
@@ -177,20 +182,20 @@ func loadBaseRecords(repository, base string) (*tables.Set, error) {
 
 // loadStore uses pgmigrate.Load to read the migration sets from the base commit and this tree.
 // It reads the base's fallback directory when the base lacks dir and a fallback is set.
-func loadStore(repository, base, dir, former string) (baseSet, head []pgmigrate.Migration, err error) {
+func loadStore(ctx context.Context, repository, base, dir, former string) (baseSet, head []pgmigrate.Migration, err error) {
 	baseDir := dir
 	if former != "" {
-		if _, err := git("-C", repository, "rev-parse", "--verify", "--quiet", base+":"+dir); err != nil {
+		if _, err := git(ctx, "-C", repository, "rev-parse", "--verify", "--quiet", base+":"+dir); err != nil {
 			baseDir = former
 		}
 	}
-	listing, err := git("-C", repository, "ls-tree", "-z", "--name-only", base+":"+baseDir)
+	listing, err := git(ctx, "-C", repository, "ls-tree", "-z", "--name-only", base+":"+baseDir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list %s at %s: %w", baseDir, base, err)
 	}
 	files := fstest.MapFS{}
 	for _, name := range strings.Split(strings.TrimRight(string(listing), "\x00"), "\x00") {
-		text, err := git("-C", repository, "cat-file", "blob", base+":"+path.Join(baseDir, name))
+		text, err := git(ctx, "-C", repository, "cat-file", "blob", base+":"+path.Join(baseDir, name))
 		if err != nil {
 			return nil, nil, fmt.Errorf("read %s at %s: %w", name, base, err)
 		}
@@ -208,9 +213,9 @@ func loadStore(repository, base, dir, former string) (baseSet, head []pgmigrate.
 }
 
 // git runs git with args and answers its standard output, or an error carrying its standard error.
-func git(args ...string) ([]byte, error) {
+func git(ctx context.Context, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
-	cmd := exec.Command("git", args...)
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {

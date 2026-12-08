@@ -42,7 +42,7 @@ func TestAnAddedMigrationReachesNoOtherOwnersObject(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			migrations := loadTestMigrations(t, map[string]string{testFile: "-- owner: issues\n" + row.sql})
-			result := checkAddedMigrations(testDir, history, history, migrations, records, records, nil)
+			result := checkAddedMigrations(t.Context(), testDir, history, migrations, records, records, nil)
 			if len(row.refusal) == 0 {
 				if len(result.refusals) != 0 {
 					t.Fatalf("refusals = %v, want %s accepted", result.refusals, testFile)

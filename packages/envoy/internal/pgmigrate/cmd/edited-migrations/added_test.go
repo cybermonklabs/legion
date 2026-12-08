@@ -85,7 +85,7 @@ func checkEach(t *testing.T, fixtures []fixture) []addedMigrations {
 			for name := range f.admitted {
 				admitted[testDir+"/"+name] = true
 			}
-			results[i] = checkAddedMigrations(testDir, f.base, f.base, added[i], f.baseRecords, f.headRecords, admitted)
+			results[i] = checkAddedMigrations(t.Context(), testDir, f.base, added[i], f.baseRecords, f.headRecords, admitted)
 		}()
 	}
 	wg.Wait()
@@ -204,7 +204,7 @@ func TestAdmissionRefusesInvalidAndUnreadablePathLists(t *testing.T) {
 		t.Run(filepath.Base(row.file), func(t *testing.T) {
 			var stdout, stderr strings.Builder
 			args := []string{"--base", "base", "--admit-pr", "42", "--admit-files", row.file}
-			if status := run(args, &stdout, &stderr); status != 2 ||
+			if status := run(t.Context(), args, &stdout, &stderr); status != 2 ||
 				!strings.HasPrefix(stderr.String(), "edited-migrations: read PR #42 files: "+row.diagnostic) {
 				t.Fatalf("status = %d, stderr = %q", status, stderr.String())
 			}
@@ -402,56 +402,52 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 	const inheritance = `create table issues (id int); create table events () inherits (issues);`
 	const attachment = `create table issues (id int) partition by range (id); create table events (id int); alter table issues attach partition events for values from (1) to (10);`
 	const baseIndex = `create table issues (id int); create index fixture_idx on issues (id);`
-	const foreignIndex = `create table events (id int); create index fixture_idx on events (id);`
 	var baseRows []fileRow
 	for _, row := range []struct {
-		name, base, head, owner, sql, refusal string
+		name, base, owner, sql, refusal string
 	}{
-		{"comment on another owner's primary index", "", "", "platform", `comment on index issues_pkey is 'x';`, ownedOn(`comment on index "issues_pkey"`, "issues", "issues")},
-		{"platform sets default privileges", "", "", "platform", `alter default privileges in schema public grant select on tables to public;`, ""},
-		{"platform revokes default privileges with cascade", "", "", "platform", `alter default privileges in schema public revoke select on tables from public cascade;`, "REVOKE CASCADE has no statically readable targets"},
-		{"platform owns schema, extension and event trigger", "", "", "platform", `create schema scratch; alter schema scratch rename to scratch2; drop schema scratch2; create extension if not exists vector; alter extension vector update; create function scratch() returns event_trigger language plpgsql as $$ begin null; end $$; create event trigger scratch on ddl_command_end execute function scratch(); alter event trigger scratch disable; drop event trigger scratch;`, ""},
-		{"owner calls its own volatile schema function", "", "", "graph", `select priority_members_lock();`, ""},
+		{"comment on another owner's primary index", "", "platform", `comment on index issues_pkey is 'x';`, ownedOn(`comment on index "issues_pkey"`, "issues", "issues")},
+		{"platform sets default privileges", "", "platform", `alter default privileges in schema public grant select on tables to public;`, ""},
+		{"platform revokes default privileges with cascade", "", "platform", `alter default privileges in schema public revoke select on tables from public cascade;`, "REVOKE CASCADE has no statically readable targets"},
+		{"platform owns schema, extension and event trigger", "", "platform", `create schema scratch; alter schema scratch rename to scratch2; drop schema scratch2; create extension if not exists vector; alter extension vector update; create function scratch() returns event_trigger language plpgsql as $$ begin null; end $$; create event trigger scratch on ddl_command_end execute function scratch(); alter event trigger scratch disable; drop event trigger scratch;`, ""},
+		{"owner calls its own volatile schema function", "", "graph", `select priority_members_lock();`, ""},
 		// From 20261130131125_pull_request_texts: what the migration creates is its owner's until it drops it.
-		{"create, call and drop an unlisted guard function in one file", "", "", "deploys", `create function attribution_database_refuse() returns void language plpgsql set search_path from current as $guard$
+		{"create, call and drop an unlisted guard function in one file", "", "deploys", `create function attribution_database_refuse() returns void language plpgsql set search_path from current as $guard$
 			declare refusal text := attribution_database_refusal();
 			begin if refusal is not null then raise exception '%', refusal; end if; end $guard$;
 			select attribution_database_refuse();
 			drop function attribution_database_refuse();`, ""},
-		{"drop index of own renamed table", renamed, renamed, "issues", `drop index retained_index;`, ""},
-		{"drop index of foreign renamed table", renamed, renamed, "platform", `drop index retained_index;`, ownedOn(`drop index "retained_index"`, "issues", "issues")},
-		{"comment on index of own moved table", moved, moved, "issues", `comment on index archive.retained_index is 'x';`, ""},
-		{"reset sequence of foreign moved table", moved, moved, "platform", `alter sequence archive.obsolete_id_seq restart;`, ownedOn(`alter sequence "archive.obsolete_id_seq"`, "issues", "archive.issues")},
+		{"drop index of own renamed table", renamed, "issues", `drop index retained_index;`, ""},
+		{"drop index of foreign renamed table", renamed, "platform", `drop index retained_index;`, ownedOn(`drop index "retained_index"`, "issues", "issues")},
+		{"comment on index of own moved table", moved, "issues", `comment on index archive.retained_index is 'x';`, ""},
+		{"reset sequence of foreign moved table", moved, "platform", `alter sequence archive.obsolete_id_seq restart;`, ownedOn(`alter sequence "archive.obsolete_id_seq"`, "issues", "archive.issues")},
 		// The owner files list a view under its public name only: a materialized view moved out of
 		// public, and an index on it, keep the owner of the public name, as a moved table does.
-		{"comment on index of listed materialized view moved out of public", movedView, movedView, "graph", `comment on index archive.graph_edges_idx is 'x';`, ""},
-		{"create index on listed materialized view moved out of public", movedView, movedView, "graph", `create index on archive.graph_edges (id);`, ""},
-		{"create index on another owner's materialized view moved out of public", movedView, movedView, "issues", `create index on archive.graph_edges (id);`, `owner "issues" cannot ` + ownedBy(`create index on materialized view "archive.graph_edges"`, "graph")},
-		{"refresh listed materialized view moved out of public", movedView, movedView, "graph", `refresh materialized view archive.graph_edges;`, ""},
-		{"refresh another owner's materialized view moved out of public", movedView, movedView, "issues", `refresh materialized view archive.graph_edges;`, `owner "issues" cannot ` + ownedBy(`refresh materialized view "archive.graph_edges"`, "graph")},
-		{"comment on listed materialized view moved out of public", movedView, movedView, "graph", `comment on materialized view archive.graph_edges is 'x';`, ""},
-		{"comment on another owner's materialized view moved out of public", movedView, movedView, "issues", `comment on materialized view archive.graph_edges is 'x';`, `owner "issues" cannot ` + ownedBy(`comment on materialized view "archive.graph_edges"`, "graph")},
+		{"comment on index of listed materialized view moved out of public", movedView, "graph", `comment on index archive.graph_edges_idx is 'x';`, ""},
+		{"create index on listed materialized view moved out of public", movedView, "graph", `create index on archive.graph_edges (id);`, ""},
+		{"create index on another owner's materialized view moved out of public", movedView, "issues", `create index on archive.graph_edges (id);`, `owner "issues" cannot ` + ownedBy(`create index on materialized view "archive.graph_edges"`, "graph")},
+		{"refresh listed materialized view moved out of public", movedView, "graph", `refresh materialized view archive.graph_edges;`, ""},
+		{"refresh another owner's materialized view moved out of public", movedView, "issues", `refresh materialized view archive.graph_edges;`, `owner "issues" cannot ` + ownedBy(`refresh materialized view "archive.graph_edges"`, "graph")},
+		{"comment on listed materialized view moved out of public", movedView, "graph", `comment on materialized view archive.graph_edges is 'x';`, ""},
+		{"comment on another owner's materialized view moved out of public", movedView, "issues", `comment on materialized view archive.graph_edges is 'x';`, `owner "issues" cannot ` + ownedBy(`comment on materialized view "archive.graph_edges"`, "graph")},
 		// The base drops the table and its index with it: no index holds the name.
-		{"dropped table name is reused without changing the old binding", renamed + `drop table issues; create table obsolete (id int);`, renamed + `drop table issues; create table obsolete (id int);`, "platform", `drop index retained_index;`, `cannot attribute drop index "retained_index" to one owner`},
-		// The head's set is not read: the added files run on the base's, which holds fixture_idx on issues.
-		{"index ownership differs between histories", baseIndex, foreignIndex, "issues", `drop index fixture_idx;`, ""},
-		{"index agrees across a replaced migration", baseIndex, baseIndex + `select 1;`, "issues", `drop index fixture_idx;`, ""},
-		{"index missing in one history", baseIndex, `create table issues (id int);`, "issues", `drop index fixture_idx;`, ""},
-		{"index on foreign partition", partitions, partitions, "issues", `create index scratch on issues (id);`, ownedOn(`create index "scratch"`, "platform", "events")},
-		{"index on partition parent only", partitions, partitions, "issues", `create index scratch on only issues (id);`, ""},
-		{"truncate foreign partition", partitions, partitions, "issues", `truncate issues;`, ownedOn(`truncate table "issues"`, "platform", "events")},
-		{"add column reaches foreign partition", partitions, partitions, "issues", `alter table issues add column x int;`, `owner "issues" cannot ` + ownedOn(`alter table "issues"`, "platform", "events")},
-		{"set not null reaches foreign partition", partitions, partitions, "issues", `alter table issues alter column id set not null;`, `owner "issues" cannot ` + ownedOn(`alter table "issues"`, "platform", "events")},
-		{"drop table reaches foreign partition", partitions, partitions, "issues", `drop table issues;`, `owner "issues" cannot ` + ownedOn(`drop table "issues"`, "platform", "events")},
-		{"alter column default on partition parent only", partitions, partitions, "issues", `alter table only issues alter column id set default 1;`, ""},
-		{"set not null on inheritance parent only", inheritance, inheritance, "issues", `alter table only issues alter column id set not null;`, ""},
-		{"add column reaches foreign inheritance child", inheritance, inheritance, "issues", `alter table issues add column x int;`, `owner "issues" cannot ` + ownedOn(`alter table "issues"`, "platform", "events")},
-		{"add column reaches only own partitions", ownPartitions, ownPartitions, "issues", `alter table issues add column x int;`, ""},
-		{"set not null reaches only own partitions", ownPartitions, ownPartitions, "issues", `alter table issues alter column id set not null;`, ""},
-		{"drop table reaches only own partitions", ownPartitions, ownPartitions, "issues", `drop table issues;`, ""},
-		{"index on attached foreign partition", attachment, attachment, "issues", `create index scratch on issues (id);`, ownedOn(`create index "scratch"`, "platform", "events")},
-		{"index after detaching foreign partition", attachment + `alter table issues detach partition events;`, attachment + `alter table issues detach partition events;`, "issues", `create index scratch on issues (id);`, ""},
-		{"index when partitions cannot be read", `select 1;`, `select 1;`, "issues", `create index scratch on issues (id);`, `cannot attribute create index "scratch" to one owner (on table "issues")`},
+		{"dropped table name is reused without changing the old binding", renamed + `drop table issues; create table obsolete (id int);`, "platform", `drop index retained_index;`, `cannot attribute drop index "retained_index" to one owner`},
+		{"drop index on own table", baseIndex, "issues", `drop index fixture_idx;`, ""},
+		{"index on foreign partition", partitions, "issues", `create index scratch on issues (id);`, ownedOn(`create index "scratch"`, "platform", "events")},
+		{"index on partition parent only", partitions, "issues", `create index scratch on only issues (id);`, ""},
+		{"truncate foreign partition", partitions, "issues", `truncate issues;`, ownedOn(`truncate table "issues"`, "platform", "events")},
+		{"add column reaches foreign partition", partitions, "issues", `alter table issues add column x int;`, `owner "issues" cannot ` + ownedOn(`alter table "issues"`, "platform", "events")},
+		{"set not null reaches foreign partition", partitions, "issues", `alter table issues alter column id set not null;`, `owner "issues" cannot ` + ownedOn(`alter table "issues"`, "platform", "events")},
+		{"drop table reaches foreign partition", partitions, "issues", `drop table issues;`, `owner "issues" cannot ` + ownedOn(`drop table "issues"`, "platform", "events")},
+		{"alter column default on partition parent only", partitions, "issues", `alter table only issues alter column id set default 1;`, ""},
+		{"set not null on inheritance parent only", inheritance, "issues", `alter table only issues alter column id set not null;`, ""},
+		{"add column reaches foreign inheritance child", inheritance, "issues", `alter table issues add column x int;`, `owner "issues" cannot ` + ownedOn(`alter table "issues"`, "platform", "events")},
+		{"add column reaches only own partitions", ownPartitions, "issues", `alter table issues add column x int;`, ""},
+		{"set not null reaches only own partitions", ownPartitions, "issues", `alter table issues alter column id set not null;`, ""},
+		{"drop table reaches only own partitions", ownPartitions, "issues", `drop table issues;`, ""},
+		{"index on attached foreign partition", attachment, "issues", `create index scratch on issues (id);`, ownedOn(`create index "scratch"`, "platform", "events")},
+		{"index after detaching foreign partition", attachment + `alter table issues detach partition events;`, "issues", `create index scratch on issues (id);`, ""},
+		{"index when partitions cannot be read", `select 1;`, "issues", `create index scratch on issues (id);`, `cannot attribute create index "scratch" to one owner (on table "issues")`},
 	} {
 		base := history
 		if row.base != "" {
@@ -1272,7 +1268,7 @@ func TestContractTagsPrintsEachDistinctTagOnce(t *testing.T) {
 		second:                "-- owner: issues\n" + part("legion-envoy-v35.69.0"),
 	})
 	records := loadTestRecords(t)
-	result := checkAddedMigrations(testDir, base, head, migrationsAddedTo(base, head), records, records, nil)
+	result := checkAddedMigrations(t.Context(), testDir, base, migrationsAddedTo(base, head), records, records, nil)
 	if result.err != nil || len(result.refusals) != 0 {
 		t.Fatalf("added migrations were refused: %v, %v", result.err, result.refusals)
 	}

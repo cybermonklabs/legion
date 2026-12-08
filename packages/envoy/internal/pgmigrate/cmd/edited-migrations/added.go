@@ -65,9 +65,8 @@ type addedFile struct {
 // a scratch database of the server scratch names: a copy of the base's set, baseSet, each object of
 // it marked with its owner (markBase). Each judged file runs on its own connection, in the
 // transaction mode of its first line, one statement at a time: a later file sees what an earlier one
-// made. A file of admitted, a pull request's opened before the lint, runs in its place unjudged. The
-// head's set is not read: the added files run on the base's.
-func checkAddedMigrations(dir string, baseSet, _ []pgmigrate.Migration, migrations []pgmigrate.Migration, base, head *tables.Set, admitted map[string]bool) addedMigrations {
+// made. A file of admitted, a pull request's opened before the lint, runs in its place unjudged.
+func checkAddedMigrations(ctx context.Context, dir string, baseSet, migrations []pgmigrate.Migration, base, head *tables.Set, admitted map[string]bool) addedMigrations {
 	var result addedMigrations
 	files := make([]addedFile, len(migrations))
 	definitions := make([]map[string]bool, len(migrations))
@@ -95,7 +94,7 @@ func checkAddedMigrations(dir string, baseSet, _ []pgmigrate.Migration, migratio
 		judged = judged || f.err == nil
 	}
 	if judged {
-		if result.records, result.err = runAddedFiles(context.Background(), files, definitions, baseSet, base, head); result.err != nil {
+		if result.records, result.err = runAddedFiles(ctx, files, definitions, baseSet, base, head); result.err != nil {
 			return result
 		}
 	}
@@ -157,7 +156,7 @@ func runAddedFiles(ctx context.Context, files []addedFile, definitions []map[str
 	if err := run.markBase(ctx, base, head); err != nil {
 		return nil, fmt.Errorf("mark the base's objects: %w", err)
 	}
-	created := map[[2]string]bool{}
+	created := map[ownerObject]bool{}
 	for i := range files {
 		f := &files[i]
 		switch {
@@ -277,7 +276,7 @@ func ownerChange(stmt *pg.RawStmt) (alone bool, mixed *pg.AlterTableStmt) {
 // runAdmitted runs an admitted file whole, as Dispatch's runner would, unjudged. Each object it
 // creates takes the mark of the head's record or owner-file entry of its kind and name, else
 // unowned, and is added to created by kind and name.
-func (r *scratchRun) runAdmitted(ctx context.Context, migration pgmigrate.Migration, head *tables.Set, created map[[2]string]bool) (err error) {
+func (r *scratchRun) runAdmitted(ctx context.Context, migration pgmigrate.Migration, head *tables.Set, created map[ownerObject]bool) (err error) {
 	s, err := r.openSession(ctx, migration.NonTransactional, "")
 	if err != nil {
 		return err
@@ -304,9 +303,9 @@ func (r *scratchRun) runAdmitted(ctx context.Context, migration pgmigrate.Migrat
 		return err
 	}
 	for _, o := range objects {
-		created[[2]string{o.registry(), o.name}] = true
+		created[ownerObject{o.registry(), o.name}] = true
 	}
-	_, err = s.mark(objects, func(o markableObject) string { return entryOwner(head, o.registry(), o.name) })
+	_, err = s.mark(objects, func(o markableObject) string { return o.registry().owner(head, o.name) })
 	return err
 }
 

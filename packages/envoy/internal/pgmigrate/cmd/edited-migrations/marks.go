@@ -14,20 +14,46 @@ import (
 // create or replace, so the mark follows the object and not its name, and an index and a sequence a
 // column owns take their table's.
 
+// Shared catalog-policy predicates used by marks, session lookups, and the backstop snapshot so
+// extension membership and column-owned sequences have one definition across every SQL context.
+const (
+	// userNamespacesSQL selects OIDs of schemas outside PostgreSQL's system and toast schemas.
+	userNamespacesSQL = `select oid from pg_catalog.pg_namespace where nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and nspname !~ '^pg_toast_temp_'`
+
+	// extensionMembersSQL selects the (classid, objid) pairs of every extension member.
+	extensionMembersSQL = `select classid, objid from pg_catalog.pg_depend where deptype = 'e'`
+
+	// columnOwnedSequencesSQL selects (seq, tab, col) for every sequence (relkind 'S') owned by a
+	// table column. Requiring relkind = 'S' keeps index column dependencies out of owned sequences.
+	columnOwnedSequencesSQL = `select d.objid as seq, d.refobjid as tab, d.refobjsubid as col
+		from pg_catalog.pg_depend d
+		join pg_catalog.pg_class s on s.oid = d.objid and s.relkind = 'S'
+		where d.classid = 'pg_catalog.pg_class'::regclass
+			and d.refclassid = 'pg_catalog.pg_class'::regclass
+			and d.objsubid = 0
+			and d.refobjsubid > 0
+			and d.deptype in ('a', 'i')`
+)
+
+// isExtensionMemberSQL is a SQL boolean predicate reporting whether oidExpr in catalog belongs to
+// any extension.
+func isExtensionMemberSQL(catalog, oidExpr string) string {
+	return `exists (select from (` + extensionMembersSQL + `) e where e.classid = 'pg_catalog.` + catalog + `'::regclass and e.objid = ` + oidExpr + `)`
+}
+
 // markable lists the objects of the kinds that the records and the owner files name, outside
 // pg_catalog, information_schema and every extension's members: each table, view, materialized view,
 // sequence no column owns, composite type, function, type and domain. Each row is the object's
 // catalog, OID, kind (relkind, prokind or typtype), schema, name, the name ALTER … OWNER TO reads,
 // and its owner's role. $1 is null for every such object, or the OIDs to read.
 const markable = `with
-	ns as (select oid from pg_catalog.pg_namespace where nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and nspname !~ '^pg_toast_temp_'),
-	member as (select classid, objid from pg_catalog.pg_depend where deptype = 'e')
+	ns as (` + userNamespacesSQL + `),
+	member as (` + extensionMembersSQL + `),
+	owned as (` + columnOwnedSequencesSQL + `)
 	select 'pg_class', c.oid, c.relkind::text, n.nspname::text, c.relname::text, pg_catalog.format('%I.%I', n.nspname, c.relname), c.relowner
 	from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 	where c.relnamespace in (select oid from ns) and ($1::oid[] is null or c.oid = any ($1))
-		and (c.relkind in ('r', 'p', 'f', 'v', 'm', 'c') or c.relkind = 'S' and not exists (select from pg_catalog.pg_depend d
-			where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.objsubid = 0
-			and d.refclassid = 'pg_catalog.pg_class'::regclass and d.refobjsubid > 0 and d.deptype in ('a', 'i')))
+		and (c.relkind in ('r', 'p', 'f', 'v', 'm', 'c') or c.relkind = 'S' and not exists (select from owned o where o.seq = c.oid))
 		and not exists (select from member m where m.classid = 'pg_catalog.pg_class'::regclass and m.objid = c.oid)
 	union all
 	select 'pg_proc', p.oid, p.prokind::text, n.nspname::text, p.proname::text,
@@ -49,18 +75,18 @@ type markableObject struct {
 }
 
 // registry is the kind under which the records and owner files name the object.
-func (o markableObject) registry() string {
+func (o markableObject) registry() ownerKind {
 	switch {
 	case o.catalog == "pg_proc":
-		return "function"
+		return ownerFunction
 	case o.catalog == "pg_type" || o.kind == "c":
-		return "type"
+		return ownerType
 	case o.kind == "v" || o.kind == "m":
-		return "view"
+		return ownerView
 	case o.kind == "S":
-		return "sequence"
+		return ownerSequence
 	}
-	return "table"
+	return ownerTable
 }
 
 // alter is the statement that gives the object role's mark.
@@ -119,13 +145,13 @@ func readMarkable(ctx context.Context, q querier, oids []uint32) ([]markableObje
 // sharedNames are the names, by registry kind and name, that objects of more than one schema hold.
 // A record or an owner-file entry names an object by its kind and name alone, so it names the one of
 // public among them, and no other: the overloads of a function, one schema's, are one name.
-func sharedNames(objects []markableObject) map[[2]string][]markableObject {
-	byName := map[[2]string][]markableObject{}
+func sharedNames(objects []markableObject) map[ownerObject][]markableObject {
+	byName := map[ownerObject][]markableObject{}
 	for _, o := range objects {
-		key := [2]string{o.registry(), o.name}
+		key := ownerObject{o.registry(), o.name}
 		byName[key] = append(byName[key], o)
 	}
-	shared := map[[2]string][]markableObject{}
+	shared := map[ownerObject][]markableObject{}
 	for key, named := range byName {
 		for _, o := range named[1:] {
 			if o.schema != named[0].schema {
@@ -135,23 +161,6 @@ func sharedNames(objects []markableObject) map[[2]string][]markableObject {
 		}
 	}
 	return shared
-}
-
-// entryOwner is the owner that set's record or owner file of kind names name for, or "".
-func entryOwner(set *tables.Set, kind, name string) string {
-	switch kind {
-	case "table":
-		return set.Records[name].Owner
-	case "view":
-		return set.ViewOwners[name]
-	case "sequence":
-		return set.SequenceOwners[name]
-	case "type":
-		return set.TypeOwners[name]
-	case "function":
-		return set.FunctionOwners[name]
-	}
-	return ""
 }
 
 // mark gives each of objects the mark of the owner that owner names for it, where it does not have
@@ -193,16 +202,17 @@ func (r *scratchRun) markBase(ctx context.Context, base, head *tables.Set) error
 	if err == nil {
 		shared := sharedNames(objects)
 		_, err = s.mark(objects, func(o markableObject) string {
+			kind := o.registry()
 			if o.schema != "public" {
-				if _, ok := shared[[2]string{o.registry(), o.name}]; ok {
+				if _, ok := shared[ownerObject{kind, o.name}]; ok {
 					return unowned
 				}
-				return entryOwner(base, o.registry(), o.name)
+				return kind.owner(base, o.name)
 			}
-			if owner := entryOwner(head, o.registry(), o.name); owner != "" {
+			if owner := kind.owner(head, o.name); owner != "" {
 				return owner
 			}
-			return entryOwner(base, o.registry(), o.name)
+			return kind.owner(base, o.name)
 		})
 	}
 	return finishSession(s, err)

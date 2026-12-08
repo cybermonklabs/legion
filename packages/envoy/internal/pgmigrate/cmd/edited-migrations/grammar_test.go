@@ -136,14 +136,12 @@ const grammarOwner = "platform"
 type grammarCatalog struct{ known map[string][]string }
 
 func (grammarCatalog) relation(name relation, want pg.ObjectType) (object, error) {
-	o := object{kind: registryKind(want), name: name, owner: grammarOwner}
+	o := object{kind: want, name: name, owner: grammarOwner}
 	switch want {
-	case 0:
+	case 0, pg.ObjectType_OBJECT_FOREIGN_TABLE:
 		o.kind = pg.ObjectType_OBJECT_TABLE
 	case indexObject:
 		o.table = &object{kind: pg.ObjectType_OBJECT_TABLE, owner: grammarOwner}
-	case pg.ObjectType_OBJECT_VIEW, pg.ObjectType_OBJECT_MATVIEW:
-		o.kind = want
 	}
 	return o, nil
 }

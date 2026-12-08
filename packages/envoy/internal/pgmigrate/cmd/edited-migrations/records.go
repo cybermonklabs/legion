@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -20,26 +19,26 @@ import (
 // one schema (sharedNames), since it names an object by its kind and name alone. An object that an
 // admitted file created (its kind and name in admitted) needs no record: the pull request that adds
 // the file was opened before the rule, and TestEveryTableHasOneRecord holds its tables.
-func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitted map[[2]string]bool) ([]error, error) {
+func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitted map[ownerObject]bool) ([]error, error) {
 	conn, err := pgx.Connect(ctx, r.url)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the scratch database: %w", err)
 	}
 	defer conn.Close(context.Background())
-	live := map[string][]string{}
+	live := map[ownerKind][]string{}
 	tablesRead, err := catalogstore.ReadTables(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
 	for _, table := range tablesRead {
-		live["table"] = append(live["table"], table.Name)
+		live[ownerTable] = append(live[ownerTable], table.Name)
 	}
 	views, err := catalogstore.ReadViews(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
 	for _, view := range views {
-		live["view"] = append(live["view"], view.Name)
+		live[ownerView] = append(live[ownerView], view.Name)
 	}
 	sequences, err := catalogstore.ReadSequences(ctx, conn)
 	if err != nil {
@@ -47,7 +46,7 @@ func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitte
 	}
 	for _, sequence := range sequences {
 		if !sequence.TableOwned {
-			live["sequence"] = append(live["sequence"], sequence.Name)
+			live[ownerSequence] = append(live[ownerSequence], sequence.Name)
 		}
 	}
 	types, err := catalogstore.ReadTypes(ctx, conn)
@@ -55,7 +54,7 @@ func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitte
 		return nil, err
 	}
 	for _, typ := range types {
-		live["type"] = append(live["type"], typ.Name)
+		live[ownerType] = append(live[ownerType], typ.Name)
 	}
 	functions, err := catalogstore.ReadFunctions(ctx, conn)
 	if err != nil {
@@ -63,43 +62,46 @@ func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitte
 	}
 	for _, fn := range functions {
 		if fn.HasSQLBody() {
-			live["function"] = append(live["function"], fn.Name)
+			live[ownerFunction] = append(live[ownerFunction], fn.Name)
 		}
 	}
 	objects, err := readMarkable(ctx, conn, nil)
 	if err != nil {
 		return nil, err
 	}
-	marks := map[[2]string][]string{}
+	marks := map[ownerObject][]string{}
 	for _, o := range objects {
 		if o.schema == "public" {
-			key := [2]string{o.registry(), o.name}
+			key := ownerObject{o.registry(), o.name}
 			marks[key] = append(marks[key], r.owner(o.owner))
 		}
 	}
 	shared := sharedNames(objects)
 	var refusals []error
-	for _, list := range [...]struct{ kind, missing, extra string }{
-		{"table", "tables without records", "records without tables"},
-		{"view", "views without owner files", "owner entries without catalog views"},
-		{"sequence", "sequences without owner files", "owner entries without catalog sequences"},
-		{"type", "types and domains without owner files", "owner entries without catalog types and domains"},
-		{"function", "functions without owner files", "owner entries without SQL functions"},
+	for _, list := range [...]struct {
+		kind           ownerKind
+		missing, extra string
+	}{
+		{ownerTable, "tables without records", "records without tables"},
+		{ownerView, "views without owner files", "owner entries without catalog views"},
+		{ownerSequence, "sequences without owner files", "owner entries without catalog sequences"},
+		{ownerType, "types and domains without owner files", "owner entries without catalog types and domains"},
+		{ownerFunction, "functions without owner files", "owner entries without SQL functions"},
 	} {
-		entries := headEntries(head, list.kind)
 		seen := map[string]bool{}
-		var missing, extra, misowned []string
+		var missing, extra, misowned, sharedEntryNames []string
 		for _, name := range live[list.kind] {
 			if seen[name] {
 				continue
 			}
 			seen[name] = true
-			owner, recorded := entries[name]
+			key := ownerObject{list.kind, name}
+			owner, recorded := list.kind.lookup(head, name)
 			switch {
-			case !recorded && !admitted[[2]string{list.kind, name}]:
+			case !recorded && !admitted[key]:
 				missing = append(missing, name)
 			case recorded:
-				for _, mark := range marks[[2]string{list.kind, name}] {
+				for _, mark := range marks[key] {
 					if mark != owner {
 						misowned = append(misowned, fmt.Sprintf("%s %q is marked %q, and its entry names %q", list.kind, name, markName(mark), owner))
 						break
@@ -107,9 +109,12 @@ func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitte
 				}
 			}
 		}
-		for name := range entries {
+		for name := range list.kind.entries(head) {
 			if !seen[name] {
 				extra = append(extra, name)
+			}
+			if _, ok := shared[ownerObject{list.kind, name}]; ok {
+				sharedEntryNames = append(sharedEntryNames, name)
 			}
 		}
 		for _, names := range [...]struct {
@@ -125,10 +130,9 @@ func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitte
 		for _, problem := range misowned {
 			refusals = append(refusals, fmt.Errorf("%s", problem))
 		}
-		for _, name := range slices.Sorted(maps.Keys(entries)) {
-			if named, ok := shared[[2]string{list.kind, name}]; ok {
-				refusals = append(refusals, sharedNameRefusal(list.kind, name, named))
-			}
+		slices.Sort(sharedEntryNames)
+		for _, name := range sharedEntryNames {
+			refusals = append(refusals, sharedNameRefusal(list.kind, name, shared[ownerObject{list.kind, name}]))
 		}
 	}
 	return refusals, nil
@@ -143,7 +147,7 @@ func markName(owner string) string {
 
 // sharedNameRefusal names the objects of more than one schema that hold the name an entry of kind
 // names: the one of public has the entry's owner, and each other none.
-func sharedNameRefusal(kind, name string, named []markableObject) error {
+func sharedNameRefusal(kind ownerKind, name string, named []markableObject) error {
 	var objects []string
 	public := false
 	for _, o := range named {
@@ -155,23 +159,4 @@ func sharedNameRefusal(kind, name string, named []markableObject) error {
 		return fmt.Errorf("%s %q names objects of more than one schema, %s: its entry gives its owner to the one in public, and each other has none", kind, name, strings.Join(objects, ", "))
 	}
 	return fmt.Errorf("%s %q names objects of more than one schema, %s: none is in public, so none has its entry's owner", kind, name, strings.Join(objects, ", "))
-}
-
-// headEntries are the owners that head's records or owner files of kind name, by name.
-func headEntries(head *tables.Set, kind string) map[string]string {
-	switch kind {
-	case "table":
-		entries := make(map[string]string, len(head.Records))
-		for name, record := range head.Records {
-			entries[name] = record.Owner
-		}
-		return entries
-	case "view":
-		return maps.Clone(head.ViewOwners)
-	case "sequence":
-		return maps.Clone(head.SequenceOwners)
-	case "type":
-		return maps.Clone(head.TypeOwners)
-	}
-	return maps.Clone(head.FunctionOwners)
 }
