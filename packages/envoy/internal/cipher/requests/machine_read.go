@@ -1351,8 +1351,10 @@ func (m *Machine) JudgeRequestState(ctx context.Context, recordID string) (strin
 // getRequestQuery is Get's read of request $1 with its record's approver and its unrevoked grant,
 // which it reads by request_id through grants_request. A request has at most one grant (insertGrant
 // writes one, once, for the request it decides), so `limit 1` picks among at most that one.
-const getRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
-		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
+const requestStatusColumns = `r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
+		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)`
+
+const getRequestQuery = `select ` + requestStatusColumns + `
 		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`
 
 // Get reads one request by id. Its Approver is the approver column of its credential-request
@@ -1383,30 +1385,68 @@ func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 	return r, rows.Err()
 }
 
-// OwnerAndState reads whose request requestID is, its state, and whether the model judge holds it
-// (pending with judge_until ahead), in one statement. The owner is the owner of the enrollment
-// the request hangs off now (Machine.owner). A caller may read and cancel the request when its own
-// enrollment has the same owner (EnrollmentOwner). So a request is any enrollment's of the
-// person, the Legion claim or the machine that made it, and an enrollment with no owner's alone.
-// A person's pod shares its person's owner only while BROKER_POD_OPERATORS maps its account to
-// that person. It reads the request's enrollment as it stands, which an adoption rewrites, so a
-// request that moved with its session belongs to whoever it moved to. GET /v1/requests/{id}
-// checks it before it answers, and its held read reads it again at each step while the request is
-// pending. A request with no row is pgx.ErrNoRows.
-func (m *Machine) OwnerAndState(ctx context.Context, requestID string) (owner, state string, judging bool, err error) {
-	owner, err = m.scanOwner(m.Store.Pool.QueryRow(ctx, `select `+ownerColumns("e")+`, r.state, coalesce(r.state = 'pending' and r.judge_until > now(), false)
-		from requests r join enrollments e on e.id = r.enrollment_id where r.id=$1`, requestID), &state, &judging)
-	return owner, state, judging, err
+// RequestStatus is one authoritative request-row snapshot. It includes everything the
+// status route answers, its resolved owner and the exact judge deadline, but no secret
+// decisions. facts is the same snapshot's private-project authorization input.
+type RequestStatus struct {
+	Request
+	Owner      string
+	JudgeUntil *time.Time
+	facts      rowFacts
 }
 
-// EnrollmentOwner is OwnerAndState's owner for an enrollment (Machine.owner). A caller's proof
+// Status reads a request's response fields, owner and visibility facts together.
+// Get remains the complete read for consumers that also need secret decisions.
+func (m *Machine) Status(ctx context.Context, id string) (RequestStatus, error) {
+	var status RequestStatus
+	r := &status.Request
+	var enrollmentID string
+	var recorded *string
+	var facts rowFactsRead
+	dest := []any{&r.ID, &r.State, &enrollmentID, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy,
+		&r.Detail, &r.RecordID, &r.Approver, &r.GrantID, &r.JudgeDeciding, &status.JudgeUntil, &recorded}
+	err := m.Store.Pool.QueryRow(ctx, `select `+requestStatusColumns+`, r.judge_until, cur.owner, `+
+		rowFactsColumns(requestKey)+` from `+requestKey.from+rowFactsJoins(requestKey)+` where `+requestKey.where, id).
+		Scan(append(dest, facts.dest()...)...)
+	if err != nil {
+		return RequestStatus{}, err
+	}
+	status.facts = facts.done(m)
+	status.Owner = m.owner(recorded, status.facts.holder)
+	return status, nil
+}
+
+// StatusForSession applies visibility before ownership to the snapshot it returns.
+// Each held reread rechecks both rules, including an adoption's current holder and
+// the caller's current resolved owner. It never probes the request row again.
+func (m *Machine) StatusForSession(ctx context.Context, id, enrollmentID string) (RequestStatus, error) {
+	status, err := m.Status(ctx, id)
+	if err != nil {
+		return RequestStatus{}, err
+	}
+	if status.facts.holder.ID != enrollmentID {
+		if err := m.hideFromSession(ctx, enrollmentID, status.facts); err != nil {
+			return RequestStatus{}, err
+		}
+	}
+	caller, err := m.EnrollmentOwner(ctx, enrollmentID)
+	if err != nil {
+		return RequestStatus{}, fmt.Errorf("read the caller's owner: %w", err)
+	}
+	if status.Owner != caller {
+		return RequestStatus{}, ErrNotOwner
+	}
+	return status, nil
+}
+
+// EnrollmentOwner is the resolved owner of an enrollment (Machine.owner). A caller's proof
 // names a live enrollment, so pgx.ErrNoRows means it ended under the call.
 func (m *Machine) EnrollmentOwner(ctx context.Context, enrollmentID string) (string, error) {
 	return m.scanOwner(m.Store.Pool.QueryRow(ctx, `select `+ownerColumns("e")+` from enrollments e where e.id=$1`, enrollmentID))
 }
 
 // ownerColumns is the one SQL text of the columns of the enrollment aliased alias that
-// Machine.owner reads: the owner it records, its id, kind, operator and subject. OwnerAndState,
+// Machine.owner reads: the owner it records, its id, kind, operator and subject.
 // EnrollmentOwner and Cancel select these columns first, and scanOwner reads them.
 func ownerColumns(alias string) string {
 	return alias + `.owner, ` + alias + `.id::text, ` + alias + `.kind, ` + alias + `.operator, ` + alias + `.subject`
@@ -1423,7 +1463,7 @@ func (m *Machine) scanOwner(row pgx.Row, rest ...any) (string, error) {
 	return m.owner(recorded, enr), nil
 }
 
-// owner is whose requests enrollment enr makes, which OwnerAndState, EnrollmentOwner and Cancel
+// owner is whose requests enrollment enr makes, which StatusForSession, EnrollmentOwner and Cancel
 // compare. It is the owner that the enrollment records (recorded: enrollments.owner, enroll's
 // ownerKey), or 'enrollment:<id>' for an enrollment that records none. No other enrollment's
 // owner can spell that text. A person's pod records its person's owner, but it has that owner
@@ -1460,7 +1500,7 @@ func (m *Machine) SessionID(ctx context.Context, id string) (string, error) {
 }
 
 // Grant is a live grant's public summary, for GET /v1/enrollments/self. It follows the same query
-// pattern as OwnerAndState and enrollment above.
+// pattern as Status and enrollment above.
 type Grant struct {
 	// The grant's id, which the values and revoke routes take.
 	ID string `json:"grant_id"`

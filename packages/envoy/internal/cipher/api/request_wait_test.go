@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/requestwake"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -52,7 +53,10 @@ import (
 func newHoldServer(t *testing.T) (*testServer, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Now())
-	return newTestServerOf(t, "", fake, func(*api.Deps) {}), fake
+	registry := &requestwake.Registry{}
+	ts := newTestServerOf(t, "", fake, func(d *api.Deps) { d.RequestWakes = registry })
+	captureRequestNotifications(t, ts.Store, registry)
+	return ts, fake
 }
 
 // otherBroker is a second broker process on ts's database, as the broker's second replica is: a
@@ -110,6 +114,7 @@ type heldAnswer struct {
 	status int
 	body   []byte
 	err    error
+	at     time.Time
 }
 
 // startRead sends the session's GET path?query (no query when it is empty) on a goroutine of its
@@ -135,12 +140,12 @@ func (ts *testServer) startRead(t *testing.T, key *ecdsa.PrivateKey, enrollmentI
 	go func() {
 		resp, err := http.DefaultClient.Do(request)
 		if err != nil {
-			answered <- heldAnswer{err: err}
+			answered <- heldAnswer{err: err, at: time.Now()}
 			return
 		}
 		defer resp.Body.Close()
 		body, err := io.ReadAll(resp.Body)
-		answered <- heldAnswer{status: resp.StatusCode, body: body, err: err}
+		answered <- heldAnswer{status: resp.StatusCode, body: body, err: err, at: time.Now()}
 	}()
 	return heldRead{answered: answered, cut: cut}
 }
@@ -235,13 +240,10 @@ func endsAt(t *testing.T, steps []time.Time, end time.Time, why string) {
 	}
 }
 
-// TestReadRequestWaitsForTheDecision: a session's read with ?wait=10 of its pending request is
-// held, and answers the decision another broker process makes while it waits at the read's next
-// step, which it armed less than a second after that decision (R1: a waiting command learns of a
-// decision within one second of it). A read that was not held would answer pending at once, with
-// no step armed.
+// TestReadRequestWaitsForTheDecision checks a second broker's actual commit through
+// the held HTTP answer, without moving the five-second fallback timer.
 func TestReadRequestWaitsForTheDecision(t *testing.T) {
-	t.Parallel()
+	// Serial: this test measures the notification's one-second HTTP bound.
 	for _, row := range []struct {
 		name    string
 		approve bool
@@ -251,22 +253,17 @@ func TestReadRequestWaitsForTheDecision(t *testing.T) {
 		{name: "denied", approve: false, state: "denied"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			ts, fake := newHoldServer(t)
 			enrollmentID, key, asked := ts.pendingRequest(t)
 			other := ts.otherBroker(t)
 
 			read := ts.startRead(t, key, enrollmentID, "/v1/requests/"+asked.RequestID, "wait=10")
-			step := heldStep(t, fake, read)
-			decided := fake.Now()
+			heldStep(t, fake, read)
+			decided := time.Now()
 			if err := ts.decideOnThePage(t, other, *asked.RecordID, row.approve); err != nil {
 				t.Fatalf("the other broker's decision: %v", err)
 			}
-			if lag := step.Sub(decided); lag >= time.Second {
-				t.Fatalf("GET /v1/requests/{id}?wait=10 reads again %s after the decision, want under 1 s", lag)
-			}
-			fake.Set(step)
-			got := answerAtStep(t, fake, read, "GET /v1/requests/{id}?wait=10 to answer the decision at its next step")
+			got := answerBy(t, read, decided.Add(time.Second))
 			if got.status != http.StatusOK {
 				t.Fatalf("GET /v1/requests/{id}?wait=10 = %d: %s", got.status, got.body)
 			}
@@ -297,30 +294,31 @@ func TestReadRequestWaitEndsPending(t *testing.T) {
 	endsAt(t, steps, arrived.Add(2*time.Second), "a read that asked two seconds is held two seconds from its arrival")
 }
 
-// TestReadRequestWaitEndsAtTheJudgesHandOver: a read with ?wait=4 of a request the model judge
-// holds answers at the step after the hold runs out, still pending and no longer judge_deciding,
-// before its wait ends: the request is its person's now, and the agent learns so at once rather
-// than at the end of its wait. The hold is judge_until, which PostgreSQL reads on its own clock
-// (now()), so the row ends it in SQL while the read waits for its next step.
+// TestReadRequestWaitEndsAtTheJudgesHandOver keeps the exact judge_until timer
+// before the held deadline. The fixture lapses the database hold without a hint.
 func TestReadRequestWaitEndsAtTheJudgesHandOver(t *testing.T) {
 	t.Parallel()
 	ts, fake := newHoldServer(t)
 	enrollmentID, key, asked := ts.pendingRequest(t)
-	if _, err := ts.Store.Pool.Exec(context.Background(), `update requests set judge_until = now() + interval '1 hour' where id=$1`, asked.RequestID); err != nil {
+	judgeUntil := fake.Now().Add(time.Second).Truncate(time.Microsecond)
+	if _, err := ts.Store.Pool.Exec(context.Background(), `update requests set judge_until = $2 where id=$1`, asked.RequestID, judgeUntil); err != nil {
 		t.Fatalf("hold the request for the judge: %v", err)
 	}
 	arrived := fake.Now()
 	read := ts.startRead(t, key, enrollmentID, "/v1/requests/"+asked.RequestID, "wait=4")
 	step := heldStep(t, fake, read)
-	if _, err := ts.Store.Pool.Exec(context.Background(), `update requests set judge_until = now() - interval '1 second' where id=$1`, asked.RequestID); err != nil {
-		t.Fatalf("end the judge's hold: %v", err)
+	if !step.Equal(judgeUntil) {
+		t.Fatalf("judge timer = %s, want exact judge_until %s", step, judgeUntil)
+	}
+	if _, err := ts.Store.Pool.Exec(context.Background(), `update requests set judge_until=now()-interval '1 second' where id=$1`, asked.RequestID); err != nil {
+		t.Fatalf("lapse the hold on the database clock: %v", err)
 	}
 	fake.Set(step)
 	got := answerAtStep(t, fake, read, "GET /v1/requests/{id}?wait=4 to answer at the step after the judge's hold ran out")
 	if got.status != http.StatusOK {
 		t.Fatalf("GET /v1/requests/{id}?wait=4 = %d: %s", got.status, got.body)
 	}
-	if status := decode[wireRequestStatus](t, got.body); status.State != "pending" || strings.Contains(string(got.body), `"judge_deciding":true`) {
+	if status := decode[wireRequestStatus](t, got.body); status.State != "pending" || status.JudgeDeciding != nil || status.ApproveURL == nil {
 		t.Fatalf("GET /v1/requests/{id}?wait=4 = %s, want pending and no longer judge_deciding: the judge's hold ran out", got.body)
 	}
 	if end := arrived.Add(4 * time.Second); !step.Before(end) {
@@ -397,27 +395,24 @@ func TestReadRequestWaitEndsWhenTheRequestMoves(t *testing.T) {
 	successor, _ := ts.newSessionEnrollment(t, "successor-"+t.Name(), testApprover)
 
 	arrived := fake.Now()
-	read := ts.startRead(t, key, enrollmentID, "/v1/requests/"+asked.RequestID, "wait=5")
+	read := ts.startRead(t, key, enrollmentID, "/v1/requests/"+asked.RequestID, "wait=10")
 	step := heldStep(t, fake, read)
 	if _, err := ts.Store.Pool.Exec(context.Background(), `update requests set enrollment_id=$1 where id=$2`, successor, asked.RequestID); err != nil {
 		t.Fatalf("move the request to the successor: %v", err)
 	}
 	fake.Set(step)
-	got := answerAtStep(t, fake, read, "GET /v1/requests/{id}?wait=5 to answer at the step after the move")
+	got := answerAtStep(t, fake, read, "GET /v1/requests/{id}?wait=10 to answer at the step after the move")
 	if got.status != http.StatusForbidden || decode[wireError](t, got.body).Code != "NOT_YOURS" {
-		t.Fatalf("GET /v1/requests/{id}?wait=5 of a request moved away = %d %s, want 403 NOT_YOURS", got.status, got.body)
+		t.Fatalf("GET /v1/requests/{id}?wait=10 of a request moved away = %d %s, want 403 NOT_YOURS", got.status, got.body)
 	}
-	if end := arrived.Add(5 * time.Second); !step.Before(end) {
-		t.Fatalf("GET /v1/requests/{id}?wait=5 read again at %s, want the step after the move, before the wait's end at %s", step, end)
+	if end := arrived.Add(10 * time.Second); !step.Before(end) {
+		t.Fatalf("GET /v1/requests/{id}?wait=10 read again at %s, want the step after the move, before the wait's end at %s", step, end)
 	}
 }
 
-// ownerAndStateTracer is a pgx.QueryTracer that holds a held read's second read of its request
-// (requests.Machine.OwnerAndState), the one readHeld makes once its first step has fired, until
-// the test lets it go. Once armed, the second OwnerAndState statement it sees sends on second and
-// waits for release, or for the end of its own context, as when the read's caller goes away. It
-// knows the statement by its judge test, which Machine.Get's, the read's last, spells otherwise.
-type ownerAndStateTracer struct {
+// heldRequestTracer holds the held route's second actual request-row SELECT,
+// regardless of its select list or SQL spacing, until the test releases it.
+type heldRequestTracer struct {
 	armed       atomic.Bool
 	seen        atomic.Int32
 	second      chan struct{}
@@ -425,8 +420,8 @@ type ownerAndStateTracer struct {
 	releaseOnce sync.Once
 }
 
-func (tr *ownerAndStateTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if tr.armed.Load() && strings.Contains(data.SQL, "r.state = 'pending' and r.judge_until > now()") {
+func (tr *heldRequestTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if tr.armed.Load() && heldRequestRelation.MatchString(data.SQL) {
 		if tr.seen.Add(1) == 2 {
 			select {
 			case tr.second <- struct{}{}:
@@ -441,20 +436,20 @@ func (tr *ownerAndStateTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
 	return ctx
 }
 
-func (*ownerAndStateTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*heldRequestTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (tr *ownerAndStateTracer) unblock() { tr.releaseOnce.Do(func() { close(tr.release) }) }
+func (tr *heldRequestTracer) unblock() { tr.releaseOnce.Do(func() { close(tr.release) }) }
 
 // TestAHeldReadStepsOnTheDefaultClock: on a server registered without Deps.Clock, as cmd/cipherd
 // registers it, so on clock.Real(), a read with ?wait=record.MaxRequestWaitSeconds of a pending
 // request is held and steps: it reads its request a second time once its first step fires on the
 // wall clock, rather than answering at once or panicking on a clock it was not given. The server's
-// store is traced (ownerAndStateTracer), which holds that second read while the request is denied;
+// store is traced (heldRequestTracer), which holds that second read while the request is denied;
 // let go, the read answers denied. A read that answered before it stepped, or panicked and
 // dropped its connection, answers before the second read comes, which fails the row.
 func TestAHeldReadStepsOnTheDefaultClock(t *testing.T) {
 	t.Parallel()
-	tracer := &ownerAndStateTracer{second: make(chan struct{}, 1), release: make(chan struct{})}
+	tracer := &heldRequestTracer{second: make(chan struct{}, 1), release: make(chan struct{})}
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		traced, err := store.Open(testwait.Context(t), d.Machine.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) { c.ConnConfig.Tracer = tracer })
 		if err != nil {

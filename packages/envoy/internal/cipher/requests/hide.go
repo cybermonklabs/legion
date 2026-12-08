@@ -269,7 +269,8 @@ func (m *Machine) operatorOf(enr enrollmentRow) *string {
 // (hideFromSession), whoever owns it, one answer for both; ErrProjectAccessUnavailable when
 // Dispatch could not say, which the route answers 503 having changed nothing; and nil otherwise.
 // So the owner check's refusal (ErrNotOwner, 403 NOT_YOURS) says only that a request exists in a
-// project the caller sees. GET /v1/requests/{id} reads it, and Cancel.
+// project the caller sees. Cancel reads it directly; GET reuses the same row facts
+// and hideFromSession rule through StatusForSession's coherent snapshot.
 //
 // The session that holds the request — the enrollment it hangs off now — is answered nil, whatever
 // the request touches: it made the request, or adopted it with the session that made it, so it

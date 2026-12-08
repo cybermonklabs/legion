@@ -5,4 +5,10 @@ body: |-
   to active subscribers while an ordered secret-reread worker coalesces queued names
   without dropping distinct secrets. Boot still waits for the first LISTEN, and the stop
   sequence now waits for the worker's current reread before closing the store, within the
-  existing shutdown budget. The held HTTP read's timer schedule is unchanged.
+  existing shutdown budget. Held HTTP status reads subscribe before their first authoritative
+  row snapshot, reread on committed hints, and use a five-second loss fallback with exact
+  judge-lapse and arrival-deadline timers. Visibility, resolved ownership and status fields
+  share each request-row read, with no redundant terminal or secret-decision read. Judge
+  status and approval URLs retain the database clock's authority.
+  A judge lapse crossed during a status read prompts another authoritative read without
+  waiting for the five-second fallback.

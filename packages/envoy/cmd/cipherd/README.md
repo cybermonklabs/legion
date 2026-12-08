@@ -117,7 +117,18 @@ A budget that runs out first ends that wait with a warning, and the store closes
 reread, so the stop stays bounded.
 Boot still waits for the first successful LISTEN before its catch-up load and bind,
 with the existing timeout when the database does not answer.
-This notification infrastructure does not change the held HTTP read's timer schedule.
+The held HTTP status route registers before its first authoritative request-row read.
+Each hint rereads visibility, resolved ownership and response fields in one request-row
+snapshot; it does not fetch secret decisions or make a second terminal probe.
+Lost hints fall back every five seconds, with timers cut to the exact judge-hold lapse
+and the HTTP arrival plus its requested wait.
+The database clock remains authoritative for `judge_deciding` and the approval URL.
+A judge deadline schedules a reread, not a local decision that the judge's hold ended.
+A judge boundary crossed during a status read prompts an authoritative reread without
+waiting for the five-second fallback.
+The cancellation/error grace remains half a second after that held deadline.
+A wait of W uses at most `floor(W/5s)+2` request-row statements, including its initial
+visibility snapshot and final answer; an enrollment-only owner read is not one.
 
 `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and

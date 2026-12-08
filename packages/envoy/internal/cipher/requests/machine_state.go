@@ -66,7 +66,7 @@ import (
 var (
 	ErrNotYours = errors.New("this request or grant belongs to another session")
 	// ErrNotOwner is the refusal of a caller whose owner did not make the request it names
-	// (OwnerAndState, EnrollmentOwner): the read route's and Cancel's. It is an ErrNotYours to
+	// (StatusForSession, EnrollmentOwner): the read route's and Cancel's. It is an ErrNotYours to
 	// errors.Is, so every caller that refuses on ErrNotYours refuses on it, in words that name the
 	// owner rule rather than one session.
 	ErrNotOwner    error = notOwnerError{}
@@ -1654,7 +1654,7 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 // transition, its audit row, and — when the request has a credential-request record — the
 // record's cancelled event, all in one transaction (store.EndPendingRequests).
 // The owner check compares the caller's owner with the owner of the enrollment the request hangs
-// off now (Machine.owner, as OwnerAndState reads it), which an adoption rewrites: any enrollment
+// off now (Machine.owner, as Status reads it), which an adoption rewrites: any enrollment
 // of the same person, Legion claim or machine cancels it, and an enrollment that records no owner
 // cancels its own requests alone, so the moved session cancels the request that moved with it and
 // a box it moved off that records no owner is ErrNotOwner. A person's pod cancels its person's
@@ -2282,7 +2282,7 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 	// ends no hold: the approval it could not read may still hold the request's row for update,
 	// and waiting on it would spend the time the row needs; the hold runs out by itself.
 	// The update still clears a lapsed or terminal row's judge_until as before, but only a
-	// hold that OwnerAndState would still call judging (pending, judge_until > now() on this
+	// hold that Status would still call judging (pending, judge_until > now() on this
 	// transaction's clock) sends a hint: the self-join reads the row as it stood before the
 	// update, which this transaction holds for share, so the hint cannot disagree with it.
 	if wrote != JudgedAppliedUnknown {

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
@@ -374,11 +375,15 @@ type grantValuesResponse struct {
 	GitHubApp *gitHubAppAnswer `json:"github_app,omitempty"`
 }
 
-// requestWaitStep is how often a held read reads its request again.
-const requestWaitStep = 500 * time.Millisecond
+// requestWaitFallback bounds notification loss; requestWaitErrorGrace preserves the
+// cancellation classification window independently of that periodic interval.
+const (
+	requestWaitFallback   = 5 * time.Second
+	requestWaitErrorGrace = 500 * time.Millisecond
+)
 
 // readRequest answers one request to any enrollment of the principal that made it: the same
-// person, the same Legion claim, the same machine (requests.Machine.OwnerAndState), and a request
+// person, the same Legion claim, the same machine (requests.Machine.StatusForSession), and a request
 // of an enrollment that records no owner to that enrollment alone. Everyone else is 403 NOT_YOURS,
 // but before that owner check a session other than the one that holds the request is answered 404
 // exactly as for an id no request has when the request touches a private project the session
@@ -390,15 +395,15 @@ const requestWaitStep = 500 * time.Millisecond
 // pending once N seconds have passed since the request reached the broker
 // (answer.Recorder.Arrived), so a slow proof check shortens the hold rather than lengthening it.
 // Both are read on the server's clock (Deps.Clock), the one the answer recorder reads the arrival
-// on. The state it reads is the database's, so a decision made on either broker process — the
-// approval page's, the model judge's, the sweeper's expiry, the session's own cancel — is seen
-// within one step of its commit. Any other wait is refused REQUEST_WAIT_INPUT before any read; an
-// absent or empty one answers at once, as before the parameter.
+// on. Committed request hints wake an authoritative reread through the shared listener;
+// notification loss falls back within five seconds. Judge lapse and arrival+wait keep
+// their exact timers. Any other wait is refused REQUEST_WAIT_INPUT before any read;
+// an absent or empty one answers at once.
 //
 // A store that fails is 503 DATABASE_UNAVAILABLE, logged at ERROR and counted failed, which
 // agent-secrets reads as a failed read and waits through (retryable), where a 500 would end its
 // wait with nothing run while the request stays pending. A held read whose caller went away before
-// the broker owed its answer, before its wait ran out or in the one step (half a second) after it,
+// the broker owed its answer, before its wait ran out or in the half second after it,
 // is 503 REQUEST_ENDED, logs nothing, as the reread's does, and is counted cancelled
 // (answer.Recorder.NoteCallerEnded). Any other read that ends early is a store failure: a read
 // with no wait owes its answer at once, and the pool sets no statement timeout, so a store that
@@ -421,7 +426,8 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 		return
 	}
 	recorder := answer.FromContext(ctx)
-	deadline := recorder.Arrived(s.clock).Add(wait)
+	arrived := recorder.Arrived(s.clock)
+	deadline := arrived.Add(wait)
 	req, err := s.readHeld(ctx, id, enrollmentID, deadline)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -433,7 +439,7 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
 		writeProjectAccessUnavailable(w, "read request", err)
 		return
-	case err != nil && wait > 0 && errors.Is(ctx.Err(), context.Canceled) && s.clock.Now().Before(deadline.Add(requestWaitStep)):
+	case err != nil && wait > 0 && errors.Is(ctx.Err(), context.Canceled) && s.clock.Now().Before(deadline.Add(requestWaitErrorGrace)):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the read finished; send it again")
 		return
@@ -465,48 +471,57 @@ func requestWait(w http.ResponseWriter, raw string) (time.Duration, bool) {
 	return time.Duration(seconds) * time.Second, true
 }
 
-// readHeld reads request id for enrollmentID. It first reads the session rule
-// (Machine.HideRequestFromSession), whose pgx.ErrNoRows it answers as for an id no request has;
-// then the caller's owner once (Machine.EnrollmentOwner), then the request's owner, state and
-// whether the model judge holds it (Machine.OwnerAndState, one statement), refusing
-// requests.ErrNotOwner when the request's owner is not the caller's; while the state is pending
-// and deadline has not passed, it reads them again every requestWaitStep, on the server's clock,
-// the last step cut to end at deadline; then it reads the whole request (Machine.Get) once. A
-// request the judge held at the first read and holds no more has been handed to its person, still
-// pending: that ends the hold too, so the caller learns at once who decides it now and where. A
-// deadline already passed is the one read. The owner is checked at every step, so a request that
-// moves to an enrollment of another owner while the read is held is refused at the next step, as a
-// new read of it is. Any other error is the store's, or ctx's when ctx ended first, which stops the
-// step it waited on.
+// readHeld subscribes before its initial authoritative read, and unregisters on every
+// exit. Every reread includes visibility, resolved ownership and the final response
+// fields, so an ending hint needs no separate Get. Hints carry no authority.
 func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline time.Time) (requests.Request, error) {
-	if err := s.deps.Machine.HideRequestFromSession(ctx, id, enrollmentID); err != nil {
+	// pathUUID accepts alternate spellings; PostgreSQL and the writers use this text.
+	canonical, err := uuid.Parse(id)
+	if err != nil {
 		return requests.Request{}, err
 	}
-	caller, err := s.deps.Machine.EnrollmentOwner(ctx, enrollmentID)
-	if err != nil {
-		return requests.Request{}, fmt.Errorf("read the caller's owner: %v", err)
+	id = canonical.String()
+	var wake <-chan struct{}
+	if s.deps.RequestWakes != nil {
+		var unregister func()
+		wake, unregister = s.deps.RequestWakes.Register(id)
+		defer unregister()
 	}
 	first, heldByJudge := true, false
 	for {
-		owner, state, judging, err := s.deps.Machine.OwnerAndState(ctx, id)
+		// Consume hints already queued before this snapshot, not hints arriving during
+		// its read: those may describe a commit the snapshot cannot yet see.
+		select {
+		case <-wake:
+		default:
+		}
+		readAt := s.clock.Now()
+		status, err := s.deps.Machine.StatusForSession(ctx, id, enrollmentID)
 		if err != nil {
 			return requests.Request{}, err
 		}
-		if owner != caller {
-			return requests.Request{}, requests.ErrNotOwner
-		}
+		now := s.clock.Now()
+		req := status.Request
 		if first {
-			first, heldByJudge = false, judging
+			first, heldByJudge = false, req.JudgeDeciding
 		}
-		left := deadline.Sub(s.clock.Now())
-		if state != "pending" || left <= 0 || (heldByJudge && !judging) {
-			return s.deps.Machine.Get(ctx, id)
+		if req.State != "pending" || !now.Before(deadline) || (heldByJudge && !req.JudgeDeciding) {
+			return req, nil
 		}
-		step := s.clock.NewTimer(min(requestWaitStep, left))
+		delay := min(readAt.Add(requestWaitFallback).Sub(now), deadline.Sub(now))
+		// The database decides whether the judge still holds the request. A
+		// boundary crossed during this read needs a prompt authoritative reread.
+		// One already past at readAt must not spin if the API clock is ahead.
+		if req.JudgeDeciding && status.JudgeUntil != nil && status.JudgeUntil.After(readAt) {
+			delay = min(delay, status.JudgeUntil.Sub(now))
+		}
+		step := s.clock.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			step.Stop()
 			return requests.Request{}, ctx.Err()
+		case <-wake:
+			step.Stop()
 		case <-step.C():
 		}
 	}
