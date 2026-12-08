@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -446,13 +447,19 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 // readyBefore is whether candidate a became ready before b: a recorded time before one not
 // recorded, an earlier time before a later one, and at one time the lower number.
 func readyBefore(a, b capCandidate) bool {
+	return CompareAdmissionReadiness(Admission{Since: a.since, Number: a.number}, Admission{Since: b.since, Number: b.number}) < 0
+}
+
+// CompareAdmissionReadiness orders admissions by earliest recorded readiness, then number.
+// A recorded time precedes one that is not recorded.
+func CompareAdmissionReadiness(a, b Admission) int {
 	switch {
-	case a.since.Equal(b.since):
-		return a.number < b.number
-	case a.since.IsZero():
-		return false
-	case b.since.IsZero():
-		return true
+	case a.Since.Equal(b.Since):
+		return cmp.Compare(a.Number, b.Number)
+	case a.Since.IsZero():
+		return 1
+	case b.Since.IsZero():
+		return -1
 	}
-	return a.since.Before(b.since)
+	return a.Since.Compare(b.Since)
 }
