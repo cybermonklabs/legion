@@ -509,8 +509,8 @@ func (s *hubServer) routeRemotes() (map[string]bool, error) { return routeRemote
 // start starts the server and waits until it listens on all three of its ports (its last bind is
 // the route port's); the test kills it by its PID when it ends if it is still running. A restart
 // binds the same address and three ports, as a restarted pod keeps its address: the clients' urls
-// and each exporter's scrape target name them. Each is reserved (reservePortsOn), so a start binds
-// it at once.
+// and each exporter's scrape target name them. Reservations exclude conflicting port-0 binds.
+// An explicit SO_REUSEADDR contender can still cause a bind failure (reservePorts).
 func (s *hubServer) start(t *testing.T) {
 	t.Helper()
 	cmd := exec.Command(s.binary, s.commandArgs()...)
@@ -541,25 +541,33 @@ func startLogged(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
 // can inherit a socket: nats-server v2.15.1 listens through natsListen (server/util.go) and its
 // monitor through net.Listen (server/server.go, startMonitoring), the exporter v0.20.2 through
 // net.Listen (exporter/exporter.go, startHTTP). So cmdtest.HoldPort, which hands a listening socket
-// to a process that serves on it, cannot give them one, and a port 0 of their own would not do
-// either: a server's route port is named in its peers' routes before it starts, a restart binds
-// the port it had, and the exporter logs the port it was told rather than the one it bound. A port
-// released before such a process binds it, or between a server's exit and its restart, is the
-// kernel's to give to any program that asks it for one. A reserved port is not, on Linux:
+// to a process that serves on it, cannot give them one. Port 0 cannot replace every reservation:
+// peers name route ports before the start, and hubServer's clients and exporters need stable
+// endpoints across restarts. The exporter logs its requested port, not its actual bound port.
+// The staged hub and its peers need no fixed client or monitoring ports. They use port 0 and
+// read the bound ports from NATS's notices (clusteredhub_routecheck_fixture_live_test.go).
+// A released port is available to other programs. These reservations retain these Linux guarantees:
 //
 //   - The process binds it beside the reservation, and binds it again on a restart: Go's listeners
 //     set SO_REUSEADDR (net/sockopt_linux.go, setDefaultListenerSockopts), and the kernel refuses
 //     a bind beside a socket that also has SO_REUSEADDR only when that socket listens
 //     (net/ipv4/inet_connection_sock.c, inet_bind_conflict).
-//   - The kernel gives it to no other socket: a bind to port 0, on any address, passes over a port
-//     a socket is bound to (inet_csk_find_open_port, which calls inet_bind_conflict with relax
-//     false), and connect passes over a port a bind made (net/ipv4/inet_hashtables.c,
-//     __inet_hash_connect).
+//   - With ip_autobind_reuse=0, inet_csk_find_open_port checks port-0 candidates with relax=false.
+//     Conflicting bound addresses exclude a candidate. Different specific addresses can share
+//     a number. __inet_hash_connect skips ports held by a bind
+//     (net/ipv4/inet_hashtables.c).
 //
-// What a reservation cannot stop is a program that binds the number itself with SO_REUSEADDR,
-// having been given the port by the kernel and released it before the reservation took it: a
-// released-port race of that program's own. The ports are distinct from one another and from
-// every other reservation's, since the kernel gives no bound port twice.
+// A reservation does not identify its intended server. Any program can explicitly bind the
+// same endpoint with SO_REUSEADDR and listen before that server. The server then gets EADDRINUSE.
+// Docker chooses numbers itself (libnetwork/portallocator/portallocator.go, RequestPortsInRange).
+// Its publisher sets SO_REUSEADDR before bind
+// (libnetwork/drivers/bridge/port_mapping_linux.go, bindTCPOrUDP).
+// The core live tests can start testpg containers beside this fixture.
+// testpg requests Docker's default wildcard publication (internal/testpg/testpg.go, containerURL).
+// A successful reservation alone is therefore no proof that the later server bind will succeed.
+// Initial staged hubs and route peers retry address-in-use failures at most three times.
+// A staged hub replaces every route reservation and peer environment before the next attempt.
+// An intentional restart keeps its route endpoint and fails on a bind conflict.
 //
 // The second rule holds only while net.ipv4.ip_autobind_reuse is 0, its default: at 1, a bind to
 // port 0 that finds no free port searches again with relax true and may share a reservation's port
@@ -579,8 +587,8 @@ func reservePorts(t *testing.T, n int) []int {
 // autobindReuseSetting is where Linux keeps net.ipv4.ip_autobind_reuse.
 const autobindReuseSetting = "/proc/sys/net/ipv4/ip_autobind_reuse"
 
-// requireNoAutobindReuse fails the test when net.ipv4.ip_autobind_reuse is not 0 or cannot be
-// read, since a reservation then does not keep the kernel from giving its port to another socket.
+// requireNoAutobindReuse fails the test when net.ipv4.ip_autobind_reuse is not 0 or cannot be read.
+// Otherwise, port-0 binds can share a reservation after the kernel exhausts the free ports.
 func requireNoAutobindReuse(t *testing.T) {
 	t.Helper()
 	require.NoError(t, autobindReuseOff(autobindReuseSetting))
@@ -600,7 +608,7 @@ func autobindReuseOff(path string) error {
 		return fmt.Errorf("read net.ipv4.ip_autobind_reuse, which a port reservation depends on: %w", err)
 	}
 	if setting := strings.TrimSpace(string(value)); setting != "0" {
-		return fmt.Errorf("net.ipv4.ip_autobind_reuse is %q; it must be 0 for a reserved port to be given to no other socket (see reservePorts)", setting)
+		return fmt.Errorf("net.ipv4.ip_autobind_reuse is %q. It must be 0 to exclude reserved endpoints from port-0 binds (see reservePorts)", setting)
 	}
 	return nil
 }
@@ -695,12 +703,11 @@ func bindWithoutReuse(t *testing.T, family int, addr syscall.Sockaddr) error {
 	return syscall.Bind(fd, addr)
 }
 
-// reservePortsOn returns n TCP ports the kernel chose on host, an IPv4 address, each reserved as
-// reservePorts reserves its ports but on host alone, for a server that listens at host: it binds
-// the port beside the reservation, and the kernel gives the port to no socket that would share an
-// address with it, since a bind to port 0 passes over a port whose bound address matches its own,
-// every address matching host's, and connect passes over every port a bind made. A socket on
-// another address may still be given the number, and it shares nothing with the server at host.
+// reservePortsOn returns n TCP ports the kernel chose on host, an IPv4 address.
+// Each reservation remains bound on host until the test ends, as reservePorts describes.
+// Port-0 binds with conflicting addresses exclude these ports when ip_autobind_reuse=0.
+// Another specific address can receive the same number. An explicit SO_REUSEADDR bind can
+// still take the endpoint before the intended server, so use port 0 where no fixed port is needed.
 func reservePortsOn(t *testing.T, host string, n int) []int {
 	t.Helper()
 	requireNoAutobindReuse(t)
