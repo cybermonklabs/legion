@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // row is one check run's name and the job JobOf must map it to, "" for no job.
@@ -650,9 +652,14 @@ func TestMatchesExpressions(t *testing.T) {
 // checkrunjob reaches no database, no GitHub client and no model of Dispatch's, so spec-check and
 // the reporter, which pick a check run's checks by it, build with no more than the spec rules
 // they read. go list lists the package's whole import graph, its tests' imports aside.
+// Under Bazel it reads the checkout's sources, not the runfiles links, with no workspace or
+// inherited Go flags changing the graph.
 func TestCheckrunjobReachesNoStore(t *testing.T) {
 	t.Parallel()
-	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".").CombinedOutput()
+	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
+	list.Dir = testcheckout.Dir(t)
+	list.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+	out, err := list.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go list -deps: %v\n%s", err, out)
 	}
