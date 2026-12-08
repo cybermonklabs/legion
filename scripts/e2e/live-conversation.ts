@@ -139,7 +139,6 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
           ? ["--log-model-requests"]
           : []),
       ...(rev === undefined ? [] : ["--plugins-from", rev]),
-      ...(web === undefined ? [] : ["--web-dist", web]),
     ],
     {
       cwd: resolve(import.meta.dir, "../.."),
@@ -147,6 +146,7 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
         ...process.env,
         SESSION_DELIVERY_EVIDENCE_DIR: work,
         SESSION_DELIVERY_OMP: process.env.SESSION_DELIVERY_OMP ?? process.env.LEGION_OMP_PATH,
+        ...(web === undefined ? {} : { SESSION_DELIVERY_WEB_DIST: web }),
       },
       stderr: "inherit",
       stdin: "ignore",
