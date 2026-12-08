@@ -7,4 +7,4 @@ body: |-
   `schemas/dispatch-openapi.json` describes the header on the three routes that read one document.
 time: 2026-12-08T07:31:23Z
 custom:
-  Issue: retired-document-reads
+  Issue: pr8012

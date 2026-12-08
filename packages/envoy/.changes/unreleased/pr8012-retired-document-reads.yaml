@@ -8,4 +8,4 @@ body: |-
   cut that Dispatch refuses `500 INTERNAL` drops it with the rest of the refused answer's headers.
 time: 2026-12-08T07:31:23Z
 custom:
-  Issue: retired-document-reads
+  Issue: pr8012

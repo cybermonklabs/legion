@@ -13,4 +13,4 @@ body: |-
   whose `retired` hook the header calls; each still answers the artifact alone.
 time: 2026-12-08T07:31:23Z
 custom:
-  Issue: retired-document-reads
+  Issue: pr8012
