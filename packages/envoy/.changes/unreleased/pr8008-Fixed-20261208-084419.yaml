@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  `scripts/judge-check.sh k10b` keeps its scratch SDK-import control offline when machine Go
-  settings select direct downloads. The control ignores persistent Go configuration and still
-  identifies an unresolved provider SDK import.
+  `scripts/judge-check.sh k10b` lists its scratch SDK-import control with `-mod=readonly`, so
+  `go list` looks up no module for the unresolved import, whatever `GONOPROXY`, `GOPRIVATE` or
+  `go env -w` settings the machine has.
 time: 2026-12-08T08:44:19Z
 custom:
   Issue: pr8008
