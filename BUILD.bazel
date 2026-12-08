@@ -140,6 +140,8 @@ filegroup(
 filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
+        # operator_guides_code_test.go reads the daemon credential and repository-rename rules.
+        ".dispatch/architecture/daemon.md",
         # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
         # way_back_doc_test.go every Markdown file of docs/rollbacks, from the directory as it
         # stands; deployment_role_pages_test.go and operator_guides_pairs_test.go read
