@@ -35,24 +35,11 @@ func ladderOver(t *testing.T, admin url.URL, set fstest.MapFS) *templateLadder {
 	}
 	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
 	t.Cleanup(func() {
-		if err := ladder.dropAll(admin, ladderDropDeadline(t)); err != nil {
+		if err := ladder.dropAll(admin, testdb.TeardownDeadline(time.Now())); err != nil {
 			t.Errorf("drop the ladder's templates: %v", err)
 		}
 	})
 	return ladder
-}
-
-// ladderDropDeadline is where a test's drops of its ladder's templates end (dropAll): where the
-// context of a test database's drop in its test's cleanup ends (testdb.DropContext), or, under
-// -timeout 0, where that context has no end, TestMain's bound counted from now
-// (testdb.TeardownDeadline).
-func ladderDropDeadline(t *testing.T) time.Time {
-	ctx, cancel := testdb.DropContext(t)
-	defer cancel()
-	if deadline, bounded := ctx.Deadline(); bounded {
-		return deadline
-	}
-	return testdb.TeardownDeadline(time.Now())
 }
 
 // databasesNamed counts the databases called name on the server admin names.
@@ -165,7 +152,7 @@ func TestTheLadderDropLeavesNoTemplateAndNamesOneItCannotDrop(t *testing.T) {
 	if got := databasesNamed(t, admin, name); got != 1 {
 		t.Fatalf("control: before the drop the server holds %d databases named %s, want 1", got, name)
 	}
-	if err := ladder.dropAll(admin, ladderDropDeadline(t)); err != nil {
+	if err := ladder.dropAll(admin, testdb.TeardownDeadline(time.Now())); err != nil {
 		t.Fatalf("drop the ladder's templates: %v", err)
 	}
 	if got := databasesNamed(t, admin, name); got != 0 {
@@ -177,7 +164,7 @@ func TestTheLadderDropLeavesNoTemplateAndNamesOneItCannotDrop(t *testing.T) {
 	unreachable.made = []string{recorded}
 	refusing := admin
 	refusing.Host = "127.0.0.1:1"
-	err := unreachable.dropAll(refusing, ladderDropDeadline(t))
+	err := unreachable.dropAll(refusing, testdb.TeardownDeadline(time.Now()))
 	if err == nil || !strings.Contains(err.Error(), recorded) {
 		t.Errorf("the drop on a server that refuses the connection returned %v, want an error naming %s", err, recorded)
 	}

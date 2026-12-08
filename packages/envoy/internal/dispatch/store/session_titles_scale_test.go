@@ -134,8 +134,9 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 	if err != nil {
 		t.Fatalf("open the run's database: %v", err)
 	}
+	name := database.Pool.Config().ConnConfig.Database
 	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the pool on the run's database to come back, so the pool closes", database.Pool.Close)
+		testwait.Returns(t, "every connection of "+name+"'s pool to come back, so the pool closes", database.Pool.Close)
 	})
 
 	// 1. Every shipped migration up to the slice's last version but the four, in version order.

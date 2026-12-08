@@ -5,9 +5,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	pgparser "github.com/wasilibs/go-pgquery/parser"
-
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
 // TestMain parses one statement with the census's parser before any test runs. That parser is

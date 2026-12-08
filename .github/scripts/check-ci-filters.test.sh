@@ -8804,8 +8804,8 @@ check "names the job, what its legs run and the one package it is for" \
 race_trees="internal/dispatch/delivery internal/dispatch/store internal/kvwatch"
 trees_root() {
   local root="$work/race-trees-$1" package
-  for package in $race_trees internal/bus cmd/listener internal/store internal/session natscred \
-    internal/cipher/natscallout internal/oidc internal/testnats internal/dispatch/xidwindowtest; do
+  for package in $race_trees internal/dispatch/xidwindowtest internal/bus cmd/listener internal/store internal/session natscred \
+    internal/cipher/natscallout internal/oidc internal/testnats; do
     mkdir -p "$root/$package"
   done
   echo "$root"

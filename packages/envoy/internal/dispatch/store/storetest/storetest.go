@@ -36,7 +36,7 @@
 // (testdb.MainSlots): every Dispatch test binary on a machine shares one budget per server, a slot
 // for each test at work, one for the binary's harness and one for each Dispatch process
 // (RunProcesses), so binaries that run at once wait for each other's slots rather than spend the
-// server's max_connections. docs/testing/the-test-connection-budget.md says how it is counted.
+// server's max_connections. docs/testing.md, "The test connection budget", says how it is counted.
 //
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
@@ -1065,12 +1065,12 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // after them. internal/dispatch/delivery shares one NATS server across its tests (testnats.Main):
 // func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return testnats.Main(m) })) }.
 //
-// Before run, where a test could ask for a database (eagerServer), it first takes the binary's
-// slots of the test connection budget of the server DISPATCH_TEST_DATABASE_URL names
-// (testdb.MainSlots, with no Dispatch processes; RunProcesses takes them for a package that runs
-// some), and where the take fails it answers 1, running neither run nor any step below.
+// Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
+// of the test connection budget of the server DISPATCH_TEST_DATABASE_URL names (testdb.MainSlots,
+// with no Dispatch processes; RunProcesses takes them for a package that runs some). Where the
+// take fails it answers 1 and runs neither run nor the template setup.
 //
-// It then finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
+// Before run it finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
 // (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
 // URL's host and port alone: `storetest: Open's template <name> on <host:port> found in <d>`,
 // `storetest: Open's template <name> on <host:port> made in <d>`, or `storetest: Open's template
@@ -1083,14 +1083,14 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // connection's connect, the wait for the build lock and the connects of the migrate's connection
 // string (serverTemplate). go test's alarm starts only in m.Run, so a statement that hangs once it
 // has its connection is bounded here only by cmd/go's kill; the time this takes is the binary's
-// before the tests, which testdb.TeardownGrace's margin under that kill counts. It takes no slot
-// and makes nothing, and the tests skip or fail as they would, where DISPATCH_TEST_DATABASE_URL is
-// unset or cannot be parsed, and where the command line names -test.list: go test -list runs
-// TestMain and no test, and packages/envoy/scripts/database-skips.sh runs it in CI (eagerServer).
-// It reads the command line (-test.list, -test.parallel, -test.timeout) before run, and so parses
-// it, as m.Run would: a package whose TestMain calls SetDefaultParallel calls it before Run. So a
-// run of one test by name, even one that opens no database, takes its slots and looks for Open's
-// template, and makes it where the server holds none of this migration set for this login.
+// before the tests, which testdb.TeardownGrace's margin under that kill counts. It makes nothing,
+// and the tests skip or fail as they would, where DISPATCH_TEST_DATABASE_URL is unset or cannot be
+// parsed, and where the command line names -test.list: go test -list runs TestMain and no test,
+// and packages/envoy/scripts/database-skips.sh runs it in CI (eagerServer). It reads the command
+// line (-test.list, -test.parallel, -test.timeout) before run, and so parses it, as m.Run would: a
+// package whose TestMain calls SetDefaultParallel calls it before Run. So a run of one test by
+// name, even one that opens no database, takes its slots and looks for Open's template, and makes
+// it where the server holds none of this migration set for this login.
 //
 // After run its wait for the drops is bounded (testdb.TeardownDeadline: testdb.TeardownGrace past
 // the -timeout, counted from the start of the tests, and five minutes from their end under

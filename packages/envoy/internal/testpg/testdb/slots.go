@@ -45,6 +45,9 @@ const TestsAtWork = 8
 const (
 	// SlotsEnv names a slot count in place of the server's: a positive integer.
 	SlotsEnv = "DISPATCH_TEST_SLOTS"
+	// SlotsDirEnv names the budget root, defaulting to os.TempDir()/dispatch-test-slots when unset
+	// or empty. A sandboxed runner can share the budget root without sharing temporary files.
+	SlotsDirEnv = "DISPATCH_TEST_SLOTS_DIR"
 	// SlotHolderEnv is the pid of the binary that holds slots, which it sets for its copies: a
 	// test binary it runs inherits it and takes none (copyOf).
 	SlotHolderEnv = "DISPATCH_TEST_SLOT_HOLDER"
@@ -93,11 +96,12 @@ var heldSlots []*os.File
 //
 // Every test binary on a machine shares its server's budget: the slot count, the server's
 // connections over SlotConnections (serverSlots) or SlotsEnv's value, as slot files in one
-// directory per server, os.TempDir()/dispatch-test-slots/<system_identifier>, each held by a
-// flock of the binary that took it. Both levels of that directory are mode 1777, as /tmp is, and
-// its gate and slot files 0666, set so after they are made whatever the umask, so every account on
-// the machine shares the one budget; the take follows no symlink there (shareDir, openShared). A
-// binary asks for a slot for each test at work (-test.parallel, at most TestsAtWork where the
+// directory per server, <budget root>/<system_identifier>, each held by a flock of the binary
+// that took it. SlotsDirEnv sets the root, defaulting to os.TempDir()/dispatch-test-slots.
+// Both levels of that directory are mode 1777, as /tmp is, and its gate and slot files 0666, set
+// so after they are made whatever the umask, so every account on the machine shares the one
+// budget; the take follows no symlink there (shareDir, openShared).
+// A binary asks for a slot for each test at work (-test.parallel, at most TestsAtWork where the
 // command line names none: testsAtWork), one for its harness, and one for each Dispatch process;
 // takeSlotsIn takes them, waits while the budget is spent, and lowers -test.parallel and the
 // processes where it takes fewer.
@@ -169,7 +173,10 @@ func slotDirectory(id string, count int) (string, int, error) {
 	if override > 0 {
 		count = override
 	}
-	shared := filepath.Join(os.TempDir(), "dispatch-test-slots")
+	shared := os.Getenv(SlotsDirEnv)
+	if shared == "" {
+		shared = filepath.Join(os.TempDir(), "dispatch-test-slots")
+	}
 	dir := filepath.Join(shared, id)
 	for _, level := range []string{shared, dir} {
 		if err := shareDir(level); err != nil {
@@ -335,9 +342,9 @@ func (n need) slots() int { return n.tests + 1 + n.processes }
 // With k below n's slots it runs fewer: tests' = max(1, tests*(k-1)/(slots-1)), set as
 // -test.parallel, and processes' = max(fewest, processes*(k-1)/(slots-1)). So with k >= 2 a binary
 // with no processes uses at most its slots, k-1 tests beside its harness, and at a slot count of 1
-// binaries run one after the other. A binary runs past its slots in two cases: a take of 1 slot
-// runs one test beside its harness, two slots' worth of connections on one, and cmd/dispatch runs
-// at least fewest processes however few slots it took.
+// binaries run one after the other. A binary runs past its slots in two cases: where its heaviest
+// test and its harness need more than its take, as a take of 1 slot runs one test beside its
+// harness; and in cmd/dispatch, which runs at least fewest processes however few slots it took.
 //
 // At the bound it frees what it took and answers InHelper's error and who holds the slots. It
 // answers any other failure, of a file or a lock, with an error naming it.
@@ -483,6 +490,9 @@ func (t *take) try() (bool, error) {
 // take truncates and writes each file it locks (own). It answers an error naming the file where
 // its mode is another that this account cannot change: another account made it so.
 func openShared(path string) (*os.File, error) {
+	// Both calls mask sharedFileMode, which holds no execute bit already, because testexec's
+	// fork-lock check (withoutExecuteBit, modeOf) proves a mode has none only from literals and
+	// masks, never from a named constant.
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, sharedFileMode&^0o111)
 	if err != nil {
 		return nil, err

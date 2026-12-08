@@ -1888,15 +1888,15 @@ var dispatchTestParallelism = 8
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds before
-// running the tests, and runs the tests under storetest.RunProcesses, which takes the binary's
-// slots of the test connection budget for its tests and for up to testlimits.MaxProcessesAtOnce
-// Dispatch processes at once, no fewer than testlimits.FewestProcesses, makes Open's template
-// before the tests, as storetest.MainEager does, so no test pays for the template, and sizes
-// dispatchSlots at the processes the take allows, before any test reads it. Only TestMain makes a
-// server of a copy a test starts: without it, such a copy runs the tests, each of which starts
-// copies that run them again. dispatchCopy refuses to start a copy in such a process
-// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a build by name.
+// parsing the command line, so an explicit -parallel still wins. It starts selected builds and
+// resolves Open's template under storetest.RunProcesses before running the tests, so no test
+// pays for the template. RunProcesses takes the binary's slots of the test connection budget for
+// its tests and for up to testlimits.MaxProcessesAtOnce Dispatch processes at once, no fewer than
+// testlimits.FewestProcesses, and sizes dispatchSlots at the processes the take allows, before any
+// test reads it. Only TestMain makes a server of a copy a test starts: without it, such a copy
+// runs the tests, each of which starts copies that run them again. dispatchCopy refuses to start
+// a copy in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in
+// such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()

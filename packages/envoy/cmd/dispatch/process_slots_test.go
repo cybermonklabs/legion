@@ -13,10 +13,9 @@ import (
 // hold, one each from its start until it exits: at most testlimits.MaxProcessesAtOnce, the most
 // every lane's server is sized to serve at once, and fewer where the binary's take of the test
 // connection budget took fewer slots than it asked (storetest.RunProcesses, which TestMain runs),
-// but never fewer than testlimits.FewestProcesses, the fewest at which every test can run. TestMain
-// makes the pool at that size before m.Run, so no test reads it before then.
-// startDispatchProcessWith and the memory harness take a process's slot with take; reserve is the
-// other way a test holds slots.
+// but never fewer than testlimits.FewestProcesses. TestMain makes the pool at that size before
+// m.Run, so no test reads it before then. startDispatchProcessWith and the memory harness take a
+// process's slot with take; reserve is the other way a test holds slots.
 //
 // No test waits for a slot while it holds one, and that is what ends every wait. A test counts the
 // slots of the tests above it as its own (processSlots):
@@ -139,9 +138,10 @@ func (s *processSlots) poolSlot(t testing.TB, running int) error {
 			running, refused)
 	}
 	if !s.pool.takeFree(1) {
-		return fmt.Errorf("it starts its process number %d at once, and none of the %d process slots this binary "+
-			"may run at once is free (testlimits.MaxProcessesAtOnce, or fewer, no fewer than "+
-			"testlimits.FewestProcesses, where its take of the test connection budget lowered it)", running+1, s.pool.size)
+		return fmt.Errorf("it starts its process number %d at once, and no process slot is free: this binary "+
+			"may run %d at once (testlimits.MaxProcessesAtOnce is %d; its take of the test connection "+
+			"budget may lower it, no lower than testlimits.FewestProcesses, %d)",
+			running+1, s.pool.size, testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses)
 	}
 	return nil
 }
@@ -183,15 +183,13 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 	}
 	if err := s.pool.take(n); err != nil {
 		if n > testlimits.MaxProcessesAtOnce {
-			t.Fatalf("%s cannot reserve %d process slots: %v. These %d are more than testlimits.MaxProcessesAtOnce, "+
-				"%d. Every CI lane's Postgres is sized from that constant: raise it, so the lanes grow with it",
-				name, n, err, n, testlimits.MaxProcessesAtOnce)
+			t.Fatalf("%s cannot reserve %d process slots: %v. These %d are more than "+
+				"testlimits.MaxProcessesAtOnce, %d. Every CI lane's Postgres is sized from that "+
+				"constant: raise it, so the lanes grow with it", name, n, err, n, testlimits.MaxProcessesAtOnce)
 		}
-		// These n are more than the pool (take) and no more than MaxProcessesAtOnce, so the pool is
-		// below that constant: the take of the budget lowered it.
 		t.Fatalf("%s cannot reserve %d process slots: %v. This binary's take of the test connection budget "+
-			"lowered testlimits.MaxProcessesAtOnce's %d to %d, no fewer than testlimits.FewestProcesses: "+
-			"FewestProcesses must cover these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)
+			"lowered testlimits.MaxProcessesAtOnce's %d to %d: testlimits.FewestProcesses must cover "+
+			"these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)
 	}
 	own := line[0]
 	s.mu.Lock()
@@ -242,10 +240,10 @@ type slotTaker struct {
 }
 
 // take waits until n slots are this caller's, behind every taker that queued before it, or answers
-// at once why it cannot: n is more than the pool's slots, the processes this binary may run at once.
+// at once why it cannot: n is more than the pool's slots.
 func (p *slotPool) take(n int) error {
 	if n > p.size {
-		return fmt.Errorf("it needs %d process slots at once, more than the %d this binary may run at once", n, p.size)
+		return fmt.Errorf("it needs %d process slots, and there are %d", n, p.size)
 	}
 	p.mu.Lock()
 	if len(p.queue) == 0 && p.free >= n {
