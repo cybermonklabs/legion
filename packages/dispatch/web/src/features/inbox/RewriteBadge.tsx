@@ -20,9 +20,9 @@ import { badgeBlocking, borderTransparent } from "../../theme/shell-classes";
 /** Every state is the same box: a 1 px border, clear unless the state draws it (Original). */
 const PILL =
   "inline-flex shrink-0 items-center rounded-full border px-2 py-px text-xs leading-4 font-medium whitespace-nowrap";
-/** A pressable state's button is the pill's hit area: below 1280 px every button is a 44 px tap
- *  target (`styles.css`), and the pill inside keeps its own size; the focus ring is the pill's. */
-const HIT = "group inline-flex shrink-0 items-center justify-center outline-none";
+/** A pressable state's button has a 24 px target at every width, and the coarse-pointer floor
+ *  (`styles.css`) raises it to 44 px. The painted pill and its focus ring keep their own size. */
+const HIT = "group inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center outline-none";
 /** The words of the badge while a rewrite runs. */
 const REWRITING = "Rewriting…";
 

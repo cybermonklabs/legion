@@ -4641,7 +4641,7 @@ async function radioOf(scope: CardScope, name: string): Promise<HTMLInputElement
  *  button's action into Ask back, which sends the question back; answers that action. */
 async function askBackOf(scope: CardScope, user: UserEvent): Promise<HTMLElement> {
   await user.click(scope.getByRole("button", { name: "More actions" }));
-  await user.click(within(document.body).getByRole("menuitem", { name: "Ask back" }));
+  await user.click(within(document.body).getByRole("menuitem", { name: "Ask back b" }));
   return scope.getByRole("button", { name: "Ask back" });
 }
 

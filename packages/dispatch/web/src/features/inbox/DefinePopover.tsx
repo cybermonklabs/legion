@@ -5,8 +5,10 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
-import { boxInSight } from "../../components/focus-place";
+import { boxInSight, focusableIn } from "../../components/focus-place";
+import { closeUnderDialogs } from "../../components/panel-nesting";
 import { useTooltips } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -30,6 +32,7 @@ import {
   parseNodeReference,
   shortForm,
 } from "../refs/routes";
+import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { citationLabel } from "./citation-label";
@@ -62,6 +65,8 @@ const GAP = 6;
 /** A selection that starts this close to its column's left edge opens the popover on that edge,
  *  so no sliver of the text it covers shows to its left. */
 const SNAP = 120;
+/** Keys inside the popover belong to its links, not to the card or page behind it. */
+const PANEL_MARK = { [PANEL_ATTRIBUTE]: "" };
 
 /** Where a selection stands: its words, a copy of its range, which stays on those words when the
  *  reader selects others, its box, and the box of the text column it is in (the root's content
@@ -201,10 +206,12 @@ function WebDefinitionLink({ href }: { href: string }): ReactNode {
  * one label: it tells the agent's words from the record's.
  *
  * Each press of Define is one definition (a new `rect`, the selection's box as it was pressed),
- * which Dispatch records as the reader's question about those words. The popover takes no focus,
- * so the selection stays drawn under it, and it closes on Escape and on a press anywhere outside
- * it. While the page scrolls it follows the words, and it closes once they are scrolled out of
- * view (`shownBox`).
+ * which Dispatch records as the reader's question about those words. Opening preserves focus
+ * and selection. Tab enters its links (Shift+Tab the last), or its own frame when it has none.
+ * Tab past either end closes it and returns focus, as an `AnchoredPanel` does; Escape from inside
+ * does the same, while Escape outside and an outside pointer press leave focus where it is.
+ * It is nonmodal: the page still scrolls, the popover follows the selected words, and it closes
+ * once they leave view (`shownBox`) or another dialog opens.
  */
 export function DefinePopover({
   column,
@@ -230,6 +237,7 @@ export function DefinePopover({
   words: string;
 }): ReactNode {
   const panelRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const agentText = useAgentText();
   const [openedAt, setOpenedAt] = useState(() => Date.now());
   // The popover says why a definition was refused itself, so the write is inline.
@@ -270,9 +278,19 @@ export function DefinePopover({
   // own box again.
   const [scrolled, setScrolled] = useState<{ box: DOMRect; press: DOMRect } | null>(null);
   const at = scrolled?.press === rect ? scrolled.box : rect;
-  const [position, setPosition] = useState({ left: rect.left, top: rect.bottom + GAP });
+  const [position, setPosition] = useState({
+    left: rect.left,
+    maxHeight: window.innerHeight - 16,
+    top: rect.bottom + GAP,
+  });
   useLayoutEffect(() => {
-    const height = panelRef.current?.offsetHeight ?? 0;
+    const panel = panelRef.current;
+    let maxHeight = window.innerHeight - 16;
+    // Read the content's height, not the last placement's cut, as `AnchoredPanel` does.
+    const height = Math.min(
+      panel === null ? 0 : panel.scrollHeight + panel.offsetHeight - panel.clientHeight,
+      maxHeight
+    );
     const width = Math.min(WIDTH, window.innerWidth - 32);
     // Inside the words' own column where it is wide enough, else inside the page's 16 px gutter.
     const low = Math.max(16, column.left);
@@ -284,22 +302,88 @@ export function DefinePopover({
           ? low
           : Math.min(at.left, high);
     const below = at.bottom + GAP;
-    const top =
+    const preferredTop =
       below + height > window.innerHeight - 8 && at.top - GAP - height >= 8
         ? at.top - GAP - height
         : below;
+    let top = Math.max(8, Math.min(preferredTop, window.innerHeight - height - 8));
+    // Opening keeps the source focused. Prefer the other side of the words to hiding it; when
+    // neither side fits, use a scroll box in the room above or below that control.
+    const active = document.activeElement;
+    const focus =
+      active instanceof HTMLElement && panel !== null && !panel.contains(active)
+        ? active.getBoundingClientRect()
+        : undefined;
+    if (
+      focus !== undefined &&
+      focus.width > 0 &&
+      focus.height > 0 &&
+      focus.left >= left &&
+      focus.right <= left + width &&
+      focus.top >= top &&
+      focus.bottom <= top + height
+    ) {
+      const other = preferredTop === below ? at.top - GAP - height : below;
+      if (
+        other >= 8 &&
+        other + height <= window.innerHeight - 8 &&
+        (focus.bottom <= other || focus.top >= other + height)
+      ) {
+        top = other;
+      } else {
+        const roomAbove = Math.max(0, focus.top - GAP - 8);
+        const roomBelow = Math.max(0, window.innerHeight - 8 - focus.bottom - GAP);
+        const under = roomBelow >= roomAbove;
+        maxHeight = Math.min(maxHeight, under ? roomBelow : roomAbove);
+        top = under ? focus.bottom + GAP : focus.top - GAP - Math.min(height, maxHeight);
+      }
+    }
     setPosition((current) =>
-      current.left === left && current.top === top ? current : { left, top }
+      current.left === left && current.top === top && current.maxHeight === maxHeight
+        ? current
+        : { left, maxHeight, top }
     );
   });
 
   const close = useRef(onClose);
   close.current = onClose;
+  useLayoutEffect(() => {
+    returnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const panel = panelRef.current;
+    if (panel === null) return;
+    return closeUnderDialogs(panel, returnFocusRef, new Set(), () => close.current());
+  }, [rect]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      // An input method's Escape or Tab, in a page field or here, is its own (`inputMethodKey`).
+      if (inputMethodKey(event)) return;
+      const panel = panelRef.current;
+      if (panel === null) return;
+      const active = document.activeElement;
+      const inside = panel.contains(active);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (inside) returnFocusRef.current?.focus({ preventScroll: true });
+        close.current();
+        return;
+      }
+      if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+      const controls = focusableIn(panel);
+      if (!inside || (active === panel && !event.shiftKey && controls.length > 0)) {
+        event.preventDefault();
+        event.stopPropagation();
+        ((event.shiftKey ? controls.at(-1) : controls[0]) ?? panel).focus();
+        return;
+      }
+      // Keep native Tab order between links. At either edge, close before the browser can put
+      // focus on a page control the fixed popover covers; this is a hand-off, not a focus trap.
+      const edge = event.shiftKey ? controls[0] : controls.at(-1);
+      if (active !== panel && active !== edge) return;
       event.preventDefault();
       event.stopPropagation();
+      returnFocusRef.current?.focus({ preventScroll: true });
       close.current();
     };
     const onPointer = (event: PointerEvent) => {
@@ -315,16 +399,21 @@ export function DefinePopover({
   }, []);
   // A scroll outside the popover moves the words, the reader's scroll or one the page makes by
   // itself, as when an image above them loads or fails to: the popover follows them while the
-  // reader can still see them.
+  // reader can still see them. A resize moves the words and changes the room the placement reads,
+  // so it is answered the same way.
   useEffect(() => {
-    const onScroll = (event: Event) => {
+    const follow = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
       const box = shownBox(range);
       if (box === null) close.current();
       else setScrolled({ box, press: rect });
     };
-    window.addEventListener("scroll", onScroll, true);
-    return () => window.removeEventListener("scroll", onScroll, true);
+    window.addEventListener("scroll", follow, true);
+    window.addEventListener("resize", follow);
+    return () => {
+      window.removeEventListener("scroll", follow, true);
+      window.removeEventListener("resize", follow);
+    };
   }, [range, rect]);
 
   const tooltips = useTooltips();
@@ -340,15 +429,18 @@ export function DefinePopover({
   return createPortal(
     <div
       aria-label={`What “${words}” means`}
-      className={`fixed z-50 rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      className={`fixed z-50 overflow-y-auto rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       data-define-popover=""
       ref={panelRef}
       role="dialog"
       style={{
         left: position.left,
+        maxHeight: position.maxHeight,
         top: position.top,
         width: Math.min(WIDTH, window.innerWidth - 32),
       }}
+      tabIndex={-1}
+      {...PANEL_MARK}
     >
       {definition === undefined ? (
         define.isError ? (

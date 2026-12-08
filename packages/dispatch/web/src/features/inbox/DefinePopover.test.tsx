@@ -1,8 +1,10 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { ApiError, api } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { DefinePopover } from "./DefinePopover";
@@ -10,18 +12,19 @@ import { DefinePopover } from "./DefinePopover";
 const restores: { mockRestore: () => void }[] = [];
 
 afterEach(() => {
+  window.getSelection()?.removeAllRanges();
   for (const mock of restores.splice(0)) mock.mockRestore();
   cleanup();
 });
 
-function definitionOf(words: string, meaning: string): Definition {
+function definitionOf(words: string, meaning: string, links: string[] | null = null): Definition {
   return {
     agent: { state: "none" },
     artifact_id: null,
     ask_id: "ask-1",
     calls: null,
     created_at: "2026-10-08T00:00:00Z",
-    definitions: [{ links: null, meaning, words }],
+    definitions: [{ links, meaning, words }],
     id: "def-1",
     inputs: null,
     person: "alice",
@@ -90,7 +93,7 @@ test("a document edit-view error names Ctrl+Alt+Y instead of d", async () => {
   expect(dialog.textContent).not.toContain("Press d");
 });
 
-test("a scroll of the page moves the popover with the words while they are in view, and closes it once they leave the window", async () => {
+test("a scroll that leaves the selected words in view keeps the popover open, and one that takes them out of the window closes it", async () => {
   restores.push(
     spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
   );
@@ -105,17 +108,13 @@ test("a scroll of the page moves the popover with the words while they are in vi
   renderPopover({ onClose, range });
   const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
   expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
-  const placed = () => [dialog.style.left, dialog.style.top];
-  // On the column's left edge, 6 px under the words.
-  expect(placed()).toEqual(["16px", "66px"]);
 
-  // The page scrolls by itself, and the words stay in view: the popover follows them.
+  // The page scrolls by itself, and the words stay in view: the popover stays open.
   words = new DOMRect(200, 300, 80, 20);
   act(() => {
     window.dispatchEvent(new Event("scroll"));
   });
   expect(screen.getByRole("dialog", { name: "What “lease” means" })).toBe(dialog);
-  expect(placed()).toEqual(["200px", "326px"]);
   expect(onClose).not.toHaveBeenCalled();
 
   // A scroll that takes the words above the window closes it.
@@ -124,4 +123,153 @@ test("a scroll of the page moves the popover with the words while they are in vi
     window.dispatchEvent(new Event("scroll"));
   });
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("opening keeps focus and selection, then Tab walks the links and either edge returns to the source", async () => {
+  const user = userEvent.setup();
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(
+      definitionOf("lease", "A timed claim on a shard.", [
+        "dispatch://CORE-1/spec",
+        "https://example.com/lease",
+      ])
+    )
+  );
+  render(
+    <div>
+      <button type="button">Source</button>
+      <p>lease</p>
+      <button type="button">Next page control</button>
+    </div>
+  );
+  const source = screen.getByRole("button", { name: "Source" });
+  const range = document.createRange();
+  act(() => {
+    source.focus();
+    range.selectNodeContents(screen.getByText("lease"));
+    window.getSelection()?.addRange(range);
+  });
+  const onClose = mock(() => {});
+  const view = renderPopover({ onClose, range });
+  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+  const links = await within(dialog).findAllByRole("link");
+  expect(links).toHaveLength(2);
+  expect(source).toHaveFocus();
+  expect(window.getSelection()?.toString()).toBe("lease");
+  expect(dialog).not.toHaveAttribute("aria-modal");
+
+  await user.tab();
+  expect(links[0]).toHaveFocus();
+  await user.tab();
+  expect(links[1]).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(links[0]).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(source).toHaveFocus();
+  view.unmount();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Next page control" })).toHaveFocus();
+});
+
+test("Shift+Tab enters the last link, and Tab past it dismisses rather than trapping focus", async () => {
+  const user = userEvent.setup();
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(
+      definitionOf("lease", "A timed claim on a shard.", [
+        "dispatch://CORE-1/spec",
+        "https://example.com/lease",
+      ])
+    )
+  );
+  render(<button type="button">Source</button>);
+  const source = screen.getByRole("button", { name: "Source" });
+  act(() => source.focus());
+  const onClose = mock(() => {});
+  renderPopover({ onClose });
+  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+  const links = await within(dialog).findAllByRole("link");
+
+  await user.tab({ shift: true });
+  expect(links[1]).toHaveFocus();
+  await user.tab();
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(source).toHaveFocus();
+});
+
+test("Enter follows a definition link reached by Tab", async () => {
+  const user = userEvent.setup();
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(
+      definitionOf("lease", "A timed claim on a shard.", ["dispatch://CORE-1/spec"])
+    )
+  );
+  render(<button type="button">Source</button>);
+  act(() => screen.getByRole("button", { name: "Source" }).focus());
+  const onClose = mock(() => {});
+  renderPopover({ onClose });
+  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+  const link = await within(dialog).findByRole("link");
+  expect(link).toHaveAttribute("href", "/issues/CORE-1/spec");
+
+  await user.tab();
+  expect(link).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("a definition with no links gives Tab a focusable frame, and Escape returns from it", async () => {
+  const user = userEvent.setup();
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
+  );
+  render(<button type="button">Source</button>);
+  const source = screen.getByRole("button", { name: "Source" });
+  act(() => source.focus());
+  const onClose = mock(() => {});
+  renderPopover({ onClose });
+  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+  expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
+  expect(within(dialog).queryByRole("link")).toBeNull();
+
+  await user.tab();
+  expect(dialog).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(source).toHaveFocus();
+});
+
+// A reader composing in a page field while the popover is open: the input method's Escape drops a
+// candidate and its Tab moves between segments. Neither closes the popover nor moves the focus into
+// it; the plain keys after them do.
+test("an input method's Escape or Tab in a page field leaves the popover and the field's focus alone", async () => {
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(
+      definitionOf("lease", "A timed claim on a shard.", ["dispatch://CORE-1/spec"])
+    )
+  );
+  render(<textarea aria-label="Your answer" />);
+  const field = screen.getByRole("textbox", { name: "Your answer" });
+  act(() => field.focus());
+  const onClose = mock(() => {});
+  renderPopover({ onClose });
+  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+  const link = await within(dialog).findByRole("link");
+
+  expect(
+    pressAsInputMethod(field, "Escape", {
+      beforePlain: () => {
+        expect(onClose).not.toHaveBeenCalled();
+        expect(field).toHaveFocus();
+      },
+    })
+  ).toEqual({ composing: true, plain: false, safari: true });
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(field).toHaveFocus();
+
+  // The plain Tab after the input method's enters the popover's link.
+  expect(
+    pressAsInputMethod(field, "Tab", { beforePlain: () => expect(field).toHaveFocus() })
+  ).toEqual({ composing: true, plain: false, safari: true });
+  expect(link).toHaveFocus();
 });

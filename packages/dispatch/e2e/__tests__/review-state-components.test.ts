@@ -237,6 +237,122 @@ function elementsHolding(source: ts.SourceFile, text: string): ts.JsxOpeningLike
   return holders;
 }
 
+/** The native popup property of an action descriptor, on that object itself rather than on a
+ *  nested action that happens to open a different dialog. */
+function objectHasDialogMark(node: ts.ObjectLiteralExpression): boolean {
+  return node.properties.some(
+    (property) =>
+      ts.isPropertyAssignment(property) &&
+      ts.isStringLiteral(property.name) &&
+      property.name.text === "aria-haspopup" &&
+      ts.isStringLiteral(property.initializer) &&
+      property.initializer.text === "dialog"
+  );
+}
+
+/** The split menu's explicit descriptor shape: objects in a `SplitButtonItem[][]` declaration,
+ *  passed by that declaration's name to `<SplitButton groups={…}>` in the same file. This does
+ *  not resolve arbitrary symbols, imports or computed descriptors. */
+function splitItemsHolding(
+  source: ts.SourceFile,
+  text: string
+): { item: ts.ObjectLiteralExpression; groups: string }[] {
+  const found: { item: ts.ObjectLiteralExpression; groups: string }[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.type?.getText(source) === "SplitButtonItem[][]" &&
+      node.initializer !== undefined
+    ) {
+      const groups = node.name.text;
+      const collect = (child: ts.Node): void => {
+        if (
+          ts.isObjectLiteralExpression(child) &&
+          child.properties.some((property) => property.getText(source).includes(text))
+        ) {
+          found.push({ groups, item: child });
+        }
+        ts.forEachChild(child, collect);
+      };
+      collect(node.initializer);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+/** Both ends of the typed mark: `SplitButtonItem` allows the native dialog property, and the
+ *  actual menuitem button forwards that same item's property to the DOM. */
+function splitButtonMarked(source: ts.SourceFile | undefined): boolean {
+  if (source === undefined) return false;
+  let typed = false;
+  let rendered = false;
+  const visit = (node: ts.Node): void => {
+    if (ts.isInterfaceDeclaration(node) && node.name.text === "SplitButtonItem") {
+      typed = node.members.some(
+        (member) =>
+          ts.isPropertySignature(member) &&
+          ts.isStringLiteral(member.name) &&
+          member.name.text === "aria-haspopup" &&
+          member.type !== undefined &&
+          ts.isLiteralTypeNode(member.type) &&
+          ts.isStringLiteral(member.type.literal) &&
+          member.type.literal.text === "dialog"
+      );
+    }
+    if (
+      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+      node.tagName.getText(source) === "button" &&
+      hasLiteralAttribute(node, "role", "menuitem", source) &&
+      node.attributes.properties.some(
+        (property) =>
+          ts.isJsxAttribute(property) &&
+          property.name.getText(source) === "data-ask-menu-item" &&
+          property.initializer !== undefined &&
+          ts.isJsxExpression(property.initializer) &&
+          property.initializer.expression?.getText(source) === "item.id"
+      )
+    ) {
+      rendered = node.attributes.properties.some(
+        (property) =>
+          ts.isJsxAttribute(property) &&
+          property.name.getText(source) === "aria-haspopup" &&
+          property.initializer !== undefined &&
+          ts.isJsxExpression(property.initializer) &&
+          property.initializer.expression?.getText(source) === 'item["aria-haspopup"]'
+      );
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return typed && rendered;
+}
+
+function splitGroupsDrawn(source: ts.SourceFile, groups: string): boolean {
+  let drawn = false;
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+      node.tagName.getText(source) === "SplitButton" &&
+      node.attributes.properties.some(
+        (property) =>
+          ts.isJsxAttribute(property) &&
+          property.name.getText(source) === "groups" &&
+          property.initializer !== undefined &&
+          ts.isJsxExpression(property.initializer) &&
+          property.initializer.expression?.getText(source) === groups
+      )
+    ) {
+      drawn = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return drawn;
+}
+
 /** Whether an object literal inside `opening`'s attributes holds `text` and the property
  *  `"aria-haspopup": "dialog"`: a control bar's action, which a page hands to `ControlRow` as
  *  props (`main={{ … }}`) and `BarAction` draws as its button with that attribute. */
@@ -250,14 +366,7 @@ function actionObjectMarked(
     if (
       ts.isObjectLiteralExpression(node) &&
       node.getText(source).includes(text) &&
-      node.properties.some(
-        (property) =>
-          ts.isPropertyAssignment(property) &&
-          ts.isStringLiteral(property.name) &&
-          property.name.text === "aria-haspopup" &&
-          ts.isStringLiteral(property.initializer) &&
-          property.initializer.text === "dialog"
-      )
+      objectHasDialogMark(node)
     ) {
       marked = true;
     }
@@ -283,13 +392,32 @@ function rowTriggerHolds(
   );
 }
 
-/** What is wrong with the mark of `trigger`, a button or a submit: the one element of its file
- *  that holds its text carries `aria-haspopup="dialog"`, or is a `PanelTrigger`, whose own button
- *  carries it, or hands a control bar a slot that the bar draws marked: its `trigger`, a
- *  `PanelTrigger`, or an action that holds the text and the mark, which `BarAction` sets on its
- *  button. */
-function markComplaints(label: string, trigger: DialogTrigger, source: ts.SourceFile): string[] {
+/** A dialog trigger is a marked JSX control/action, or one explicit typed split-menu item.
+ *  The descriptor case also checks the component that renders the mark, so neither an unmarked
+ *  descriptor nor a renderer that drops it can pass as a marked button. */
+function markComplaints(
+  label: string,
+  trigger: DialogTrigger,
+  source: ts.SourceFile,
+  splitButton: ts.SourceFile | undefined = syntaxOf("components/SplitButton.tsx")
+): string[] {
+  const items = splitItemsHolding(source, trigger.text);
   const holders = elementsHolding(source, trigger.text);
+  if (items.length > 0) {
+    const [descriptor] = items;
+    if (items.length !== 1 || holders.length !== 0 || descriptor === undefined) {
+      return [`${label}: expected one typed split-menu item and no competing JSX trigger`];
+    }
+    if (!splitGroupsDrawn(source, descriptor.groups)) {
+      return [`${label}: its typed items are passed to no SplitButton groups prop`];
+    }
+    if (!objectHasDialogMark(descriptor.item)) {
+      return [`${label}: its split-menu item carries no "aria-haspopup": "dialog"`];
+    }
+    return splitButtonMarked(splitButton)
+      ? []
+      : [`${label}: SplitButton's typed menuitem forwards no native dialog mark`];
+  }
   const [element] = holders;
   if (holders.length !== 1 || element === undefined) {
     return [
@@ -489,5 +617,48 @@ describe("the popup components the review states open", () => {
       drawsTriggerPopover: true,
     });
     expect([...popupComplaints(), ...triggerComplaints()]).toEqual([]);
+  });
+
+  test("typed split-menu triggers keep both their descriptor and DOM marks", () => {
+    const file = "features/ask-body/useAskCardMenu.tsx";
+    const text = 'id: "decline"';
+    const trigger: DialogTrigger = {
+      dialog: "features/ask-body/DeclineControl.tsx",
+      file,
+      kind: "button",
+      presses: true,
+      states: ["inbox/decline-open"],
+      text,
+    };
+    const descriptor =
+      'const menuGroups: SplitButtonItem[][] = [[{ "aria-haspopup": "dialog", ' +
+      `${text}, label: "Decline", hotkey: "n", run: () => {} }]];\n` +
+      "const menu = <SplitButton groups={menuGroups} />;";
+    const renderer =
+      'interface SplitButtonItem { "aria-haspopup"?: "dialog"; }\n' +
+      'const button = <button role="menuitem" data-ask-menu-item={item.id} ' +
+      'aria-haspopup={item["aria-haspopup"]} />;';
+    const complaints = (items: string, button = renderer) =>
+      markComplaints("decline", trigger, parse(file, items), parse("SplitButton.tsx", button));
+    expect(complaints(descriptor)).toEqual([]);
+    // Each missing link fails independently; a mark on a nested object is not the item's mark.
+    for (const broken of [
+      descriptor.replace('"aria-haspopup": "dialog", ', ""),
+      descriptor.replace('"aria-haspopup": "dialog", ', 'nested: { "aria-haspopup": "dialog" }, '),
+      descriptor.replace(": SplitButtonItem[][]", ""),
+      descriptor.replace("groups={menuGroups}", "groups={otherGroups}"),
+      descriptor.replace(`${text}, label`, `${text}, other: { ${text} }, label`),
+    ]) {
+      expect(complaints(broken).length).toBeGreaterThan(0);
+    }
+    for (const broken of [
+      renderer.replace(' aria-haspopup={item["aria-haspopup"]}', ""),
+      renderer.replace('item["aria-haspopup"]', '"dialog"'),
+      renderer.replace('"aria-haspopup"?: "dialog";', ""),
+      renderer.replace('role="menuitem"', 'role="button"'),
+      renderer.replace("data-ask-menu-item={item.id}", "data-ask-menu-item={other.id}"),
+    ]) {
+      expect(complaints(descriptor, broken).length).toBeGreaterThan(0);
+    }
   });
 });

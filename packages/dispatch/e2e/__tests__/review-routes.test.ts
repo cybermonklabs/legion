@@ -298,6 +298,70 @@ describe("the review states of the route entries", () => {
     expect(complaints).toEqual([]);
   });
 
+  test("ask-card containers keep their dialogs behind the current openers", () => {
+    const containers = [
+      ["inbox", ""],
+      ["project-issues", "drawer-"],
+      ["issue-conversation", "margin-"],
+      ["issue-conversation", "turn-"],
+      ["issue-spec", "doc-"],
+      ["issue-dashboard", "waiting-"],
+      ["project-document", ""],
+    ] as const;
+    const dialogs = [
+      ["decline-open", "features/ask-body/DeclineControl.tsx"],
+      ["hand-on-open", "components/PeoplePicker.tsx"],
+      ["define-open", "features/inbox/DefinePopover.tsx"],
+      ["recipients-open", "components/PanelTrigger.tsx"],
+      ["unfollow-open", "features/issue/UnsubscribeDialog.tsx"],
+      ["unsubscribe-open", "features/issue/UnsubscribeDialog.tsx"],
+    ] as const;
+    const complaints: string[] = [];
+    for (const [entry, prefix] of containers) {
+      const route = reviewedByName.get(entry);
+      const states = route === undefined ? [] : statesOf(route);
+      for (const [suffix, popup] of dialogs) {
+        const name = `${prefix}${suffix}`;
+        const state = states.find((candidate) => candidate.name === name);
+        if (state === undefined) {
+          complaints.push(`${entry}/${name} is missing`);
+        } else if (!state.opens.includes(popup) || state.trigger === undefined) {
+          complaints.push(`${entry}/${name} names neither its real popup nor its marked trigger`);
+        }
+      }
+      for (const suffix of ["menu-open", "ask-back-open", "rewritten-view", "original-view"]) {
+        const name = `${prefix}${suffix}`;
+        if (!states.some((state) => state.name === name)) {
+          complaints.push(`${entry}/${name} is missing`);
+        }
+      }
+      const menu = states.find((state) => state.name === `${prefix}menu-open`);
+      if (menu !== undefined && !menu.opens.includes("components/SplitButton.tsx")) {
+        complaints.push(`${entry}/${menu.name} opens no SplitButton menu`);
+      }
+    }
+    const answers = reviewedByName.get("answers");
+    const answerStates = answers === undefined ? [] : statesOf(answers);
+    for (const suffix of [
+      "askers-open",
+      "recipients-open",
+      "unfollow-open",
+      "unsubscribe-open",
+      "define-open",
+      "rewritten-view",
+      "original-view",
+    ]) {
+      if (!answerStates.some((state) => state.name === `change-answer-${suffix}`)) {
+        complaints.push(`answers/change-answer-${suffix} is missing`);
+      }
+    }
+    // An answered change card has Save answer/Cancel, not the open ask's split button.
+    expect(answerStates.flatMap((state) => state.opens)).not.toContain(
+      "components/SplitButton.tsx"
+    );
+    expect(complaints).toEqual([]);
+  });
+
   // Where some of the entries a shared part's state covers draw fixed or sticky parts of
   // their own, the state is named on one of them, so its focus row walks the part under them.
   test("a shared state is hosted where fixed or sticky parts are", () => {

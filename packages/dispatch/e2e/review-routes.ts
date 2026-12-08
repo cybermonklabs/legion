@@ -17,14 +17,15 @@
  *  what answers its page: `listedRequests`, Playwright's own list, for a real server, and
  *  `trackDocumentRequests`, which opens a CDP session on the test's own page, for routes. The
  *  visual review runs in a container that carries no `psql` binary, and a bun unit test imports
- *  this module, so it imports only modules that reach no `./psql`, `./seed` or `./delivery-seed`.
- *  A state's writes to the server go through `ReviewWrites`, which `e2e/review-state-open.ts`
- *  implements, so no module that writes is imported here. */
+ *  this module, so its value imports reach no `./psql`, `./seed` or `./delivery-seed`.
+ *  A state's server and model preparation goes through `ReviewWrites`, which
+ *  `e2e/review-state-open.ts` implements. */
 import { createHash } from "node:crypto";
 
-import { expect, type Locator, type Page, type Request } from "@playwright/test";
+import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { CONTROL, PICKER, pickerFieldSelector } from "../web/src/components/control-names";
+import type { MenuItemId } from "./ask-card";
 import { mouseDrag } from "./board-drag";
 import { chartReading, clickShape, FAILURE_501 } from "./delivery-chart";
 import { control, controlRow, displayTrigger } from "./filters";
@@ -106,6 +107,16 @@ export interface ReviewWrites {
   /** A session following the seeded issue's margin ask (`followAsk`, `e2e/api.ts`), which a
    *  person asked, so its Recipients list holds a session follower with its "Unfollow". */
   askFollower(seed: ReviewSeed): Promise<void>;
+  /** Scripts a successful rewrite, keeping the ask's options and document markup. */
+  prepareAskRewrite(askId: string): Promise<{ original: string; rewritten: string }>;
+  /** Answers a live asker's side question and waits for the rewrite to finish. */
+  finishAskRewrite(askId: string): Promise<void>;
+  /** Scripts Define's record answer; the browser still opens the real popover. */
+  prepareAskDefinition(words: string, meaning: string, link: string): Promise<void>;
+  /** Answers Define's side question, where the asking session is live. */
+  finishAskDefinition(id: string): Promise<void>;
+  /** An answered, successfully rewritten question for the Answers change card's badge states. */
+  rewrittenAnswer(seed: ReviewSeed): Promise<void>;
   /** A root comment and a reply on the seeded issue (`createComment`, as `workspace.ts` writes
    *  them on another issue). */
   commentThread(seed: ReviewSeed): Promise<void>;
@@ -170,7 +181,8 @@ export interface DialogTrigger {
   /** The file under `web/src` that draws the trigger, or binds its key. */
   readonly file: string;
   /** A literal of the trigger in `file` (its label, its key binding, or its handler's name):
-   *  for a `button` or `submit`, the one JSX element of `file` whose opening tag or text holds it. */
+   *  for a `button` or `submit`, the one JSX element whose opening tag or text holds it, or the
+   *  one typed SplitButtonItem descriptor passed to the split menu in that file. */
   readonly text: string;
   /** A `button` or `submit` carries `aria-haspopup="dialog"`; every other kind carries none. */
   readonly kind:
@@ -363,27 +375,342 @@ async function paneCardOf(page: Page, words: string): Promise<Locator> {
   return card;
 }
 
-/** The reading column's "Decline to answer" on the card it shows (`DeclineControl.tsx`). */
-function paneDeclineButton(page: Page): Locator {
-  return declineButton(inboxPane(page));
+/** A card's asker control (`AskAsker.tsx`); its panel is portalled outside the card. */
+const ASKER_TRIGGER = '[data-ask-card-row] button[data-control="panel-trigger"]';
+
+/** The one asker popover open on the page, identified by the Recipients it contains. */
+function askerPanel(page: Page): Locator {
+  return page.getByRole("dialog").filter({
+    has: page.getByRole("region", { exact: true, name: "Recipients" }),
+  });
 }
 
-/** The first session follower's "Unfollow" in the Recipients list of the card the reading
- *  column shows (`AskRecipients.tsx`). */
-function paneUnfollowButton(page: Page): Locator {
-  return inboxPane(page)
+/** Opens the card's real, marked asker control, rather than the removed Recipients disclosure. */
+async function openAsker(card: Locator): Promise<void> {
+  const trigger = card.locator(ASKER_TRIGGER);
+  await pressTrigger(trigger);
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(askerPanel(card.page())).toBeVisible();
+}
+
+/** A session follower's Unfollow, in the portalled asker popover (`AskRecipients.tsx`). */
+function askUnfollowButton(page: Page): Locator {
+  return askerPanel(page)
     .getByRole("list", { exact: true, name: "Followers" })
     .getByRole("button", { exact: true, name: "Unfollow" })
     .first();
 }
 
-/** The first subscriber's "Unsubscribe" under "Via issue subscription" in the Recipients list of
- *  the card the reading column shows (`AskRecipients.tsx`). */
-function paneUnsubscribeButton(page: Page): Locator {
-  return inboxPane(page)
-    .getByRole("list", { exact: true, name: "Via issue subscription" })
+/** A subscriber's Unsubscribe, in that same popover. */
+function askUnsubscribeButton(page: Page): Locator {
+  return askerPanel(page)
+    .getByRole("list", { name: /^Via (issue|document) subscription$/ })
     .getByRole("button", { exact: true, name: "Unsubscribe" })
     .first();
+}
+
+/** These controls live in the portalled popover, not under a card's container. Each container's
+ *  state below presses its own asker before it presses one of these controls. */
+const ASK_UNFOLLOW =
+  '[role="dialog"] section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]';
+const ASK_UNSUBSCRIBE =
+  '[role="dialog"] section[aria-label="Recipients"] ul[aria-label^="Via "][aria-label$=" subscription"] button[aria-haspopup="dialog"]';
+
+/** The split menu is portalled too; only its chevron stands in the card. */
+const ASK_MENU_BUTTON = "button[data-ask-menu-button]";
+const askMenuItemSelector = (item: MenuItemId) =>
+  `[data-ask-menu] button[data-ask-menu-item="${item}"]`;
+
+function askMenuItem(page: Page, item: MenuItemId): Locator {
+  return page.locator(askMenuItemSelector(item));
+}
+
+function askMenu(page: Page): Locator {
+  return page.getByRole("menu", { exact: true, name: "More actions" });
+}
+
+/** Checks the native menu mark before opening, just as `pressTrigger` checks dialog marks. */
+async function openAskMenu(card: Locator): Promise<void> {
+  const trigger = card.locator(ASK_MENU_BUTTON).first();
+  await expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(askMenu(card.page())).toBeVisible();
+}
+
+/** Opens Decline through the menuitem, which carries its own dialog mark. */
+async function openAskDecline(card: Locator): Promise<void> {
+  await openAskMenu(card);
+  await pressTrigger(askMenuItem(card.page(), "decline"));
+}
+
+/** The container-specific card and any action needed to draw it (the drawer or change card). */
+interface AskCardStateHost {
+  readonly card: (page: Page) => Locator;
+  readonly scope: string;
+  readonly prefix?: string;
+  readonly coversOn?: ReviewState["coversOn"];
+  readonly enter?: (page: Page) => Promise<unknown>;
+  readonly prepare?: ReviewState["prepare"];
+}
+
+const paneAskHost: AskCardStateHost = {
+  card: (page) => inboxPane(page).locator("article[data-ask-card]").first(),
+  scope: '[data-testid="inbox-pane"] article[data-ask-card]',
+};
+
+const drawerAskHost: AskCardStateHost = {
+  card: (page) => inboxDrawer(page).locator("article[data-ask-card]").first(),
+  coversOn: "every-route",
+  enter: openInboxDrawer,
+  prefix: "drawer-",
+  scope: '[data-testid="inbox-drawer"] article[data-ask-card]',
+};
+
+/** The new menu's Hand this question to… is a PeoplePicker dialog, never a MultiSelect. */
+function handOnState(host: AskCardStateHost): ReviewState {
+  return {
+    covers: [askMenuItemSelector("hand-on")],
+    coversOn: host.coversOn,
+    focusInWitness: true,
+    name: `${host.prefix ?? ""}hand-on-open`,
+    open: async (page) => {
+      await host.enter?.(page);
+      await openAskMenu(host.card(page));
+      await pressTrigger(askMenuItem(page, "hand-on"));
+      await expect(page.locator('[data-ask-hand-on-person="alice"]')).toBeVisible();
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Hand this question to" }),
+    opens: ["components/SplitButton.tsx", "components/PeoplePicker.tsx"],
+    trigger: (page) => askMenuItem(page, "hand-on"),
+  };
+}
+
+/** Each container retains its Decline dialog; only its opener moved into More actions. */
+function declineState(host: AskCardStateHost): ReviewState {
+  return {
+    covers: [askMenuItemSelector("decline")],
+    coversOn: host.coversOn,
+    name: `${host.prefix ?? ""}decline-open`,
+    open: async (page) => {
+      await host.enter?.(page);
+      await openAskDecline(host.card(page));
+    },
+    opened: (page) =>
+      host.card(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
+    opens: ["components/SplitButton.tsx", "features/ask-body/DeclineControl.tsx"],
+    trigger: (page) => askMenuItem(page, "decline"),
+  };
+}
+
+/** The asker panel has two witnesses: Recipients, and a session's copy handles beside it.
+ *  Both existing inventory states remain, now reached through the marked PanelTrigger. */
+function askerState(host: AskCardStateHost, name: string, handles = false): ReviewState {
+  return {
+    covers: [`${host.scope} ${ASKER_TRIGGER}`],
+    coversOn: host.coversOn,
+    focusInWitness: true,
+    name,
+    open: async (page) => {
+      await host.enter?.(page);
+      await openAsker(host.card(page));
+    },
+    opened: (page) =>
+      handles
+        ? askerPanel(page).filter({ has: page.getByRole("button", { name: /^Copy session ID/ }) })
+        : askerPanel(page),
+    opens: ["components/PanelTrigger.tsx"],
+    prepare: host.prepare,
+    trigger: (page) => host.card(page).locator(ASKER_TRIGGER),
+  };
+}
+
+/** Unfollow and Unsubscribe still open their confirmation inside the asker popover. */
+function recipientRemovalState(
+  host: AskCardStateHost,
+  action: "unfollow" | "unsubscribe"
+): ReviewState {
+  const trigger = action === "unfollow" ? askUnfollowButton : askUnsubscribeButton;
+  const label = action === "unfollow" ? "Unfollow" : "Unsubscribe";
+  return {
+    covers: [action === "unfollow" ? ASK_UNFOLLOW : ASK_UNSUBSCRIBE],
+    coversOn: host.coversOn,
+    name: `${host.prefix ?? ""}${action}-open`,
+    open: async (page) => {
+      await host.enter?.(page);
+      await openAsker(host.card(page));
+      await pressTrigger(trigger(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: label }),
+    opens: ["components/PanelTrigger.tsx", "features/issue/UnsubscribeDialog.tsx"],
+    prepare: host.prepare,
+    trigger,
+  };
+}
+
+/** Selects words inside the body, as `ask-card.ts`'s `selectWords` does. A decision block draws
+ *  its question outside the body, so Define's menu reads an option's words there instead. This
+ *  stays browser-only: `ask-card.ts` also imports the server's seed helpers. */
+async function selectAskWords(card: Locator): Promise<string> {
+  const text = card.locator("[data-ask-question], label:has([data-ask-option])").first();
+  await expect(text).toBeVisible();
+  await text.scrollIntoViewIfNeeded();
+  return text.evaluate((root) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const found = /\S+(?:\s+\S+)?/u.exec(node.textContent ?? "");
+      if (found === null) continue;
+      const range = document.createRange();
+      range.setStart(node, found.index);
+      range.setEnd(node, found.index + found[0].length);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      return found[0].replace(/\s+/gu, " ");
+    }
+    throw new Error("the ask body holds no words to define");
+  });
+}
+
+const REVIEW_DEFINITION = "The selected words identify the subject of this question.";
+export const REVIEW_REWRITE_QUESTION = "Which sign-in path should the browser use?";
+export const REVIEW_REWRITTEN_QUESTION =
+  "Which sign-in path should the browser use for this review?";
+
+/** The settled definition, including a settled agent answer wherever Define asked a live session. */
+function definedAsk(page: Page): Locator {
+  return page.locator("[data-define-popover]").filter({ hasText: REVIEW_DEFINITION });
+}
+
+async function finishDefinition(
+  page: Page,
+  writes: ReviewWrites,
+  response: Promise<Response>
+): Promise<void> {
+  const result = await response;
+  expect(result.status()).toBe(201);
+  const definition: { id: string } = await result.json();
+  expect(typeof definition.id).toBe("string");
+  await writes.finishAskDefinition(definition.id);
+  await expect(definedAsk(page)).toBeVisible();
+  await expect(definedAsk(page).getByRole("status")).toHaveCount(0);
+}
+
+/** The wording on screen: a plain card's question, or its decision block's content hole.
+ *  Original replaces that hole with a question inside the card, so neither state reads hidden
+ *  document text as evidence of what the reader sees. */
+function displayedAskQuestion(card: Locator): Locator {
+  return card
+    .locator("[data-ask-question]:visible")
+    .or(
+      card
+        .locator('xpath=ancestor::*[@data-proof-block-type="ask"][1]')
+        .locator(":scope > [data-proof-block-content]:visible")
+    );
+}
+
+/** Menu, successful Define, Ask back, and both settled rewrite views, once per card container.
+ *  Dialog menuitems cover their own portalled buttons; the menu state covers only its chevron. */
+function askCardActionStates(host: AskCardStateHost): readonly ReviewState[] {
+  const { card, coversOn, enter, prefix = "", scope } = host;
+  const rewritten = (page: Page, original: boolean) =>
+    card(page).filter({
+      has: page.locator(
+        `button[data-ask-rewrite="${original ? "original" : "rewritten"}"][aria-pressed="${original}"]`
+      ),
+    });
+  return [
+    {
+      covers: [`${scope} ${ASK_MENU_BUTTON}`],
+      coversOn,
+      focusInWitness: true,
+      name: `${prefix}menu-open`,
+      open: async (page) => {
+        await enter?.(page);
+        await openAskMenu(card(page));
+      },
+      opened: askMenu,
+      opens: ["components/SplitButton.tsx"],
+    },
+    {
+      covers: [askMenuItemSelector("define")],
+      coversOn,
+      name: `${prefix}define-open`,
+      open: async (page, { seed, writes }) => {
+        await enter?.(page);
+        await card(page).locator(ASK_MENU_BUTTON).first().focus();
+        const words = await selectAskWords(card(page));
+        await writes.prepareAskDefinition(
+          words,
+          REVIEW_DEFINITION,
+          `dispatch://${seed.issue}/spec`
+        );
+        await openAskMenu(card(page));
+        const response = page.waitForResponse(
+          (result) =>
+            result.request().method() === "POST" &&
+            new URL(result.url()).pathname === "/api/v1/definitions"
+        );
+        await pressTrigger(askMenuItem(page, "define"));
+        await finishDefinition(page, writes, response);
+      },
+      opened: definedAsk,
+      opens: ["components/SplitButton.tsx", "features/inbox/DefinePopover.tsx"],
+      trigger: (page) => askMenuItem(page, "define"),
+    },
+    {
+      covers: {
+        none: "Ask back is a menuitem with no popup mark; it changes the answer field in place.",
+      },
+      coversOn,
+      name: `${prefix}ask-back-open`,
+      open: async (page) => {
+        await enter?.(page);
+        await openAskMenu(card(page));
+        await askMenuItem(page, "ask-back").click();
+        await expect(card(page).locator("[data-ask-action]")).toHaveText("Ask back");
+      },
+      opened: (page) => card(page).locator('[data-ask-answer][data-asking-back="true"]:focus'),
+      opens: ["components/SplitButton.tsx"],
+    },
+    ...[false, true].map(
+      (original): ReviewState => ({
+        covers: {
+          none: "Rewrite and its Rewritten/Original toggle change the wording in place and carry no popup mark.",
+        },
+        coversOn,
+        name: `${prefix}${original ? "original" : "rewritten"}-view`,
+        open: async (page, { writes }) => {
+          await enter?.(page);
+          const root = card(page);
+          // Dashboard draws the body without an article; its waiting item carries the ask id.
+          const askId =
+            (await root.getAttribute("data-ask-card")) ??
+            (await root.getAttribute("data-testid"))?.replace(/^dashboard-item-question-/u, "");
+          expect(askId).toBeTruthy();
+          const wording = await writes.prepareAskRewrite(askId ?? "");
+          await openAskMenu(root);
+          await askMenuItem(page, "rewrite").click();
+          await writes.finishAskRewrite(askId ?? "");
+          const badge = root.locator('[data-ask-rewrite="rewritten"]');
+          await expect(badge).toHaveAttribute("aria-pressed", "false");
+          await expect(displayedAskQuestion(root)).toBeVisible();
+          await expect(displayedAskQuestion(root)).toContainText(wording.rewritten);
+          await badge.click();
+          await expect(displayedAskQuestion(root)).toBeVisible();
+          await expect(displayedAskQuestion(root)).toContainText(wording.original);
+          if (!original) {
+            await root.locator('[data-ask-rewrite="original"]').click();
+            await expect(displayedAskQuestion(root)).toBeVisible();
+            await expect(displayedAskQuestion(root)).toContainText(wording.rewritten);
+          }
+        },
+        opened: (page) => rewritten(page, original),
+        opens: ["components/SplitButton.tsx"],
+      })
+    ),
+  ];
 }
 
 /** The piece of a selector that matches a field the reference picker opens in
@@ -407,9 +734,6 @@ const PANE_AGENT_THREAD_FIELD = `[data-testid="inbox-pane"] [data-inbox-agent-co
 
 /** The reading column head's pickers, its Priority and its Snooze (`ReadingPaneHead.tsx`). */
 const PANE_HEAD_PICKER = '[data-testid="inbox-pane"] > header button[aria-haspopup="listbox"]';
-
-/** An open ask card's "Hand this question to", wherever the card stands (`AskHandOn.tsx`). */
-const HAND_ON_PICKER = '[data-ask-hand-on] button[aria-haspopup="listbox"]';
 
 /** The Inbox page's control row (`Inbox.tsx`, `ControlRow`): its search box, its Filter and its
  *  View. The drawer draws another, `project-issues`'s. */
@@ -724,96 +1048,37 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
   }),
 
   // --- The reading column's ask card (`AskCard.tsx`, `AskBody.tsx`, `AskRecipients.tsx`) ---
+  ...askCardActionStates(paneAskHost),
+  askerState(paneAskHost, "recipients-open"),
+  handOnState(paneAskHost),
+  askerState(
+    { ...paneAskHost, enter: (page) => paneCardOf(page, ROTATION_QUESTION) },
+    "askers-open",
+    true
+  ),
+  declineState(paneAskHost),
   {
-    // Every ask card's "Reaches N" in the reading column is the one `AskRecipients` toggle.
-    covers: ['[data-testid="inbox-pane"] section[aria-label="Recipients"] > button[aria-expanded]'],
-    name: "recipients-open",
-    // On the card the column shows at settle.
-    open: async (page) => {
-      await recipientsToggle(inboxPane(page)).first().click();
-    },
-    opened: (page) =>
-      inboxPane(page)
-        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
-        .first(),
-    opens: [],
-  },
-  multiSelectState({
-    // Every open ask card's "Hand this question to" in the reading column (`AskHandOn.tsx`, a
-    // single-pick `MultiSelect`).
-    covers: ['[data-testid="inbox-pane"] [data-ask-hand-on] button[aria-haspopup="listbox"]'],
-    name: "hand-on-open",
-    // On the card the column shows at settle.
-    open: async (page) => {
-      await openMultiSelect(page, inboxPane(page).locator(HAND_ON_PICKER).first());
-    },
-  }),
-  {
-    // Every session ask card's asker toggle in the reading column is `AskCard.tsx`'s
-    // `askerControl`.
-    covers: ['[data-testid="inbox-pane"] [data-ask-card-row] button[aria-expanded]'],
-    name: "askers-open",
-    // A person's ask draws no asker toggle, so the card is the rotation question's, a session's.
-    open: async (page) => {
-      const card = await paneCardOf(page, ROTATION_QUESTION);
-      await card.locator("[data-ask-card-row] button[aria-expanded]").first().click();
-    },
-    opened: (page) =>
-      inboxPane(page)
-        .getByRole("button", { name: /^Copy session ID/ })
-        .first(),
-    opens: [],
-  },
-  {
-    // Every open ask card's "Decline to answer" in the reading column, which opens the one
-    // decline dialog every ask card draws (`DeclineControl.tsx`); the Recipients list's Unfollow
-    // and Unsubscribe, which open `UnsubscribeDialog`, aside.
-    covers: [
-      '[data-testid="inbox-pane"] article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)',
-    ],
-    name: "decline-open",
-    // On the card the column shows at settle; the dialog is left open with nothing submitted.
-    ...pressing(paneDeclineButton),
-    opened: (page) =>
-      inboxPane(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
-    opens: ["features/ask-body/DeclineControl.tsx"],
-  },
-  {
-    // Every session follower's "Unfollow" in a Recipients list of the reading column, which
-    // opens the one `UnsubscribeDialog` (`AskRecipients.tsx`).
-    covers: [
-      '[data-testid="inbox-pane"] section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]',
-    ],
+    covers: [ASK_UNFOLLOW],
     name: "unfollow-open",
-    // A person's ask has no session follower, so the card is the rotation question's, which its
-    // asker, the reviewer, follows. The dialog is left open with nothing confirmed.
     open: async (page) => {
-      const card = await paneCardOf(page, ROTATION_QUESTION);
-      await recipientsToggle(card).click();
-      await pressTrigger(paneUnfollowButton(page));
+      await openAsker(await paneCardOf(page, ROTATION_QUESTION));
+      await pressTrigger(askUnfollowButton(page));
     },
-    opened: (page) => inboxPane(page).getByRole("dialog", { exact: true, name: "Unfollow" }),
-    opens: ["features/issue/UnsubscribeDialog.tsx"],
-    trigger: paneUnfollowButton,
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Unfollow" }),
+    opens: ["components/PanelTrigger.tsx", "features/issue/UnsubscribeDialog.tsx"],
+    trigger: askUnfollowButton,
   },
   {
-    // Every subscriber's "Unsubscribe" in a Recipients list of the reading column, which opens
-    // the one `UnsubscribeDialog` (`AskRecipients.tsx`).
-    covers: [
-      '[data-testid="inbox-pane"] section[aria-label="Recipients"] ul[aria-label^="Via "][aria-label$=" subscription"] button[aria-haspopup="dialog"]',
-    ],
+    covers: [ASK_UNSUBSCRIBE],
     name: "unsubscribe-open",
-    // The watcher `prepare` writes hears the seeded issue, so the card of that issue's ask lists
-    // it under "Via issue subscription". The dialog is left open with nothing confirmed.
     open: async (page) => {
-      const card = await paneCardOf(page, SIGN_IN_QUESTION);
-      await recipientsToggle(card).click();
-      await pressTrigger(paneUnsubscribeButton(page));
+      await openAsker(await paneCardOf(page, SIGN_IN_QUESTION));
+      await pressTrigger(askUnsubscribeButton(page));
     },
-    opened: (page) => inboxPane(page).getByRole("dialog", { exact: true, name: "Unsubscribe" }),
-    opens: ["features/issue/UnsubscribeDialog.tsx"],
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Unsubscribe" }),
+    opens: ["components/PanelTrigger.tsx", "features/issue/UnsubscribeDialog.tsx"],
     prepare: (writes, seed) => writes.issueWatcher(seed),
-    trigger: paneUnsubscribeButton,
+    trigger: askUnsubscribeButton,
   },
 
   // --- The reading column's reference pickers ---
@@ -832,7 +1097,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     field: PANE_DECLINE_NOTE_FIELD,
     name: "decline-ref-picker-open",
     open: async (page) => {
-      await pressTrigger(paneDeclineButton(page));
+      await openAskDecline(inboxPane(page).locator("article[data-ask-card]").first());
       await openRefPickerByTyping(page.locator(PANE_DECLINE_NOTE_FIELD));
     },
   }),
@@ -911,6 +1176,13 @@ const OTHER_DOCUMENT_TABS: readonly string[] = [
   "issue-verification",
 ];
 
+const docAskHost: AskCardStateHost = {
+  card: docAskCard,
+  coversOn: OTHER_DOCUMENT_TABS,
+  prefix: "doc-",
+  scope: 'article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card]',
+};
+
 /** The other issue document tabs whose document editor reference picker `issue-spec`'s
  *  `editor-ref-picker-open` covers (`issue-artifact` names its own `editor-ref-picker-open`). */
 const SPEC_EDITOR_TABS: readonly string[] = ["issue-plan", "issue-verification"];
@@ -986,25 +1258,18 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     trigger: specApprovalChip,
   },
   {
-    // A session's ask card in the issue margin (drawn here once `requestSpecApproval` creates
-    // Planner's approval request) draws `AskHeader.tsx`'s asker toggle, which the corpus's own
-    // person-asked margin question does not.
-    covers: ["#review-margin [data-ask-card-row] button[aria-expanded]"],
+    // The approval request supplies a session asker beside the person's existing margin ask.
+    covers: [`#review-margin ${ASKER_TRIGGER}`],
+    focusInWitness: true,
     name: "margin-askers-open",
     open: async (page, { seed, writes }) => {
       await writes.requestSpecApproval(seed.issue);
-      const toggle = page
-        .locator("#review-margin [data-ask-card-row] button[aria-expanded]")
-        .first();
-      await expect(toggle).toBeVisible();
-      await toggle.click();
+      await pressTrigger(issueMargin(page).locator(ASKER_TRIGGER).filter({ hasText: "Planner" }));
     },
     opened: (page) =>
-      page
-        .locator("#review-margin")
-        .getByRole("button", { name: /^Copy session ID/ })
-        .first(),
-    opens: [],
+      askerPanel(page).filter({ has: page.getByRole("button", { name: /^Copy session ID/ }) }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: (page) => issueMargin(page).locator(ASKER_TRIGGER).filter({ hasText: "Planner" }),
   },
   {
     covers: [
@@ -1073,49 +1338,21 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: [],
   },
   shortcutsOpenState({ coversOn: OTHER_DOCUMENT_TABS }),
-  {
-    // Every open ask block card's "Reaches N" toggle inside the document editor
-    // (`AskBlockCard.tsx`, `AskRecipients.tsx`), the ask card's disclosure in a container of its
-    // own beside the margin's and the Conversation list's.
-    covers: [
-      'article[aria-label="Document"] [data-dispatch-ask-block] section[aria-label="Recipients"] > button[aria-expanded]',
-    ],
-    coversOn: OTHER_DOCUMENT_TABS,
-    name: "doc-recipients-open",
-    open: async (page) => {
-      await recipientsToggle(docAskCard(page)).click();
-    },
-    opened: (page) =>
-      docAskCard(page)
-        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
-        .first(),
-    opens: [],
-  },
-  {
-    // Every open ask block card's "Decline to answer" inside the document editor
-    // (`AskBlockCard.tsx`, `DeclineControl.tsx`), excluding its Recipients list triggers.
-    covers: [
-      'article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)',
-    ],
-    coversOn: OTHER_DOCUMENT_TABS,
-    name: "doc-decline-open",
-    ...pressing((page) => declineButton(docAskCard(page))),
-    opened: (page) =>
-      docAskCard(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
-    opens: ["features/ask-body/DeclineControl.tsx"],
-  },
-  multiSelectState({
-    // Every open ask block card's "Hand this question to" inside the document editor
-    // (`AskBlockCard.tsx`, `AskHandOn.tsx`).
-    covers: [
-      `article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card] ${HAND_ON_PICKER}`,
-    ],
-    coversOn: OTHER_DOCUMENT_TABS,
-    name: "doc-hand-on-open",
-    open: async (page) => {
-      await openMultiSelect(page, docAskCard(page).locator(HAND_ON_PICKER));
-    },
-  }),
+  ...askCardActionStates(docAskHost),
+  askerState(
+    { ...docAskHost, prepare: (writes, seed) => writes.askFollower(seed) },
+    "doc-recipients-open"
+  ),
+  declineState(docAskHost),
+  handOnState(docAskHost),
+  recipientRemovalState(
+    { ...docAskHost, prepare: (writes, seed) => writes.askFollower(seed) },
+    "unfollow"
+  ),
+  recipientRemovalState(
+    { ...docAskHost, prepare: (writes, seed) => writes.issueWatcher(seed) },
+    "unsubscribe"
+  ),
   referencePickerState({
     // The document editor's contenteditable field (`ProofDocument.tsx`, `DocumentRefPicker.tsx`),
     // drawn the same in the Plan and Verification tabs' tab panels.
@@ -1157,7 +1394,7 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     field: DOC_DECLINE_NOTE_FIELD,
     name: "doc-decline-ref-picker-open",
     open: async (page) => {
-      await pressTrigger(declineButton(docAskCard(page)));
+      await openAskDecline(docAskCard(page));
       await openRefPickerByTyping(page.locator(DOC_DECLINE_NOTE_FIELD));
     },
   }),
@@ -1566,56 +1803,20 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: foldedDrawerBandToggle,
     opens: [],
   },
-  {
-    // Every ask card's "Reaches N" toggle inside the Inbox drawer is `AskRecipients.tsx`.
-    covers: [
-      '[data-testid="inbox-drawer"] section[aria-label="Recipients"] > button[aria-expanded]',
-    ],
-    coversOn: "every-route",
-    name: "drawer-recipients-open",
-    open: async (page) => {
-      const drawer = await openInboxDrawer(page);
-      await recipientsToggle(drawer).first().click();
+  ...askCardActionStates(drawerAskHost),
+  askerState(drawerAskHost, "drawer-recipients-open"),
+  askerState(
+    {
+      ...drawerAskHost,
+      // The reviewer authored this seeded ask as a session; the first drawer card may be
+      // alice's document decision, which has no session handles.
+      card: (page) =>
+        inboxDrawer(page).locator("article[data-ask-card]").filter({ hasText: ROTATION_QUESTION }),
     },
-    opened: (page) =>
-      inboxDrawer(page)
-        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
-        .first(),
-    opens: [],
-  },
-  {
-    // Every session ask card's asker toggle inside the Inbox drawer is `AskCard.tsx`'s
-    // `askerControl`.
-    covers: ['[data-testid="inbox-drawer"] [data-ask-card-row] button[aria-expanded]'],
-    coversOn: "every-route",
-    name: "drawer-askers-open",
-    open: async (page) => {
-      const drawer = await openInboxDrawer(page);
-      await drawer.locator("[data-ask-card-row] button[aria-expanded]").first().click();
-    },
-    opened: (page) =>
-      inboxDrawer(page)
-        .getByRole("button", { name: /^Copy session ID/ })
-        .first(),
-    opens: [],
-  },
-  {
-    // Every open ask card's "Decline to answer" trigger inside the Inbox drawer
-    // (`DeclineControl.tsx`), excluding the Recipients list's Unfollow / Unsubscribe triggers.
-    covers: [
-      '[data-testid="inbox-drawer"] article button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)',
-    ],
-    coversOn: "every-route",
-    name: "drawer-decline-open",
-    open: async (page) => {
-      const drawer = await openInboxDrawer(page);
-      await pressTrigger(declineButton(drawer));
-    },
-    opened: (page) =>
-      inboxDrawer(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
-    opens: ["features/ask-body/DeclineControl.tsx"],
-    trigger: (page) => declineButton(inboxDrawer(page)),
-  },
+    "drawer-askers-open",
+    true
+  ),
+  declineState(drawerAskHost),
   multiSelectState({
     // Every card's Priority and Snooze in the Inbox drawer (`Inbox.tsx`'s card actions,
     // `PriorityControl.tsx`, `SnoozeControl.tsx`): each the one `MultiSelect`.
@@ -1633,46 +1834,24 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       );
     },
   }),
-  multiSelectState({
-    // Every open ask card's "Hand this question to" in the Inbox drawer (`AskHandOn.tsx`).
-    covers: ['[data-testid="inbox-drawer"] [data-ask-hand-on] button[aria-haspopup="listbox"]'],
-    coversOn: "every-route",
-    name: "drawer-hand-on-open",
-    open: async (page) => {
-      const drawer = await openInboxDrawer(page);
-      await openMultiSelect(page, drawer.locator(HAND_ON_PICKER).first());
+  handOnState(drawerAskHost),
+  recipientRemovalState(
+    {
+      ...drawerAskHost,
+      card: (page) =>
+        inboxDrawer(page).locator("article[data-ask-card]").filter({ hasText: ROTATION_QUESTION }),
     },
-  }),
-  {
-    // Every session follower's "Unfollow" trigger inside an ask card's Recipients list in the
-    // Inbox drawer (`AskRecipients.tsx`, `UnsubscribeDialog.tsx`).
-    covers: [
-      '[data-testid="inbox-drawer"] section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]',
-    ],
-    coversOn: "every-route",
-    name: "drawer-unfollow-open",
-    open: async (page) => {
-      const drawer = await openInboxDrawer(page);
-      const card = drawer.locator("[data-inbox-row]").filter({ hasText: ROTATION_QUESTION });
-      await expect(card).toBeVisible();
-      await recipientsToggle(card).click();
-      await pressTrigger(
-        card
-          .getByRole("list", { exact: true, name: "Followers" })
-          .getByRole("button", { exact: true, name: "Unfollow" })
-          .first()
-      );
+    "unfollow"
+  ),
+  recipientRemovalState(
+    {
+      ...drawerAskHost,
+      card: (page) =>
+        inboxDrawer(page).locator("article[data-ask-card]").filter({ hasText: SIGN_IN_QUESTION }),
+      prepare: (writes, seed) => writes.issueWatcher(seed),
     },
-    opened: (page) => inboxDrawer(page).getByRole("dialog", { exact: true, name: "Unfollow" }),
-    opens: ["features/issue/UnsubscribeDialog.tsx"],
-    trigger: (page) =>
-      inboxDrawer(page)
-        .locator("[data-inbox-row]")
-        .filter({ hasText: ROTATION_QUESTION })
-        .getByRole("list", { exact: true, name: "Followers" })
-        .getByRole("button", { exact: true, name: "Unfollow" })
-        .first(),
-  },
+    "unsubscribe"
+  ),
   {
     // The rail's pinned-agents disclosure on every page (`Sidebar.tsx`,
     // `aria-controls="rail-pinned-agents"`).
@@ -1773,7 +1952,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     name: "drawer-decline-ref-picker-open",
     open: async (page) => {
       const drawer = await openInboxDrawer(page);
-      await pressTrigger(declineButton(drawer));
+      await openAskDecline(drawer.locator("article[data-ask-card]").first());
       const dialog = drawer.getByRole("dialog", { exact: true, name: "Decline to answer" });
       await expect(dialog).toBeVisible();
       await openRefPickerByTyping(dialog.locator(`textarea${REFERENCES_FIELD}`));
@@ -2182,24 +2361,23 @@ function turnAskCard(page: Page): Locator {
     .first();
 }
 
-/** A card's "Decline to answer" (`DeclineControl.tsx`): the first, since its dialog's own submit
- *  carries the same words once it is open. */
-function declineButton(card: Locator): Locator {
-  return card.getByRole("button", { exact: true, name: "Decline to answer" }).first();
-}
+const marginAskHost: AskCardStateHost = {
+  card: marginAskCard,
+  coversOn: OTHER_ISSUE_PAGES,
+  prefix: "margin-",
+  scope: "#review-margin article[data-ask-card]",
+};
 
-/** A card's "Reaches N" (`AskRecipients.tsx`). */
-function recipientsToggle(card: Locator): Locator {
-  return card.locator('section[aria-label="Recipients"] > button[aria-expanded]');
-}
+const turnAskHost: AskCardStateHost = {
+  card: turnAskCard,
+  prefix: "turn-",
+  scope: `${CONVERSATION_TURNS} > li[data-turn^="ask:"] article[data-ask-card]`,
+};
 
-/** The margin ask card's session follower's "Unfollow" (`AskRecipients.tsx`). */
-function marginUnfollowButton(page: Page): Locator {
-  return marginAskCard(page)
-    .getByRole("list", { exact: true, name: "Followers" })
-    .getByRole("button", { exact: true, name: "Unfollow" })
-    .first();
-}
+const projectDocumentAskHost: AskCardStateHost = {
+  card: marginAskCard,
+  scope: "#review-margin article[data-ask-card]",
+};
 
 /** The focused element `field` names, matched only while the reference picker shows: the
  *  witness of a reference picker state. */
@@ -2399,59 +2577,21 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
       page.getByTestId("margin-rail").getByRole("button", { exact: true, name: "Show margin" }),
     opens: [],
   },
-  multiSelectState({
-    // The margin ask card's "Hand this question to" (`AskHandOn.tsx`).
-    covers: ['#review-margin [data-ask-hand-on] button[aria-haspopup="listbox"]'],
-    coversOn: OTHER_ISSUE_PAGES,
-    name: "margin-hand-on-open",
-    open: async (page) => {
-      await openMultiSelect(page, marginAskCard(page).locator(HAND_ON_PICKER));
-    },
-  }),
-  {
-    // The margin ask card's "Reaches N" (`AskRecipients.tsx`).
-    covers: ['#review-margin section[aria-label="Recipients"] > button[aria-expanded]'],
-    coversOn: OTHER_ISSUE_PAGES,
-    name: "margin-recipients-open",
-    open: async (page) => {
-      await recipientsToggle(marginAskCard(page)).click();
-    },
-    opened: (page) =>
-      issueMargin(page)
-        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
-        .first(),
-    opens: [],
-  },
-  {
-    // Every session follower's "Unfollow" in the margin ask card's Recipients (`AskRecipients.tsx`).
-    covers: [
-      '#review-margin section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]',
-    ],
-    coversOn: OTHER_ISSUE_PAGES,
-    name: "margin-unfollow-open",
-    open: async (page) => {
-      await recipientsToggle(marginAskCard(page)).click();
-      await pressTrigger(marginUnfollowButton(page));
-    },
-    opened: (page) => issueMargin(page).getByRole("dialog", { exact: true, name: "Unfollow" }),
-    opens: ["features/issue/UnsubscribeDialog.tsx"],
-    prepare: (writes, seed) => writes.askFollower(seed),
-    trigger: marginUnfollowButton,
-  },
-  {
-    // The margin ask card's "Decline to answer" (`DeclineControl.tsx`), its one dialog trigger
-    // outside its Recipients list.
-    covers: [
-      '#review-margin article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)',
-    ],
-    coversOn: OTHER_ISSUE_PAGES,
-    name: "margin-decline-open",
-    // The dialog is drawn in place, inside the sticky margin, and nothing is submitted.
-    ...pressing((page) => declineButton(marginAskCard(page))),
-    opened: (page) =>
-      issueMargin(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
-    opens: ["features/ask-body/DeclineControl.tsx"],
-  },
+  ...askCardActionStates(marginAskHost),
+  handOnState(marginAskHost),
+  askerState(
+    { ...marginAskHost, prepare: (writes, seed) => writes.askFollower(seed) },
+    "margin-recipients-open"
+  ),
+  recipientRemovalState(
+    { ...marginAskHost, prepare: (writes, seed) => writes.askFollower(seed) },
+    "unfollow"
+  ),
+  recipientRemovalState(
+    { ...marginAskHost, prepare: (writes, seed) => writes.issueWatcher(seed) },
+    "unsubscribe"
+  ),
+  declineState(marginAskHost),
   referencePickerState({
     alsoCovers: [
       // An approval-request ask card in the margin (drawn on `issue-spec` once
@@ -2473,7 +2613,7 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     field: MARGIN_DECLINE_NOTE_FIELD,
     name: "margin-decline-ref-picker-open",
     open: async (page) => {
-      await pressTrigger(declineButton(marginAskCard(page)));
+      await openAskDecline(marginAskCard(page));
       await openRefPickerByTyping(page.locator(MARGIN_DECLINE_NOTE_FIELD));
     },
   }),
@@ -2546,44 +2686,21 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: [],
     prepare: (writes, seed) => writes.handoff(seed),
   },
-  {
-    // The Conversation list's ask card's "Reaches N" (`AskRecipients.tsx`): the ask card's
-    // disclosure in a container of its own beside the margin's.
-    covers: [
-      `${CONVERSATION_TURNS} > li[data-turn^="ask:"] section[aria-label="Recipients"] > button[aria-expanded]`,
-    ],
-    name: "turn-recipients-open",
-    open: async (page) => {
-      await recipientsToggle(turnAskCard(page)).click();
-    },
-    opened: (page) =>
-      turnAskCard(page)
-        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
-        .first(),
-    opens: [],
-  },
-  {
-    // The Conversation list's ask card's "Decline to answer" (`DeclineControl.tsx`), its one
-    // dialog trigger outside its Recipients list.
-    covers: [
-      `${CONVERSATION_TURNS} > li[data-turn^="ask:"] article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)`,
-    ],
-    name: "turn-decline-open",
-    ...pressing((page) => declineButton(turnAskCard(page))),
-    opened: (page) =>
-      turnAskCard(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
-    opens: ["features/ask-body/DeclineControl.tsx"],
-  },
-  multiSelectState({
-    // The Conversation list's ask card's "Hand this question to" (`AskHandOn.tsx`).
-    covers: [
-      `${CONVERSATION_TURNS} > li[data-turn^="ask:"] article[data-ask-card] ${HAND_ON_PICKER}`,
-    ],
-    name: "turn-hand-on-open",
-    open: async (page) => {
-      await openMultiSelect(page, turnAskCard(page).locator(HAND_ON_PICKER));
-    },
-  }),
+  ...askCardActionStates(turnAskHost),
+  askerState(
+    { ...turnAskHost, prepare: (writes, seed) => writes.askFollower(seed) },
+    "turn-recipients-open"
+  ),
+  declineState(turnAskHost),
+  handOnState(turnAskHost),
+  recipientRemovalState(
+    { ...turnAskHost, prepare: (writes, seed) => writes.askFollower(seed) },
+    "unfollow"
+  ),
+  recipientRemovalState(
+    { ...turnAskHost, prepare: (writes, seed) => writes.issueWatcher(seed) },
+    "unsubscribe"
+  ),
 
   // --- Reference pickers of the Conversation list and its composer ---
   referencePickerState({
@@ -2620,28 +2737,21 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     field: TURN_DECLINE_NOTE_FIELD,
     name: "turn-decline-ref-picker-open",
     open: async (page) => {
-      await pressTrigger(declineButton(turnAskCard(page)));
+      await openAskDecline(turnAskCard(page));
       await openRefPickerByTyping(page.locator(TURN_DECLINE_NOTE_FIELD));
     },
   }),
 ];
 
-/** The Dashboard's waiting list (`WaitingList.tsx`). */
-function waitingList(page: Page): Locator {
-  return page.locator("#issue-dashboard-panel").getByRole("region", {
-    exact: true,
-    name: "Waiting on you",
-  });
-}
-
 /** The waiting list's open question, the item the corpus draws there (`DashboardAskBody.tsx`). */
 const WAITING_QUESTION =
   '#issue-dashboard-panel section[aria-label="Waiting on you"] li[data-testid^="dashboard-item-question-"]';
 
-/** The waiting question's "Decline to answer" (`DeclineControl.tsx`). */
-function waitingDeclineButton(page: Page): Locator {
-  return declineButton(page.locator(WAITING_QUESTION).first());
-}
+const waitingAskHost: AskCardStateHost = {
+  card: (page) => page.locator(WAITING_QUESTION).first(),
+  prefix: "waiting-",
+  scope: WAITING_QUESTION,
+};
 
 /** The waiting question's answer field. */
 const WAITING_ANSWER_FIELD = `${WAITING_QUESTION} textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
@@ -2671,24 +2781,21 @@ const issueDashboardStates: readonly [ReviewState, ...ReviewState[]] = [
         .getByRole("button", { expanded: true, name: /^Checks passed/ }),
     opens: [],
   },
-  {
-    // The waiting question's "Decline to answer" (`DeclineControl.tsx`), its one dialog trigger.
-    covers: [`${WAITING_QUESTION} button[aria-haspopup="dialog"]`],
-    name: "waiting-decline-open",
-    // The dialog is drawn in place in the item, and nothing is submitted.
-    ...pressing(waitingDeclineButton),
-    opened: (page) =>
-      waitingList(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
-    opens: ["features/ask-body/DeclineControl.tsx"],
-  },
-  multiSelectState({
-    // The waiting question's "Hand this question to" (`AskHandOn.tsx`).
-    covers: [`${WAITING_QUESTION} ${HAND_ON_PICKER}`],
-    name: "waiting-hand-on-open",
-    open: async (page) => {
-      await openMultiSelect(page, page.locator(WAITING_QUESTION).first().locator(HAND_ON_PICKER));
-    },
-  }),
+  ...askCardActionStates(waitingAskHost),
+  declineState(waitingAskHost),
+  handOnState(waitingAskHost),
+  askerState(
+    { ...waitingAskHost, prepare: (writes, seed) => writes.askFollower(seed) },
+    "waiting-recipients-open"
+  ),
+  recipientRemovalState(
+    { ...waitingAskHost, prepare: (writes, seed) => writes.askFollower(seed) },
+    "unfollow"
+  ),
+  recipientRemovalState(
+    { ...waitingAskHost, prepare: (writes, seed) => writes.issueWatcher(seed) },
+    "unsubscribe"
+  ),
   referencePickerState({
     // The waiting question's answer field (`AskBody.tsx`, `MentionField.tsx`): the one reference
     // field the corpus draws in the waiting list, which holds no decision or thread item.
@@ -2703,7 +2810,7 @@ const issueDashboardStates: readonly [ReviewState, ...ReviewState[]] = [
     field: WAITING_DECLINE_NOTE_FIELD,
     name: "waiting-decline-ref-picker-open",
     open: async (page) => {
-      await pressTrigger(waitingDeclineButton(page));
+      await openAskDecline(page.locator(WAITING_QUESTION).first());
       await openRefPickerByTyping(page.locator(WAITING_DECLINE_NOTE_FIELD));
     },
   }),
@@ -3101,13 +3208,14 @@ async function openChangeAnswer(page: Page): Promise<Locator> {
   return card;
 }
 
-/** The first session follower's "Unfollow" trigger inside the change-mode card's Recipients list
- *  on `/answers` (`AskRecipients.tsx`, `UnsubscribeDialog.tsx`). */
-function answersChangeUnfollowButton(page: Page): Locator {
-  return answersChangeCard(page)
-    .getByRole("list", { exact: true, name: "Followers" })
-    .getByRole("button", { exact: true, name: "Unfollow" })
-    .first();
+/** Opens the state-specific answered rewrite, not whichever older answer happens to sort first. */
+async function openRewrittenAnswer(page: Page): Promise<void> {
+  await page
+    .locator("li[data-answer-row]")
+    .filter({ hasText: REVIEW_REWRITTEN_QUESTION })
+    .getByRole("button", { exact: true, name: "Change answer" })
+    .click();
+  await expect(answersChangeCard(page)).toBeVisible();
 }
 
 /** The Answers page's states: host of the generic shortcut list (`coversOn` every page that draws
@@ -3126,58 +3234,98 @@ const answersStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => answersChangeCard(page).locator("form").first(),
     opens: [],
   },
-  {
-    // The change-mode ask card's asker handles toggle (`AskCard.tsx`'s `askerControl`).
-    covers: [
-      'section[aria-label="Answered by you"] article[data-ask-card] button[aria-expanded]:not(section[aria-label="Recipients"] *)',
-    ],
-    name: "change-answer-askers-open",
-    open: async (page) => {
-      const card = await openChangeAnswer(page);
-      await card
-        .locator('button[aria-expanded]:not(section[aria-label="Recipients"] *)')
-        .first()
-        .click();
+  askerState(
+    {
+      card: answersChangeCard,
+      enter: openChangeAnswer,
+      scope: 'section[aria-label="Answered by you"] article[data-ask-card]',
     },
-    opened: (page) =>
-      answersChangeCard(page)
-        .getByRole("button", { name: /^Copy session ID/ })
-        .first(),
-    opens: [],
-  },
-  {
-    // The change-mode ask card's "Reaches N" toggle (`AskRecipients.tsx`).
-    covers: [
-      'section[aria-label="Answered by you"] article[data-ask-card] section[aria-label="Recipients"] > button[aria-expanded]',
-    ],
-    name: "change-answer-recipients-open",
-    open: async (page) => {
-      const card = await openChangeAnswer(page);
-      await recipientsToggle(card).click();
+    "change-answer-askers-open",
+    true
+  ),
+  askerState(
+    {
+      card: answersChangeCard,
+      enter: openChangeAnswer,
+      scope: 'section[aria-label="Answered by you"] article[data-ask-card]',
     },
-    opened: (page) =>
-      answersChangeCard(page)
-        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
-        .first(),
-    opens: [],
-  },
-  {
-    // Every session follower's "Unfollow" trigger inside the change-mode ask card's Recipients
-    // list (`AskRecipients.tsx`, `UnsubscribeDialog.tsx`).
-    covers: [
-      'section[aria-label="Answered by you"] article[data-ask-card] section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]',
-    ],
-    name: "change-answer-unfollow-open",
-    open: async (page) => {
-      const card = await openChangeAnswer(page);
-      await recipientsToggle(card).click();
-      await pressTrigger(answersChangeUnfollowButton(page));
+    "change-answer-recipients-open"
+  ),
+  recipientRemovalState(
+    {
+      card: answersChangeCard,
+      enter: openChangeAnswer,
+      prefix: "change-answer-",
+      scope: 'section[aria-label="Answered by you"] article[data-ask-card]',
     },
-    opened: (page) =>
-      answersChangeCard(page).getByRole("dialog", { exact: true, name: "Unfollow" }),
-    opens: ["features/issue/UnsubscribeDialog.tsx"],
-    trigger: answersChangeUnfollowButton,
+    "unfollow"
+  ),
+  recipientRemovalState(
+    {
+      card: answersChangeCard,
+      enter: openRewrittenAnswer,
+      prefix: "change-answer-",
+      prepare: async (writes, seed) => {
+        await writes.rewrittenAnswer(seed);
+        await writes.issueWatcher(seed);
+      },
+      scope: 'section[aria-label="Answered by you"] article[data-ask-card]',
+    },
+    "unsubscribe"
+  ),
+  {
+    // Changing an answered question draws Save answer/Cancel, not the open ask's split menu.
+    covers: {
+      none: "Define is opened with the card's d key after selecting its question's words.",
+    },
+    name: "change-answer-define-open",
+    open: async (page, { seed, writes }) => {
+      const card = await openChangeAnswer(page);
+      await card.locator(ASKER_TRIGGER).focus();
+      const words = await selectAskWords(card);
+      await writes.prepareAskDefinition(words, REVIEW_DEFINITION, `dispatch://${seed.issue}/spec`);
+      const response = page.waitForResponse(
+        (result) =>
+          result.request().method() === "POST" &&
+          new URL(result.url()).pathname === "/api/v1/definitions"
+      );
+      await page.keyboard.press("d");
+      await finishDefinition(page, writes, response);
+    },
+    opened: definedAsk,
+    opens: ["features/inbox/DefinePopover.tsx"],
   },
+  ...[false, true].map(
+    (original): ReviewState => ({
+      covers: {
+        none: "Change answer shows an existing rewrite; its Rewritten/Original toggle has no popup mark.",
+      },
+      name: `change-answer-${original ? "original" : "rewritten"}-view`,
+      open: async (page) => {
+        await openRewrittenAnswer(page);
+        const card = answersChangeCard(page);
+        await expect(card.locator('[data-ask-rewrite="rewritten"]')).toHaveAttribute(
+          "aria-pressed",
+          "false"
+        );
+        await expect(card).toContainText(REVIEW_REWRITTEN_QUESTION);
+        await card.locator('[data-ask-rewrite="rewritten"]').click();
+        await expect(card).toContainText(REVIEW_REWRITE_QUESTION);
+        if (!original) {
+          await card.locator('[data-ask-rewrite="original"]').click();
+          await expect(card).toContainText(REVIEW_REWRITTEN_QUESTION);
+        }
+      },
+      opened: (page) =>
+        answersChangeCard(page).filter({
+          has: page.locator(
+            `button[data-ask-rewrite="${original ? "original" : "rewritten"}"][aria-pressed="${original}"]`
+          ),
+        }),
+      opens: [],
+      prepare: (writes, seed) => writes.rewrittenAnswer(seed),
+    })
+  ),
   referencePickerState({
     // The Change answer card's answer field (`AnswersPage.tsx`, `AskBody.tsx`, `MentionField.tsx`).
     field: ANSWERS_CHANGE_FIELD,
@@ -4128,74 +4276,16 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 
   // --- The margin's ask card (`AskCard.tsx`, `AskBody.tsx`, `AskRecipients.tsx`) ---
-  {
-    // The margin ask card's "Reaches N" (`AskRecipients.tsx`).
-    covers: ['#review-margin section[aria-label="Recipients"] > button[aria-expanded]'],
-    name: "recipients-open",
-    open: async (page) => {
-      await recipientsToggle(marginAskCard(page)).click();
-    },
-    opened: (page) =>
-      issueMargin(page)
-        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
-        .first(),
-    opens: [],
-  },
-  {
-    // A session ask card's asker toggle in the margin (`AskCard.tsx`'s `askerControl`): the
-    // runbook's ask is the tester's, so the card draws it ("Tester").
-    covers: ["#review-margin [data-ask-card-row] button[aria-expanded]"],
-    name: "askers-open",
-    open: async (page) => {
-      await marginAskCard(page)
-        .locator("[data-ask-card-row] button[aria-expanded]")
-        .first()
-        .click();
-    },
-    opened: (page) =>
-      issueMargin(page)
-        .getByRole("button", { name: /^Copy session ID/ })
-        .first(),
-    opens: [],
-  },
-  {
-    // Every session follower's "Unfollow" in the margin ask card's Recipients (`AskRecipients.tsx`).
-    covers: [
-      '#review-margin section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]',
-    ],
-    name: "unfollow-open",
-    // The runbook's ask is the tester's, a session's, which follows its own ask. The dialog is
-    // left open with nothing confirmed.
-    open: async (page) => {
-      await recipientsToggle(marginAskCard(page)).click();
-      await pressTrigger(marginUnfollowButton(page));
-    },
-    opened: (page) => issueMargin(page).getByRole("dialog", { exact: true, name: "Unfollow" }),
-    opens: ["features/issue/UnsubscribeDialog.tsx"],
-    trigger: marginUnfollowButton,
-  },
-  {
-    // The margin ask card's "Decline to answer" (`DeclineControl.tsx`), its one dialog trigger
-    // outside its Recipients list.
-    covers: [
-      '#review-margin article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)',
-    ],
-    name: "decline-open",
-    // The dialog is drawn in place, inside the sticky margin, and nothing is submitted.
-    ...pressing((page) => declineButton(marginAskCard(page))),
-    opened: (page) =>
-      issueMargin(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
-    opens: ["features/ask-body/DeclineControl.tsx"],
-  },
-  multiSelectState({
-    // The margin ask card's "Hand this question to" (`AskHandOn.tsx`): the document margin,
-    // another container than the issue margin.
-    covers: [`#review-margin article[data-ask-card] ${HAND_ON_PICKER}`],
-    name: "hand-on-open",
-    open: async (page) => {
-      await openMultiSelect(page, marginAskCard(page).locator(HAND_ON_PICKER));
-    },
-  }),
+  ...askCardActionStates(projectDocumentAskHost),
+  askerState(projectDocumentAskHost, "recipients-open"),
+  askerState(projectDocumentAskHost, "askers-open", true),
+  recipientRemovalState(projectDocumentAskHost, "unfollow"),
+  recipientRemovalState(
+    { ...projectDocumentAskHost, prepare: (writes, seed) => writes.documentWatcher(seed) },
+    "unsubscribe"
+  ),
+  declineState(projectDocumentAskHost),
+  handOnState(projectDocumentAskHost),
 
   // --- The palette and the shortcut list as this page draws them ---
   searchOpenState(),
@@ -4226,7 +4316,7 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
     field: MARGIN_DECLINE_NOTE_FIELD,
     name: "decline-ref-picker-open",
     open: async (page) => {
-      await pressTrigger(declineButton(marginAskCard(page)));
+      await openAskDecline(marginAskCard(page));
       await openRefPickerByTyping(page.locator(MARGIN_DECLINE_NOTE_FIELD));
     },
   }),
@@ -5202,7 +5292,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
   },
   {
     dialog: "features/ask-body/DeclineControl.tsx",
-    file: "features/ask-body/DeclineControl.tsx",
+    file: "features/ask-body/useAskCardMenu.tsx",
     kind: "button",
     presses: true,
     states: [
@@ -5214,7 +5304,71 @@ export const dialogTriggers: readonly DialogTrigger[] = [
       "project-document/decline-open",
       "issue-dashboard/waiting-decline-open",
     ],
-    text: "heldPress(write.isPending, () => setOpen(true))",
+    text: 'id: "decline"',
+  },
+  {
+    dialog: "components/PeoplePicker.tsx",
+    file: "features/ask-body/useAskCardMenu.tsx",
+    kind: "button",
+    presses: true,
+    states: [
+      "inbox/hand-on-open",
+      "project-issues/drawer-hand-on-open",
+      "issue-conversation/margin-hand-on-open",
+      "issue-conversation/turn-hand-on-open",
+      "issue-spec/doc-hand-on-open",
+      "project-document/hand-on-open",
+      "issue-dashboard/waiting-hand-on-open",
+    ],
+    text: 'id: "hand-on"',
+  },
+  {
+    dialog: "features/inbox/DefinePopover.tsx",
+    file: "features/ask-body/useAskCardMenu.tsx",
+    kind: "button",
+    presses: true,
+    states: [
+      "inbox/define-open",
+      "project-issues/drawer-define-open",
+      "issue-conversation/margin-define-open",
+      "issue-conversation/turn-define-open",
+      "issue-spec/doc-define-open",
+      "project-document/define-open",
+      "issue-dashboard/waiting-define-open",
+    ],
+    text: 'id: "define"',
+  },
+  {
+    dialog: "features/inbox/DefinePopover.tsx",
+    file: "features/inbox/ask-card-keys.ts",
+    kind: "key",
+    presses: true,
+    reason:
+      "The answered change card has no split menu. Select its words and press d to open Define.",
+    states: ["answers/change-answer-define-open"],
+    text: 'keys: "d"',
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
+    file: "features/ask-body/AskAsker.tsx",
+    kind: "button",
+    presses: true,
+    states: [
+      "inbox/askers-open",
+      "inbox/recipients-open",
+      "project-issues/drawer-askers-open",
+      "project-issues/drawer-recipients-open",
+      "issue-conversation/margin-recipients-open",
+      "issue-conversation/turn-recipients-open",
+      "issue-spec/margin-askers-open",
+      "issue-spec/doc-recipients-open",
+      "issue-dashboard/waiting-recipients-open",
+      "project-document/askers-open",
+      "project-document/recipients-open",
+      "answers/change-answer-askers-open",
+      "answers/change-answer-recipients-open",
+    ],
+    text: "panelLabel={tooltips ? askerTitle",
   },
   {
     dialog: "features/delivery/DrillDown.tsx",
@@ -5395,6 +5549,9 @@ export const dialogTriggers: readonly DialogTrigger[] = [
       "inbox/unfollow-open",
       "project-issues/drawer-unfollow-open",
       "issue-conversation/margin-unfollow-open",
+      "issue-conversation/turn-unfollow-open",
+      "issue-spec/doc-unfollow-open",
+      "issue-dashboard/waiting-unfollow-open",
       "project-document/unfollow-open",
     ],
     text: 'setConfirming({ kind: "follower"',
@@ -5404,7 +5561,16 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     file: "features/inbox/AskRecipients.tsx",
     kind: "button",
     presses: true,
-    states: ["inbox/unsubscribe-open"],
+    states: [
+      "inbox/unsubscribe-open",
+      "answers/change-answer-unsubscribe-open",
+      "project-issues/drawer-unsubscribe-open",
+      "issue-conversation/margin-unsubscribe-open",
+      "issue-conversation/turn-unsubscribe-open",
+      "issue-spec/doc-unsubscribe-open",
+      "issue-dashboard/waiting-unsubscribe-open",
+      "project-document/unsubscribe-open",
+    ],
     text: 'setConfirming({ kind: "subscriber"',
   },
   {

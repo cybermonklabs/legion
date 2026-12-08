@@ -7,32 +7,38 @@
  *  can hide a locator of the entry's `ready`, so `waitForRouteSettled` runs only before the state
  *  opens, and the state's own witness (`opened`) says it is open after.
  *
- *  It also implements `ReviewWrites`, the writes a state may ask of the server, each as the spec
- *  that writes the same data writes it, through `./api`, `./agents` and `./fake-github-helpers`.
- *  `e2e/review-routes.ts` reaches none of them, which keeps that module fit for the container
- *  that carries no `psql` and for the bun test that imports it. */
+ *  It also implements `ReviewWrites`, using the same API, registry and scripted-model helpers
+ *  as the browser specs. `e2e/review-routes.ts` imports none of their values, which keeps that
+ *  module fit for the container that carries no `psql` and for the bun test that imports it. */
 import { type FakeSession, setInterests, setLiveSessions } from "./agents";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createHandoff,
   createIssue,
   editArtifact,
   followAsk,
+  getAsk,
   getIssue,
   getIssueArtifactText,
   listIssueArtifacts,
   listIssueAsks,
   listIssues,
+  listMyDefinitions,
   patchIssue,
   publishAgentStreamFrame,
   putArchitectureSource,
+  replyToMessageDelivery,
   requestApproval,
+  rewriteAsk,
   syncArchitectureSource,
   uploadAgentPicture,
   uploadIssueFile,
 } from "./api";
+import { defineRule, framesTo, keptRewrite, rewriteRule } from "./ask-card";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { setModelRules } from "./fake-model-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import {
   listedRequests,
@@ -42,6 +48,7 @@ import {
   REVIEW_AGENT_SESSION,
   REVIEW_ARCHITECTURE_MODEL,
   REVIEW_ARCHITECTURE_REPO,
+  REVIEW_REWRITE_QUESTION,
   REVIEW_UNATTACHED_TITLE,
   type ReviewSeed,
   type ReviewWrites,
@@ -91,6 +98,76 @@ export const reviewWrites: ReviewWrites = {
       throw new Error(`askFollower: ${seed.issue} holds no ask "Which sign-in path?"`);
     }
     await followAsk(marginAsk.id, WATCHER, { id: WATCHER, kind: "session" });
+  },
+
+  prepareAskDefinition: async (words, meaning, link) => {
+    await setModelRules([defineRule(words, meaning, [link])]);
+  },
+
+  finishAskDefinition: async (id) => {
+    const definition = ((await listMyDefinitions()).items ?? []).find((item) => item.id === id);
+    if (definition === undefined) throw new Error(`finishAskDefinition: no definition ${id}`);
+    if (definition.agent.state === "waiting" && definition.agent.session !== undefined) {
+      await replyToMessageDelivery(
+        id,
+        { attempt: 1, body: "These words name the subject of the question I asked." },
+        { id: definition.agent.session, kind: "session" }
+      );
+    }
+  },
+
+  prepareAskRewrite: async (askId) => {
+    let original = "";
+    let rewritten = "";
+    const text = await keptRewrite(askId, (question) => {
+      original = question;
+      rewritten = question.endsWith("?")
+        ? `${question.slice(0, -1)} for this review?`
+        : `${question}\n\nFor this review.`;
+      return rewritten;
+    });
+    await setModelRules([rewriteRule(text)]);
+    return { original, rewritten };
+  },
+
+  finishAskRewrite: async (askId) => {
+    let replied = false;
+    await expect
+      .poll(
+        async () => {
+          const { ask } = await getAsk(askId);
+          if (ask.rewrite?.state === "rewriting" && ask.author.kind === "session" && !replied) {
+            const question = (await framesTo(ask.author.id)).find(
+              (frame) => frame.actor.kind === "system" && frame.body.includes(ask.question)
+            );
+            if (question !== undefined) {
+              await replyToMessageDelivery(
+                question.id,
+                { attempt: 1, body: "Keep the options and clarify the question for this review." },
+                ask.author
+              );
+              replied = true;
+            }
+          }
+          return ask.rewrite?.state;
+        },
+        { message: `the rewrite of ${askId} succeeds`, timeout: 20_000 }
+      )
+      .toBe("rewritten");
+  },
+
+  rewrittenAnswer: async (seed) => {
+    // An answered ask has no Rewrite action. Prepare its earlier successful rewrite through
+    // the same API, then answer it; only states reading that earlier rewrite get the extra record.
+    const ask = await createAsk(seed.issue, { question: REVIEW_REWRITE_QUESTION });
+    await reviewWrites.prepareAskRewrite(ask.id);
+    await rewriteAsk(ask.id);
+    await reviewWrites.finishAskRewrite(ask.id);
+    const current = (await getAsk(ask.id)).ask;
+    await answerAsk(ask.id, {
+      expected_edited_at: current.edited_at ?? null,
+      text: "Use the production sign-in pool.",
+    });
   },
 
   commentThread: async (seed) => {
