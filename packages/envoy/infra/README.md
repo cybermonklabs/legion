@@ -4116,11 +4116,24 @@ digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or 
 group in your VPC; `tailnet` with them, since its node state's file system needs the component's
 own subnets; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
 shape; `privateDns` without `listener`; `signInClientSecretArn` without `signIn`; an empty
-`signIn.group`; a `broker.url` not on https; a peer key repeated, `database`, or with no group or
-port; a database name, user or master user that is not a PostgreSQL identifier; a capacity range
-Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
-bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
-input the Envoy components refuse for roles and tags, and any value holding an nkey seed.
+`signIn.group`; a `broker.url` not on https; a peer key repeated, `database` or `https` (the
+task's own HTTPS egress is `<N>-task-egress-https`), or with no group or port; a database name,
+user or master user that is not a PostgreSQL identifier; a `databaseUser` that is the server's
+master login (`masterUsername`, or `dispatch_admin` on the database the component makes), whose
+password the bootstrap would replace; a capacity range Aurora does not take; a name too long for a
+target group or a role, or, with no `namePrefix`, a bucket name too long for 63 characters once its
+`-<account id>-<region>` suffix is added; and every input the Envoy components refuse for roles and
+tags, and any value holding an nkey seed.
+
+### The login
+
+`databaseUser` is fixed once the database exists, since the database and every object in it belong
+to it: the bootstrap's first statement refuses a server whose Dispatch database another role owns,
+before it makes any role. A new password, which comes with a new version of
+`<N>-database-credentials`, reaches the login and the tasks: the version is a trigger of
+`<N>-database-bootstrap`, which sets the password, and `<N>-roll-on-new-login` then starts a new
+deployment of the service, whose tasks read the secret as they start. That Command does nothing when
+it is first made, so a new or adopted deployment starts no extra rollout.
 
 ### Moving an existing deployment onto it
 
@@ -4131,16 +4144,23 @@ cluster, load balancer listener, database server, the secrets it holds outside P
 role's boundary and path, the alarm topic and the metric namespaces. Build the resource policies
 you keep on those secrets first, from the role ARNs above, and pass them in `secretPolicies`. The
 test `TestDispatchReproducesTheOracle` holds the component to one such deployment's registrations,
-child by child; in its fixture the alarms' `TargetGroup` dimension and the start command's service
-name are stand-ins for what AWS computes (an auto-named ECS service gets a generated suffix), so a
-live preview, as below, is the proof for a real stack.
+child by child, with what the component changes on purpose: `<N>-bootstrap-task`'s command, which
+refuses a changed `databaseUser` and names the psql variables of `connectRoles` by index, and
+`<N>-database-bootstrap`'s triggers, which name the credentials' version. So the move's preview
+replaces `<N>-bootstrap-task` and
+`<N>-database-bootstrap`, which runs the bootstrap once more: its statements can run again with no
+effect. It also creates `<N>-roll-on-new-login`, which exists only in Pulumi state until a later
+password. In the fixture the alarms' `TargetGroup` dimension and the start command's service name
+are stand-ins for what AWS computes (an auto-named ECS service gets a generated suffix), so a live
+preview, as below, is the proof for a real stack.
 
 ## Proving a move with a preview
 
 A preview proves a move onto a component. Apply it only when the preview:
 
 - shows every adopted resource as `same`, and no step for its old root-level name;
-- updates, replaces and deletes nothing;
+- updates, replaces and deletes nothing, apart from what the component's own section says its move
+  replaces;
 - creates only what exists only in Pulumi state: the components themselves, and provider resources
   (`pulumi:providers:*`) such as an explicit provider you pass a component and the plugin's own
   default provider, `pulumi:providers:envoy-infra`;

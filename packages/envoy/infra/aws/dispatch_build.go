@@ -1,7 +1,6 @@
 package aws
 
 import (
-	"fmt"
 	"maps"
 	"strings"
 
@@ -39,7 +38,8 @@ type dispatchBuild struct {
 	db                                              databaseServer
 	roles                                           struct{ execution, task, bootstrap, backup, restore, backfill *iam.Role }
 	credentials                                     *secretsmanager.Secret
-	secretPolicies                                  []pulumi.Resource // the component's own secrets' policies
+	credentialsVersion                              *secretsmanager.SecretVersion // a new one is a new login the running tasks must read
+	secretPolicies                                  []pulumi.Resource             // the component's own secrets' policies
 	secrets                                         dispatchSecretArns
 	signInClient                                    *cognito.UserPoolClient
 	files, assets, migration, backupBucket          *s3.Bucket
@@ -387,8 +387,3 @@ func (b *dispatchBuild) newSignIn(si *DispatchSignInArgs) error {
 
 // firstLabel is hostname's first DNS label.
 func firstLabel(hostname string) string { return strings.SplitN(hostname, ".", 2)[0] }
-
-// errorf prefixes an error with the component.
-func (b *dispatchBuild) errorf(format string, a ...any) error {
-	return fmt.Errorf("%s %s: "+format, append([]any{dispatchType, b.s.name}, a...)...)
-}

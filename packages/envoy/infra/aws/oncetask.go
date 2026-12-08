@@ -199,3 +199,17 @@ aws ecs update-service ` + ecs + ` --service ` + svc + ` --desired-count 1 --for
 echo "Dispatch was stopped: started it with a new deployment of the applied task definition"
 `
 }
+
+// rollOnNewLoginScript starts a new deployment of service, so each of its tasks reads the login the
+// credentials secret holds now: ECS injects a secret only as a task starts, so a task that started
+// before the bootstrap set a new password keeps the old one, which the database refuses. version is
+// the secret's version, named in the script only so that a new version changes the script and the
+// apply runs it again. A service scaled to zero stays at zero.
+func rollOnNewLoginScript(cluster, service, region, version string) string {
+	return `set -euo pipefail
+# credentials version ` + version + `
+aws ecs update-service --cluster ` + core.ShellQuote(cluster) + ` --region ` + core.ShellQuote(region) +
+		` --service ` + core.ShellQuote(service) + ` --force-new-deployment --query 'service.desiredCount' --output text
+echo "started a new deployment of Dispatch, whose tasks read the new login"
+`
+}

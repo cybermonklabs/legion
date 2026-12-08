@@ -141,6 +141,7 @@ func (b *dispatchBuild) newBootstrap() error {
 	if err != nil {
 		return err
 	}
+	b.credentialsVersion = version
 	attachment, err := b.attachExecutionPolicy("bootstrap-execution-policy", b.roles.bootstrap)
 	if err != nil {
 		return err
@@ -192,9 +193,11 @@ func (b *dispatchBuild) newBootstrap() error {
 	if err != nil {
 		return err
 	}
-	// The task definition names the credentials' secret, never its value, so a changed login name
-	// or password leaves every input of this task as it was: the secret's version is what tells the
-	// bootstrap to run again and create or alter the role the service will sign in as.
+	// The task definition names the credentials' secret, never its value, so a new password leaves
+	// every input of this task as it was: the secret's version is what tells the bootstrap to run
+	// again and set it on the login, and <name>-roll-on-new-login then starts the service's tasks
+	// again so they read it. A changed databaseUser the bootstrap refuses (the template's first
+	// statement), since the database and every object in it belong to the first login.
 	b.bootstrap, err = b.runOnce("database-bootstrap", task, logs, onceTask{containerName: container}, "15m",
 		pulumi.Array{task.Arn, b.db.endpoint, b.db.masterSecretArn, b.credentials.Arn, version.VersionId},
 		pulumi.DependsOn(append([]pulumi.Resource{task, version}, b.secretPolicies...)), b.keptPolicies())

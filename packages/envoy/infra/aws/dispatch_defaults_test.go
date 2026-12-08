@@ -204,10 +204,12 @@ func TestDispatchAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
 	}
 }
 
-// The bootstrap task names the credentials' secret, never its value, so a changed login name or
-// password leaves every input of that task as it was. The secret's version is among the triggers,
-// so the bootstrap runs again and creates or alters the role the service signs in as.
-func TestDispatchBootstrapRunsAgainWhenTheLoginChanges(t *testing.T) {
+// A new password changes no input of the bootstrap task, which names the credentials' secret and
+// never its value. So the secret's version is among the bootstrap's triggers, and the bootstrap runs
+// again and sets it on the login. The running tasks hold the old password, since ECS injects a
+// secret only as a task starts, so <name>-roll-on-new-login, after the bootstrap, starts a new
+// deployment whenever the version changes, and does nothing when it is first made.
+func TestDispatchANewPasswordReachesTheLoginAndTheTasks(t *testing.T) {
 	children, err := runDefaultDispatch(t, minimalDispatchArgs())
 	require.NoError(t, err)
 	got := []string{}
@@ -215,6 +217,13 @@ func TestDispatchBootstrapRunsAgainWhenTheLoginChanges(t *testing.T) {
 		got = append(got, v.StringValue())
 	}
 	require.Contains(t, got, "dispatch-database-credentials-value-version-id")
+
+	roll := children["dispatch-roll-on-new-login"]
+	require.Equal(t, "true", roll.Inputs["create"].StringValue(), "a new or adopted deployment starts no extra rollout")
+	update := roll.Inputs["update"].StringValue()
+	require.Contains(t, update, "dispatch-database-credentials-value-version-id", "a new version changes the script, so the apply runs it")
+	require.Contains(t, update, "--service dispatch-service --force-new-deployment")
+	require.Contains(t, strings.Join(roll.RPC.GetDependencies(), " "), "dispatch-database-bootstrap", "the tasks start again once the login has the new password")
 }
 
 // Each CONNECT role is a psql variable named by its index, so a role whose own name is one of the
@@ -297,7 +306,7 @@ func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
 		"dispatch-census", "dispatch-census-log-group", "dispatch-census-task",
 		"dispatch-execution-policy", "dispatch-execution-secrets-read", "dispatch-listener-rule",
 		"dispatch-log-group", "dispatch-nested-pool-acquire", "dispatch-nested-pool-acquire-filter",
-		"dispatch-no-healthy-targets", "dispatch-service", "dispatch-start-if-stopped",
+		"dispatch-no-healthy-targets", "dispatch-roll-on-new-login", "dispatch-service", "dispatch-start-if-stopped",
 		"dispatch-stream-subject-dropped", "dispatch-stream-subject-dropped-filter",
 		"dispatch-target-group", "dispatch-task", "dispatch-task-asset-read", "dispatch-task-bedrock-embed-access",
 		"dispatch-task-ecs-exec-session", "dispatch-task-files-access", "dispatch-task-role", "dispatch-unhealthy-targets",
@@ -386,6 +395,17 @@ func TestDispatchRefusals(t *testing.T) {
 		{"app pem without a client id", "githubAppClientId", func(a *envoyaws.DispatchArgs) { a.GithubAppPemSecretArn = pulumi.String("arn:p") }},
 		{"privateDns without a listener", "privateDns", func(a *envoyaws.DispatchArgs) {
 			a.PrivateDns = &envoyaws.DispatchPrivateDnsArgs{NamespaceId: pulumi.String("ns")}
+		}},
+		// The bootstrap would set the master's own password to Dispatch's.
+		{"a login that is the made database's master", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_admin" }},
+		{"a login that is the named server's master", "databaseUser", func(a *envoyaws.DispatchArgs) {
+			*a = *listenerDispatchArgs()
+			a.ExistingDatabaseServer, a.DatabaseUser = server, server.MasterUsername
+		}},
+		// <name>-task-egress-https is the task's own HTTPS egress.
+		{"a peer keyed https", "peers[0].key", func(a *envoyaws.DispatchArgs) {
+			*a = *listenerDispatchArgs()
+			a.Peers = []envoyaws.DispatchPeerArgs{{Key: "https", SecurityGroupId: pulumi.String("sg-x"), Port: 8443}}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

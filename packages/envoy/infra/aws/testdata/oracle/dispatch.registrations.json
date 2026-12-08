@@ -869,7 +869,7 @@
     ],
     "ignoreChanges": [],
     "inputs": {
-      "containerDefinitions": "[{\"name\": \"dispatch-database-bootstrap\", \"image\": \"postgres:16.11-alpine\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\nexport PGPASSWORD=\\\"$DISPATCH_MASTER_PASSWORD\\\"\\npsql --set=ON_ERROR_STOP=1 \\\\\\n  --host=\\\"$DISPATCH_DB_HOST\\\" --username=\\\"$DISPATCH_MASTER_USERNAME\\\" --dbname=postgres \\\\\\n  --set=dispatch_database=\\\"$DISPATCH_DATABASE\\\" \\\\\\n  --set=dispatch_username=\\\"$DISPATCH_DB_USERNAME\\\" \\\\\\n  --set=connect_role_0=exampledb_admin_iam \\\\\\n  --set=connect_role_1=exampledb_readonly \\\\\\n  --set=dispatch_password=\\\"$DISPATCH_DB_PASSWORD\\\" <<'SQL'\\nSELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'dispatch_username', :'dispatch_password')\\nWHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dispatch_username') \\\\gexec\\nSELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'dispatch_username', :'dispatch_password') \\\\gexec\\nSELECT format('GRANT %I TO CURRENT_USER', :'dispatch_username') \\\\gexec\\nSELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_username')\\nWHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \\\\gexec\\nSELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \\\\gexec\\nSELECT format('GRANT CONNECT ON DATABASE %I TO %I, %I', :'dispatch_database', :'connect_role_0', :'connect_role_1') \\\\gexec\\n\\\\connect :dispatch_database\\nCREATE EXTENSION IF NOT EXISTS vector;\\nSQL\\n\"], \"environment\": [{\"name\": \"DISPATCH_DB_HOST\", \"value\": \"exampledb.cluster.us-west-2.rds.amazonaws.com\"}, {\"name\": \"DISPATCH_DATABASE\", \"value\": \"dispatch\"}, {\"name\": \"DISPATCH_MASTER_USERNAME\", \"value\": \"exampledb\"}], \"secrets\": [{\"name\": \"DISPATCH_MASTER_PASSWORD\", \"valueFrom\": \"arn:aws:secretsmanager:us-west-2:000000000000:secret:example/exampledb/db-password\"}, {\"name\": \"DISPATCH_DB_USERNAME\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:username::\"}, {\"name\": \"DISPATCH_DB_PASSWORD\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:password::\"}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/example-dispatch-bootstrap\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-database-bootstrap\"}}}]",
+      "containerDefinitions": "[{\"name\": \"dispatch-database-bootstrap\", \"image\": \"postgres:16.11-alpine\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\nexport PGPASSWORD=\\\"$DISPATCH_MASTER_PASSWORD\\\"\\npsql --set=ON_ERROR_STOP=1 \\\\\\n  --host=\\\"$DISPATCH_DB_HOST\\\" --username=\\\"$DISPATCH_MASTER_USERNAME\\\" --dbname=postgres \\\\\\n  --set=dispatch_database=\\\"$DISPATCH_DATABASE\\\" \\\\\\n  --set=dispatch_username=\\\"$DISPATCH_DB_USERNAME\\\" \\\\\\n  --set=connect_role_0=exampledb_admin_iam \\\\\\n  --set=connect_role_1=exampledb_readonly \\\\\\n  --set=dispatch_password=\\\"$DISPATCH_DB_PASSWORD\\\" <<'SQL'\\nSELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database'\\n  AND pg_get_userbyid(datdba) <> :'dispatch_username') AS dispatch_owner_changed \\\\gset\\n\\\\if :dispatch_owner_changed\\nDO $$ BEGIN RAISE EXCEPTION 'Dispatch''s database is owned by another role: databaseUser cannot change once the database exists'; END $$;\\n\\\\endif\\nSELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'dispatch_username', :'dispatch_password')\\nWHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dispatch_username') \\\\gexec\\nSELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'dispatch_username', :'dispatch_password') \\\\gexec\\nSELECT format('GRANT %I TO CURRENT_USER', :'dispatch_username') \\\\gexec\\nSELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_username')\\nWHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \\\\gexec\\nSELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \\\\gexec\\nSELECT format('GRANT CONNECT ON DATABASE %I TO %I, %I', :'dispatch_database', :'connect_role_0', :'connect_role_1') \\\\gexec\\n\\\\connect :dispatch_database\\nCREATE EXTENSION IF NOT EXISTS vector;\\nSQL\\n\"], \"environment\": [{\"name\": \"DISPATCH_DB_HOST\", \"value\": \"exampledb.cluster.us-west-2.rds.amazonaws.com\"}, {\"name\": \"DISPATCH_DATABASE\", \"value\": \"dispatch\"}, {\"name\": \"DISPATCH_MASTER_USERNAME\", \"value\": \"exampledb\"}], \"secrets\": [{\"name\": \"DISPATCH_MASTER_PASSWORD\", \"valueFrom\": \"arn:aws:secretsmanager:us-west-2:000000000000:secret:example/exampledb/db-password\"}, {\"name\": \"DISPATCH_DB_USERNAME\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:username::\"}, {\"name\": \"DISPATCH_DB_PASSWORD\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:password::\"}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/example-dispatch-bootstrap\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-database-bootstrap\"}}}]",
       "cpu": "256",
       "executionRoleArn": "arn:aws:iam::000000000000:role/dispatch/example-dispatch-bootstrap-execution-role",
       "family": "example-dispatch-bootstrap",
@@ -1846,6 +1846,29 @@
     "replaceOnChanges": [],
     "retainOnDelete": false,
     "type": "aws:iam/role:Role"
+  },
+  "dispatch-roll-on-new-login": {
+    "customTimeouts": null,
+    "deleteBeforeReplace": false,
+    "dependsOn": [
+      "dispatch-database-bootstrap"
+    ],
+    "ignoreChanges": [],
+    "inputs": {
+      "create": "true",
+      "interpreter": [
+        "/bin/bash",
+        "-c"
+      ],
+      "update": "set -euo pipefail\n# credentials version \naws ecs update-service --cluster arn:aws:ecs:us-west-2:000000000000:cluster/example --region us-west-2 --service dispatch-service --force-new-deployment --query 'service.desiredCount' --output text\necho \"started a new deployment of Dispatch, whose tasks read the new login\"\n"
+    },
+    "parent": null,
+    "protect": null,
+    "replaceOnChanges": [
+      "triggers[*]"
+    ],
+    "retainOnDelete": false,
+    "type": "command:local:Command"
   },
   "dispatch-service": {
     "customTimeouts": {

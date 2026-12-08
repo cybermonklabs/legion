@@ -586,8 +586,10 @@ func derefAll(m map[string]*string) map[string]string {
 	return out
 }
 
-// The component given the inputs the deployment's Dispatch stack sets registers exactly what that
-// stack registers today: every child, its inputs and its options.
+// The component given the inputs the deployment's Dispatch stack sets registers what that stack
+// registers today, every child with its inputs and its options, apart from what the component
+// changes on purpose and the README's "Moving an existing deployment onto it" names: the bootstrap
+// task's command, the bootstrap's triggers, and <name>-roll-on-new-login.
 func TestDispatchReproducesTheOracle(t *testing.T) {
 	want := readOracle(t, "oracle/dispatch.registrations.json")
 	m := newDispatchMocks(t, "oracle/dispatch.values.json")
