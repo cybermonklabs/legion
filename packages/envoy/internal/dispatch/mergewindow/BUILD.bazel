@@ -80,7 +80,6 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
-        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg/testdb",
