@@ -669,12 +669,8 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // and none the previous build wrote before the record holds a schema version. A difference names
 // the build, the version or list, the route and the request. Last, this build approves each version
 // the previous build approved, and its approval's content hash is the one the previous build's
-// holds; and the controls, each of which first finds this build's answer to its read equal to the
-// manifest's: the manifest's answer to the raw bytes of the chain's version 3, changed by one byte,
-// fails the comparison with this build's answer, and so does this build's answer to the JSON of
-// version 3 with its markdown removed, with one byte of its markdown changed, or with a header the
-// manifest's answer lacks, and its answer to the /api/v2 version 3 with no ETag, each with a line
-// naming that version and route.
+// holds. Each control first finds this build's answer to its read equal to the manifest's, then
+// changes one answer and must fail the comparison with a line naming that version and route.
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)

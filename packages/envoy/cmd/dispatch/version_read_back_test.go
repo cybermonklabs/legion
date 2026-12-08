@@ -336,8 +336,8 @@ func (m versionManifest) withAnswer(read versionRead, change func(*versionAnswer
 	return changed
 }
 
-// oneByteChanged is text with its last ASCII letter or digit moved to its neighbour, so a JSON
-// body stays JSON, and false where text holds no letter or digit.
+// oneByteChanged is text with its last ASCII letter or digit moved to its neighbour, and false
+// where text holds no letter or digit.
 func oneByteChanged(text []byte) ([]byte, bool) {
 	at := bytes.LastIndexFunc(text, func(r rune) bool {
 		return r < 0x80 && ('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9')
@@ -390,20 +390,13 @@ func changeVersionJSON(t *testing.T, answer *versionAnswer, change func(object m
 	answer.body = body
 }
 
-// The comparison the two-build version tests hold each answer to, with the manifest as the
-// previous release's answers and a later reading as this build's. A reading that differs from the
-// manifest only in the Date and Content-Length headers, the search's took_ms and search_id, the
-// value of each ETag the manifest's answers carry (the download's, the issue references', the
-// /api/v2 version's and the question map's), and two members this build adds, one at the top level
-// and one nested in an array, differs in nothing, and the comparison names each addition by its
-// read and JSON pointer. Each entry of the manifest changed by one byte (withOneByteChanged), a raw
-// download and five JSON answers, fails the comparison with one line, which names that entry's
-// version and route; so does each of these changes to this build's answer, naming its read: a
-// member the previous release sends, removed at the top level, in a nested object or in an array;
-// one byte of such a member's value; a header this build adds; an ETag an /api/v1 answer adds; an
-// ETag dropped from each answer whose manifest answer carries one; a Cache-Control the /api/v2
-// version drops; a Content-Type or a Cache-Control that differs; and a status. Between two readings
-// of one build, a member that the later answer holds and the earlier one lacks differs, and is no
+// The manifest stands for the previous release's answers and a later reading for this build's.
+// The comparison holds the status, headers and body equal, except for unreadHeaders and
+// unreadMembers, for their recorded reasons. An ETag is held to its presence, not its value, which
+// is each build's own validator. A member this build adds is an addition a deployed client ignores,
+// so the comparison names it by its read and JSON pointer and does not compare it. Each change in
+// the tables below fails the comparison with one line naming its read. Between two readings of
+// one build, a member that the later answer holds and the earlier one lacks differs, and is no
 // addition.
 func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRoute(t *testing.T) {
 	t.Parallel()
