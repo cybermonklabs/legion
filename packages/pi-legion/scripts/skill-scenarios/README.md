@@ -303,9 +303,12 @@ The role-upload and edit-answer era rows use `dispatch-fixtures.ts` `servedParse
 Only a missing kept build checks out that commit, under a directory the calling test file's module-scope `temporaryDirectory` fixture removes after the file, in a background process so a large checkout's removal outlasts no hook guard.
 `checkoutServed` checks `git cat-file -e <commit>^{commit}` in this repository: it fetches from here when the commit is present, and otherwise from `https://github.com/cybermonklabs/legion.git`, so the era rows pass rather than skip in CI's depth-1 checkout with network access.
 The captured-ask tests use that same helper when their rows first build the served parser and its independent oracle; their module-scope `temporaryDirectory` removes that checkout and those binaries after the file.
-Rows that fetch or build use `rowWithLimit` and the shared `PARSER_BUILD` wait of 900,000 ms (`test-limit.ts`).
-A kept-build row counts two such phases: up to `KEPT_BUILD_WAIT_MS` for another process's build, then the fetch, checkout and cold Go build if that holder dies.
-The captured-ask rows count their parser and oracle builds separately, and the handler-refusal row counts its one parser build.
+Rows and hooks that fetch or build use `rowWithLimit` with one shared `PARSER_BUILD` allowance of 900,000 ms (`test-limit.ts`).
+A kept-build wait and any fetch, checkout and cold Go build after a holder dies share that allowance.
+The captured-ask rows share the allowance between their parser and independent oracle builds.
+The handler-refusal row uses the same allowance for its one parser build.
+`rowWithLimit` adds 65,000 ms, giving a 965,000 ms guard below CI's 1,295,000 ms room for one hang.
+The guard exceeds twice the slowest measured cold whole-file run, 423 s, both builds included.
 Readings belong in the package's `package.json` guard note.
 The historical build still treats `decisions-md` as a role and inserts a paragraph anchored inside a list beside the whole list; its edit reads back the two inserted paragraphs without that unchanged list.
 The current-head rows cover its two document roles, `decisions-md` as a non-role slug, and insertion inside the anchor's list item with the changed list read back whole.

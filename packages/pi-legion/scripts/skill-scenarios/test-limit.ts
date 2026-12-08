@@ -43,11 +43,13 @@ export function fileRowLimit(...waits: readonly Wait[]): number {
 }
 
 /**
- * A parser-build phase: fetching from this repository or the public one, checking out the commit
- * and building Go from an empty cache; also the wait for another process's kept build of that
- * commit (dispatch-blocks.ts KEPT_BUILD_WAIT_MS). A kept-build row counts this twice: a holder can
- * die after the wait starts, leaving this row to fetch, check out and build after that wait.
- * A row that builds more than one program counts each build separately.
+ * One shared parser-build allowance for a row or hook. It covers a kept-build wait, fetching
+ * from this repository or the public one, checking out the commit, and cold Go builds.
+ * The parser and any independent oracle share it. A holder dying late does not reset the clock.
+ * rowWithLimit adds 65,000 ms, so the 965,000 ms guard stays below CI's 1,295,000 ms room
+ * for one hang and exceeds twice the slowest measured cold whole-file run, 423 s, both
+ * builds included.
+ * This package's package.json guard note gives the readings and command.
  */
 export const PARSER_BUILD: Wait = {
   part: "a parser checkout, kept-build wait or cold Go build",

@@ -545,101 +545,85 @@ for (const [role, build] of [
   for (const kind of ["file", "image"] as const) {
     test(
       `a ${kind} under a held ${role} document is refused before kind comparison`,
-      ...rowWithLimit(
-        async () => {
-          const writes = replay(reads({ artifacts: [artifact, roleDocument] }), await build());
-          const answer = await send(
-            writes,
-            "POST",
-            `${issuePath}/artifacts`,
-            upload(true, roleDocument.name, undefined, kind)
-          );
-          refusedByDispatch(answer);
-          expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-            role === "verification" ? ["spec-writer"] : []
-          );
-          expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
-        },
-        PARSER_BUILD,
-        PARSER_BUILD
-      )
+      ...rowWithLimit(async () => {
+        const writes = replay(reads({ artifacts: [artifact, roleDocument] }), await build());
+        const answer = await send(
+          writes,
+          "POST",
+          `${issuePath}/artifacts`,
+          upload(true, roleDocument.name, undefined, kind)
+        );
+        refusedByDispatch(answer);
+        expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+          role === "verification" ? ["spec-writer"] : []
+        );
+        expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+      }, PARSER_BUILD)
     );
 
     test(
       `a ${kind} under a new ${role} slug is refused without storing it`,
-      ...rowWithLimit(
-        async () => {
-          const writes = replay(reads(), await build());
-          const answer = await send(
-            writes,
-            "POST",
-            `${issuePath}/artifacts`,
-            upload(true, roleDocument.name, undefined, kind)
-          );
-          refusedByDispatch(answer);
-          expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-            role === "verification" ? ["spec-writer"] : []
-          );
-          expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
-        },
-        PARSER_BUILD,
-        PARSER_BUILD
-      )
+      ...rowWithLimit(async () => {
+        const writes = replay(reads(), await build());
+        const answer = await send(
+          writes,
+          "POST",
+          `${issuePath}/artifacts`,
+          upload(true, roleDocument.name, undefined, kind)
+        );
+        refusedByDispatch(answer);
+        expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+          role === "verification" ? ["spec-writer"] : []
+        );
+        expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+      }, PARSER_BUILD)
     );
 
     test(
       `a ${kind} whose minted ${role} slug has a suffix is stored`,
-      ...rowWithLimit(
-        async () => {
-          const renamed = { ...roleDocument, name: `Renamed ${role}.md` };
-          const answer = await send(
-            replay(reads({ artifacts: [artifact, renamed] }), await build()),
-            "POST",
-            `${issuePath}/artifacts`,
-            upload(true, roleDocument.name, undefined, kind)
-          );
-          expect(answer.status).toBe(201);
-          expect(answer.body.artifact).toMatchObject({
-            name: roleDocument.name,
-            slug: `${roleDocument.slug}-2`,
-            kind,
-          });
-          expect(isJson(answer.body.artifact) && answer.body.artifact.id).not.toBe(roleDocument.id);
-          expect(isJson(answer.body.artifact) && answer.body.artifact.role).toBeUndefined();
-          expect("approvalPaths" in answer.outcome).toBeFalse();
-        },
-        PARSER_BUILD,
-        PARSER_BUILD
-      )
+      ...rowWithLimit(async () => {
+        const renamed = { ...roleDocument, name: `Renamed ${role}.md` };
+        const answer = await send(
+          replay(reads({ artifacts: [artifact, renamed] }), await build()),
+          "POST",
+          `${issuePath}/artifacts`,
+          upload(true, roleDocument.name, undefined, kind)
+        );
+        expect(answer.status).toBe(201);
+        expect(answer.body.artifact).toMatchObject({
+          name: roleDocument.name,
+          slug: `${roleDocument.slug}-2`,
+          kind,
+        });
+        expect(isJson(answer.body.artifact) && answer.body.artifact.id).not.toBe(roleDocument.id);
+        expect(isJson(answer.body.artifact) && answer.body.artifact.role).toBeUndefined();
+        expect("approvalPaths" in answer.outcome).toBeFalse();
+      }, PARSER_BUILD)
     );
   }
 
   test(
     `a document under the ${role} name remains accepted, held or new`,
-    ...rowWithLimit(
-      async () => {
-        for (const held of [false, true]) {
-          const answer = await send(
-            replay(held ? reads({ artifacts: [artifact, roleDocument] }) : reads(), await build()),
-            "POST",
-            `${issuePath}/artifacts`,
-            upload(false, roleDocument.name)
-          );
-          expect(answer.status).toBe(201);
-          expect(answer.body.artifact).toMatchObject({
-            name: roleDocument.name,
-            slug: roleDocument.slug,
-            kind: "doc",
-          });
-          expect(answer.body.version).toMatchObject({ number: held ? 2 : 1 });
-          expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
-            role === "verification" ? ["spec-writer"] : []
-          );
-        }
-      },
-      PARSER_BUILD,
-      PARSER_BUILD
-    )
+    ...rowWithLimit(async () => {
+      for (const held of [false, true]) {
+        const answer = await send(
+          replay(held ? reads({ artifacts: [artifact, roleDocument] }) : reads(), await build()),
+          "POST",
+          `${issuePath}/artifacts`,
+          upload(false, roleDocument.name)
+        );
+        expect(answer.status).toBe(201);
+        expect(answer.body.artifact).toMatchObject({
+          name: roleDocument.name,
+          slug: roleDocument.slug,
+          kind: "doc",
+        });
+        expect(answer.body.version).toMatchObject({ number: held ? 2 : 1 });
+        expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+          role === "verification" ? ["spec-writer"] : []
+        );
+      }
+    }, PARSER_BUILD)
   );
 }
 
@@ -1600,37 +1584,31 @@ for (const [era, build, decisionsRole] of [
 ] as const) {
   test(
     `a ${era} upload repairs only the roles its served slug contract gives`,
-    ...rowWithLimit(
-      async () => {
-        for (const [slug, role] of [
-          ["plan-md", "plan"],
-          ["verification-md", "verification"],
-          ["decisions-md", decisionsRole],
-          ["notes-md", undefined],
-        ] as const) {
-          const held = {
-            ...artifact,
-            id: `held-${slug}`,
-            primary: false,
-            name: `${slug} (old)`,
-            slug,
-          };
-          const writes = replay(reads({ artifacts: [artifact, held] }), await build());
-          const answer = await send(writes, "POST", `${issuePath}/artifacts`, upload(false, slug));
-          expect([answer.status, isJson(answer.body.artifact) && answer.body.artifact.id]).toEqual([
-            201,
-            held.id,
-          ]);
-          expect(isJson(answer.body.artifact) ? answer.body.artifact.role : "no artifact").toBe(
-            role
-          );
-          const read = writes.memory.read(`/api/v1/artifacts/${held.id}`, new URLSearchParams());
-          expect(JSON.parse(String(read?.body)).role).toBe(role);
-        }
-      },
-      PARSER_BUILD,
-      PARSER_BUILD
-    )
+    ...rowWithLimit(async () => {
+      for (const [slug, role] of [
+        ["plan-md", "plan"],
+        ["verification-md", "verification"],
+        ["decisions-md", decisionsRole],
+        ["notes-md", undefined],
+      ] as const) {
+        const held = {
+          ...artifact,
+          id: `held-${slug}`,
+          primary: false,
+          name: `${slug} (old)`,
+          slug,
+        };
+        const writes = replay(reads({ artifacts: [artifact, held] }), await build());
+        const answer = await send(writes, "POST", `${issuePath}/artifacts`, upload(false, slug));
+        expect([answer.status, isJson(answer.body.artifact) && answer.body.artifact.id]).toEqual([
+          201,
+          held.id,
+        ]);
+        expect(isJson(answer.body.artifact) ? answer.body.artifact.role : "no artifact").toBe(role);
+        const read = writes.memory.read(`/api/v1/artifacts/${held.id}`, new URLSearchParams());
+        expect(JSON.parse(String(read?.body)).role).toBe(role);
+      }
+    }, PARSER_BUILD)
   );
 }
 

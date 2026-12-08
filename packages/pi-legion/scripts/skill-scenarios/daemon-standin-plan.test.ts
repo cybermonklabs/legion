@@ -36,18 +36,14 @@ import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 setDefaultTimeout(60_000);
 
-/** The tests' parser (repositoryParser), built or opened in this file's beforeAll under two
- *  PARSER_BUILD waits: a wait for another process's kept build, then a cold Go build where that
- *  holder died. A run that selects no row of this file builds nothing. */
+/** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one
+ *  shared PARSER_BUILD allowance for the kept-build wait and any cold Go build after a holder dies.
+ *  A run that selects no row of this file builds nothing. */
 let parser: DispatchBlocks;
 beforeAll(
-  ...rowWithLimit(
-    () => {
-      parser = repositoryParser();
-    },
-    PARSER_BUILD,
-    PARSER_BUILD
-  )
+  ...rowWithLimit(() => {
+    parser = repositoryParser();
+  }, PARSER_BUILD)
 );
 
 const freshDir = temporaryDirectories("daemon-standin-plan");

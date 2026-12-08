@@ -1310,45 +1310,41 @@ for (const [era, build, list, written] of [
 ] as const) {
   test(
     `an edit is applied and answered as ${era} Dispatch applies and answers it`,
-    ...rowWithLimit(
-      async () => {
-        const writes = replay(capture, { at }, await build());
-        const plan = await uploaded(
-          writes,
-          '# Plan\n\n:::plan_task{id="t1" steps="implementer reviewer"}\nOn Claude.\n:::\n\n- One.\n\n- Two.\n'
-        );
-        const edits = `/api/v1/artifacts/${plan.id}/edits`;
-        const edited = await send(writes, "POST", edits, {
-          ops: [
-            { op: "insert", after: "block:t1", markdown: "After the task." },
-            { op: "insert", after: "Two.", markdown: "After the list." },
-            { op: "replace", find: "On Claude.", with: "On Claude." },
-          ],
-          actor,
-        });
-        expect(edited).toMatchObject({
-          status: 200,
-          body: { applied: 3, changed: true, unchanged_ops: [2], written },
-        });
-        expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
-          markdown: `# Plan\n\n:::plan_task{#t1 steps="implementer reviewer"}\nOn Claude.\n:::\n\nAfter the task.\n\n${list}`,
-          version: 2,
-        });
-        const deleted = await send(writes, "POST", edits, {
-          ops: [{ op: "delete", block: "t1" }],
-          actor,
-        });
-        expect(deleted).toMatchObject({
-          status: 200,
-          body: { applied: 1, changed: true, written: "t1 plan_task: removed" },
-        });
-        expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
-          markdown: `# Plan\n\nAfter the task.\n\n${list}`,
-        });
-      },
-      PARSER_BUILD,
-      PARSER_BUILD
-    )
+    ...rowWithLimit(async () => {
+      const writes = replay(capture, { at }, await build());
+      const plan = await uploaded(
+        writes,
+        '# Plan\n\n:::plan_task{id="t1" steps="implementer reviewer"}\nOn Claude.\n:::\n\n- One.\n\n- Two.\n'
+      );
+      const edits = `/api/v1/artifacts/${plan.id}/edits`;
+      const edited = await send(writes, "POST", edits, {
+        ops: [
+          { op: "insert", after: "block:t1", markdown: "After the task." },
+          { op: "insert", after: "Two.", markdown: "After the list." },
+          { op: "replace", find: "On Claude.", with: "On Claude." },
+        ],
+        actor,
+      });
+      expect(edited).toMatchObject({
+        status: 200,
+        body: { applied: 3, changed: true, unchanged_ops: [2], written },
+      });
+      expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
+        markdown: `# Plan\n\n:::plan_task{#t1 steps="implementer reviewer"}\nOn Claude.\n:::\n\nAfter the task.\n\n${list}`,
+        version: 2,
+      });
+      const deleted = await send(writes, "POST", edits, {
+        ops: [{ op: "delete", block: "t1" }],
+        actor,
+      });
+      expect(deleted).toMatchObject({
+        status: 200,
+        body: { applied: 1, changed: true, written: "t1 plan_task: removed" },
+      });
+      expect(served(writes, `/api/v1/artifacts/${plan.id}/text`).body).toMatchObject({
+        markdown: `# Plan\n\nAfter the task.\n\n${list}`,
+      });
+    }, PARSER_BUILD)
   );
 }
 
