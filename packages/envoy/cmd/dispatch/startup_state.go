@@ -134,6 +134,7 @@ type startupLeases struct {
 	embeddingProjectKeyFill duty.Leases
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
+	tableCensus             duty.Leases
 	parentStatusFix         duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases

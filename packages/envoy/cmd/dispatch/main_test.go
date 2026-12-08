@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/tablecensus"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -3382,10 +3383,12 @@ var quickSearchFillEnv = map[string]string{
 // returned, no backend of the database waits for a lock on the cursor's table, though the lock is
 // still held. A process booted with DISPATCH_SEARCH_FILL=off under the same lock logs the same
 // fields once, then serves: it answers its health check and the registry of live server processes
-// admits it, and still no backend waits for the lock. Every read here, the process's included,
-// runs at quickSearchFill's lock and statement timeouts. The client's deadline of each read here
-// is on a fake clock the row never moves, and the process's is staged past the run
-// (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a read.
+// admits it, and once its table census's boot pass has served its day (awaitTheTableCensus), still
+// no backend waits for the lock: that pass reads the table's size under a lock timeout of its own,
+// 1 s, and goes on. Every deferral read here, the process's included, runs at quickSearchFill's
+// lock and statement timeouts. The client's deadline of each read here is on a fake clock the row
+// never moves, and the process's is staged past the run (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT),
+// so only Postgres's own timeout can end a read.
 func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3413,7 +3416,8 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
 	}
-	requireNoKeywordFillCursorLockWait(t, database, "after the booted process logged the deferral")
+	awaitTheTableCensus(t, process)
+	requireNoKeywordFillCursorLockWait(t, database, "after the booted process logged the deferral and its table census served its day")
 }
 
 // A read of a table the keyword fill writes that runs on with no lock to wait for is ended by
@@ -3548,4 +3552,17 @@ func awaitRegistryAdmission(t *testing.T, database *store.Store, process *dispat
 		}
 		return process.Output, rows > 0
 	})
+}
+
+// awaitTheTableCensus waits, through the shared wait, until process logs its table census's total
+// line (tablecensus.TotalMsg). The census's boot pass reads the size of every table, each read
+// waiting up to its lock_timeout of 1 s for its table's lock, so while it runs it can be a waiter
+// behind a table lock a test holds in ACCESS EXCLUSIVE mode. The pass writes the total line after
+// its last table read and its total read, and the census's only statements after that line are
+// duty's record of the day in duty_passes and the advisory unlock of its lease, which lock no
+// table these tests hold. A test that counts the waiters behind such a lock awaits this first, so
+// that a waiter it then counts is not the census's.
+func awaitTheTableCensus(t *testing.T, process *dispatchProcess) {
+	t.Helper()
+	process.awaitLog(t, `"msg":"`+tablecensus.TotalMsg+`"`)
 }

@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "tablecensus",
+    srcs = ["tablecensus.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/tablecensus",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/tablecensus/censusstore",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "tablecensus_test",
+    srcs = ["tablecensus_test.go"],
+    embed = [":tablecensus"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/tablecensus/censusstore",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

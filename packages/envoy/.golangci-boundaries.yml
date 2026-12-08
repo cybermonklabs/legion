@@ -1039,6 +1039,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routefile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/tables$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/tablecensus$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/tablecensus/censusstore$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-modules$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
@@ -1198,6 +1200,8 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/architecture/notes$
             - github.com/sjawhar/envoy/internal/dispatch/routefile$
             - github.com/sjawhar/envoy/internal/dispatch/tables$
+            - github.com/sjawhar/envoy/internal/dispatch/tablecensus$
+            - github.com/sjawhar/envoy/internal/dispatch/tablecensus/censusstore$
             - github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - github.com/sjawhar/envoy/cmd/dispatch-modules$
             - github.com/sjawhar/envoy/internal/tests3$
@@ -1369,6 +1373,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routefile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/tables$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/tablecensus$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/tablecensus/censusstore$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-route-adopt$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-modules$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
@@ -1411,6 +1417,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/architecture/notes/**.go'
             - '**/packages/envoy/internal/dispatch/routefile/**.go'
             - '**/packages/envoy/internal/dispatch/tables/**.go'
+            - '**/packages/envoy/internal/dispatch/tablecensus/**.go'
             - '**/packages/envoy/cmd/dispatch-route-adopt/**.go'
             - '**/packages/envoy/cmd/dispatch-modules/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
@@ -1843,6 +1850,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/architecture/notes/**.go'
             - '**/packages/envoy/internal/dispatch/routefile/**.go'
             - '**/packages/envoy/internal/dispatch/tables/**.go'
+            - '**/packages/envoy/internal/dispatch/tablecensus/**.go'
             - '**/packages/envoy/cmd/dispatch-route-adopt/**.go'
             - '**/packages/envoy/cmd/dispatch-modules/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
@@ -1978,6 +1986,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/architecture/notes/**.go'
             - '**/packages/envoy/internal/dispatch/routefile/**.go'
             - '**/packages/envoy/internal/dispatch/tables/**.go'
+            - '**/packages/envoy/internal/dispatch/tablecensus/**.go'
             - '**/packages/envoy/cmd/dispatch-route-adopt/**.go'
             - '**/packages/envoy/cmd/dispatch-modules/**.go'
             - '**/packages/envoy/internal/tests3/**.go'

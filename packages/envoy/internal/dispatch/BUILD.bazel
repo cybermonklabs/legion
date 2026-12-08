@@ -118,6 +118,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
+        "//packages/envoy/internal/dispatch/tablecensus:all_files",
+        "//packages/envoy/internal/dispatch/tablecensus/censusstore:all_files",
         "//packages/envoy/internal/dispatch/tables:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",

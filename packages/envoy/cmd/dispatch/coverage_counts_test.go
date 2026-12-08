@@ -115,10 +115,15 @@ func endHold(t *testing.T, hold pgx.Tx) {
 	}
 }
 
-// requireHeld waits until a session of the server waits on hold: the fill or the recount it holds
-// (what names it). Its one bound is the test binary's deadline (storetest.WaitForLockWaiters).
-func requireHeld(t *testing.T, hold pgx.Tx, what string) {
+// requireHeld waits until a session of process waits on hold: the fill or the recount it holds
+// (what names it). The process's table census reads every table's size, and its boot pass waits
+// on hold too, up to its lock timeout of 1 s, so requireHeld first waits for that pass's total
+// line (awaitTheTableCensus): a waiter it then sees is not the census's, and so is the fill or the
+// recount. Each wait's one bound is the test binary's deadline (testwait.Until,
+// storetest.WaitForLockWaiters).
+func requireHeld(t *testing.T, process *dispatchProcess, hold pgx.Tx, what string) {
 	t.Helper()
+	awaitTheTableCensus(t, process)
 	t.Logf("waiting for the server's %s to wait on the hold", what)
 	storetest.WaitForLockWaiters(t, hold, 1)
 }
@@ -333,7 +338,7 @@ func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 			if !process.logged(process.listeningLine(), "since_start_ms=") {
 				t.Errorf("the listening line names no since_start_ms:\n%s", process.Output.String())
 			}
-			requireHeld(t, hold, "fill")
+			requireHeld(t, process, hold, "fill")
 			requireHealthy(t, process)
 			requireCoverageRefused(t, server, "SEARCH_COVERAGE_NOT_FILLED", "")
 			if process.logged(coverageFilledLine) || filled(t, database) {
@@ -356,7 +361,7 @@ func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
 	hold := coverageHold(t, database, "components")
 	first := startDispatchProcess(t, database.Pool.Config().ConnString())
 	first.waitHealthy(t)
-	requireHeld(t, hold, "fill")
+	requireHeld(t, first, hold, "fill")
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 	if first.logged(coverageFilledLine) || filled(t, database) {
@@ -388,7 +393,7 @@ func TestAFilledStartListensBeforeItsRecountEnds(t *testing.T) {
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	server := coverageServer{dispatchProcess: process}
 	process.waitHealthy(t)
-	requireHeld(t, hold, "recount")
+	requireHeld(t, process, hold, "recount")
 	requireHealthy(t, process)
 	if answer := server.coverage(t); answer.status != http.StatusOK {
 		t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the kept counts", answer)
