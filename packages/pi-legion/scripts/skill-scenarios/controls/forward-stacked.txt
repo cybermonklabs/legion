@@ -1,2 +1,0 @@
-# ctl-stacked: remove the merger's rule that merges no pull request whose base is not the default branch.
-unpatch controls/patches/forward-stacked.patch

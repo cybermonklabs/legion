@@ -549,9 +549,6 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 			if len(lines) < 4 {
 				t.Fatalf("the owner's part %q is no sentence, a fenced text and the round", owners)
 			}
-			if !strings.Contains(lines[0], "owner") {
-				t.Errorf("the sentence before the fence, %q, does not say the owner wrote the text", lines[0])
-			}
 			// The text's longest run of backticks is four, so a fence of five or more is one no
 			// line of the text closes.
 			fence := lines[1]

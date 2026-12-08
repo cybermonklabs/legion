@@ -181,8 +181,9 @@ that document after the carry closes your gate, and a gate carried closed opens 
 approves the old document at the carried version or a later one; you are told so with
 `carried-gate-opened`, never `design-approved`, and start nothing for it. Do nothing else about
 an old root's document: never revise it, request its approval, or register it. Resume the tree
-from there. For a root carried in `accepting`, follow **Owner acceptance** in the shared daemon
-prompt.
+from there; a root carried in
+`accepting` is yours to accept with `sign_off`, as above, or to send back with
+`request_backward_move`, once you have read its evidence.
 
 A `catch-up` that says `handed_over` but not `carried` is a child handed over from a tree that had
 no design gate to carry (a root reopened in its linger loses its gate, and its second close hands
@@ -269,11 +270,12 @@ Accept an issue whose pull request is based on another issue's unmerged branch o
 has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch; a
 `base-merged` notice tells you of that merge, and this prompt's rule for stacked work, which reads
 `compare/<merge commit>...<head>`, says the rest.
-Decide a head whose base moved, parent integration and stacked work included, by **A head whose base
-moved** in the shared daemon prompt.
-A later base commit that carries no needed child's merge asks for no new round.
-A merge of the base by itself restarts no phase.
-File a child for a parent's code fix.
+Then
+`sign_off` (which moves the task to its next step, or, where your acceptance is its last step,
+starts the merger and the retro together; a run that started before this release keeps the retro
+before the merge) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of
+the task, and `reason`), a parent whose pass names an older base commit,
+or none, to `testing` (`implementing` where no tester step comes before acceptance); a parent's code fix goes to a child.
 Your acceptance comment names each check with its result.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which

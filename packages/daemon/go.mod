@@ -20,6 +20,7 @@ require (
 	github.com/spf13/pflag v1.0.10
 	github.com/spf13/viper v1.19.0
 	github.com/zricethezav/gitleaks/v8 v8.30.1
+	golang.org/x/net v0.62.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
@@ -222,7 +223,6 @@ require (
 	golang.org/x/crypto v0.58.0 // indirect
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
 	golang.org/x/mod v0.43.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c // indirect
@@ -247,4 +247,4 @@ replace github.com/sjawhar/envoy => ../envoy
 // daemon, but a build of the daemon module on its own (GOWORK=off) reads only this one. Keep it
 // equal to envoy's: the root go.work refuses conflicting replacements of ygo, and overriding in
 // go.work would leave this line stale under GOWORK=off.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.7
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.8

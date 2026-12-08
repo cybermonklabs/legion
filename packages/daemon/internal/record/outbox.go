@@ -1810,6 +1810,31 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
+	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
+	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
+	// launch, carried on the pause's row. The outbox marks the merger's claim for this row before it
+	// runs it (store.MarkClaimSignOff), so the launch it raises waits in the wake pacing's first
+	// queue (supervise.Claim.SignOffMarked); the pause's row marks it only while the issue stands in
+	// merging on the entry of the start it carries on. The validation refuses it on every row but a
+	// `start` of the merger in merging that carries a task and its entry, or a pause's start of the
+	// merger with no phase, no entry and no task. A release before this key refuses a row that
+	// carries it (DisallowUnknownFields), so the way back of store migration
+	// 20261206053940_sign_off_wake takes it off every supervise row.
+	AfterSignOff bool `json:"afterSignOff,omitempty"`
+}
+
+// signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in
+// merging with its task and its entry, or the pause's start of the merger (pods.WakePause) with no
+// phase, no entry and no task, which carries on the launch of that start the pause stopped.
+func signOffStart(value SuperviseRequest) bool {
+	if value.Op != "start" || value.Role != claim.RoleMerger {
+		return false
+	}
+	if value.WakeKind == pods.WakePause {
+		return value.Pause > 0 && value.Phase == "" && value.Entry == 0 && value.Task == ""
+	}
+	return value.Phase == phase.Merging && value.Entry > 0 && value.Task != ""
 }
 
 // StartAt is where a next change's working copy starts (SuperviseRequest.StartAt): Bookmark, the
@@ -3517,16 +3542,14 @@ func (p MergeForwardMessage) readMerge() string {
 		p.Landed, p.Landed, p.Landed, p.Head, p.Landed)
 }
 
-// MergedHeadApproval is the two sentences that tell the merger to merge the pull request at head,
-// the head a merge of the base forward left, named as its message names it ("head <sha>", or "the
-// new head your merge leaves" in the ask, before the merge lands): only as step 4 of its role's *A
-// head that conflicts with its base* says, with no new approval after a clean merge and with an
-// independent approval of head after a merge that resolved a conflict. The merger's merge-forward
-// ask and landed message (MergeForwardMessage.Message) and its task at a head a merge forward left
-// (workflow's startReport) state that rule with it and nowhere else.
+// MergedHeadApproval tells the merger to merge the pull request at head once the repository's
+// required checks pass, with no new review. The head is the one a merge of the base forward left,
+// named as its message names it ("head <sha>", or "the new head your merge leaves" in the ask).
+// The merger's merge-forward ask and landed message (MergeForwardMessage.Message) and its task at
+// a head a merge forward left (workflow's startReport) state that rule with it and nowhere else.
 func MergedHeadApproval(head string) string {
-	return " Merge the pull request at " + head + ", or put it in the merge queue there, only as step 4 of *A head that conflicts with its base* in your role says." +
-		" A clean merge needs no new approval, and a merge that resolved a conflict needs an independent approval of " + head + "."
+	return " Merge the pull request at " + head + ", or put it in the merge queue there, once the checks that the repository requires pass." +
+		" Ask no new review."
 }
 
 // retryBackoffDoublings is how many times a row's backoff doubles before it stops at
@@ -4176,6 +4199,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
+		}
+		if value.AfterSignOff && !signOffStart(value) {
+			return fmt.Errorf("a supervise %s of the %s in phase %q is marked as the merger's start after the owner's sign-off; only a start of the merger in merging that carries a task and its entry, or a pause's start of that merger with no phase, no entry and no task, is marked so",
+				value.Op, value.Role, value.Phase)
 		}
 	case RoleMessage:
 		if value.Role == "" {

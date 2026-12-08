@@ -1,2 +1,0 @@
-# ctl-forward-only: remove the retro and merger defect reporting after the last step.
-unpatch controls/patches/forward-forward-only.patch

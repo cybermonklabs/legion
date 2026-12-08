@@ -1,1 +1,1 @@
-An unmet requirement, a fault in the change's behaviour that a read or check finds, a conflict the merger cannot resolve, or a required check the change itself fails keeps its return under the role's rules. 
+Answer each copy as you answer the acceptance, with `sign_off` or `request_backward_move`. 

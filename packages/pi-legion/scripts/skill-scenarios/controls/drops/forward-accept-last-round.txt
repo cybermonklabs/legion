@@ -1,3 +1,1 @@
-Return to `testing` only for missing integration proof (**A head whose base moved**, case 1).
-Use `implementing` without a preceding tester step.
-Name the children and checks in the reason.
+Then start the last round: `request_backward_move` to `testing`, or to `implementing` where no tester step comes before your acceptance, its reason naming the children that closed and the checks of the parent that need their code.

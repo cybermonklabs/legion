@@ -31,8 +31,7 @@ Take the first step that fits:
 
 A human-only to-do, such as a deploy that only a person may make, is a `dispatch ask` too.
 
-A problem inside your issue is fixed in your change while a step of your task is still to pass.
-After your task's last step passed, it goes to the `legion` tool's `report_defect`, and the next change of your issue fixes it.
+A problem inside your issue is fixed in your change.
 A phase worker's problem inside its tree but outside its issue goes to the architect its `Legion addressing` line names.
 A fault of Legion's own machinery that holds your phase is a finding too, never a request to another session to act on your agent or your session;
 tell the owning architect too where a stop rule says so.

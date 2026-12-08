@@ -1,1 +1,0 @@
-The issue closes only after its checks pass, and its close ends your work on it except your retro. 

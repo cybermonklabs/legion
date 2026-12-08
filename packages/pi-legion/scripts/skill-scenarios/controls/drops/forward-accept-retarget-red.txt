@@ -1,1 +1,1 @@
-, and a red required check sends it back only where the change itself fails it
+send the issue back where it reads `CONFLICTING` or a check is red, unlike other heads in `accepting`, where a conflict waits for the merger, and accept it otherwise.

@@ -1,7 +1,5 @@
 kind: Changed
 body: |-
-  Merge and result skills let finished workers record unaffected passes at a new head without restarting a phase.
-  A merge that resolved a conflict needs an independent reading and approval of the new head, a GitHub review of its exact SHA, with affected checks run again by the role that records them.
   The sign-off description returns parent work only when its tested base lacks needed child work, not for unrelated later base commits.
 time: 2026-12-06T20:47:29Z
 custom:

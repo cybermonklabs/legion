@@ -1,19 +1,9 @@
 kind: Changed
 body: |-
-  After the last step of a task passed, the retro skill and the worker skill send a defect the
-  implementer sees to the `legion` tool's `report_defect`, and the retro goes on and completes: it
-  holds no completion for the architect's answer and returns no task for any cause, so a
-  requirement it finds unmet, a check with no pass and a stale design go to `report_defect` too. A
-  retro after the issue's close, and a retro of an issue whose pull request merged into another
-  issue's branch, send a defect to the tree's root architect. On a task with no
-  reviewer step, the retro reports a review thread that needs a fix the same way, replies
-  `Reported as defect <id>: …` on it and resolves it. The architect skill
-  answers a `defect-reported` notice with no move back. The CI-checks reference keeps a lane label on
-  for each need `CONTRIBUTING.md` names. The skill-scenario rig gains the forward-only and
-  forward-owner scenarios, their scorer, which scores every return by a retro failed, the path check
-  and the count of returns, which counts every return from a retro that a reading decides against
-  R23, with control labels that take the change's texts back out: one reverts commits by their
-  subjects, and the others apply committed patches or drop named texts.
+  The skill-scenario rig adds the forward-only and forward-owner scenarios, their scorer, the path check and the count of returns.
+  Control construction keeps exact-once text cuts and records each manifest's inputs.
+  Acceptance-return, ancestor-take-back and lane-label controls use the rules in the current instruction set.
+  A missing control manifest reports UNKNOWN before profiling or launching an agent.
 time: 2026-11-28T20:15:41Z
 custom:
     Issue: pr6110
