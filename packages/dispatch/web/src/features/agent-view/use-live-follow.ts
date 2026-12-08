@@ -449,8 +449,8 @@ export function useLiveFollow({
       }
       // A scroll event that finds the box where the hook last measured or held the place is no
       // move of the reader's but the event of the hook's own (`holdPlace`, `settleRebuild`), and
-      // rows drawn since can reach the DOM before it: measuring there would take their
-      // displacement for the reader's place.
+      // a row above can grow before it with no DOM change, as a picture loads, ahead of the
+      // resize observer: measuring there would take that growth for the reader's place.
       if (wasFollowing || (source === "scroll" && top !== heldAt.current)) {
         remember(rememberTurn(element));
         heldAt.current = element.scrollTop;

@@ -29,7 +29,7 @@ by its own classes.
 In the agent live view, a scrolled-back reader's line stays in place while rows above it arrive or change.
 Such rows include the ones a session writes above a waiting Send.
 The view turns off the browser's scroll anchoring and moves the scroll itself.
-It moves the scroll in the microtask after a row or text update, before any later task or paint.
+It moves the scroll no later than the microtask after a row or text update, before any later task or paint.
 It answers a size change with no DOM change, such as a picture that loads, in the `ResizeObserver` callback.
 It never undoes a scroll of the reader's own.
 
