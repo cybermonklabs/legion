@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func authConfOf(t *testing.T, args *gcp.ClusteredNatsHubArgs) string {
@@ -69,7 +70,7 @@ func TestClusteredNatsHubReloadRefusesACalloutChange(t *testing.T) {
 			require.NoError(t, server.Reload(t, authConfOf(t, changed)))
 		})
 		t.Run("a user added to auth_users is refused", func(t *testing.T) {
-			_, added := testnats.User(t)
+			_, added := testnkeys.User(t)
 			changed := calloutClusteredHub()
 			changed.Users = append(changed.Users, authServiceUser())
 			changed.Users[len(changed.Users)-1].Name, changed.Users[len(changed.Users)-1].NKey = "example-auth-b", added
@@ -156,8 +157,8 @@ func startRefusingAuthService(t *testing.T, uri, serviceSeed string, issuer, cur
 // PING (core/nats_callout.go says why that PING can beat a 2 s authorization timeout).
 func TestAClusteredHubsSeededListenerSkipsTheCallout(t *testing.T) {
 	t.Parallel()
-	listenerSeed, listenerKey := testnats.User(t)
-	serviceSeed, serviceKey := testnats.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	serviceSeed, serviceKey := testnkeys.User(t)
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	issuerKey, err := issuer.PublicKey()
@@ -361,7 +362,7 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 		listenerUser = "listener/" + machineID
 	)
 	binary := buildLiveListener(t)
-	serviceSeed, serviceKey := testnats.User(t)
+	serviceSeed, serviceKey := testnkeys.User(t)
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	issuerKey, err := issuer.PublicKey()

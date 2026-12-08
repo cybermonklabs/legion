@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // readerMark is a reader's data a CSP report carries where the route must never log it: the

@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -29,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -278,7 +279,7 @@ func TestACopyStartedAsLegionRunsAsLegion(t *testing.T) {
 // what holds the refusal.
 func TestAProcessStartedAsLegionStartsNoCopy(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (fixtureenv.Unset, t.Setenv).
-	fixtureenv.Unset(t, testMainEnv)
+	publicfixtureenv.Unset(t, testMainEnv)
 	if err := legionCopyRefusal(); err != nil {
 		t.Fatalf("with %s unset: %v, want no refusal", testMainEnv, err)
 	}
@@ -1525,7 +1526,7 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 			if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/bash\nexec knives gh -- \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			fixtureenv.Unset(t, "LEGION_GH_PATH")
+			publicfixtureenv.Unset(t, "LEGION_GH_PATH")
 			t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
 		},
 			func(dir string) string {
@@ -1997,7 +1998,7 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState, fixtureenv.Unset).
 	legionState(t)
-	fixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
+	publicfixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
 	const exchange = "    agent_secrets: {url: https://secrets.internal.example, token_file: /var/run/legion/agent-secrets-token/token, exchange_audience: legion-broker-exchange}\n"
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	const broker = "dispatch_token_broker: true\n"

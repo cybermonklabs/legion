@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -46,7 +46,7 @@ type pauseRig struct {
 	pool   *store.Pool
 	st     *store.Store
 	pauses *projectPause
-	logs   *testlog.Buffer
+	logs   *logtest.Buffer
 }
 
 func newPauseRig(t *testing.T, roles ...claim.Role) *pauseRig {
@@ -61,7 +61,7 @@ func newPauseRig(t *testing.T, roles ...claim.Role) *pauseRig {
 		return record.ReadWorkerClaim(ctx, records, tx, project, issue, role)
 	})
 	putOutboxIssue(t, pool, records, podIssueRecord())
-	r := &pauseRig{t: t, ctx: ctx, pool: pool, st: st, logs: &testlog.Buffer{}}
+	r := &pauseRig{t: t, ctx: ctx, pool: pool, st: st, logs: &logtest.Buffer{}}
 	for _, role := range roles {
 		if err := st.PutClaim(ctx, r.claim(role, supervise.StateIdle)); err != nil {
 			t.Fatalf("seed the %s's claim: %v", role, err)
@@ -937,7 +937,7 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 	architect := launchedClaim(t, sup, pauseIssue, pauseIssue, claim.RoleArchitect)
 	machine, _ := sup.Machine(architect)
 	held := r.pauseLegion()
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, project: "legion", dispatchProject: "LEGION",
 		log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now,
 		trees: pauseReadThenResumed{outboxTrees: r.st, resumed: func() {
@@ -997,7 +997,7 @@ func TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume(t *tes
 		t.Fatalf("the architect is %s by %s after the resume's event, want it still released: its launch is the held wake's",
 			got.State, got.SuspendedBy)
 	}
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
 		dispatchProject: "LEGION", notices: &outboxPublisher{}, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now}
 

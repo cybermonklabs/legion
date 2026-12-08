@@ -22,8 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // xidBurstLogs is how many trace events the burst of TestTheTracersEventsInAWindowTouchNoFreshPage
@@ -175,7 +175,7 @@ func xidTracerFound(named bool) string {
 // thread's page faults: it writes one byte to a page it has just mapped, which is a fault on every
 // kernel that counts them, and reads the thread's ru_minflt either side. A count that did not move
 // is a counter that cannot fail a check of none, so the test skips naming it, and fails on GitHub
-// Actions, whose runners count faults (testdb.SkipOutsideCI).
+// Actions, whose runners count faults (testskip.SkipOutsideCI).
 func xidRequireFaultCounter(t *testing.T) {
 	t.Helper()
 	page, err := unix.Mmap(-1, 0, os.Getpagesize(), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
@@ -188,7 +188,7 @@ func xidRequireFaultCounter(t *testing.T) {
 	page[0] = 1
 	xidThreadRusage(&after)
 	if after.Minflt == before.Minflt {
-		testdb.SkipOutsideCI(t, "this kernel does not count a thread's page faults: ru_minflt stayed %d when this thread wrote a page it had just mapped, so a burst's count of none would prove nothing", before.Minflt)
+		testskip.SkipOutsideCI(t, "this kernel does not count a thread's page faults: ru_minflt stayed %d when this thread wrote a page it had just mapped, so a burst's count of none would prove nothing", before.Minflt)
 	}
 }
 

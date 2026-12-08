@@ -1,4 +1,4 @@
-// Package githubtest holds the fake GitHub server Envoy's tests share. A test that drives
+// Package githubtest holds the fake GitHub server Go tests share. A test that drives
 // code which reads GitHub stands one up: an httptest server answering the handful of paths that
 // code asks for, closed when the test ends. What every such fake does the same way — the server
 // itself, the record it keeps of each request, the bearer gate, the JSON content type and the

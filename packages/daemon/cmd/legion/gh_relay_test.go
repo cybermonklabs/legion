@@ -21,12 +21,12 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -120,7 +120,7 @@ func TestTheRelayTakesItsProxyAndRootsFromGhsEnvironment(t *testing.T) {
 // the connection's context, so a missing client cancellation cannot pass as a timeout.
 func ghRelayUpstream(t *testing.T, handler http.HandlerFunc) (*httptest.Server, string) {
 	t.Helper()
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

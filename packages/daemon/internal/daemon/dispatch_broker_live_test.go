@@ -82,13 +82,13 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/envoy/testtmp"
 
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 // The rig's two projects: P, which every account of the rig's exchange names but one, and Q, the

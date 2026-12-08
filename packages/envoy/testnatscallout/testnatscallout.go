@@ -36,9 +36,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // Verifier is the test's own verifier of a service's platform identity token, in the broker's
@@ -114,7 +115,7 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 		t.Fatalf("testnatscallout: read the services the hub lists: %v", err)
 	}
 	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	admin, err := nkeys.FromSeed([]byte(adminSeed))
 	if err != nil {
 		t.Fatalf("testnatscallout: read the admin's seed: %v", err)

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
+
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -139,7 +141,7 @@ func helperCopyRefusal() error {
 func TestAProcessStartedAsAHelperStartsNoCopy(t *testing.T) {
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })
-	fixtureenv.Unset(t, mainHelperProbeEnv, peerPlanEnv)
+	publicfixtureenv.Unset(t, mainHelperProbeEnv, peerPlanEnv)
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatalf("with no helper's marker: %v, want no refusal", err)
 	}
@@ -147,7 +149,7 @@ func TestAProcessStartedAsAHelperStartsNoCopy(t *testing.T) {
 	if err := helperCopyRefusal(); err == nil || !strings.Contains(err.Error(), mainHelperProbeEnv) {
 		t.Fatalf("with %s=1: %v, want a refusal that names it", mainHelperProbeEnv, err)
 	}
-	fixtureenv.Unset(t, mainHelperProbeEnv)
+	publicfixtureenv.Unset(t, mainHelperProbeEnv)
 	os.Args = []string{args[0], shimArgument}
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatalf("as `%s` with no %s: %v, want no refusal", shimArgument, peerPlanEnv, err)

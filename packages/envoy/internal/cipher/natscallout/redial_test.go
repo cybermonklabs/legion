@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // hubConnects is how many client connections server has accepted since it last started, the ones
@@ -99,7 +100,7 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			keys := testnats.NewCalloutKeys(t)
-			_, other := testnats.User(t)
+			_, other := testnkeys.User(t)
 			server, url := testnats.StartNkeyAuthorizedServer(t, other)
 
 			before := hubConnects(t, server)
@@ -174,7 +175,7 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	_, other := testnats.User(t)
+	_, other := testnkeys.User(t)
 	server, url := testnats.StartNkeyAuthorizedServer(t, other)
 	link := testnats.StartProxy(t, url)
 
@@ -212,7 +213,7 @@ func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
 func TestAReplicaWithNoTestSettingsWaitsTheBackoffItDraws(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	_, other := testnats.User(t)
+	_, other := testnkeys.User(t)
 	_, url := testnats.StartNkeyAuthorizedServer(t, other)
 	service, err := Start(t.Context(), serviceSettings(t, url, keys), Deps{})
 	require.NoError(t, err)

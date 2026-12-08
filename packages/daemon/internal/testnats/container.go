@@ -36,6 +36,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/testport"
 )
 
 const (
@@ -135,7 +137,7 @@ func start(image string, o startOptions) (*Container, error) {
 		if err == nil {
 			return c, nil
 		}
-		if !addressInUse(err) {
+		if !testport.AddressInUse(err) {
 			return c, errors.Join(append(refused, err)...)
 		}
 		refused = append(refused, err)

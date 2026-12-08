@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The rows here play a roll: this build's listener runs against the stream a deployment of this
@@ -202,7 +203,7 @@ func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) 
 func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *testing.T) {
 	// Not parallel: it sets NATS_NKEY_SEED with t.Setenv.
 	const machineID = "box-no-stream-info"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.ListenerGrant(t, machineID)
 	streamInfo := "$JS.API.STREAM.INFO." + bus.Stream
 	held := len(grant.Publish.Allow)

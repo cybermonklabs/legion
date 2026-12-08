@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -77,7 +78,7 @@ func guardChildCopyRefusal() error {
 // starts, refuses a process that has guardFailureChildEnv=1 and no other. While TestMain is in the
 // build no copy reaches it, so this test is what holds the refusal.
 func TestAProcessStartedAsTheGuardsFailingChildStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, guardFailureChildEnv)
+	publicfixtureenv.Unset(t, guardFailureChildEnv)
 	if err := guardChildCopyRefusal(); err != nil {
 		t.Fatalf("with %s unset: %v, want no refusal", guardFailureChildEnv, err)
 	}

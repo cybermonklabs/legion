@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -19,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -156,7 +157,7 @@ type ownerMoveRig struct {
 	admission *admit.Admission
 	dispatch  *issueLogDispatch
 	runner    *outbox
-	logs      *testlog.Buffer
+	logs      *logtest.Buffer
 	// applied is the sequence of the last event of the log the handlers took.
 	applied int64
 }
@@ -204,7 +205,7 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 	}
 	fake := &issueLogDispatch{log: []issueLogEntry{{seq: 1, typ: "issue.updated",
 		actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status: "in_progress", changed: []string{"status"}}}}
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	return &ownerMoveRig{t: t, pool: pool, records: records, engine: engine, admission: admission, dispatch: fake, logs: logs, applied: 1,
 		runner: &outbox{pool: pool, records: records, dispatch: fake, handlers: []intake.Handler{engine, admission},
 			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now}}

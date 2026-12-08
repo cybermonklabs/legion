@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The durable consumer the admin gives the notification stream, and the subject of the one message
@@ -47,7 +48,7 @@ type jsreadHub struct {
 func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	server, url := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)

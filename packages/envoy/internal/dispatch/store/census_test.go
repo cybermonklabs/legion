@@ -21,8 +21,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 var censusBase = fstest.MapFS{
@@ -751,7 +751,7 @@ func TestCensusNeverPrintsARowValueAnInputFunctionQuotes(t *testing.T) {
 // Granting that role pg_read_all_stats lets it read the age, and a young holder passes and is not
 // listed. Only a login that holds pg_read_all_stats with ADMIN, as a superuser does, can make that
 // grant: the server is asked by making it in a transaction that is rolled back, and a login that
-// cannot skips the test, except on GitHub Actions, where it fails (testdb.SkipOutsideCI).
+// cannot skips the test, except on GitHub Actions, where it fails (testskip.SkipOutsideCI).
 func TestCensusRefusesALockHolderWhoseAgeItCannotSee(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -789,7 +789,7 @@ func TestCensusRefusesALockHolderWhoseAgeItCannotSee(t *testing.T) {
 	var pgErr *pgconn.PgError
 	switch {
 	case errors.As(err, &pgErr) && pgErr.Code == "42501":
-		testdb.SkipOutsideCI(t, "the test server's login cannot grant pg_read_all_stats, which the census's role needs to read the age of another role's transaction (the login must be a superuser or hold pg_read_all_stats with ADMIN): %v", err)
+		testskip.SkipOutsideCI(t, "the test server's login cannot grant pg_read_all_stats, which the census's role needs to read the age of another role's transaction (the login must be a superuser or hold pg_read_all_stats with ADMIN): %v", err)
 	case err != nil:
 		t.Fatalf("grant pg_read_all_stats to the census's role, in a transaction rolled back: %v", err)
 	}

@@ -13,11 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // walksTodaysLine marks run generation of key, which has started, as a run whose row of run_retros
@@ -916,7 +917,7 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 	// opensAfterTheMerge holds key, standing in reviewing, from from for heldParentNeverReleased at
 	// its review's pass, merges #42, opens #43 from its branch and releases the hold once Dispatch
 	// shows the child done. It answers the id of the outbox's newest row before the release.
-	opensAfterTheMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, logged *testlog.Buffer, from phase.Phase) int64 {
+	opensAfterTheMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, logged *logtest.Buffer, from phase.Phase) int64 {
 		t.Helper()
 		seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", key)
 		approveReview(t, pool, engine)
@@ -972,8 +973,8 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 		}
 		mergedHolds(t, pool, "in verifying")
 	}
-	loggingEngine := func() (*Engine, *testlog.Buffer) {
-		engine, logged := returnEngine(), &testlog.Buffer{}
+	loggingEngine := func() (*Engine, *logtest.Buffer) {
+		engine, logged := returnEngine(), &logtest.Buffer{}
 		engine.log = slog.New(slog.NewTextHandler(logged, nil))
 		return engine, logged
 	}
@@ -1045,7 +1046,7 @@ func TestTheEndOfARetroBesideTheMergeIsTheEndOfItsStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
-			var logged testlog.Buffer
+			var logged logtest.Buffer
 			r.engine.log = slog.New(slog.NewTextHandler(&logged, nil))
 			r.root(t, phase.Admitted)
 			r.runTo(t, key, phase.Merging)

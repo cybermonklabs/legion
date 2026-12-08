@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -25,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // pauseStartsAt is where a pause harness's clock starts.
@@ -55,7 +56,7 @@ type pauseHarness struct {
 	*harness
 	svc      *pause.Service
 	clock    *pauseClock
-	logs     *testlog.Buffer
+	logs     *logtest.Buffer
 	statuses *statusRecorder
 }
 
@@ -71,7 +72,7 @@ func pauseCapable() config.Config {
 // the pod holds and the outbox lanes they drive are the daemon's, and this test is the routes'.
 func newPauseHarness(t *testing.T, cfg config.Config) *pauseHarness {
 	t.Helper()
-	h := &pauseHarness{harness: newHarness(t), clock: &pauseClock{at: pauseStartsAt}, logs: &testlog.Buffer{},
+	h := &pauseHarness{harness: newHarness(t), clock: &pauseClock{at: pauseStartsAt}, logs: &logtest.Buffer{},
 		statuses: &statusRecorder{issues: map[string]dispatch.Issue{}}}
 	svc, err := pause.New(pause.Options{Store: h.store, Records: record.NewStore(), Project: testDispatchProject, Config: cfg,
 		Log: slog.New(slog.NewJSONHandler(h.logs, nil)), Now: h.clock.Now})

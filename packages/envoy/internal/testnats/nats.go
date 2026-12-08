@@ -50,8 +50,9 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // Image is one of the NATS server images Envoy's test containers run, beside HubImage,
@@ -1195,7 +1196,7 @@ func publishGrantConfig(user string, allow []string) string {
 // through a connection that names no credential.
 func StartNkeyDenied(t testing.TB, user string, deny ...string) string {
 	t.Helper()
-	_, admin := User(t)
+	_, admin := testnkeys.User(t)
 	quoted := make([]string, len(deny))
 	for index, subject := range deny {
 		quoted[index] = fmt.Sprintf("%q", subject)

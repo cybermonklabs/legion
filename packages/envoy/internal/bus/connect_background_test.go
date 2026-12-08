@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // stoppedNATS is a NATS server with JetStream that a test started and then stopped, and its URL:
@@ -281,8 +282,8 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
 	// seed variables, in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
-	_, allowed := testnats.User(t)
-	refused, _ := testnats.User(t)
+	_, allowed := testnkeys.User(t)
+	refused, _ := testnkeys.User(t)
 	uri := testnats.StartNkeyAuthorized(t, allowed)
 	logs := captureBusLogs()
 	const refusal = "envoy nats authorization refused"

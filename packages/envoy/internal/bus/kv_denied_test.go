@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A start whose lookup of a bucket the server refuses under the connection's grant ends at that
@@ -31,7 +32,7 @@ import (
 func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_lookup"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	// Every subject a start of this bucket publishes to except its lookup's, so the refusal the
 	// row reads is the one of that subject and of nothing else.
 	grant := testnats.StartNkeyGranted(t, public,
@@ -68,7 +69,7 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 // row that never moves fake sees a request end only on an answer or a refusal.
 func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, allow...)...)
 	client, err := Connect([]string{grant.URL}, answered(t, WithClock(fake), WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
@@ -134,7 +135,7 @@ func TestACreateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	const stream, consumer = "ENVOY_DENIED_CONSUMERS", "denied"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("CONSUMER.INFO", stream, consumer))
 	client, err := Connect([]string{grant.URL}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
@@ -267,7 +268,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 	const bucket = "envoy_denied_write"
 	stream := "KV_" + bucket
 	config := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
 	user := WithEnvironment(testnats.SeedOnly(seed))
 	creatorClock := clocktest.New(time.Now())
@@ -430,7 +431,7 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			seed, public := testnats.User(t)
+			seed, public := testnkeys.User(t)
 			grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, row.allow...)...)
 			options := answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())))
 			started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{grant.URL}, options...) })
@@ -458,7 +459,7 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_open"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, accountInfoSubject(), "_INBOX.>")
 	// A client's connection, as every caller of OpenKeyValue holds one: the refusal is read from the
 	// record of the client that owns it (clientOwning). The seed comes from a lookup of the test's
@@ -513,7 +514,7 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	// one no other connection on this server earns a refusal of, since it names this bucket.
 	deleteSubject := "$JS.API.STREAM.DELETE.KV_" + bucket
 	lookup := "KV_" + bucket + " STREAM.INFO"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	// Every subject a start of this bucket publishes to, so the only refusal the connection can
 	// record is the one the row plants.
 	grant := testnats.StartNkeyGranted(t, public, openSubject(bucket), createSubject(bucket),

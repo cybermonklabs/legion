@@ -43,8 +43,8 @@ func startsIgnoring(t *testing.T, wrap func(string) string, sig string) bool {
 // (TSTP, TTOU) ignored, as a child shell started bare shows it (startsIgnoring): the row could then
 // not tell an ignore the attempt set from one this process inherited. Either way it first writes
 // what it found to stderr, as one line that starts "signal probe:". Where the signal was ignored
-// the row follows the daemon's rule for a test this machine cannot run (internal/launcher's
-// skipOutsideCI): under GITHUB_ACTIONS it fails, since CI's runner starts go test with every signal
+// the row follows the daemon's rule for a test this machine cannot run (packages/envoy/testskip's
+// SkipOutsideCI): under GITHUB_ACTIONS it fails, since CI's runner starts go test with every signal
 // at its default, so an ignore there is a broken runner or a probe that cannot see a default, never
 // a green job with the proof gone from it; anywhere else it skips, naming why.
 func requireStartedAtDefault(t *testing.T, sig string) {

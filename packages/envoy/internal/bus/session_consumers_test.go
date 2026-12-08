@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestReduceFilterSubjects(t *testing.T) {
@@ -1829,7 +1830,7 @@ func TestSessionConsumersStreamID(t *testing.T) {
 // session entry - rather than making the client wait out that timeout first.
 func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "$JS.API.CONSUMER.INFO.>", "_INBOX.>").URL
 	// Both clients read the user's seed from an environment of their own (testnats.SeedOnly), not
 	// the process's, so the test runs beside the others.

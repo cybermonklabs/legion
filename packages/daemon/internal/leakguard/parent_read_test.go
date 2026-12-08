@@ -15,9 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 const (
@@ -35,7 +36,7 @@ type parentReadProbe struct {
 	*forkHarness
 	opts       Options
 	req        PushRequest
-	stderr     *testlog.Buffer
+	stderr     *logtest.Buffer
 	processTmp string
 	p3         string
 	p1Report   string
@@ -59,7 +60,7 @@ func newParentReadProbe(t *testing.T, format string) *parentReadProbe {
 		t.Fatalf("the fixture uses %s, want %s", got, format)
 	}
 	h.commit(t, h.clone, "push.md", "a clean line\n")
-	opts, stderr := h.options(t), new(testlog.Buffer)
+	opts, stderr := h.options(t), new(logtest.Buffer)
 	opts.Stderr = stderr
 	// Keep anonymous Git's HOME in the test too. This is deliberately not Options.Env's TMPDIR.
 	processTmp := t.TempDir()

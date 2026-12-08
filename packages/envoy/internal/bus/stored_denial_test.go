@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A stored publish the server denies under the connection's publish permissions is answered
@@ -33,7 +34,7 @@ import (
 func TestAStoredPublishNATSDeniesIsAnsweredAtTheDenial(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.ACME-1.message.created"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyGranted(t, public, "$JS.API.>", "_INBOX.>").URL
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))...)
 	if err != nil {

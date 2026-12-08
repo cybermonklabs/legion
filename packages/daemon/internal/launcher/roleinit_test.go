@@ -23,6 +23,7 @@ import (
 	"unsafe"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testskip"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"golang.org/x/sys/unix"
@@ -309,7 +310,7 @@ func stageMountPoint(t *testing.T) string {
 			return dir
 		}
 	}
-	skipOutsideCI(t, "no directory to mount the role's layout on (/mnt, /media, /srv)")
+	testskip.SkipOutsideCI(t, "no directory to mount the role's layout on (/mnt, /media, /srv)")
 	return ""
 }
 

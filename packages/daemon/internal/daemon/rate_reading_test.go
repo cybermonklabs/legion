@@ -21,13 +21,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -429,14 +429,14 @@ type rateRig struct {
 	tokens  *appauth.Manager
 	counter *githubrate.Counter
 	reader  *rateReader
-	logs    *testlog.Buffer
+	logs    *logtest.Buffer
 	clock   *rateClock
 }
 
 func newRateRig(t *testing.T, github *rateGitHub, apps config.GitHubApps) *rateRig {
 	t.Helper()
 	tokens, counter := rateTokens(t, github, apps)
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	clock := &rateClock{at: github.start}
 	reader := newRateReader(tokens, counter, apps, "ACME", github.url, slog.New(slog.NewJSONHandler(logs, nil)))
 	reader.now = clock.now
@@ -1297,7 +1297,7 @@ func TestRateReadingLogsNoStartLineWithoutAKey(t *testing.T) {
 		Implement: config.GitHubApp{AppID: "1", TokenCommand: "exit 1"},
 		Review:    config.GitHubApp{AppID: "2", TokenCommand: "exit 1"},
 	}
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	reader := newRateReader(nil, githubrate.NewCounter(), apps, "ACME", "", slog.New(slog.NewJSONHandler(&logs, nil)))
 	reader.run(context.Background())
 	if started := strings.Count(logs.String(), rateReadingStarts); started != 0 {
@@ -1383,7 +1383,7 @@ func TestRateReadingBoundsEachListAndEachInstallationOnItsOwn(t *testing.T) {
 		},
 	}
 	app := config.GitHubApp{AppID: "1", PrivateKey: "a key"}
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", slog.New(slog.NewJSONHandler(&logs, nil)))
 	reader.readBound = 100 * time.Millisecond
 

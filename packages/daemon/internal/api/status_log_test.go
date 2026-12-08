@@ -9,10 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // The two lines a status write of a route leaves in the daemon's log, one for a write Dispatch

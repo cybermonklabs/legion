@@ -31,8 +31,9 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -309,7 +310,7 @@ var podEnrollment = PodEnrollment{
 }
 
 // lockedLog is a log a test reads while the login loop writes it.
-type lockedLog = testlog.Buffer
+type lockedLog = logtest.Buffer
 
 // keySetAnswersFile is the secrets broker's own answers to a token check that reached no verdict
 // because the key set of the token's issuer could not be read, from this package's directory,

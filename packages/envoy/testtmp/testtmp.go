@@ -1,15 +1,6 @@
-// Package testtmp is a temporary directory for a test that binds a unix socket under it, short
-// enough that the socket's path fits what Linux holds. It is an ordinary package rather than a
-// _test.go file because a command is package main and can import no other package's test helpers,
-// the reason packages/envoy/internal/cmdtest gives for itself; cmd/legion's own tests bind sockets
-// too.
-//
-// The envoy module keeps the same file at packages/envoy/internal/testtmp/testtmp.go. The two are
-// copies, not one package imported twice, because Go's internal rule reads a path prefix: nothing
-// outside packages/envoy may import github.com/sjawhar/envoy/internal/..., and nothing outside
-// packages/daemon may import github.com/sjawhar/legion/daemon/internal/..., so neither module can
-// reach the other's copy. Change one and change the other, except the paragraph of Dir's comment
-// naming the sites that keep a directory of their own, which each module writes for itself.
+// Package testtmp makes a temporary directory for a test that binds a unix socket,
+// short enough that the socket's path fits what Linux holds. Both Go modules use it.
+// It is an ordinary package so commands can import helpers that a _test.go file cannot share.
 package testtmp
 
 import (
@@ -29,10 +20,10 @@ const MaxSocketPath = 107
 // directory later: the helper removes it itself when the test ends.
 const prefix = "lg"
 
-// fallbackBase is the shortest base a Linux machine has, where Dir makes its directory when the
+// FallbackBase is the shortest base a Linux machine has, where Dir makes its directory when the
 // machine's own temporary directory is too long for the caller's path or holds no directory at
 // all.
-const fallbackBase = "/tmp"
+const FallbackBase = "/tmp"
 
 // Dir is a fresh directory of the test's own, removed when the test ends, with room under it for
 // longest: the longest path the test or the code under test makes inside it, written relative to
@@ -51,19 +42,9 @@ const fallbackBase = "/tmp"
 //     code that predicted its base instead returns a path that fails later at bind with
 //     `invalid argument`.
 //
-// Two kinds of site keep a directory of their own on purpose and do not come here:
-//
-//   - packages/daemon/internal/shim/socketpath_test.go's roleTempDir, which builds a deliberately
-//     long directory, as long as the TMPDIR a Legion role is told, so that its test proves sockets
-//     still bind where a role runs. A short directory would take the proof away.
-//   - the once-per-binary directories a package's TestMain owns: the build directories of
-//     packages/daemon/internal/daemon/idle_rig_listener_test.go,
-//     packages/daemon/internal/stream/integration_test.go and
-//     packages/daemon/internal/runtime/tmux/tmux_real_test.go, the jj configuration directory of
-//     packages/daemon/cmd/legion/main_test.go and the home of
-//     packages/daemon/internal/workspace/workspace_test.go. They bind no socket, so they need no
-//     byte budget, and no *testing.T outlives them, so they keep os.MkdirTemp("", …) and a
-//     removal of their own.
+// A once-per-binary directory that TestMain owns and that binds no socket needs no byte
+// budget. No *testing.T outlives it, so it keeps os.MkdirTemp("", …) and its own removal.
+// docs/testing/unix-sockets-in-go-tests.md names those directories in both modules.
 func Dir(t testing.TB, longest string) string {
 	t.Helper()
 	base := os.TempDir()
@@ -72,16 +53,16 @@ func Dir(t testing.TB, longest string) string {
 		return dir
 	}
 	if err != nil {
-		t.Logf("testtmp: %s holds no directory of this test's own (%v); falling back to %s", base, err, fallbackBase)
+		t.Logf("testtmp: %s holds no directory of this test's own (%v); falling back to %s", base, err, FallbackBase)
 	} else {
 		_ = os.RemoveAll(dir)
 		t.Logf("testtmp: %q under %s is %d bytes, past the %d a unix socket path holds; falling back to %s",
-			longest, base, size, MaxSocketPath, fallbackBase)
+			longest, base, size, MaxSocketPath, FallbackBase)
 	}
-	fallbackDir, fallbackSize, fallbackErr := attempt(t, fallbackBase, longest)
+	fallbackDir, fallbackSize, fallbackErr := attempt(t, FallbackBase, longest)
 	if fallbackErr != nil || fallbackSize > MaxSocketPath {
 		t.Fatalf("testtmp: no base leaves room for %q within the %d bytes a unix socket path holds: %s; %s",
-			longest, MaxSocketPath, outcome(base, size, err), outcome(fallbackBase, fallbackSize, fallbackErr))
+			longest, MaxSocketPath, outcome(base, size, err), outcome(FallbackBase, fallbackSize, fallbackErr))
 	}
 	return fallbackDir
 }

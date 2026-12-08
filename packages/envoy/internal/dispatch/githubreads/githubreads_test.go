@@ -11,8 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // cutMarker is the marker Cause ends a cut text with, n being the storable text's length.

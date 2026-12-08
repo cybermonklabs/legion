@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // R12 of the auth service's spec (unchanged without the callout): a hub configured with no auth
@@ -28,8 +29,8 @@ import (
 // head logged one authorization violation a second for 12 s and never closed.
 func TestANkeyConnectionRefusedTwiceClosesAsAtTheMergeBase(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
-	_, other := testnats.User(t)
+	seed, public := testnkeys.User(t)
+	_, other := testnkeys.User(t)
 	server, url := testnats.StartNkeyAuthorizedServer(t, public)
 	nc, err := bus.Dial("nkey-refusal-test", []string{url}, testnats.SeedOnly(seed))
 	require.NoError(t, err)

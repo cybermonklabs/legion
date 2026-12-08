@@ -11,22 +11,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
 // writer uses the same redacting JSON handler as the daemon in cmd/legion/main.go.
 // The alert policy reads jsonPayload.msg, so the tests read the handler's msg field.
-func writer(t *testing.T) (*Writer, *testlog.Buffer) {
+func writer(t *testing.T) (*Writer, *logtest.Buffer) {
 	t.Helper()
-	buf := &testlog.Buffer{}
+	buf := &logtest.Buffer{}
 	return New(slog.New(slog.NewJSONHandler(buf, redact.HandlerOptions(nil))), "ACME"), buf
 }
 
 // lines decodes every JSON log entry in the buffer.
-func lines(t *testing.T, buf *testlog.Buffer) []map[string]any {
+func lines(t *testing.T, buf *logtest.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
@@ -43,7 +44,7 @@ func lines(t *testing.T, buf *testlog.Buffer) []map[string]any {
 }
 
 // alertLines is each entry of buf that starts with the fixed text the policy matches.
-func alertLines(t *testing.T, buf *testlog.Buffer) []map[string]any {
+func alertLines(t *testing.T, buf *logtest.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
 	for _, entry := range lines(t, buf) {
@@ -260,7 +261,7 @@ func (h *heldLines) DeleteLine(_ context.Context, l Line) error {
 }
 
 // boot is a writer of a daemon that has just booted over held.
-func boot(t *testing.T, held Lines) (*Writer, *testlog.Buffer) {
+func boot(t *testing.T, held Lines) (*Writer, *logtest.Buffer) {
 	t.Helper()
 	w, buf := writer(t)
 	if err := w.Load(context.Background(), held); err != nil {

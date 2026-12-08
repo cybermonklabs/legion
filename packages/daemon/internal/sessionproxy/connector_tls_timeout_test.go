@@ -15,11 +15,11 @@ import (
 
 	"cloud.google.com/go/cloudsqlconn"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -140,7 +140,7 @@ const tlsTimeoutWriterToken = "invented-writer-token-not-a-secret"
 // clients wrote, and the record's curl and every command the proxy's start was asked to start.
 type writerTokenDial struct {
 	err    error
-	stderr testlog.Buffer
+	stderr logtest.Buffer
 	curl   string
 
 	mu      sync.Mutex

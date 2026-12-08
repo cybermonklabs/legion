@@ -10,12 +10,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // The tests of an incomplete merge snapshot (record.Merge.Complete): a merge a release before
@@ -97,15 +98,15 @@ func (r *waitRig) snapshotIs(key string, want record.Merge, why string) {
 }
 
 // logTo gives the rig's engine a log of its own, and answers it.
-func (r *waitRig) logTo() *testlog.Buffer {
-	logged := &testlog.Buffer{}
+func (r *waitRig) logTo() *logtest.Buffer {
+	logged := &logtest.Buffer{}
 	r.engine.log = slog.New(slog.NewTextHandler(logged, nil))
 	return logged
 }
 
 // logsAbout says whether logged holds a line at level that names issue and whose field key reads
 // value, as the text handler writes them (loggedLine).
-func logsAbout(logged *testlog.Buffer, level, issue, key, value string) bool {
+func logsAbout(logged *logtest.Buffer, level, issue, key, value string) bool {
 	return loggedLine(logged.String(), "level="+level, "issue="+issue+" ", key+"="+strconv.Quote(value)) != ""
 }
 

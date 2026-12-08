@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // renamedRepositoriesSeed writes a row under the old name sjawhar/legion in every field of the

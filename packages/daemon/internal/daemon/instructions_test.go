@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -23,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -170,9 +171,9 @@ func recordTree(t *testing.T, cfg config.Config, key string) {
 }
 
 // startLogging boots cfg's daemon over rt, logging to a buffer the test reads.
-func startLogging(t *testing.T, cfg config.Config, rt *composingRuntime) (*daemon, *testlog.Buffer) {
+func startLogging(t *testing.T, cfg config.Config, rt *composingRuntime) (*daemon, *logtest.Buffer) {
 	t.Helper()
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	return startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil))), logs
 }
 
@@ -408,7 +409,7 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 		t.Fatalf("config.Load: %v", err)
 	}
 	rt := newComposingRuntime(t)
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	o := fakeRuntime(rt, &built{})
 	o.environ = []string{}

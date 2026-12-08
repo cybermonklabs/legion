@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The durable consumer the admin gives the notification stream on the step-down cluster, the
@@ -129,7 +130,7 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	listed, err := config.ParseNATSServices("jsread/-/*=" + stepdownAccount + " stepdown/-/*=" + stepdownAccount)
 	require.NoError(t, err)
 	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	cluster := startCalloutCluster(t, keys, adminKey)
 	first := startReplica(t, cluster, keys, listed, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(metrics.New())}, Decide)
 

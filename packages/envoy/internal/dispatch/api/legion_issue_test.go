@@ -19,7 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The read of one issue's Legion state, GET /api/v1/issues/{key}/legion (dispatch://INFRA-4869):

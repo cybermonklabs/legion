@@ -9,9 +9,9 @@ These 20 packages of `packages/envoy` hold to [the rule above](a-test-in-a-packa
   `internal/dispatch/textversions`;
 
 - `internal/cmdtest`, `internal/contracts`, `internal/integration`, `internal/pglisten`,
-  `internal/testport`, `internal/textcheck`;
+  `internal/textcheck`;
 
-- `natsversion`, `natsversion/cmd/natsfloor`.
+- `natsversion`, `natsversion/cmd/natsfloor`, `testport`.
 
 The eleven of them whose tests open a database (architecture, duty, events, files, processes, redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager` or `storetest.Run`, and `storetest.DefaultParallel` says why it is 4.

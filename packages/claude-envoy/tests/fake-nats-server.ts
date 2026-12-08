@@ -41,7 +41,7 @@ function matches(pattern: string, subject: string): boolean {
  * asserts (`connections`, `liveConnections`) is the count it inflates. A fake on an address no
  * other server of the run listens on is out of its reach. Each fake names its own literal, or
  * takes the next of nextFakeHost's, rather than drawing one, so the tests carry no copy of the Go
- * tests' address rule (internal/testport's LoopbackIP).
+ * tests' address rule (packages/envoy/testport's LoopbackIP).
  */
 export function fakeHost(literal: string): string {
   return process.platform === "linux" ? literal : "127.0.0.1"

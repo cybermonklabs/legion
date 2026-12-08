@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 // signalled is the option, after natsauth.LogEvents, that sends on each channel once the handler
@@ -57,7 +58,7 @@ func notify(ch chan<- struct{}) {
 }
 
 // lockedBuffer is a log destination the connection's callback goroutine writes while the test reads.
-type lockedBuffer = testlog.Buffer
+type lockedBuffer = logtest.Buffer
 
 // wait fails t unless ch receives within 10s.
 func wait(t *testing.T, ch <-chan struct{}, what string, out *lockedBuffer) {
@@ -125,7 +126,7 @@ func fakeServer(t *testing.T, then string) string {
 // lines, in reply to its first PING; it returns the server's URL.
 func fakeServerAnswering(t *testing.T, answer string) string {
 	t.Helper()
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +438,7 @@ type proxy struct {
 // dropProxy is a proxy to upstream, closed with t.
 func dropProxy(t *testing.T, upstream string) *proxy {
 	t.Helper()
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

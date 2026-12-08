@@ -88,6 +88,13 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-filter-leaves-out-daemon-test-files-and-testdata
     '!packages/daemon/**/*_test.go',
     '!**/testdata/**',
+    'packages/envoy/fixtureenv/**',
+    'packages/envoy/githubtest/**',
+    'packages/envoy/logtest/**',
+    'packages/envoy/testnkeys/**',
+    'packages/envoy/testport/**',
+    'packages/envoy/testskip/**',
+    'packages/envoy/testtmp/**',
     'packages/envoy/testpool/**',
     'packages/envoy/natsurl/**',
     'packages/envoy/natsconn/**',

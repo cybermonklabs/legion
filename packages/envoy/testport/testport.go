@@ -1,11 +1,5 @@
-// Package testport is a loopback address that refuses every dial for as long as the test that
-// asked for it runs. A test that needs a peer that is not there takes one rather than the address
-// of a server or listener it closed: a freed port is any process's to take, and on a machine that
-// runs other tests beside this one another process took it and answered HTTP (dispatch://INFRA-3904).
-//
-// The daemon module keeps the same file at packages/daemon/internal/testport/testport.go. The two
-// are copies, not one package imported twice, for the reason packages/envoy/internal/testtmp gives:
-// Go's internal rule keeps each module from importing the other's. Change one and change the other.
+// Package testport holds loopback addresses and ports for Go tests. A peer that must
+// refuse every dial takes Refused, which holds its port bound without listening.
 package testport
 
 import (

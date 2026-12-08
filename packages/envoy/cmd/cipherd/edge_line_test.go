@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The edge's start line names BROKER_EDGE_URL and BROKER_EDGE_MACHINE_LOGIN_URL through redact.URL:

@@ -14,7 +14,7 @@ import (
 // an interrupted drop (datconnlimit = -2) and copies all its migrations. It uses ownServer so the
 // catalog update cannot invalidate a template another test process uses. ownServer's login,
 // postgres, is the cluster's bootstrap superuser, which Postgres requires for an update of
-// pg_database (ownServer itself skips outside CI through testdb.SkipOutsideCI when no local
+// pg_database (ownServer itself skips outside CI through testskip.SkipOutsideCI when no local
 // server can start).
 //
 // Control: remove "and datconnlimit <> -2" from makeTemplate's find, and testdb.DatabaseOn tries

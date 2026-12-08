@@ -10,14 +10,15 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func TestTheTestPostgresLoadsPgTextsearch(t *testing.T) {
 	if os.Getenv("DISPATCH_TEST_NO_CONTAINERS") == "1" {
-		testdb.SkipOutsideCI(t, "DISPATCH_TEST_NO_CONTAINERS=1: this box runs no test containers")
+		testskip.SkipOutsideCI(t, "DISPATCH_TEST_NO_CONTAINERS=1: this box runs no test containers")
 	}
 	if err := dockerHealth(t); err != nil {
-		testdb.SkipOutsideCI(t, "no usable Docker runtime: %v", err)
+		testskip.SkipOutsideCI(t, "no usable Docker runtime: %v", err)
 	}
 
 	t.Run("CI service settings", func(t *testing.T) {

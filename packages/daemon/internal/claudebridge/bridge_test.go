@@ -21,10 +21,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1700,7 +1701,7 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 }
 
 // lockedBuffer is a log the bridge's goroutines write while a test reads it.
-type lockedBuffer = testlog.Buffer
+type lockedBuffer = logtest.Buffer
 
 // deadlineMargin is how long before the test binary's deadline a wait of these tests gives up:
 // the time a row whose fact never came has to fail by name, and its cleanups to run, before go

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // watchRefusalBucket is the bucket the rows below watch.
@@ -95,7 +96,7 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 // binary's deadline.
 func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, KeyValue) (jetstream.KeyWatcher, error), options ...ConnectOption) (*Client, *heldWatch, <-chan watchBuilt) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny)
 	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed))}, options...)...)...)
 	if err != nil {

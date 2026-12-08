@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // stubSecrets is a `secrets` stand-in: it answers `get <NAME> --no-request` with a status and
@@ -475,7 +475,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 				stateDir := filepath.Join(t.TempDir(), "state")
 				providerDir := ProviderEnvDir(stateDir)
 				second := tc.entry(t, run.env, environ, providerDir)
-				var logged testlog.Buffer
+				var logged logtest.Buffer
 				_, err := MaterializeProviderKeys([]ProviderKey{{Env: "FILE_ENV", File: keyFile}, second}, stateDir, environ, slog.New(slog.NewTextHandler(&logged, nil)))
 
 				shown := strings.NewReplacer("{entry}", run.entry, "{name}", run.name)

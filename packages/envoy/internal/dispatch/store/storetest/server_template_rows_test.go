@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // The rows of this file call serverTemplate in this process, each on connections of its own: a
@@ -518,7 +519,7 @@ func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 // login (with inherit), so it can drop that role's databases and the role when it ends, on a server
 // where it is no superuser. Where the server refuses its login a role (no CREATEROLE), the row
 // skips outside CI and fails on GitHub Actions, whose login, postgres, is a superuser
-// (testdb.SkipOutsideCI).
+// (testskip.SkipOutsideCI).
 func TestASecondLoginMakesAndCopiesItsOwnTemplate(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)
@@ -532,7 +533,7 @@ func TestASecondLoginMakesAndCopiesItsOwnTemplate(t *testing.T) {
 	if _, err := admin.Exec(ctx, "create role "+role+" login createdb password '"+password+"'"); err != nil {
 		var pgError *pgconn.PgError
 		if errors.As(err, &pgError) && pgError.Code == "42501" {
-			testdb.SkipOutsideCI(t, "the server refuses the login %s a role of the row's own (%s), so the row has no second login", first, pgError.Message)
+			testskip.SkipOutsideCI(t, "the server refuses the login %s a role of the row's own (%s), so the row has no second login", first, pgError.Message)
 		}
 		t.Fatalf("make the login %s: %v", role, err)
 	}
@@ -620,7 +621,7 @@ func TestAWaitForTheTemplateLockEndsByItsEnd(t *testing.T) {
 // template; the row marks it invalid by hand, as such a drop leaves it; a second connection then
 // asks for it and must answer it made, the template must be valid, and a clone of it must succeed.
 // Only a superuser may write pg_database, so where its login is none the row skips outside CI and
-// fails on GitHub Actions, whose login, postgres, is a superuser (testdb.SkipOutsideCI).
+// fails on GitHub Actions, whose login, postgres, is a superuser (testskip.SkipOutsideCI).
 func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)
@@ -632,7 +633,7 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 		t.Fatalf("read whether the login %s is a superuser: %v", login, err)
 	}
 	if !superuser {
-		testdb.SkipOutsideCI(t, "the login %s is no superuser, and only a superuser may mark a database invalid by hand (update pg_database)", login)
+		testskip.SkipOutsideCI(t, "the login %s is no superuser, and only a superuser may mark a database invalid by hand (update pg_database)", login)
 	}
 	digest := rowDigest(t)
 	name := makeRowTemplate(t, rowTemplateConn(t, shared.server), s, digest)

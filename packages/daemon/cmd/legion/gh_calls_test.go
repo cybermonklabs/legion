@@ -16,11 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -65,7 +66,7 @@ exit $status
 type ghShimRun struct {
 	code           int
 	stdout, stderr string
-	log            *testlog.Buffer
+	log            *logtest.Buffer
 }
 
 // lines are the `legion_gh_calls` lines the container's log holds, decoded.
@@ -93,7 +94,7 @@ func ghCallLines(t *testing.T, log string) []map[string]any {
 // ghShim starts `legion gh args…` as legionCommand builds it, in dir with stdin, under the
 // stand-in shim, with the caller's standard error at callerErr (a file of the test's where it is
 // "", which the run then reads), and returns a wait for its end.
-func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin string, args ...string) (log *testlog.Buffer, wait func() ghShimRun) {
+func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin string, args ...string) (log *logtest.Buffer, wait func() ghShimRun) {
 	t.Helper()
 	shimDir, records := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(shimDir, "worker-shim"), []byte(ghShimScript), 0o600); err != nil {
@@ -119,7 +120,7 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 		t.Fatal(err)
 	}
 	_ = write.Close()
-	log = &testlog.Buffer{}
+	log = &logtest.Buffer{}
 	copied := make(chan struct{})
 	go func() {
 		defer close(copied)
@@ -814,7 +815,7 @@ func ghCountRequest(t *testing.T, method, host, path string) *http.Request {
 
 func ghCallForTest(t *testing.T, env map[string]string) *ghCallRecord {
 	t.Helper()
-	call, err := newGhCall(env, &testlog.Buffer{})
+	call, err := newGhCall(env, &logtest.Buffer{})
 	if err != nil {
 		t.Fatal(err)
 	}

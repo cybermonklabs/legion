@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // apiReachServers are the servers the rows of this file run on, each named with what it does with
@@ -91,8 +92,8 @@ func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
 }
 
 func edgeCannotSetABucketToRepublish(t *testing.T, image string, reaches bool) {
-	edgeSeed, edgeKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	edge := edge(t, "m", "PRIV")
 	ctr, uri := testnats.StartImageConfig(t, image, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
@@ -214,9 +215,9 @@ func TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI(t *testing.T) 
 }
 
 func edgeHoldsNoDirectGet(t *testing.T, image string, reaches bool) {
-	edgeSeed, edgeKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	_, uri := testnats.StartImageConfig(t, image, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
@@ -392,10 +393,10 @@ func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
 }
 
 func edgePushConsumerOnTheAPI(t *testing.T, image string, reaches bool) {
-	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
-	otherSeed, otherKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	sharedSeed, sharedKey := testnkeys.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
+	otherSeed, otherKey := testnkeys.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	everything := []string{">"}
 	_, uri := testnats.StartImageConfig(t, image, twoAccountsConfig(
@@ -580,9 +581,9 @@ func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *
 }
 
 func pushConsumersHeartbeatOnTheAPI(t *testing.T, image string, reaches bool) {
-	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	sharedSeed, sharedKey := testnkeys.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	_, uri := testnats.StartImageConfig(t, image, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
@@ -664,9 +665,9 @@ func TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete(t *testing.T) {
 }
 
 func pullStatusAndAckAnswerOnTheAPI(t *testing.T, image string, reaches bool) {
-	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	sharedSeed, sharedKey := testnkeys.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	_, uri := testnats.StartImageConfig(t, image, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},

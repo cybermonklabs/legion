@@ -32,11 +32,12 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/config"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // The listener's start on NATS (Phase 5: connectListenerBus, which dials and reconciles the stream)
@@ -716,8 +717,8 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			run := newListenerStartRun(t)
-			seed, public := testnats.User(t)
-			_, fallback := testnats.User(t)
+			seed, public := testnkeys.User(t)
+			_, fallback := testnkeys.User(t)
 			server, uri := testnats.StartConfig(t, row.refusing(public, fallback), []string{"-js"}, true)
 			start, clock := heldStart(t, seed)
 			base := serveStartRoutes(t, start)
@@ -781,8 +782,8 @@ type edgeStartServer struct {
 func startEdgeStartServer(t *testing.T, authorization func(public, fallback string) string) edgeStartServer {
 	t.Helper()
 	var rig edgeStartServer
-	rig.seed, rig.public = testnats.User(t)
-	_, rig.fallback = testnats.User(t)
+	rig.seed, rig.public = testnkeys.User(t)
+	_, rig.fallback = testnkeys.User(t)
 	rig.server, rig.uri = testnats.StartConfig(t, authorization(rig.public, rig.fallback), []string{"-js"}, true)
 	owner, err := bus.ConnectOwningStream([]string{rig.uri}, bus.WithName("stream-owner"))
 	if err != nil {
@@ -798,8 +799,8 @@ func startEdgeStartServer(t *testing.T, authorization func(public, fallback stri
 func startResponderEdgeServer(t *testing.T) (edgeStartServer, *streamResponder) {
 	t.Helper()
 	var rig edgeStartServer
-	rig.seed, rig.public = testnats.User(t)
-	_, rig.fallback = testnats.User(t)
+	rig.seed, rig.public = testnkeys.User(t)
+	_, rig.fallback = testnkeys.User(t)
 	rig.server, rig.uri = testnats.StartConfig(t, nkeyAuthorization(rig.fallback, nkeyUser(rig.public)), nil, true)
 	return rig, startStreamResponder(t, rig.uri, 2)
 }
@@ -954,8 +955,8 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 	t.Run("a stream the server does not hold ends the start at once", func(t *testing.T) {
 		t.Parallel()
 		run := newListenerStartRun(t)
-		seed, public := testnats.User(t)
-		_, fallback := testnats.User(t)
+		seed, public := testnkeys.User(t)
+		_, fallback := testnkeys.User(t)
 		_, uri := testnats.StartConfig(t, nkeyAuthorization(fallback, nkeyUser(public)), []string{"-js"}, true)
 		cfg, edge := edgeStartRun(t, uri)
 		start, clock := heldStart(t, seed)
@@ -1250,8 +1251,8 @@ func TestTheListenerStartConnectsOnceTheServersHaveReloaded(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			run := newListenerStartRun(t)
-			seed, public := testnats.User(t)
-			_, fallback := testnats.User(t)
+			seed, public := testnkeys.User(t)
+			_, fallback := testnkeys.User(t)
 			cluster := testnats.StartClusterConfig(t, 3, nkeyAuthorization(fallback))
 			forwarder := startRotatingForwarder(t, cluster.URLs())
 			start, clock := heldStart(t, seed)
@@ -1327,8 +1328,8 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 	t.Run("a credential the server never admits ends the listener at the bound", func(t *testing.T) {
 		t.Parallel()
 		run := newListenerStartRun(t)
-		seed, public := testnats.User(t)
-		_, fallback := testnats.User(t)
+		seed, public := testnkeys.User(t)
+		_, fallback := testnkeys.User(t)
 		server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback), []string{"-js"}, true)
 		start, clock := heldStartWaiting(t, seed, shortCredentialWait)
 		run.beginStep(config.Service{MachineID: "start-bound", NATSURLs: []string{uri}, NATSReplicas: 1}, nil, start, clock, testnats.SeedOnly(seed))
@@ -1348,7 +1349,7 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 	t.Run("a port where nothing listens ends the start after main's ten tries", func(t *testing.T) {
 		t.Parallel()
 		run := newListenerStartRun(t)
-		seed, _ := testnats.User(t)
+		seed, _ := testnkeys.User(t)
 		start, clock := heldStart(t, seed)
 		cfg := config.Service{MachineID: "start-refused-port", NATSURLs: []string{"nats://" + testport.Refused(t)}, NATSReplicas: 1}
 		run.begin(cfg, nil, start, clock)

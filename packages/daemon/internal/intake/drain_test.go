@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -27,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -96,7 +97,7 @@ func (c *transactions) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryE
 
 // warnings keeps every log line at warn or above the consumer and the handlers write, one JSON
 // object a line, so the row reads each line's message and fields as slog wrote them.
-type warnings = testlog.Buffer
+type warnings = logtest.Buffer
 
 // A repository Legion works in carries far more GitHub events than Legion's own pull requests:
 // other pull requests opened and pushed to, their reviews and CI settlements, and every workflow

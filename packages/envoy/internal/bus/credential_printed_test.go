@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // takingListener is the address of a loopback listener that takes connections and answers none,
@@ -394,7 +395,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		seeded, err := Dial("printed-seed-refused", []string{seedURL}, lookupOf(map[string]string{NkeySeedEnvVar: seed}), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer seeded.Close()
-		_, other := testnats.User(t)
+		_, other := testnkeys.User(t)
 		server.Restart(t, fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ { nkey: %q } ]\n}\n", other))
 		requireLogged("the refused seed's disconnect, refusal and close",
 			[2]string{"printed-seed-refused", "envoy nats disconnected"}, [2]string{"printed-seed-refused", "envoy nats async error"},

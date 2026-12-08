@@ -24,11 +24,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // openPTY opens a pseudo-terminal: the controller, the side a terminal emulator writes what a
@@ -354,7 +354,7 @@ func TestStopsOnRetriesWhenReadyInputDisappears(t *testing.T) {
 
 // requireKernel ends t where this machine's kernel lacks the behaviour needs names, which t
 // proves the prompt with, as a probe found it (has, found): it skips t, and fails it under
-// GITHUB_ACTIONS, whose runners run Linux, which has it (testdb.SkipOutsideCI). Either way it
+// GITHUB_ACTIONS, whose runners run Linux, which has it (testskip.SkipOutsideCI). Either way it
 // first writes what the probe found to stderr, whether the kernel has it or not, as one line
 // that starts "kernel probe:". go test shows that line wherever it shows the test binary's
 // output: with -v or -json, for a package that fails, and for the binary run directly. A passing
@@ -367,7 +367,7 @@ func requireKernel(t *testing.T, has bool, needs, found string) {
 	}
 	_, _ = fmt.Fprintf(os.Stderr, "kernel probe: %s needs %s; this kernel %s, so it %s\n", t.Name(), needs, found, verdict)
 	if !has {
-		testdb.SkipOutsideCI(t, "this kernel lacks what the test needs, %s: it %s", needs, found)
+		testskip.SkipOutsideCI(t, "this kernel lacks what the test needs, %s: it %s", needs, found)
 	}
 }
 

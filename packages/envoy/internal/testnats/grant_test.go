@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestTheGrantFixturesNameTheMachine(t *testing.T) {
@@ -40,7 +41,7 @@ func TestTheGrantFixturesNameTheMachine(t *testing.T) {
 // publishes anything; a client with no credential is refused.
 func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	t.Parallel()
-	seed, public := User(t)
+	seed, public := testnkeys.User(t)
 	granted := StartGranted(t, GrantedUser{Public: public, Grant: Grant{
 		Publish:   GrantRules{Allow: []string{"allowed.>"}},
 		Subscribe: GrantRules{Allow: []string{"_INBOX.>"}},

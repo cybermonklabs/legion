@@ -19,8 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // teardownEndChildEnv selects TestTheTeardownEndsAtItsBoundChild in a child of this test binary.

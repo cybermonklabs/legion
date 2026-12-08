@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // testnatsTestParallelism is how many of this package's tests, and of a test's parallel subtests,
@@ -744,7 +745,7 @@ func TestTheMonitorURLAnswersVarz(t *testing.T) {
 // comes back from that Grant's own reload.
 func TestASecondGrantWaitsForItsOwnReload(t *testing.T) {
 	t.Parallel()
-	_, public := User(t)
+	_, public := testnkeys.User(t)
 	grant := StartNkeyGranted(t, public, "first.>")
 	grant.Grant(t, "second.>")
 
@@ -766,7 +767,7 @@ func TestASecondGrantWaitsForItsOwnReload(t *testing.T) {
 // with no credential still refused.
 func TestARefusedReloadAnswersWithTheServersReasonAndKeepsTheOldConfiguration(t *testing.T) {
 	t.Parallel()
-	seed, public := User(t)
+	seed, public := testnkeys.User(t)
 	server, uri := StartConfig(t, publishGrantConfig(public, []string{"first.>"}), []string{"-js"}, false)
 
 	err := server.Reload(t, publishGrantConfig(public, []string{"not..a.subject"}))
@@ -850,7 +851,7 @@ const reloadRequestStep = time.Minute
 // go once nats-server subscribes to the prefix before it hands the prefix out.
 func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 	t.Parallel()
-	seed, public := User(t)
+	seed, public := testnkeys.User(t)
 	grant := func(n int) string {
 		return publishGrantConfig(public, []string{"$JS.API.>", "_INBOX.>", fmt.Sprintf("reload%d.>", n)})
 	}
@@ -1101,7 +1102,7 @@ func (unansweredConn) Write(b []byte) (int, error) { return len(b), nil }
 // it has read everything before it, and not for a count of messages the server never reaches.
 func TestAReloadAfterATraceOnlyMessageTheServerDropsStillReloads(t *testing.T) {
 	t.Parallel()
-	seed, public := User(t)
+	seed, public := testnkeys.User(t)
 	grant := func(subjects ...string) string { return publishGrantConfig(public, subjects) }
 	server, uri := StartConfig(t, grant("traced.>"), []string{"-js"}, false)
 	conn, err := AwaitConnectSeed(t, uri, seed)
@@ -1137,7 +1138,7 @@ func TestAReloadAfterATraceOnlyMessageTheServerDropsStillReloads(t *testing.T) {
 // again once the server restarts on the first.
 func TestARestartServesItsNewConfiguration(t *testing.T) {
 	t.Parallel()
-	seed, public := User(t)
+	seed, public := testnkeys.User(t)
 	granted := SubscribeGrantConfig(public, "granted.>")
 	server, uri := StartConfig(t, granted, []string{"-js"}, false)
 	subscribe := func() error {
@@ -1175,7 +1176,7 @@ func TestARestartServesItsNewConfiguration(t *testing.T) {
 // has no JetStream, whatever a server started by another helper has.
 func TestStartConfigRunsTheArgumentsItWasGivenAndNoOther(t *testing.T) {
 	t.Parallel()
-	seed, public := User(t)
+	seed, public := testnkeys.User(t)
 	config := fmt.Sprintf("authorization {\n  users: [ { nkey: %q } ]\n}\n", public)
 	server, uri := StartConfig(t, config, []string{"-DV"}, false)
 	conn, err := AwaitConnectSeed(t, uri, seed)
@@ -1387,7 +1388,7 @@ func TestFrozenRepliesKeepAPublishAndHoldItsAcknowledgement(t *testing.T) {
 // report the same refusal later.
 func TestTheAnonymousWaitRefusesAServerThatRefusesAnyone(t *testing.T) {
 	t.Parallel()
-	_, public := User(t)
+	_, public := testnkeys.User(t)
 	uri := StartNkeyAuthorized(t, public)
 	wait := &fatalRecorder{TB: t}
 	done := make(chan struct{})

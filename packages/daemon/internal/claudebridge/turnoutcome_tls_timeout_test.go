@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -24,7 +24,7 @@ import (
 // handshake timeout as its event, with neither the boot token the report carries nor its path.
 func TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the package variable turnTLSTimeouts.
-	var stderr testlog.Buffer
+	var stderr logtest.Buffer
 	dir := t.TempDir()
 	previous := turnTLSTimeouts
 	turnTLSTimeouts = &tlstimeout.Recorder{

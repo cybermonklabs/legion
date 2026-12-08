@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The task relay's interval and lookup wait in these rows: short, so a row that waits for the
@@ -793,7 +794,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 
 	t.Run("the listener serves", func(t *testing.T) {
 		const machineID = "task-relay-ungranted"
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		grant := testnats.StartNkeyGranted(t, public, listenerGrantWithoutTaskBucket(machineID)...)
 		listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), grant.URL, machineID, "NATS_NKEY_SEED="+seed)
 		t.Cleanup(func() {
@@ -835,7 +836,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 
 	t.Run("once an interval", func(t *testing.T) {
 		const interval = 300 * time.Millisecond
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		grant := testnats.StartNkeyGranted(t, public, listenerGrantWithoutTaskBucket("test-machine")...)
 		t.Setenv("NATS_NKEY_SEED", seed)
 		client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1))
@@ -906,9 +907,9 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 	// The burst: 40 keys of 64 KiB each.
 	const burstKeys, burstValueBytes = 40, 64 << 10
 	claim := "legion-infra-infra-2811-1-implementer"
-	listenerSeed, listenerKey := testnats.User(t)
-	writerSeed, writerKey := testnats.User(t)
-	sessionSeed, sessionKey := testnats.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	writerSeed, writerKey := testnkeys.User(t)
+	sessionSeed, sessionKey := testnkeys.User(t)
 	listener := natsgrant.Listener(machineID)
 	// The writer's grant: JetStream's account info, which nats.go asks before it creates a bucket,
 	// then the bucket's writes, and the reply inboxes the listener's user subscribes too.

@@ -27,10 +27,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testport"
+	"github.com/sjawhar/envoy/testtmp"
 )
 
 // peerRequest is one connection fakeHelperWithPids answered: the pid the kernel names for its

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // relayRefusedReplyLine is the line the relay writes for a reply whose subject names another
@@ -46,7 +47,7 @@ type sessionUser struct {
 
 func newSessionUser(t *testing.T, prefix string) *sessionUser {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	return &sessionUser{id: prefix + id.New(), seed: seed, public: public}
 }
 

@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -41,7 +41,7 @@ func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing
 		Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
 		Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 	}
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(&logs, nil)), quickAppMints()); err != nil {
 		t.Fatalf("boot = %v, want the daemon serving with a token manager of its own", err)
 	}

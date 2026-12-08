@@ -1,13 +1,6 @@
-// Package fixtureenv is what a test takes out of its own process's environment and what puts it
-// back: the module's one place for a helper that changes a variable the test process reads, so a
-// test that needs a variable gone leaves the process as it found it. It is an ordinary package
-// rather than a _test.go file because a command is package main and can import no other package's
-// test helpers, the reason packages/envoy/internal/cmdtest gives for itself.
-//
-// The daemon module's package of the same name
-// (packages/daemon/internal/fixtureenv) holds Unset too, besides the guards that keep that
-// module's git and jj off a Legion pod's own workspace. The two are separate packages because
-// Go's internal rule reads a path prefix, so neither module can import the other's.
+// Package fixtureenv changes a variable in a test process's environment and puts
+// back its previous value when the test ends. Both Go modules use its Unset helper.
+// It is an ordinary package so command packages can import it too.
 package fixtureenv
 
 import (

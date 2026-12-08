@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A send of the core subscription begun while its connection reconnects gives no verdict. sendCore
@@ -39,7 +40,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 		subject = "notifications.>"
 		queue   = "send-core-reconnect"
 	)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	refusing := testnats.SubscribeGrantConfig(public, "_INBOX.>")
 	granting := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, refusing, []string{"-DV", "-js"}, false)
@@ -153,7 +154,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 		queue   = "send-core-reconnected"
 		topic   = "notifications.team.send-core-reconnected"
 	)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	granting := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granting, []string{"-DV", "-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -247,7 +248,7 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 		queue   = "send-core-drain-reconnect"
 		topic   = "notifications.team.send-core-drain-reconnect"
 	)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	granting := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granting, []string{"-DV", "-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -331,7 +332,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 		queue   = "send-core-late-callback"
 		topic   = "notifications.team.send-core-late-callback"
 	)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	granting := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granting, []string{"-DV", "-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -442,7 +443,7 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 		subject = "notifications.>"
 		queue   = "send-core-dropped"
 	)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	granting := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granting, []string{"-DV", "-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)

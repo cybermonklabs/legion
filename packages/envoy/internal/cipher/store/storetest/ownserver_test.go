@@ -16,8 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
+	"github.com/sjawhar/envoy/testtmp"
 )
 
 // ownServerPort is the port a server of ownServer's is told. It binds no TCP port, since the
@@ -30,7 +31,7 @@ const ownServerPort = 5432
 // such as one that holds a lock every broker test binary on a shared server takes. The programs
 // are initdb and postgres (serverPrograms), which TestMain finds once for the test binary. A
 // program that is missing, or a process that runs as root, which both programs refuse, skips t,
-// naming it, and fails t on GitHub Actions (testdb.SkipOutsideCI).
+// naming it, and fails t on GitHub Actions (testskip.SkipOutsideCI).
 //
 // The data directory, data under t.TempDir(), is a copy of the test binary's one untouched data
 // directory, which TestMain has initdb make before any test runs (main_test.go), with trust
@@ -69,7 +70,7 @@ func ownServer(t *testing.T) url.URL {
 	t.Helper()
 	var unavailable serverUnavailable
 	if errors.As(ownServerErr, &unavailable) {
-		testdb.SkipOutsideCI(t, "%s", unavailable)
+		testskip.SkipOutsideCI(t, "%s", unavailable)
 	}
 	if ownServerErr != nil {
 		t.Fatal(ownServerErr)
@@ -146,7 +147,7 @@ func ownServer(t *testing.T) url.URL {
 
 // serverUnavailable is why no Postgres server of a test's own can start on this machine: a server
 // program missing, or a process that runs as root, which both programs refuse. ownServer skips its
-// test with it, and fails the test with it on GitHub Actions (testdb.SkipOutsideCI), where an
+// test with it, and fails the test with it on GitHub Actions (testskip.SkipOutsideCI), where an
 // error of any other kind fails the test everywhere.
 type serverUnavailable string
 

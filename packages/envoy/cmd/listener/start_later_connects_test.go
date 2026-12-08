@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // laterStepWatchdog bounds, on the start's clock (heldFinish), each connect of the held tests
@@ -43,7 +44,7 @@ const mainsTenTries = 10 * time.Second
 // (heldStart), and each wait is the one the connect asked for.
 func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	start, clock := heldStart(t, seed)
 	start.once.Do(func() { start.began = clock.fake.Now().Add(-listenerCredentialWait + 500*time.Millisecond) })
 	cfg := config.Service{MachineID: "start-near-the-bound", NATSURLs: []string{"nats://" + testport.Refused(t)}, NATSReplicas: 1}
@@ -82,8 +83,8 @@ func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T
 // clock (heldStart), and the server reloads while the lane's connect waits.
 func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
-	_, fallback := testnats.User(t)
+	seed, public := testnkeys.User(t)
+	_, fallback := testnkeys.User(t)
 	server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback), []string{"-js"}, true)
 	cfg := config.Service{MachineID: "start-later-step", NATSURLs: []string{uri}, NATSReplicas: 1}
 	start, clock := heldStart(t, seed)
@@ -203,8 +204,8 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 					late.client.Close()
 				}
 			})
-			seed, public := testnats.User(t)
-			_, fallback := testnats.User(t)
+			seed, public := testnkeys.User(t)
+			_, fallback := testnkeys.User(t)
 			server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback, nkeyUser(public)), []string{"-js"}, true)
 			cfg := config.Service{MachineID: "start-later-connects", NATSURLs: []string{uri}, NATSReplicas: 1}
 			start, clock := heldStart(t, seed)
@@ -281,7 +282,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 // credential on the same terms (natsStart.refusedCredential).
 func TestTheStartsLastLineNamesTheCredentialOnlyAfterARefusal(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	environment := testnats.SeedOnly(seed)
 	start := newNATSStart(listenerCredentialWait)
 	failed := errors.New("ensure stream ENVOY_NOTIFICATIONS: ENVOY_NATS_REPLICAS=3: replicas > 1 not supported in non-clustered mode")

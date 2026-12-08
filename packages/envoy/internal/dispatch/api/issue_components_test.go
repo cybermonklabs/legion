@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // componentTreeFiles is the fixture model: legion contains daemon (which contains workspace)
@@ -530,7 +530,7 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 // they can hold an earlier transaction's calls but change inside this one only by its own.
 // Postgres lets a session set track_functions only where its login is a superuser or holds that
 // right, so the test skips without it, except on GitHub Actions, where it fails
-// (testdb.SkipOutsideCI).
+// (testskip.SkipOutsideCI).
 func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{
@@ -553,7 +553,7 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	if _, err := conn.Exec(ctx, `set track_functions = 'pl'`); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
-			testdb.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
+			testskip.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
 		}
 		t.Fatalf("count the calls of plpgsql functions: %v", err)
 	}

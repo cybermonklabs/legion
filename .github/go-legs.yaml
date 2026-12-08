@@ -121,7 +121,6 @@ packages/daemon:
       - internal/claudelaunch
       - internal/envlisting
       - internal/phase
-      - internal/testport
       - internal/reviewround
       - internal/promptrefs
       - internal/volumestat
@@ -143,8 +142,6 @@ packages/daemon:
       - internal/testbinary
       - internal/testbuild
       - internal/testdoc
-      - internal/testlog
-      - internal/testnkeys
       - internal/testtypes
       - internal/tlsalert
       - internal/treelifecycle
@@ -421,7 +418,7 @@ packages/envoy:
       - natsversion                             # 1 s
       - internal/oidc/oidctest
       - internal/contracts
-      - internal/testtmp
+      - testtmp
       - going
       - internal/cmdtest
       - internal/testpg/testdb
@@ -455,7 +452,7 @@ packages/envoy:
       - internal/verify
       - roleholder
       - internal/metrics
-      - internal/testport
+      - testport
       - natsversion/cmd/natsfloor
       - steprecord
       - internal/ctxlock
@@ -472,12 +469,14 @@ packages/envoy:
       - internal/bus/bustest
       - internal/docnumbers
       - internal/dpopproof
-      - internal/fixtureenv
+      - fixtureenv
       - internal/githubappjwt
-      - internal/githubtest
+      - githubtest
       - internal/id
       - internal/kvchunk/kvchunktest
-      - internal/logtest
+      - logtest
+      - testnkeys
+      - testskip
       - internal/ordertest
       - internal/pgmigrate/cmd/edited-migrations
       - internal/redirects

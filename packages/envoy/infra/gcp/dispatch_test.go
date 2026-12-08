@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -863,7 +863,7 @@ func TestDispatchRequiresATailscaleProviderOnlyWithAFrontDoor(t *testing.T) {
 // (TestDispatchRefusesABadNatsURLOnceItResolves).
 func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	lower := strings.ToLower(seed)
 	digest := "@sha256:" + strings.Repeat("0", 64)
 	for _, row := range []struct {
@@ -988,7 +988,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 // one in its own name.
 func TestDispatchRefusesASeedInTheComponentName(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct {
 		name     string
 		dispatch string
@@ -1016,7 +1016,7 @@ func TestDispatchRefusesASeedInTheComponentName(t *testing.T) {
 // reached, and names natsUrl there too, since the pods would be dialling themselves.
 func TestDispatchRefusesABadNatsURLOnceItResolves(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	rows := []struct {
 		name, url, want string
 		// inCluster rows go through the component alone: gcp.DispatchListenerEnvError renders
@@ -1061,7 +1061,7 @@ func TestDispatchRefusesABadNatsURLOnceItResolves(t *testing.T) {
 // never echoes the value.
 func TestDispatchRefusesASeedInDatabaseWaitsFor(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	args := dispatchArgs()
 	args.DatabaseWaitsFor = pulumi.String(seed)
 

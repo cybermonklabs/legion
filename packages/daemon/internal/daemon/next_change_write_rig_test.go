@@ -21,9 +21,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
 // doneByChecksProxy is the rig's proxy between the daemon's Dispatch client and the scratch
@@ -32,7 +33,7 @@ import (
 // watches (dispatch.Client.SetStatusMarked, POST /api/v2/issues/{key}/status-writes), which it
 // answers as the test chose (markedReply). It keeps each status write of that issue, marked or on
 // PATCH, in the order it was sent (writesOf).
-// It serves at a loopback address of its own (testnats.ListenLoopback, docs/testing.md) with
+// It serves at a loopback address of its own (testport.ListenLoopback, docs/testing.md) with
 // keep-alives off, so the daemon's client sends every request on a connection of its own:
 // net/http's transport sends a request that carries an Idempotency-Key again, unasked, when a
 // connection it reused breaks before the answer, and that second send would hide the break from the
@@ -130,7 +131,7 @@ func newDoneByChecksProxy(t *testing.T, dispatchURL string) *doneByChecksProxy {
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}}
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the rig's proxy to Dispatch: %v", err)
 	}

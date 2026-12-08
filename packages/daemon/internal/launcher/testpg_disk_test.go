@@ -21,8 +21,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testskip"
+	"github.com/sjawhar/envoy/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -61,7 +62,7 @@ type pgDiskRig struct {
 // newPGDiskRig serves the test's own cluster with the script's `ensure`, as the launcher's first
 // attempt does, and stops it when the test ends. Where the machine has no server for the script to
 // run, it skips the test in one line naming what is missing, and fails it in that line under
-// GITHUB_ACTIONS (skipOutsideCI): the race leg that runs this package installs the server.
+// GITHUB_ACTIONS (testskip.SkipOutsideCI): the race leg that runs this package installs the server.
 func newPGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
 	path := t.TempDir()
@@ -77,10 +78,10 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		}
 	}
 	if len(missing) > 0 {
-		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
+		testskip.SkipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
 	if out, err := exec.Command(testPGProgram, "check").CombinedOutput(); err != nil {
-		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
+		testskip.SkipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
 			testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
 	}
 	superuser, err := exec.Command("id", "-un").Output()
@@ -648,11 +649,11 @@ func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) 
 }
 
 // requireUserNamespaces skips a test whose process of another mount namespace (foreignHolder)
-// this machine cannot start, and fails it under GITHUB_ACTIONS (skipOutsideCI).
+// this machine cannot start, and fails it under GITHUB_ACTIONS (testskip.SkipOutsideCI).
 func requireUserNamespaces(t *testing.T) {
 	t.Helper()
 	if out, err := exec.Command("unshare", "-Urm", "true").CombinedOutput(); err != nil {
-		skipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which CI's race leg 4 allows (its sysctl step): unshare -Urm true: %v: %s",
+		testskip.SkipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which CI's race leg 4 allows (its sysctl step): unshare -Urm true: %v: %s",
 			err, strings.TrimSpace(string(out)))
 	}
 }

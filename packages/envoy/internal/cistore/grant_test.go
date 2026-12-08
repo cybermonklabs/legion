@@ -10,10 +10,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A listener with the GitHub webhook route opens the CI store under its hub grant
@@ -21,8 +22,8 @@ import (
 // every read the line makes is one that grant holds. A read the grant refuses waits out its request
 // and leaves a WARN from the row with record_unread, which this row fails.
 func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testing.T) {
-	storeSeed, storePublic := testnats.User(t)
-	adminSeed, adminPublic := testnats.User(t)
+	storeSeed, storePublic := testnkeys.User(t)
+	adminSeed, adminPublic := testnkeys.User(t)
 	listener := natsgrant.WebhookListener("cistore-grant")
 	dispatch := natsgrant.Dispatch("cistore-grant-dispatch")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(

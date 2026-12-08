@@ -22,7 +22,7 @@
 // imports, and the grants that matter are that release's, not this head's nor the listener's
 // commit's.
 //
-// The server listens at a loopback address of its own (testnats.LoopbackIP), its client and
+// The server listens at a loopback address of its own (testport.LoopbackIP), its client and
 // monitoring ports each the kernel's pick, read back from its log (docs/testing.md). It starts
 // once; the seams one check alone uses, such as an outage of the server, are added by that
 // check's piece.
@@ -48,12 +48,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -170,7 +170,7 @@ type rigNATS struct {
 func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) *rigNATS {
 	t.Helper()
 	n := &rigNATS{t: t, binary: binary, dir: t.TempDir(), grants: grants, log: filepath.Join(logDir, "nats.log"),
-		host: testnats.LoopbackIP().String()}
+		host: testport.LoopbackIP().String()}
 	var listenerSeed, daemonSeed string
 	listenerSeed, n.listenerPublic = testnkeys.User(t)
 	daemonSeed, n.daemonPublic = testnkeys.User(t)
@@ -251,7 +251,7 @@ func (n *rigNATS) start() {
 	if err != nil {
 		t.Fatalf("open the nats-server's log %s: %v", n.log, err)
 	}
-	output := &testlog.Buffer{}
+	output := &logtest.Buffer{}
 	cmd := exec.Command(n.binary, "-c", config)
 	cmd.Stdout = io.MultiWriter(logFile, output)
 	cmd.Stderr = cmd.Stdout

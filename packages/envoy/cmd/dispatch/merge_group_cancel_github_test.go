@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // groupCancelApp is one GitHub App of the fake: its name in the fake's record, the client ID its

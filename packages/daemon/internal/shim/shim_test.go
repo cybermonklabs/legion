@@ -24,6 +24,10 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -33,8 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -87,7 +89,7 @@ func fakeOMPCopyRefusal() error {
 // fakeOMPEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test is
 // what holds the refusal.
 func TestAProcessStartedAsTheFakeOMPStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, fakeOMPEnv)
+	publicfixtureenv.Unset(t, fakeOMPEnv)
 	if err := fakeOMPCopyRefusal(); err != nil {
 		t.Fatalf("with %s unset: %v, want no refusal", fakeOMPEnv, err)
 	}
@@ -658,7 +660,7 @@ func (c *fakeClock) idle(t *testing.T) {
 
 // syncBuffer is the shim's log: what the pane shows.
 type syncBuffer struct {
-	testlog.Buffer
+	logtest.Buffer
 }
 
 func newSyncBuffer() *syncBuffer { return &syncBuffer{} }

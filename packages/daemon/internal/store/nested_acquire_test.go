@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // refusalBound is how long a connection is allowed to be asked for before the test calls the
@@ -144,7 +144,7 @@ func served(t *testing.T, pool *Pool, caller context.Context, who string) {
 
 // refusalsLogged fails the test unless the log holds exactly want refusals, each with a stack that
 // names this test, which is what names the path to repair.
-func refusalsLogged(t *testing.T, logged *testlog.Buffer, want int) {
+func refusalsLogged(t *testing.T, logged *logtest.Buffer, want int) {
 	t.Helper()
 	lines := refusals(logged.String())
 	if len(lines) != want {

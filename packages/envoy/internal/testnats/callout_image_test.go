@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The image fixture is the in-process callout fixture on the nats-server image the hub deploys: a
@@ -13,7 +14,7 @@ import (
 // is admitted without a request.
 func TestTheImageFixtureSendsUnknownClientsToTheService(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
-	staticSeed, staticKey := testnats.User(t)
+	staticSeed, staticKey := testnkeys.User(t)
 	url := testnats.StartImageWithCallout(t, keys, testnats.StaticUser{
 		NKey: staticKey, Publish: []string{"example.>"}, Subscribe: []string{"example.>"},
 	})

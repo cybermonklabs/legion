@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // cutStream is the three-copy stream the create rows make.
@@ -440,7 +441,7 @@ func connectWithoutJetStream(t testing.TB, uri, who string) *natsgo.Conn {
 // itself draws no answer.
 func TestARefusedBucketCreateFailsNamingTheRefusalAfterItsOneSend(t *testing.T) {
 	t.Parallel()
-	seed, public := User(t)
+	seed, public := testnkeys.User(t)
 	uri := StartNkeyDenied(t, public, "$JS.API.STREAM.CREATE.>")
 	conn, err := AwaitConnectSeed(t, uri, seed)
 	if err != nil {
