@@ -45,7 +45,6 @@ func newRoleClaimProcessRig(t *testing.T, sessionID string) *roleClaimProcessRig
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions}))
-	holdDeliveryBounds(deps.delivery)
 	registerInstance(t, sessions, sessionID, holdingProcess)
 	logs := &bytes.Buffer{}
 	return &roleClaimProcessRig{

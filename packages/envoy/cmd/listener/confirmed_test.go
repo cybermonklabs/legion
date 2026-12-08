@@ -13,7 +13,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -68,7 +67,7 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 //
 // The delivery configuration a route runs a kept-lane drain on: a config over d's stores with
 // the dedupe cache and the attempt cache the drain judges a forward against (beforeForward),
-// startRoleForward over d's client on the real clock as the forward, a logger, a delivered counter, the drain's
+// startRoleForward over d's client as the forward, a logger, a delivered counter, the drain's
 // kept-expired, dead-letter and undecodable counters, the dead letter's publish as main.go sets
 // it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards) and the
 // listener's clock, time.Now as main.go sets it. POST /v1/roles/set hands this config to the
@@ -84,6 +83,16 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 // through session.SessionRegistry.Windows) and the registration route when it reads whether the
 // session was live (listenerDeps.registerPass), so a test's routes and its registry are held to
 // one window with nothing to keep in step by hand.
+//
+// The configuration's own bounds are held on a clock nothing moves (holdDeliveryBounds), set
+// before anything copies the configuration, and the forward is built on it: a takeover or
+// handover record's write window (takeoverRecordWindow), each holder and claim read bound
+// (roleHolderReadTimeout), a keep's and each forward's window (roleKeepPublishWindow,
+// roleForwardTimeout) and the kept lane's holder resolutions and handovers (roleKeepHolderWindow,
+// roleKeepHandoverWindow) end no work a row needs answered because the machine is slow. Its pauses
+// still run on the real clock (heldBounds). A row whose verdict needs one of those bounds to end
+// puts a clocktest.Fake of its own in d.delivery.clock, with the forward built again on it where
+// the bound is a forward's, and moves that fake past the bound.
 func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	t.Helper()
 	cache := dedupe.New(10 * time.Minute)
@@ -98,7 +107,6 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	})
 	d.delivery = &listenerDeliveryHandlerConfig{
 		client:              d.client,
-		forwardRole:         startRoleForward(d.client, clock.Real()),
 		registry:            d.registry,
 		sessions:            d.sessions,
 		dedupeCache:         cache,
@@ -118,6 +126,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		// each call: the rig opens no session delivery, whose answer main.go wires.
 		consumerGrant: answeredBy(func(ctx context.Context) bool { return d.client.ProbeConsumerCalls(ctx) == nil }),
 	}
+	holdDeliveryBounds(d.delivery)
 	return d
 }
 
