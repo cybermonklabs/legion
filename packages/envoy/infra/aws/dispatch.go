@@ -67,6 +67,8 @@ type DispatchArgs struct {
 	// Who may change Dispatch's own secrets and read the values Pulumi generates (the deployers),
 	// and who else may change them, as aws:PrincipalArn patterns. With either set, each secret the
 	// component holds carries a resource policy naming only its readers and these; neither set, none.
+	// The deployers must match the principal that runs pulumi up and pulumi refresh, which reads
+	// back each value it writes, so administrators without deployers are refused.
 	SecretDeployers      []string `pulumi:"secretDeployers,optional"`
 	SecretAdministrators []string `pulumi:"secretAdministrators,optional"`
 	// SecretPolicies are the resource policies the operator keeps on the secrets it passes by ARN;
@@ -441,6 +443,11 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if s.databaseUser == master {
 		return dispatchSettings{}, core.InputErrorf("databaseUser", "databaseUser %q is the database server's master login, whose password the bootstrap would replace: give Dispatch a login of its own", s.databaseUser)
+	}
+	if len(args.SecretAdministrators) > 0 && len(args.SecretDeployers) == 0 {
+		// The provider reads each secret's value back after writing it, and the policy lets only
+		// readers read: with no deployer, the apply that runs as an administrator is refused there.
+		return dispatchSettings{}, core.InputErrorf("secretDeployers", "secretAdministrators is given without secretDeployers: each secret's policy then lets no principal that runs pulumi up read the value it writes, and the apply stops there; name that principal in secretDeployers")
 	}
 	if len(s.physical("tg")) > 32 {
 		return dispatchSettings{}, core.InputErrorf("namePrefix", "%q is longer than the 32 characters a target group's name takes: shorten namePrefix or the component's name", s.physical("tg"))

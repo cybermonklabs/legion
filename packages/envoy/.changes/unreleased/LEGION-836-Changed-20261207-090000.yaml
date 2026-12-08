@@ -24,8 +24,12 @@ body: |-
   and its NATS service also waits for the NFS rules of its file systems. A component name too long for
   a role or a Cloud Map name is refused before anything is registered. In Go, the fields
   `LogRetentionDays` and `NatsReplicas` are now `*int` rather than `int`, so a direct Go consumer
-  of the package writes `pulumi.IntRef(7)` where it wrote `7`; a program that reaches the
-  components through the provider's schema passes the same numbers as before.
+  of the package writes `pulumi.IntRef(7)` where it wrote `7`. A Go SDK generated from the provider's
+  schema changes more: each plain input that was required and is now optional (`region`, `family`,
+  `cpu`, `memory`, `platformVersion`, `logGroupName`, `cloudMapServiceName`,
+  `cloudMapServiceLogicalName`, `metricNamespace`, `metricFilterLogicalNamePrefix`,
+  `logRetentionDays`, and the listener's `listenHost` and `natsReplicas`) becomes a pointer, written
+  `pulumi.StringRef("256")` or `pulumi.IntRef(7)`.
 time: 2026-12-07T09:00:00Z
 custom:
   Issue: LEGION-836

@@ -3457,7 +3457,7 @@ rows are registered only when the input they stand in for is unset:
 | `<N>-cluster` | `aws:ecs/cluster:Cluster` | Without `clusterArn`. |
 | `<N>-namespace` | `aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace` | `<N>.internal`, without the namespace inputs. |
 | `<N>-execution-role`, `<N>-execution-role-policy-0`, `<N>-execution-tailnet-oauth-read` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment`, `aws:iam/rolePolicy:RolePolicy` | Without `executionRoleArn`: the role, `AmazonECSTaskExecutionRolePolicy`, and `secretsmanager:GetSecretValue` on `tailnetClientSecretArn`, the one secret the task injects. |
-| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems alone, and the four `ssmmessages` channel actions ECS Exec needs. |
+| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems alone, and the four `ssmmessages` channel actions ECS Exec needs. The volumes mount with IAM authorization off and the file systems carry no policy, so EFS checks none of those three actions: what reaches the file systems is the NFS rules and the access points, and the task role's EFS actions take effect only under a file system policy that requires IAM. |
 | `<N>-efs` | `aws:efs/fileSystem:FileSystem` | JetStream's store: encrypted, `generalPurpose`, `elastic` throughput. |
 | `<N>-efs-sg` | `aws:ec2/securityGroup:SecurityGroup` | Its mount targets' group, in `vpcId`. |
 | `<N>-efs-ingress`, `<N>-nfs-egress` | `aws:ec2/securityGroupRule:SecurityGroupRule` | NFS (TCP 2049) from `securityGroupId` into that group, and out of `securityGroupId` to it. |
@@ -4038,6 +4038,17 @@ pre-deploy census that must pass before the service moves to a new image, the ni
 its schedule and absence alarm, the operator-run restore and files backfill, and alarms on its log
 lines and targets. It needs an `aws`, a `command` and a `random` provider in its `providers` option.
 
+Unlike the Envoy components, it runs commands on the machine that runs Pulumi: the asset copy, the
+database bootstrap, the census and the first backup each start an ECS task and wait for it, the
+start command starts the service once, and `<N>-roll-on-new-login` starts a new deployment. Each is
+a `command:local:Command` that runs `/bin/bash -c` there with the AWS CLI v2 (`aws ecs run-task`,
+`ecs wait`, `ecs describe-tasks`, `ecs list-tasks`, `ecs update-service`, `logs get-log-events`).
+The CLI takes its credentials from that machine's environment, not from the `aws` provider, and the
+region from the component, so that environment must reach the same account as the provider, with
+those actions and `iam:PassRole` on the tasks' roles. A provider that assumes a role into another
+account, or a machine with no AWS CLI, fails the first apply at `<N>-asset-copy-first-run` or
+`<N>-database-bootstrap`.
+
 Given only `image`, `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` and `tailnet`, it makes what it
 runs on: a VPC with private subnets and a NAT gateway (as the Envoy components do), whose task
 group may reach any address, an ECS cluster,
@@ -4085,7 +4096,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `disposable` | `false` | zero secret recovery windows, buckets a destroy empties, no final snapshot |
 | `permissionsBoundaryArn` | none | the boundary of every role but the backup schedule's |
 | `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
-| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these |
+| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these. `secretDeployers` must match the principal that runs `pulumi up` and `pulumi refresh`, which reads back each value it writes, so `secretAdministrators` without `secretDeployers` is refused |
 | `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
 | `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them, and `tailnet` needs them unset |
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
@@ -4118,7 +4129,9 @@ operator can seed them; and holds back the task definition and the service, the 
 the start command, the target group and listener rule, the alarms on Dispatch's logs and targets,
 and the nightly backup with its schedule, first run and alarm. The next apply with `startService:
 true` registers them. While they are held back, `serviceName`, `censusReport` and the backup's
-three outputs are empty strings.
+three outputs are empty strings. It is for a first apply: on a running deployment it deletes the
+service, the backup schedule and the service's, the census's and the backup's log groups with
+their logs, as the preview shows. To stop a running Dispatch, scale its service to zero.
 
 ### Outputs
 
@@ -4152,7 +4165,7 @@ shape; `privateDns` without `listener`; `signInClientSecretArn` without `signIn`
 task's own HTTPS egress is `<N>-task-egress-https`), or with no group or port; a database name,
 user or master user that is not a PostgreSQL identifier; a `databaseUser` that is the server's
 master login (`masterUsername`, or `dispatch_admin` on the database the component makes), whose
-password the bootstrap would replace; a capacity range Aurora does not take; a name too long for a
+password the bootstrap would replace; `secretAdministrators` without `secretDeployers`; a capacity range Aurora does not take; a name too long for a
 target group or a role, or, with no `namePrefix`, a bucket name too long for 63 characters once its
 `-<account id>-<region>` suffix is added; and every input the Envoy components refuse for roles and
 tags, and any value holding an nkey seed.
@@ -4166,6 +4179,11 @@ before it makes any role. A new password, which comes with a new version of
 `<N>-database-bootstrap`, which sets the password, and `<N>-roll-on-new-login` then starts a new
 deployment of the service, whose tasks read the secret as they start. That Command does nothing when
 it is first made, so a new or adopted deployment starts no extra rollout.
+
+The credentials' new version is written before the bootstrap runs, so after a refused change of
+`databaseUser` the secret names a login that does not exist. The tasks that run keep working, but
+the next task that starts (the nightly backup, a replacement, a restore) cannot sign in: set
+`databaseUser` back and apply again at once.
 
 ### Moving an existing deployment onto it
 

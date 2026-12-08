@@ -68,7 +68,10 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 		str("environment", func(a *A, v string) { a.Environment = v }, lowerSeed, "other-environment"),
 		str("permissionsBoundaryArn", func(a *A, v string) { a.PermissionsBoundaryArn = pulumi.String(v) }, exampleBoundary+"-"+testSeed, exampleBoundary+"-other"),
 		str("secretDeployers[0]", func(a *A, v string) { a.SecretDeployers = []string{v} }, "arn:aws:iam::000000000000:role/"+testSeed, "arn:aws:iam::000000000000:role/other-deployer"),
-		str("secretAdministrators[0]", func(a *A, v string) { a.SecretAdministrators = []string{v} }, "arn:aws:iam::000000000000:role/"+lowerSeed, "arn:aws:iam::000000000000:role/other-admin"),
+		// With a deployer, which administrators need (TestDispatchRefusals).
+		str("secretAdministrators[0]", func(a *A, v string) {
+			a.SecretDeployers, a.SecretAdministrators = []string{"arn:aws:iam::000000000000:role/other-deployer"}, []string{v}
+		}, "arn:aws:iam::000000000000:role/"+lowerSeed, "arn:aws:iam::000000000000:role/other-admin"),
 		{input: "secretPolicies[0]", orders: true, set: func(a *A, s bool) string {
 			v := pick(s, testSeed, "example-policy")
 			a.SecretPolicies = pulumi.ToStringArray([]string{v})
