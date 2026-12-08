@@ -55,6 +55,8 @@ type idleRigRole struct {
 	Resumes     []string
 	Turns       []idleRigMessage
 	Prompts     []idleRigMessage
+	// WirePrompts records stream reads, before the serial handler records Prompts or answers.
+	WirePrompts []idleRigMessage
 	Messages    []idleRigMessage
 	Adoptions   []idleRigAdoption
 }
@@ -68,6 +70,8 @@ type idleRigMessage struct {
 	Text     string
 	At       time.Time
 	Session  string
+	// DuringTurn is the delivery whose turn was running when a wire prompt was read, if any.
+	DuringTurn string
 }
 
 // idleRigAdoption is one adopt-working-copy frame a role process was sent, recorded before the
@@ -194,6 +198,7 @@ func (a *idleRigAgents) role(pod, role string) idleRigRole {
 	}
 	copied := *seen
 	copied.Prompts = append([]idleRigMessage(nil), seen.Prompts...)
+	copied.WirePrompts = slices.Clone(seen.WirePrompts)
 	copied.Messages = append([]idleRigMessage(nil), seen.Messages...)
 	copied.Adoptions = append([]idleRigAdoption(nil), seen.Adoptions...)
 	copied.Resumes = slices.Clone(seen.Resumes)
@@ -301,7 +306,7 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 // under Messages would read as one the session was given, which is the list
 // ARoleMessageThatKeepsNothingStillWakesTheRole reads for a woken session that was given nothing.
 func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Kind, ID, Delivery, Text, Identity string }
+	var request struct{ Pod, Role, Kind, ID, Delivery, Text, Identity, DuringTurn string }
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -313,8 +318,11 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 		seen = &idleRigRole{}
 		a.roles[key] = seen
 	}
-	message := idleRigMessage{ID: request.ID, Delivery: request.Delivery, Text: request.Text, At: time.Now().UTC(), Session: seen.Session}
+	message := idleRigMessage{ID: request.ID, Delivery: request.Delivery, Text: request.Text, At: time.Now().UTC(),
+		Session: seen.Session, DuringTurn: request.DuringTurn}
 	switch request.Kind {
+	case "wire_prompt":
+		seen.WirePrompts = append(seen.WirePrompts, message)
 	case "prompt":
 		seen.Prompts = append(seen.Prompts, message)
 	case "turn_start", "turn_end":
@@ -468,6 +476,11 @@ type idleRigRoleProcess struct {
 	conn   net.Conn
 	lines  *bufio.Reader
 	writer *shimwire.Writer
+
+	// turn is set before AgentStart and cleared before AgentEnd. The independent stream reader
+	// snapshots it before recording a prompt, so a late record cannot lose a held-turn arrival.
+	turnMu sync.Mutex
+	turn   string
 
 	claimToken claim.Token
 	secret     string
@@ -631,8 +644,17 @@ func (p *idleRigRoleProcess) run() error {
 	defer end()
 	stopping := make(chan os.Signal, 1)
 	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(stopping)
+	reading, stopReading := context.WithCancel(context.Background())
+	readDone := make(chan struct{})
+	closeReader := func() {
+		stopReading()
+		_ = p.conn.Close()
+		<-readDone
+	}
+	defer closeReader()
 	served := make(chan error, 1)
-	go func() { served <- p.serve() }()
+	go func() { served <- p.serve(reading, readDone) }()
 	select {
 	case err := <-served:
 		return err
@@ -642,6 +664,9 @@ func (p *idleRigRoleProcess) run() error {
 	// later one. A plan that cannot be read holds nothing.
 	if held, err := p.plan(); err == nil && held.StopDelaySeconds > 0 {
 		p.holdStop(time.Duration(held.StopDelaySeconds) * time.Second)
+		closeReader()
+		// A held stop leaves the listener state it already wrote, without the ordinary end hook.
+		os.Exit(0)
 	}
 	return nil
 }
@@ -660,7 +685,6 @@ func (p *idleRigRoleProcess) holdStop(delay time.Duration) {
 		fmt.Fprintf(os.Stderr, "idle rig role process: tell the rig that %s is stopping: %v\n", p.session, err)
 	}
 	time.Sleep(delay)
-	os.Exit(0)
 }
 
 // refreshRegistration registers the session again, under the same epoch, every
@@ -973,13 +997,72 @@ func (p *idleRigRoleProcess) report(kinds []string) error {
 	return err
 }
 
-// serve answers the daemon's frames until the connection ends or a shutdown arrives.
-func (p *idleRigRoleProcess) serve() error {
-	for {
-		frame, err := p.next()
-		if err != nil {
-			return nil
+// serve reads and records wire prompts independently of the serial frame handler. The queue
+// keeps reading even when a turn holds the handler, including past intervening control frames.
+// Neither recording a wire prompt nor queueing it acknowledges it or starts another turn.
+func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) error {
+	reading, stopReading := context.WithCancel(ctx)
+	var mu sync.Mutex
+	ready := sync.NewCond(&mu)
+	var frames []shimwire.Frame
+	var readErr error
+	ended := false
+	go func() {
+		defer close(readDone)
+		defer func() {
+			mu.Lock()
+			ended = true
+			ready.Broadcast()
+			mu.Unlock()
+		}()
+		for {
+			frame, err := p.next()
+			if err != nil {
+				return
+			}
+			if prompt, ok := frame.(shimwire.Prompt); ok {
+				p.turnMu.Lock()
+				turn := p.turn
+				p.turnMu.Unlock()
+				if err := p.postContext(reading, p.rig+"/agent/record", map[string]any{
+					"pod": p.pod, "role": p.role, "kind": "wire_prompt", "id": prompt.ID,
+					"delivery": prompt.DeliveryID, "text": prompt.Message, "duringTurn": turn,
+				}, nil); err != nil {
+					mu.Lock()
+					readErr = err
+					mu.Unlock()
+					return
+				}
+			}
+			mu.Lock()
+			frames = append(frames, frame)
+			ready.Signal()
+			mu.Unlock()
 		}
+	}()
+	defer func() {
+		stopReading()
+		_ = p.conn.Close()
+		<-readDone
+	}()
+	head := 0
+	for {
+		mu.Lock()
+		for head == len(frames) && !ended {
+			ready.Wait()
+		}
+		if head == len(frames) {
+			err := readErr
+			mu.Unlock()
+			return err
+		}
+		frame := frames[head]
+		frames[head] = nil
+		head++
+		if head == len(frames) {
+			frames, head = frames[:0], 0
+		}
+		mu.Unlock()
 		switch f := frame.(type) {
 		case shimwire.NegotiateProtocol:
 			if err := p.writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true}); err != nil {
@@ -1046,6 +1129,9 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		return err
 	}
 	if plan.TakeTurn {
+		p.turnMu.Lock()
+		p.turn = prompt.DeliveryID
+		p.turnMu.Unlock()
 		if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
 			return err
 		}
@@ -1060,6 +1146,9 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 				return err
 			}
 		}
+		p.turnMu.Lock()
+		p.turn = ""
+		p.turnMu.Unlock()
 		if err := p.writer.WriteFrame(shimwire.AgentEnd{}); err != nil {
 			return err
 		}
@@ -1150,11 +1239,15 @@ func (e idleRigUnanswered) Error() string { return e.err.Error() }
 func (e idleRigUnanswered) Unwrap() error { return e.err }
 
 func (p *idleRigRoleProcess) post(url string, body, answer any) error {
+	return p.postContext(context.Background(), url, body, answer)
+}
+
+func (p *idleRigRoleProcess) postContext(ctx context.Context, url string, body, answer any) error {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
 	if err != nil {
 		return err
 	}

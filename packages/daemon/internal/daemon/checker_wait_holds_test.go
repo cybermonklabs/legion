@@ -83,6 +83,10 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 				rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitBeforeReady: true})
 				checkerWaitOperator(t, rig, issue, "retry")
 				checkerWaitState(t, rig, issue, supervise.StateFailed, "")
+				// Supervision fails the claim before the workflow applies ClaimFailed to its check.
+				idleRigEventually(t, "the failed checker's between-look failure to be recorded", func() bool {
+					return readCheckOpenedAt(t, rig.pool, rig.records, check).FailedLooks == 1
+				})
 			case "retired":
 				checkerWaitOperator(t, rig, issue, "stop")
 				checkerWaitState(t, rig, issue, supervise.StateRetired, "")
@@ -201,6 +205,16 @@ func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue) {
 // schedule and bound nor the new run's standing.
 func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck) {
 	t.Helper()
+	architect := issue
+	architect.role = claim.RoleArchitect
+	baseline := len(r.agents.prompts(issue.key, string(architect.role)))
+	defer func() {
+		if t.Failed() {
+			t.Logf("%s: actual pod starts=%d, completed process stops=%d, pod=%t, Sandbox=%t",
+				issue.name, r.pods.starts(issue.pod), r.pods.stops(issue.pod),
+				r.kube.pod(issue.pod), r.kube.sandbox(issue.pod) != nil)
+		}
+	}()
 	checkerWaitRunsAgain(t, r, issue)
 	look := readCheckOpenedAt(t, r.pool, r.records, check)
 	if !look.Open() || !look.LookOpen || look.Looks != 1 || look.CurrentLookID() != check.LookID {
@@ -208,10 +222,26 @@ func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 			look.Open(), look.LookOpen, look.Looks, look.CurrentLookID() == check.LookID)
 	}
 	run := readIssue(t, r.pool, issue.key)
-	starts := r.pods.starts(issue.pod)
-	r.awaitReleased(issue)
+	// Re-admission commits before its architect's asynchronous launch. Wait for that run's
+	// actual task to finish, not just its issue record or an earlier pod's release.
+	idleRigEventually(t, "the new run's architect task and queued starts to finish", func() bool {
+		if len(r.agents.prompts(issue.key, string(architect.role))) <= baseline ||
+			checkerWaitClaim(t, r, architect).ServingGeneration != run.GenerationOf("start", architect.role) {
+			return false
+		}
+		var pending bool
+		if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from outbox where issue = $1
+			and kind = 'supervise' and payload->>'op' = 'start')`, issue.key).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		return !pending
+	})
+	r.awaitReleased(issue, architect)
 	idleRigEventually(t, "every launcher and role process of the new run's released pod to end", func() bool {
-		return r.pods.stops(issue.pod) == starts
+		// Read completed stops first: equality with the later start count covers every pod
+		// incarnation seen Ready, even one whose start followed the re-admission snapshot.
+		stops, starts := r.pods.stops(issue.pod), r.pods.starts(issue.pod)
+		return stops == starts && !r.kube.pod(issue.pod) && r.kube.sandbox(issue.pod) == nil
 	})
 	if after := readCheckOpenedAt(t, r.pool, r.records, check); !reflect.DeepEqual(after, look) {
 		t.Fatalf("the new run's release changed the earlier look opened %s (same look id: %t)",
