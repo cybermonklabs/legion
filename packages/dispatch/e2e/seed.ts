@@ -306,6 +306,10 @@ const kept: Readonly<Record<string, string>> = {
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
   server_process_block_spans:
     "each live server process's registration that it writes every block text to document_block_spans as well (migration 20261202155453), written beside its server_processes row at boot and kept with it: emptied, every live process would count as an earlier build to the census of the contract migration C1 and to its precondition read (internal/dispatch/processes)",
+  server_process_excerpts_owed_by_document:
+    "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
+  server_process_keyword_spec_vectors:
+    "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
