@@ -12,7 +12,8 @@ body: |-
   renderer version is now 5, so a document rendering stored by an earlier build is rendered
   again on its next read rather than served with the unescaped line. The browser editor's reader
   also judges the line under a task item's checkbox that ends its line as the server does, in a
-  quote or a list as well.
+  quote or a list as well. That task-item reading treats a lone carriage return as a line ending,
+  like the server's write path. Refusal errors identify the text's source line.
 time: 2026-12-08T08:49:20Z
 custom:
     Issue: LINUX-3148

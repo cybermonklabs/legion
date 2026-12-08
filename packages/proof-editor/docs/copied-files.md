@@ -228,15 +228,13 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 71. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes; `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, takes the same path, with `tests/define-selection.test.ts` holding both.
 
-72. A task item's first line read from its checkbox.
-    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` refuses nothing on the first line of a task item's first paragraph where that line is the checkbox's, since the document service reads it from the checkbox (pmdoc's `paragraphDirectiveReason`).
-    mdast-util-gfm-task-list-item starts that paragraph past the checkbox's `]` and one following source character, so the line is the checkbox's where the two characters before the paragraph's start are a `]` and a space or a tab; where no text follows the checkbox on its line (trailing spaces there read as a hard break), it leaves the start at the checkbox's `[`.
-    Where the checkbox ends its line, the function also judges only the first line under it as Go's block parser does, through `taskContinuationDirectiveLine` from `./task-continuation-line`, Legion's own module, which finds that line past a blank rest of the checkbox's line: past the checkbox where the paragraph starts at it, only spaces and tabs, and a CR before the LF.
-    That helper consumes matching container prefixes in order: a quote's marker and optional spacing, a list item's content indentation, a footnote definition's four columns, and up to a typed block's opening indentation.
-    A missing prefix stops that stripping for a lazy continuation, and only spaces and tabs making fewer than four columns before a colon let the block-parser reading refuse the line.
-    The helper measures each list item's content indentation from its marker's source position, its indentation before the marker and its spacing after it, reads only the line under the checkbox, the rest of the checkbox's line and its containers' opening lines, and accounts for the task extension skipping only the CR of CRLF.
+72. A task item's first paragraph and source lines.
+    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack and calls `taskContinuationLine` from `./task-continuation-line`, Legion's own module, once for a task item's first paragraph.
+    Its answer decides whether to skip the paragraph's first line, which the document service reads from the checkbox, or to judge the returned line with `unsupportedDirectiveReason`.
+    The paragraph loop tracks each line's source offset, and the returned offset identifies the line under the checkbox.
+    Both refusals count line endings up to the judged line's offset, only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
     Later lines and paragraphs keep their existing reading.
-    Its `MarkdownNode` carries the list item's `checked`, and its comments say why.
+    `MarkdownNode` carries the list item's `checked` to identify its first paragraph.
 
 73. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 

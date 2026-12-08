@@ -427,6 +427,18 @@
   ],
   "readings": [
     {
+      "markdown": "- [ ] \n  :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "- [x]\n  ::1 answers on port 80\n",
+      "refused": true
+    },
+    {
+      "markdown": "1. [x]\n   :9{x}\n",
+      "refused": true
+    },
+    {
       "markdown": "- [ ]\n  :0{x}\n",
       "refused": true
     },
@@ -696,7 +708,7 @@
     },
     {
       "markdown": "> - [ ]\r>   :0{x}\r",
-      "refused": false
+      "refused": true
     }
   ]
 }

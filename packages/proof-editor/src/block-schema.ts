@@ -22,7 +22,7 @@ import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./bl
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
-import { taskContinuationDirectiveLine } from "./task-continuation-line.js";
+import { taskContinuationLine } from "./task-continuation-line.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -564,36 +564,39 @@ export function unsupportedDirectiveReason(line: string, directives: number): st
 
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
   const ancestors: MarkdownNode[] = [];
+  const refuse = (offset: number, reason: string): never => {
+    // Count only on refusal, once per document, since the task extension can move an offset
+    // across a line ending without updating its line number.
+    let line = 1;
+    for (let index = 0; index < offset; index++) {
+      if (markdown[index] === "\n" || (markdown[index] === "\r" && markdown[index + 1] !== "\n")) {
+        line++;
+      }
+    }
+    throw new Error(`line ${line}: ${reason}`);
+  };
   const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
     if (node.type === "paragraph") {
       const start = node.position?.start;
       const end = node.position?.end;
       if (start?.offset !== undefined && end?.offset !== undefined) {
-        // A task item's first paragraph opens with its checkbox. The task list extension moves the
-        // paragraph's start past the `]` and the space, tab or line ending after it, unless that
-        // character is the whole of the text it opens (as before `**b**`) or no text follows the
-        // checkbox on its line (as before trailing spaces, a hard break): then the start stays at
-        // the `[`, whose line opens no directive. Where a space or a tab follows the `]`, the
-        // paragraph's first line is the checkbox's, which the document service reads from the
-        // checkbox (pmdoc `paragraphDirectiveReason`), where it opens no directive.
-        const readFromCheckbox =
-          opensWithCheckbox &&
-          start.offset >= 2 &&
-          /^\][ \t]$/.test(markdown.slice(start.offset - 2, start.offset));
+        const taskLine = opensWithCheckbox
+          ? taskContinuationLine(markdown, start.offset, ancestors)
+          : undefined;
+        let lineOffset = start.offset;
         for (const [index, line] of markdown
           .slice(start.offset, end.offset)
           .split("\n")
           .entries()) {
-          if (index === 0 && readFromCheckbox) continue;
+          const offset = lineOffset;
+          lineOffset += line.length + 1;
+          if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
           const reason = unsupportedDirectiveReason(line.trimStart(), directives);
-          if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
+          if (reason !== undefined) refuse(offset, reason);
         }
-        // Go also offers the line under a checkbox to block parsers, past container prefixes.
-        if (opensWithCheckbox && !readFromCheckbox) {
-          const line = taskContinuationDirectiveLine(markdown, start.offset, ancestors);
-          const reason =
-            line === undefined ? undefined : unsupportedDirectiveReason(line, directives);
-          if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + 1}: ${reason}`);
+        if (taskLine?.line !== undefined) {
+          const reason = unsupportedDirectiveReason(taskLine.line, directives);
+          if (reason !== undefined) refuse(taskLine.offset, reason);
         }
       }
     }

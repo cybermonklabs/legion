@@ -94,7 +94,8 @@ func TestDirectiveLikeTextReadsBackFromEitherWriter(t *testing.T) {
 // a footnote, on the checkbox's line or on the next one. Where the checkbox ends its line, the
 // next line continues the paragraph, and the block parser refuses it where it reads as a
 // directive past its containers' prefixes and less than four columns of indentation
-// (unsupportedDirectiveParser), a quote's marker before it or not. Parse refuses each reading the
+// (unsupportedDirectiveParser), a quote's marker before it or not. The server's write path reads
+// LF, CRLF and lone CR as line endings (LineFeeds). Parse of that text refuses each reading the
 // fixture says is refused, and no other.
 func TestDirectiveLikeReadingsAgree(t *testing.T) {
 	t.Parallel()
@@ -103,9 +104,9 @@ func TestDirectiveLikeReadingsAgree(t *testing.T) {
 		t.Fatal("testdata/directive-like-text.json holds no reading")
 	}
 	for _, reading := range fixture.Readings {
-		_, err := Parse(reading.Markdown)
+		_, err := Parse(LineFeeds(reading.Markdown))
 		if refused := err != nil; refused != reading.Refused {
-			t.Errorf("Parse(%q) = %v, want refused %t", reading.Markdown, err, reading.Refused)
+			t.Errorf("Parse(LineFeeds(%q)) = %v, want refused %t", reading.Markdown, err, reading.Refused)
 		}
 	}
 }

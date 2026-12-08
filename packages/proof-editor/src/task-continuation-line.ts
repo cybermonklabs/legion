@@ -1,11 +1,14 @@
 /**
  * Go's block-parser reading of the first line under a task checkbox that ends its line.
- * The task-list extension moves the paragraph's offset past one character after `]`, or leaves it
- * at the checkbox's `[` where no text follows the checkbox on its line (trailing spaces there read
- * as a hard break), so the paragraph's source keeps the next line's container prefixes. Unlike the
- * ordinary paragraph reading, the block parser consumes those prefixes, then accepts only spaces
- * and tabs as indentation. This helper reads that line, the rest of the checkbox's line and the
- * enclosing containers' opening lines, not a document prefix.
+ * The task-list extension can leave the paragraph's source holding that line's container
+ * prefixes. The block parser consumes matching prefixes in order: a quote's marker and optional
+ * spacing, a list item's content indentation, a footnote definition's four columns, and up to a
+ * typed block's opening indentation. A missing prefix stops the stripping for a lazy continuation.
+ * Only spaces and tabs count as indentation; four columns make indented code.
+ *
+ * Line endings are LF, CRLF or lone CR, as remark and the server's write path read them. This
+ * helper reads the line under the checkbox, the rest of the checkbox's line and the enclosing
+ * containers' opening lines, not a document prefix.
  */
 
 interface MarkdownContainer {
@@ -21,12 +24,15 @@ interface Cursor {
   readonly column: number;
 }
 
-interface Container {
-  readonly type: "blockquote" | "listItem" | "footnoteDefinition" | "containerDirective";
-  readonly line: number;
-  readonly width: number;
-  readonly content?: Cursor;
-}
+type Container =
+  | { readonly type: "quote" }
+  | {
+      readonly type: "indent";
+      readonly line: number;
+      readonly width: number;
+      readonly content: Cursor | undefined;
+    }
+  | { readonly type: "cappedIndent"; readonly width: number };
 
 function nextColumn(char: string, column: number): number {
   return char === "\t" ? column + 4 - (column % 4) : column + 1;
@@ -75,47 +81,60 @@ function pastContainers(
 ): Cursor {
   let cursor: Cursor = { offset: line, column: 0 };
   for (const container of containers) {
-    if (container.line === line && container.content) {
-      cursor = container.content;
-      continue;
-    }
     const indent = pastIndent(source, cursor, end);
     const width = indent.column - cursor.column;
-    if (container.type === "blockquote") {
-      if (width > 3 || source[indent.offset] !== ">") break;
-      cursor = { offset: indent.offset + 1, column: indent.column + 1 };
-      if (source[cursor.offset] === " " || source[cursor.offset] === "\t") {
-        cursor = takeIndent(source, cursor, 1);
-      }
-    } else if (container.type === "containerDirective") {
-      // A typed block strips up to its opener's own indentation from each content line.
-      cursor = takeIndent(source, cursor, Math.min(width, container.width));
-    } else {
-      if (width < container.width) break;
-      cursor = takeIndent(source, cursor, container.width);
+    switch (container.type) {
+      case "quote":
+        if (width > 3 || source[indent.offset] !== ">") return cursor;
+        cursor = { offset: indent.offset + 1, column: indent.column + 1 };
+        if (source[cursor.offset] === " " || source[cursor.offset] === "\t") {
+          cursor = takeIndent(source, cursor, 1);
+        }
+        break;
+      case "indent":
+        if (container.line === line && container.content) {
+          cursor = container.content;
+        } else {
+          if (width < container.width) return cursor;
+          cursor = takeIndent(source, cursor, container.width);
+        }
+        break;
+      case "cappedIndent":
+        cursor = takeIndent(source, cursor, Math.min(width, container.width));
+        break;
     }
   }
   return cursor;
 }
 
-function lineEnd(source: string, offset: number): number {
-  const end = source.indexOf("\n", offset);
-  return end === -1 ? source.length : end;
+function lineStart(source: string, offset: number): number {
+  while (offset > 0 && source[offset - 1] !== "\n" && source[offset - 1] !== "\r") offset--;
+  return offset;
 }
 
-/** Where the line under the checkbox starts, or undefined where the rest of the checkbox's line
- *  holds the paragraph's text. A paragraph starting past an LF starts that line. One starting on
- *  the checkbox's line, at its `[` or past the CR of CRLF, moves to the next line only where the
- *  rest of its line is blank: past the checkbox, if the paragraph starts at it, only spaces and
- *  tabs, and a CR before the LF. */
+function lineEnd(source: string, offset: number): number {
+  while (offset < source.length && source[offset] !== "\n" && source[offset] !== "\r") offset++;
+  return offset;
+}
+
+/** The line under the checkbox starts here, or the paragraph's first line is the checkbox's.
+ *  The task-list extension moves the start past one source character of its first text when
+ *  content remains. A start just after `] ` or `]\t` is on the checkbox's line. One just after an
+ *  LF or a lone CR is on the next line; CRLF leaves the start at its LF.
+ *  One trailing space or a tab before an LF is a line suffix, so the start moves past that LF.
+ *  Before a hard break (two or more trailing spaces), or where no text remains (as before `**b**`),
+ *  the start stays at `[`. Only a blank rest of that checkbox's line then leads to the line under it. */
 function lineUnderCheckbox(source: string, paragraphStart: number): number | undefined {
-  if (source[paragraphStart - 1] === "\n") return paragraphStart;
+  const before = source[paragraphStart - 1];
+  if (source[paragraphStart - 2] === "]" && (before === " " || before === "\t")) {
+    return undefined;
+  }
+  if (before === "\n") return paragraphStart;
+  if (before === "\r") return paragraphStart + (source[paragraphStart] === "\n" ? 1 : 0);
   let offset = paragraphStart;
   if (source[offset] === "[" && source[offset + 2] === "]") offset += 3;
   while (source[offset] === " " || source[offset] === "\t") offset++;
-  // The extension skips just one source character of CRLF. Goldmark splits lines at LF, so a
-  // lone CR opens no new block-parser line; an LF left after a CR still ends the checkbox's line.
-  if (source[offset] === "\r") offset++;
+  if (source[offset] === "\r") return offset + (source[offset + 1] === "\n" ? 2 : 1);
   return source[offset] === "\n" ? offset + 1 : undefined;
 }
 
@@ -131,62 +150,72 @@ function listContent(source: string, marker: Cursor, end: number): Cursor {
   const afterMarker = { offset, column: marker.column + offset - marker.offset };
   const indent = pastIndent(source, afterMarker, end);
   const width = indent.column - afterMarker.column;
-  const blank = indent.offset === end || source[indent.offset] === "\r";
+  const blank = indent.offset === end;
   if (blank || width > 4) {
     return takeIndent(source, afterMarker, 1);
   }
   return indent;
 }
 
-/** The line under the checkbox, past containers and fewer than four columns of indentation, if
- *  it starts with `:`. Other lines keep the strict reader's existing trimStart reading. */
-export function taskContinuationDirectiveLine(
+/** The first line under a checkbox as Go's block parser reads it, with its source offset.
+ *  An undefined result means the paragraph's first line is the checkbox's, which Go reads from
+ *  the checkbox rather than its text. An undefined `line` means the next line is indented code.
+ *  Other lines keep the strict reader's existing trimStart reading. */
+export function taskContinuationLine(
   source: string,
   paragraphStart: number,
   ancestors: readonly MarkdownContainer[]
-): string | undefined {
+): { readonly offset: number; readonly line: string | undefined } | undefined {
   const start = lineUnderCheckbox(source, paragraphStart);
   if (start === undefined) return undefined;
   const end = lineEnd(source, start);
   const containers: Container[] = [];
   for (const node of ancestors) {
     const offset = node.position?.start?.offset;
-    if (
-      offset === undefined ||
-      (node.type !== "blockquote" &&
-        node.type !== "listItem" &&
-        node.type !== "footnoteDefinition" &&
-        node.type !== "containerDirective")
-    ) {
-      continue;
-    }
-    const line = offset === 0 ? 0 : source.lastIndexOf("\n", offset - 1) + 1;
-    if (node.type === "blockquote") {
-      containers.push({ type: node.type, line, width: 0 });
-    } else if (node.type === "footnoteDefinition") {
-      // The definition's opener consumes its label and all spaces or tabs before its first
-      // child (pmdoc footnoteDefinitionParser). Continuation lines consume four columns instead.
-      const childOffset = node.children?.[0]?.position?.start?.offset;
-      const content =
-        childOffset !== undefined && childOffset < lineEnd(source, offset)
-          ? atOffset(source, { offset: line, column: 0 }, childOffset)
-          : undefined;
-      containers.push({ type: node.type, line, width: 4, content });
-    } else {
-      const end = lineEnd(source, offset);
-      const parent = pastContainers(source, line, end, containers);
-      const marker = atOffset(source, parent, offset);
-      const content = node.type === "listItem" ? listContent(source, marker, end) : undefined;
-      containers.push({
-        type: node.type,
-        line,
-        width: (content ?? marker).column - parent.column,
-        content,
-      });
+    if (offset === undefined) continue;
+    switch (node.type) {
+      case "blockquote":
+        containers.push({ type: "quote" });
+        break;
+      case "footnoteDefinition": {
+        // The definition's opener consumes its label and all spaces or tabs before its first
+        // child (pmdoc footnoteDefinitionParser). Continuations consume four columns instead.
+        const line = lineStart(source, offset);
+        const childOffset = node.children?.[0]?.position?.start?.offset;
+        const content =
+          childOffset !== undefined && childOffset < lineEnd(source, offset)
+            ? atOffset(source, { offset: line, column: 0 }, childOffset)
+            : undefined;
+        containers.push({ type: "indent", line, width: 4, content });
+        break;
+      }
+      case "listItem":
+      case "containerDirective": {
+        const line = lineStart(source, offset);
+        const end = lineEnd(source, offset);
+        const parent = pastContainers(source, line, end, containers);
+        const marker = atOffset(source, parent, offset);
+        if (node.type === "listItem") {
+          const content = listContent(source, marker, end);
+          containers.push({
+            type: "indent",
+            line,
+            width: content.column - parent.column,
+            content,
+          });
+        } else {
+          containers.push({ type: "cappedIndent", width: marker.column - parent.column });
+        }
+        break;
+      }
+      default:
+        break;
     }
   }
   const cursor = pastContainers(source, start, end, containers);
   const indent = pastIndent(source, cursor, end);
-  if (indent.column - cursor.column >= 4 || source[indent.offset] !== ":") return undefined;
-  return source.slice(indent.offset, end).replace(/\r$/, "");
+  return {
+    offset: start,
+    line: indent.column - cursor.column >= 4 ? undefined : source.slice(indent.offset, end),
+  };
 }
