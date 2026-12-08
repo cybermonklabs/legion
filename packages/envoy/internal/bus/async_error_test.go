@@ -53,8 +53,9 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 // throttle, never an ERROR, which an operator's alert reads as a fault. The server here is a fake
 // that completes the first handshake, drops that connection, and closes or resets every later one
 // after reading its CONNECT, so the client's real reconnect loop reports exactly that read's
-// error. Every other async error stays an ERROR: the same EOF reported for a connected
-// connection, and a slow consumer.
+// error. The first connect's handshake is setup the row needs answered, so it waits to the
+// test's give-up (UntilGiveUp) rather than connectTimeout's 5 s. Every other async error stays an
+// ERROR: the same EOF reported for a connected connection, and a slow consumer.
 func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -110,6 +111,7 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 			url := "nats://" + listener.Addr().String()
 			opts := options(newCallbackLines(logs.logger, name), name, []string{url}, connectCallbacks{}, nil)
 			opts.ReconnectWait = 50 * time.Millisecond
+			opts.Timeout = UntilGiveUp(t)
 			nc, err := opts.Connect()
 			if err != nil {
 				t.Fatalf("connect to the fake server: %v", err)
