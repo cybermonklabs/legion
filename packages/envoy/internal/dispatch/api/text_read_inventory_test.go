@@ -23,11 +23,10 @@ package api
 //     the row names: a /me/replies row for its thread's root (`kind`, `thread_id`; `agent` rows
 //     are message threads), a /me/answers row for its ask (`ask_id`), a search hit, a person-page
 //     row and an ambiguous id's candidate for their `kind` and `id` (a document's candidate, of a
-//     document id written short, for the document itself), a reference-target member
-//     for the item its `ref` names, a graph node (the references read's `node` and each
-//     edge's `node`, an issue reference's `node`) for its own `kind` and `id`, an entry of the
-//     Decisions read for the ask its `node` names (decisionEntry), and a row of that read's
-//     `decisions` and of its /api/v2 page's `items` for the answered ask its `ref` names
+//     document id written short, for the document itself), a graph node (the references read's
+//     `node` and each edge's `node`, an issue reference's `node`) for its own `kind` and `id`, an
+//     entry of the Decisions read for the ask its `node` names (decisionEntry), and a row of that
+//     read's `decisions` and of its /api/v2 page's `items` for the answered ask its `ref` names
 //     (compatDecision); a decision's entry and its row, a block of the document it stands in,
 //     carry none, as each reading under the entry does not.
 //   - An event of the events routes carries it at the event object's top level, beside `trees`,
@@ -105,10 +104,6 @@ const scopedReadEvent = "event"
 // document for its reader as refs.ScopeOf answers it, and a document's is the document itself.
 const scopedReadDocument = "artifact"
 
-// scopedReadRef is the id field of a scopedTextAt whose objects name their item by a dispatch://
-// reference (`ref`) rather than by an id: the item's id is the reference's last path segment.
-const scopedReadRef = "ref"
-
 // scopedReadEventAsk is the kind of a scopedTextAt whose objects are comment.created events that
 // quote the ask a reply answers (payload.ask_id): each is that ask, judged by
 // scopedReadAskField, beside the event's own question_document for the comment.
@@ -145,7 +140,7 @@ var scopedTextKinds = []string{"comment", "ask", "message"}
 // the array it names ("[]" alone walks the array it stands on); the empty path is the root
 // itself. kind is the kind of every object found there, empty where each object's own `kind`
 // names it, scopedReadEvent, scopedReadEventAsk or scopedReadDocument. id is the member holding
-// the text's id, "id" where empty, or scopedReadRef, scopedReadHolder or scopedReadNode. field is
+// the text's id, "id" where empty, or scopedReadHolder or scopedReadNode. field is
 // the member the object names the text's document in, scopedReadField where empty.
 type scopedTextAt struct {
 	path  string
@@ -315,15 +310,6 @@ func scopedReadInventory() []scopedRead {
 	reserved := func(prefix, suffix string) func(f *scopedReadFixture) string {
 		return func(f *scopedReadFixture) string { return prefix + f.reservedIssue + suffix }
 	}
-	references := func(prefix string, names ...string) func(f *scopedReadFixture) string {
-		return func(f *scopedReadFixture) string {
-			query := url.Values{}
-			for _, name := range names {
-				query.Add("ref", f.ref(name))
-			}
-			return prefix + "?" + query.Encode()
-		}
-	}
 	referenceTo := func(prefix, name, query string) func(f *scopedReadFixture) string {
 		return func(f *scopedReadFixture) string {
 			return prefix + "?to=" + url.QueryEscape(f.ref(name)) + query
@@ -366,7 +352,6 @@ func scopedReadInventory() []scopedRead {
 	myAnswers := scopedNames("bq2", "bn1", "bn1a")
 	agentConversations := scopedNames("mA", "mAr", "mX", "mXr", "mRa", "mRar")
 	broadcastCopies := scopedNames("mB1", "mB2", "mB1r")
-	named := scopedNames("cS", "cD3", "aD2", "mS", "cP")
 	comment, ask, message := []string{"comment"}, []string{"ask"}, []string{"message"}
 	askAndComment := []string{"ask", "comment"}
 	// The two documents that share a short id, each a candidate of every read that takes it.
@@ -644,8 +629,8 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/broadcasts/{id}", kinds: message,
 			target: func(f *scopedReadFixture) string { return "/api/v2/broadcasts/" + f.broadcast }, texts: scopedRecipients, expect: broadcastCopies},
 
-		// The references read: the texts that link to an issue, the text a reference names (a
-		// referenced text's card and title), and the names read of many references.
+		// The references read: the texts that link to an issue, and the text a reference names (a
+		// referenced text's card and title).
 		{route: "/api/v1/references", form: "the texts linking to an issue", kinds: every(),
 			target: target("/api/v1/references", ""), texts: scopedGraphNodes, expect: mentioning},
 		{route: "/api/v1/references", form: "the blocks of texts linking to an issue",
@@ -684,10 +669,6 @@ func scopedReadInventory() []scopedRead {
 			target: referenceTo("/api/v2/references", "cD3", ""), texts: scopedGraphNodesV2, expect: scopedNames("cD3")},
 		{route: "/api/v2/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
 			target: shortReference("/api/v2/references", "comment", scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
-		{route: "/api/v1/reference-targets", kinds: every(), target: references("/api/v1/reference-targets", named...),
-			texts: []scopedTextAt{{path: "targets[]", id: scopedReadRef}}, expect: named, etag: true},
-		{route: "/api/v2/reference-targets", kinds: every(), target: references("/api/v2/reference-targets", named...),
-			texts: []scopedTextAt{{path: "items[]", id: scopedReadRef}}, expect: named, etag: true},
 
 		// Search hits.
 		{route: "/api/v1/search", kinds: every(), target: fixed("/api/v1/search?q=" + scopedReadTerm + "&limit=50"),
@@ -814,8 +795,6 @@ var scopedReadForms = map[string][]string{
 		"a short ask id", "a short message id"},
 	"GET /api/v2/references": {"the texts linking to an issue", "the blocks of texts linking to an issue", "a comment",
 		"a comment on the reserved document", "a short comment id"},
-	"GET /api/v1/reference-targets":       {""},
-	"GET /api/v2/reference-targets":       {""},
 	"GET /api/v1/search":                  {"", "at a cut"},
 	"GET /api/v1/search/results":          {"", "one kind", "at a cut"},
 	"GET /api/v2/search-results":          {"", "one kind"},
@@ -1698,10 +1677,6 @@ func (at scopedTextAt) identify(object map[string]any) (string, string) {
 	}
 	if !slices.Contains(scopedTextKinds, kind) {
 		return "", ""
-	}
-	if at.id == scopedReadRef {
-		reference, _ := object["ref"].(string)
-		return kind, reference[strings.LastIndex(reference, "/")+1:]
 	}
 	id, _ := object[cmp.Or(at.id, "id")].(string)
 	return kind, id

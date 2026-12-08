@@ -5244,11 +5244,6 @@ type ReferenceTarget struct {
 	// issue's documents included, on a gone member and on every other kind.
 	DocumentName string      `json:"document_name,omitempty"`
 	TextTree     DisplayTree `json:"text_tree,omitempty"`
-	// NamedDocument names, for the reader, the document a `#id` in Name and TextTree resolves
-	// against: the scope of the text's holder (an ask's, a comment's or a message's own, a
-	// document's own id, and for a block its holder's), null for a member of any other kind, a
-	// gone member and an ambiguous one, which carry no such text.
-	NamedDocument
 }
 
 // ReferenceTargets is GET /api/v1/reference-targets: one member per ?ref= the request named, in

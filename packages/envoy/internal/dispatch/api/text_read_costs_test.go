@@ -38,9 +38,9 @@ var updateTextReadCosts = flag.Bool("update-text-read-costs", false,
 	"write "+scopedReadCostsGolden+", the statements and round trips each text read sends: only for a change that "+
 		"intends to move a count, whose pull request gives the reason; every other change must match it")
 
-// scopedReadCostsGolden is the budget: for each read of the inventory, with and without the trees
-// header, and each pass (scopedCostRig.measureRead), the statements the server ran and the
-// exchanges on the wire it waited for.
+// scopedReadCostsGolden is the budget: for each read of the inventory and of scopedCostOnlyReads,
+// with and without the trees header, and each pass (scopedCostRig.measureRead), the statements the
+// server ran and the exchanges on the wire it waited for.
 const scopedReadCostsGolden = "testdata/text-read-costs.json"
 
 // scopedReadCount is what one pass of one read cost.
@@ -50,12 +50,13 @@ type scopedReadCount struct {
 }
 
 // TestEachTextReadKeepsItsStatementsAndRoundTrips: each read of the inventory
-// (text_read_inventory_test.go), with and without `Dispatch-Trees: 1`, sends the statements and
-// the wire round trips the budget holds, exactly: on a cold physical connection, on the same
-// connection warm, from the answer the server keeps where it keeps one, and as the 304 of a
-// validator where it gives one. The handlers are the server's own, on a real Postgres store whose
-// every connection records what it sends and what the server answers (storetest.SentStore), the
-// counted reader signed in with a session cookie whose lookup is on the same store, as a page's is.
+// (text_read_inventory_test.go) and of scopedCostOnlyReads, with and without `Dispatch-Trees: 1`,
+// sends the statements and the wire round trips the budget holds, exactly: on a cold physical
+// connection, on the same connection warm, from the answer the server keeps where it keeps one,
+// and as the 304 of a validator where it gives one. The handlers are the server's own, on a real
+// Postgres store whose every connection records what it sends and what the server answers
+// (storetest.SentStore), the counted reader signed in with a session cookie whose lookup is on
+// the same store, as a page's is.
 //
 // Every pass starts with no write of the servers on the database running, reads the counters, runs
 // the read, waits until the work the read started has ended, and reads them again; the counted
@@ -69,8 +70,9 @@ type scopedReadCount struct {
 // gives the reason in its pull request, and every other change must match it.
 func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
 	t.Parallel()
-	reads := scopedReadInventory()
-	requireScopedReadCoverage(t, reads)
+	inventory := scopedReadInventory()
+	requireScopedReadCoverage(t, inventory)
+	reads := slices.Concat(inventory, scopedCostOnlyReads())
 	database := storetest.Open(t)
 	seedHandler, _, seedDeps := newTestServer(t, testServerOptions{store: database})
 	f := seedScopedReads(t, seedHandler, database)
@@ -101,6 +103,24 @@ func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
 	}
 	t.Logf("statements and round trips of each text read:\n%s", report.String())
 	compareScopedReadCosts(t, reads, costs)
+}
+
+// scopedCostOnlyReads are the reads the budget holds beside the inventory's: the batched read of
+// the names of many references, GET /api/v1/reference-targets and its /api/v2 sibling. Their
+// members name each text by its reference and a page draws those names with no text source, so
+// they carry no question_document and the document test has no case of them. Each reads one batch
+// of a comment, an ask and a message of the seed, a comment on a project document among them.
+func scopedCostOnlyReads() []scopedRead {
+	reads := make([]scopedRead, len(referenceTargetsRoutes))
+	for index, route := range referenceTargetsRoutes {
+		reads[index] = scopedRead{
+			route: route.path, etag: true,
+			target: func(f *scopedReadFixture) string {
+				return route.target(f.ref("cS"), f.ref("cD3"), f.ref("aD2"), f.ref("mS"), f.ref("cP"))
+			},
+		}
+	}
+	return reads
 }
 
 // scopedCostPasses are the passes of a read, in the order they run.

@@ -36657,12 +36657,6 @@
           "name": {
             "type": "string"
           },
-          "question_document": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "ref": {
             "type": "string"
           },
