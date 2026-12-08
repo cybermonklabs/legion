@@ -142,7 +142,7 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 // sequentialIssueRead builds getIssue's body from the loaders the other routes call, in the order
 // getIssue once called them, written with WriteJSON's own encoding into the one type the read
 // answers (issueDetail). loadArtifacts and readOwnerAsks send the same queueArtifactDetails and
-// queueAskDetails the read queues, so the comparison checks how readIssue puts its two batches
+// queueAskReadDetails the read queues, so the comparison checks how readIssue puts its two batches
 // and its answer together, not those detail statements themselves. readOwnerAsks reads the open
 // asks for who, the reader of the read it is compared with, so each names the document its texts
 // resolve against for that reader (model.Ask.Scope), as the read's own open asks do. The read it
