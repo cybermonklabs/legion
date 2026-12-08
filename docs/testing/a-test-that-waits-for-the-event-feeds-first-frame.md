@@ -46,6 +46,9 @@ A holder the wait read itself holds for its own age, on the database's clock.
 Short thresholds are why the Horizon runs one diagnosis at a time:
 at a `warnEvery` below that diagnosis bound, several scans at once would queue for the two connections of the horizon's own pool, ahead of the observation the waiting reader needs.
 
+The horizon tests in `live_events_horizon_test.go` run their sockets' read deadlines on a held fake (`liveSocketClock: clocktest.Held()`), so a late pong on a loaded machine never ends a socket; what the pong deadline guarded for those rows, a read loop that keeps reading while the horizon is held, the stays-alive row (`TestAnEventsSubscriptionStaysAliveWhileTheHorizonIsHeld`) checks by a frame its read loop must answer (`awaitReadLoopAnswers`), a subscribe of a view kind no socket serves that fails by name when held back.
+The whole-log rows' count (`countEventsRead`, `eventsTuplesRead`) runs its database connect and statements on `testwait.Context(t)`, so a statement that stops answering ends at the drain before the binary's deadline rather than holding the test to the package timeout.
+
 The [2 s pulse above](a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon.md#a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon) does not prove such a test: a hold shorter than the wait's own bound delays no `events_start` past it.
 These waits were proved while a transaction in any database on the server held the horizon back, under a rolling hold in another database, a new 25 s transaction every second, held so that it was still open when the socket subscribed and not merely when `go test` started:
 the test builds its own binary inside its own clock (`cmdtest.Build`, from `startDispatchProcessWith`), which is a second on a warm build cache and minutes on a loaded machine, so a one-shot hold started before the command can be spent before the socket exists.
