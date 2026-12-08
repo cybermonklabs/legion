@@ -2061,6 +2061,13 @@ ci-ok-report step's, the step every job ci-ok judges ends with. The script's fet
 token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
 step reads the queue's refs.
 
+The job's tree reads are priority-conflicts.sh, the gh-read.sh it sources, merge-group-entries.sh, edited-migrations-base.sh and its fetch helper, and the ci-ok-report action.
+On a merge group, merge-group-entries.sh lists the group's pull requests and runs edited-migrations-base.sh for main's commit under the group ([the comparison commit](#the-commit-a-change-is-measured-against)).
+The .github cone is therefore the whole checkout it needs.
+
+On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base script's fetch as the changes job's base step is bounded.
+The step's other reads keep the rest of the job's 10 minutes.
+
 ## What the changes job selects, and the two terms every job carries
 
 Selects the jobs that read what this change touched. Skipped on a draft pull request, so no
@@ -4842,6 +4849,11 @@ runs, with the edited-migrations-base.sh that one runs and its fetch helper, so 
 is the whole checkout it needs.
 
 ## What the pr-title check step maps, and how it runs its scripts
+
+pr-title-check.sh checks the text of every pull request represented by the run.
+On a merge group, that includes entries ahead of the group's own, which merge-group-entries.sh lists.
+The base script's fetch is bounded by `.github/scripts/merge-group-entries.sh#base_seconds`, as the changes job's base step is bounded.
+If any pull request fails the check, the step fails.
 
 The step maps no secret: a merge group and a pull request's own events run that pull request's
 workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-private-names.sh's
