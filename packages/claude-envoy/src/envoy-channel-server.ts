@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
 import {
+  AGENT_STREAM_LIMITS,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   legacyAgentSubject,
@@ -118,7 +119,6 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 }
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
 import {
   admittingMoves,
   channelReopener,
@@ -741,6 +741,9 @@ export async function userTurnDispatchClient(
 interface WaitingPersonDelivery {
   readonly recipient: string
   readonly delivery: DispatchDelivery
+  /** The attempt `delivery` names (`handledAttemptKey`), and the session's own record of it. */
+  readonly key: string
+  readonly state: UserTurnState
   readonly lifetime: ChannelDeliveryLifetime
   readonly result: PromiseWithResolvers<ChannelDeliveryResult>
   /** Records in the session's own record that a Stop withdrew this Send's attempt
@@ -753,6 +756,17 @@ interface WaitingPersonDelivery {
   admitted: boolean
   marks?: Set<Promise<void>>
   withdrawn: boolean
+}
+
+/** One withdrawal a Stop records (`markWaitingPersonMessages`), by the message its answer would
+ *  name. */
+interface StopRecord {
+  readonly id: string
+  /** Whether the record is on disk; it never rejects. */
+  readonly onDisk: Promise<boolean>
+  /** Settles the withdrawal once every record of the Stop has, and whether its answer names this
+   *  one is known; answers whether a recovery pass now owes its answer. */
+  readonly settle: (onDisk: boolean, isNamed: boolean) => boolean
 }
 
 /**
@@ -796,11 +810,15 @@ export function createChannelDelivery(input: {
   const stopHolds = new Set<Promise<void>>()
   /** Each Stop of this server's that has not answered yet. The bridge answers a stop and the
    *  deliveries it withdrew on separate connections, so a delivery's withdrawal can arrive
-   *  before the stop's own answer, and waits for these (`bridgeWithdrew`). */
+   *  before the stop's own answer, and waits for these (`bridgeWithdrew`) until the answer's
+   *  names are known. */
   const stopsInFlight = new Set<Promise<void>>()
-  /** The messages this process's stopped answers named. Keep each name across later frames:
-   *  Dispatch already holds its withdrawal, so the bridge owes no separate refusal. */
-  const namedByStops = new Set<string>()
+  /** The attempts of the Sends the bridge withdrew that this process's stopped answers named, each
+   *  with the record of its withdrawal, on disk before the answer named it: Dispatch marks it Not
+   *  run from that answer, so the bridge owes no separate refusal. A name stays until that record
+   *  shows Dispatch holding the attempt's outcome, which `bridgeWithdrew` reads in its place, or
+   *  the record's own bound dropped the settled withdrawal: no later Stop's names evict it. */
+  const namedByStops = new Map<string, UserTurnState>()
   let readingUnread:
     | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
     | undefined
@@ -941,11 +959,12 @@ export function createChannelDelivery(input: {
   /**
    * Settles a person's message the Legion bridge answered withdrawn. Dispatch marks a message Not
    * run only from a `stopped` answer this server returned to the live view, so a message such an
-   * answer named is settled in silence. Any other withdrawal, from a stop line another client of
-   * the inbox socket wrote or from a stop whose answer came after this server stopped waiting for
-   * it, is answered on Dispatch with the bridge's reason, as the queue bound is, as one action on
-   * the attempt's owner (`actOnAttempt`). A stop of this server's still waiting for its answer is
-   * waited out first; each is bounded (`stopTurn`).
+   * answer named (`namedByStops`) is settled in silence. Any other withdrawal, from a stop line
+   * another client of the inbox socket wrote, from a stop whose answer came after this server
+   * stopped waiting for it, or from one whose answer left it out because its record could not be
+   * written or the answer named as many as it can, is answered on Dispatch with the bridge's
+   * reason, as the queue bound is, as one action on the attempt's owner (`actOnAttempt`). A stop of
+   * this server's still waiting for its answer is waited out first; each is bounded (`stopTurn`).
    */
   const bridgeWithdrew = async (
     delivery: DispatchDelivery,
@@ -956,7 +975,7 @@ export function createChannelDelivery(input: {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     return await actOnAttempt(key, async () => {
       const state = input.routing?.()?.state
-      if (namedByStops.has(delivery.id) || state?.receiptConfirmed(key)) return "withdrawn"
+      if (namedByStops.has(key) || state?.receiptConfirmed(key)) return "withdrawn"
       await refuse(
         delivery,
         recipient,
@@ -1138,6 +1157,8 @@ export function createChannelDelivery(input: {
         entry = {
           recipient,
           delivery: candidate,
+          key,
+          state,
           lifetime,
           result: Promise.withResolvers<ChannelDeliveryResult>(),
           canWithdraw: () => canWithdraw(routing, key),
@@ -1367,6 +1388,8 @@ export function createChannelDelivery(input: {
     markWaitingPersonMessages() {
       const captured: WaitingPersonDelivery[] = []
       const hold = Promise.withResolvers<void>()
+      /** Settles once this Stop's answer and the names it gives are known (`bridgeWithdrew`). */
+      const answered = Promise.withResolvers<void>()
       for (const entry of waiting) {
         if (entry.recipient !== input.identity.id || !entry.lifetime.isOpen()) continue
         entry.marks ??= new Set()
@@ -1391,7 +1414,7 @@ export function createChannelDelivery(input: {
                 : [{ key, id: attempt.messageId }]
             })
       if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
-      stopsInFlight.add(hold.promise)
+      stopsInFlight.add(answered.promise)
       return {
         async ids() {
           await Promise.allSettled(captured.map((entry) => entry.admission))
@@ -1407,73 +1430,226 @@ export function createChannelDelivery(input: {
               .map(({ id }) => id),
           ]
         },
-        async finish(stopped) {
-          const records: Promise<readonly string[]>[] = []
-          for (const entry of captured) {
-            if (
-              !entry.marks?.delete(hold.promise) ||
-              stopped === undefined ||
-              !entry.admitted ||
-              entry.withdrawn ||
-              !waiting.has(entry) ||
-              !entry.lifetime.isOpen() ||
-              !entry.canWithdraw()
-            ) {
-              continue
+        async finish(stopped, named = []) {
+          // In the order the answer names them: the Sends the bridge withdrew, the captured
+          // messages, then the restored reservations.
+          const fromBridge: StopRecord[] = []
+          const fromQueue: StopRecord[] = []
+          const fromRestored: StopRecord[] = []
+          try {
+            for (const entry of captured) {
+              if (
+                !entry.marks?.delete(hold.promise) ||
+                stopped === undefined ||
+                !entry.admitted ||
+                entry.withdrawn ||
+                !waiting.has(entry) ||
+                !entry.lifetime.isOpen() ||
+                !entry.canWithdraw()
+              ) {
+                continue
+              }
+              entry.withdrawn = true
+              waiting.delete(entry)
+              releaseSlot(entry)
+              entry.lifetime.started()
+              // The withdrawal is recorded now, whatever the Send's accept has answered or will
+              // answer: at once in memory, where every path that would write the Send reads it
+              // as its action on the attempt (`actOnAttempt`), and on disk before the frame
+              // settles, so a frame of its attempt that comes back, also after a lost settlement
+              // and a restart, answers the withdrawal again. The record takes no turn at the
+              // attempt's owner, which an accept still open holds: it only ever adds the
+              // withdrawal. The Stop's answer names the Send only once its record is on disk,
+              // and only while the answer holds fewer than it can name. One the answer leaves
+              // out is not marked Not run by Dispatch: its frame has read the withdrawal
+              // already, so the Send cannot go on in it, and it is answered with an error reply
+              // on its attempt instead, as one action on the attempt's owner. A recorded one's
+              // answer is owed at once from then on (`UserTurnState.withdrawalUnnamed`), and the
+              // reply, once posted, finishes it. A reply that could not be posted rejects, so
+              // the relay sends the frame again: a recorded withdrawal's copy answers it at its
+              // accept, and an unrecorded one's goes on as if no Stop had withdrawn the Send,
+              // since the session's turn state took the withdrawal back
+              // (`UserTurnState.withdraw`).
+              const { delivery, recipient, key, state } = entry
+              fromQueue.push({
+                id: delivery.id,
+                onDisk: entry.recordWithdrawal(),
+                settle: (onDisk, isNamed) => {
+                  if (isNamed) {
+                    entry.result.resolve("withdrawn")
+                    return false
+                  }
+                  if (onDisk) state.withdrawalUnnamed(key)
+                  entry.result.resolve(
+                    actOnAttempt(key, async (): Promise<ChannelDeliveryResult> => {
+                      if (onDisk && state.receiptConfirmed(key)) return "withdrawn"
+                      const refused = await refuse(
+                        delivery,
+                        recipient,
+                        "Stop's withdrawal",
+                        STOP_WITHDREW_SEND,
+                      )
+                      if (onDisk) await state.confirmReceipt(key)
+                      return refused
+                    }),
+                  )
+                  return false
+                },
+              })
             }
-            entry.withdrawn = true
-            waiting.delete(entry)
-            releaseSlot(entry)
-            entry.lifetime.started()
-            // The withdrawal is recorded now, whatever the Send's accept has answered or will
-            // answer: at once in memory, where every path that would write the Send reads it as
-            // its action on the attempt (`actOnAttempt`), and on disk before the frame settles,
-            // so a frame of its attempt that comes back, also after a lost settlement and a
-            // restart, answers the withdrawal again. The record takes no turn at the attempt's
-            // owner, which an accept still open holds: it only ever adds the withdrawal. The
-            // Stop's answer names the Send only once its record is on disk. One whose record could
-            // not be written is not named, so Dispatch does not mark it Not run: its frame has read
-            // the withdrawal already, so the Send cannot go on in it, and it is answered with an
-            // error reply on its attempt instead, as one action on the attempt's owner. A reply
-            // that could not be posted rejects, so the relay sends the frame again, and that copy
-            // goes on as if no Stop had withdrawn the Send: the session's turn state took the
-            // withdrawal back (`UserTurnState.withdraw`).
-            const { delivery, recipient } = entry
-            const record = entry.recordWithdrawal()
-            records.push(record.then((onDisk) => (onDisk ? [delivery.id] : [])))
-            void record.then((onDisk) => {
-              entry.result.resolve(
-                onDisk
-                  ? "withdrawn"
-                  : actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), () =>
-                      refuse(delivery, recipient, "Stop's withdrawal", STOP_WITHDREW_SEND),
-                    ),
-              )
-            })
-          }
-          if (stopped !== undefined && routing !== undefined) {
-            for (const { key, id } of restored) {
-              if (!canWithdraw(routing, key) || routing.state.withdrawal(key) !== undefined) continue
-              records.push(
-                routing.state.withdraw(key, "").then(
-                  () => [id],
-                  (error: unknown) => {
-                    input.stderr(`envoy-channel: ${withdrawalNotRecorded(id, error)}\n`)
-                    return []
+            if (stopped !== undefined && routing !== undefined) {
+              const { state } = routing
+              for (const { key, id } of restored) {
+                if (!canWithdraw(routing, key) || state.withdrawal(key) !== undefined) continue
+                fromRestored.push({
+                  id,
+                  onDisk: state.withdraw(key, "").then(
+                    () => true,
+                    (error: unknown) => {
+                      input.stderr(`envoy-channel: ${withdrawalNotRecorded(id, error)}\n`)
+                      return false
+                    },
+                  ),
+                  // One the answer leaves out has no frame here to answer: its answer is owed at
+                  // once, and the recovery pass below posts the Stop's error reply where Dispatch
+                  // holds the attempt accepted and unsettled.
+                  settle: (onDisk, isNamed) => {
+                    if (!onDisk || isNamed) return false
+                    state.withdrawalUnnamed(key)
+                    return true
                   },
+                })
+              }
+            }
+            // Every other message the stop's own answer named, but those the host recorded itself
+            // (`named`), is a Send the Legion bridge withdrew after this server handed it over:
+            // its withdrawal is recorded here, before the answer names it, since the bridge keeps
+            // none, and the frame of a Send it leaves out is answered with the bridge's reason
+            // (`bridgeWithdrew`).
+            const elsewhere = new Set([
+              ...named,
+              ...captured.map((entry) => entry.delivery.id),
+              ...restored.map(({ id }) => id),
+            ])
+            const unidentified: string[] = []
+            for (const id of new Set(stopped)) {
+              if (elsewhere.has(id)) continue
+              const held = new Map<
+                string,
+                Pick<WaitingPersonDelivery, "key" | "state" | "recordWithdrawal">
+              >()
+              for (const entry of reservations) {
+                if (
+                  entry.recipient === input.identity.id &&
+                  entry.delivery.id === id &&
+                  !waiting.has(entry) &&
+                  !entry.state.nativeWritten(entry.key) &&
+                  !entry.state.receiptConfirmed(entry.key)
+                ) {
+                  held.set(entry.key, entry)
+                }
+              }
+              // A socket can close after the snapshot excluded a live bridge hold. Its frame
+              // releases the slot, but the bridge retains the line. Recover its exact attempt
+              // from the current reservations, not only the earlier restored snapshot.
+              if (routing !== undefined) {
+                const { state } = routing
+                for (const key of state.receiptAttempts()) {
+                  const command = state.command(key)
+                  if (
+                    held.has(key) ||
+                    parseAttemptKey(key)?.messageId !== id ||
+                    state.nativeWritten(key) ||
+                    state.receiptConfirmed(key) ||
+                    (command !== undefined && command !== "queued") ||
+                    state.commandReplyPending(key)
+                  ) {
+                    continue
+                  }
+                  held.set(key, {
+                    key,
+                    state,
+                    recordWithdrawal: () =>
+                      state.withdraw(key, state.withdrawal(key) ?? "").then(
+                        () => true,
+                        (error: unknown) => {
+                          input.stderr(`envoy-channel: ${withdrawalNotRecorded(id, error)}\n`)
+                          return false
+                        },
+                      ),
+                  })
+                }
+              }
+              if (held.size === 0) {
+                unidentified.push(id)
+                continue
+              }
+              fromBridge.push({
+                id,
+                onDisk: Promise.all([...held.values()].map((entry) => entry.recordWithdrawal())).then(
+                  (written) => written.every(Boolean),
                 ),
+                settle: (onDisk, isNamed) => {
+                  if (!onDisk) return false
+                  for (const { key, state } of held.values()) {
+                    if (isNamed) namedByStops.set(key, state)
+                    else state.withdrawalUnnamed(key)
+                  }
+                  return !isNamed
+                },
+              })
+            }
+            stopHolds.delete(hold.promise)
+            hold.resolve()
+            const records = [...fromBridge, ...fromQueue, ...fromRestored]
+            const onDisk = await Promise.all(records.map((record) => record.onDisk))
+            // Dispatch marks Not run every message the answer names, and takes no answer that names
+            // more than `AGENT_STREAM_LIMITS.withdrawnMessages`: past that bound, each recorded
+            // withdrawal is left out and answered with an error reply instead.
+            // An unknown bridge ID cannot be silently omitted or reported durably withdrawn.
+            // Refuse this Stop explicitly, and settle all known withdrawals as unnamed instead.
+            const answer = new Set(unidentified.length === 0 ? named : [])
+            const names: string[] = []
+            let unnamed = 0
+            let answerOwed = false
+            for (const [index, record] of records.entries()) {
+              const recorded = onDisk[index] === true
+              if (
+                unidentified.length === 0 &&
+                recorded &&
+                !answer.has(record.id) &&
+                answer.size < AGENT_STREAM_LIMITS.withdrawnMessages
+              ) {
+                answer.add(record.id)
+                names.push(record.id)
+              }
+              const isNamed = recorded && answer.has(record.id)
+              if (recorded && !isNamed) unnamed += 1
+              if (record.settle(recorded, isNamed)) answerOwed = true
+            }
+            if (unnamed > 0 && unidentified.length === 0) {
+              input.stderr(
+                `envoy-channel: a Stop withdrew ${unnamed} more messages than the ${AGENT_STREAM_LIMITS.withdrawnMessages} its answer can name; each is answered with the Stop's error reply\n`,
               )
             }
+            for (const [key, state] of namedByStops) {
+              if (state.receiptConfirmed(key) || state.withdrawal(key) === undefined) {
+                namedByStops.delete(key)
+              }
+            }
+            if (answerOwed) void routing?.router.recover()
+            if (unidentified.length > 0) {
+              throw new Error(
+                `The Legion bridge withdrew messages whose unsettled attempts this session cannot identify: ${unidentified.join(", ")}. Their withdrawals could not be recorded.`,
+              )
+            }
+            return names
+          } finally {
+            stopHolds.delete(hold.promise)
+            hold.resolve()
+            stopsInFlight.delete(answered.promise)
+            answered.resolve()
           }
-          // A stop names at most the person's messages this session holds at the bridge, which
-          // the queue bound keeps within `WITHDRAWABLE_MESSAGE_LIMIT`.
-          for (const id of stopped ?? []) {
-            rememberBounded(namedByStops, id, WITHDRAWABLE_MESSAGE_LIMIT)
-          }
-          stopHolds.delete(hold.promise)
-          stopsInFlight.delete(hold.promise)
-          hold.resolve()
-          return (await Promise.all(records)).flat()
         },
       }
     },

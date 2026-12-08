@@ -645,7 +645,8 @@ export class ClaudeOrderDriver implements HostDriver {
   }
 
   /** As the bridge path of `createClaudeStop` (../src/claude-stop.ts): the channel's marks, the
-   *  bridge's stopped answer, the waiting messages withdrawn, and the answer naming both. */
+   *  bridge's stopped answer, and the answer naming each withdrawal the channel recorded, the
+   *  bridge's and the waiting messages'. */
   async #bridgeStop(process: ClaudeProcess): Promise<StoppedAnswer> {
     const marked = process.channel.markWaitingPersonMessages()
     const byBridge: string[] = []
@@ -654,8 +655,7 @@ export class ClaudeOrderDriver implements HostDriver {
       line.call.answer({ outcome: "withdrawn", reason: BRIDGE_WITHDREW })
       byBridge.push(line.messageId)
     }
-    const waiting = await marked.finish(byBridge)
-    return stoppedAnswer([...new Set([...byBridge, ...waiting])])
+    return stoppedAnswer(await marked.finish(byBridge))
   }
 
   /** The real tmux Stop, as the live view calls it (`answerInterrupt`). */

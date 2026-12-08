@@ -914,12 +914,19 @@ A Send therefore cannot bypass acceptance because it arrived during startup.
 Legacy or null receipt metadata keeps the legacy delivery behavior.
 A Send that a Stop withdrew before Claude Code took it, at the bridge, while it still waited in this server's queue, while its accept was still open, or before its accept started, confirms no write.
 The Stop records the withdrawal in the session's turn state at once, whatever the accept answers, and settles the frame and answers the live view only once that record is on disk, so no restart after the answer can write the Send.
+The Legion bridge keeps no record of a Send it withdraws, so the server records that withdrawal itself before the Stop's answer names the Send.
+If the delivery socket closes after the Stop snapshots the queue, the server finds the actual attempt in its current durable reservations before recording the withdrawal.
+A bridge ID that matches no unsettled attempt does not disappear from a successful answer: the server returns `cannot_stop` with the unidentified IDs and settles its known withdrawals through the unnamed error path.
 A Send whose record could not be written is left out of the Stop's answer, on the bridge path and on the tmux path, so Dispatch does not mark it Not run, and is answered with an error reply saying a Stop withdrew it; where that reply cannot be posted either, the frame returns to the listener and its next copy goes on as if the Stop came after it.
 No recovery pass hands it to Claude Code.
 The record holds across a restart, and stays while the attempt's reservation is held.
 A redelivered frame of its attempt answers the withdrawal again until Dispatch holds it, and is not written.
 A frame of an attempt the Stop withdrew before its accept started makes no accept, and no frame of a withdrawn attempt becomes a card, also where Dispatch refuses its recovery for good.
 Where the bridge withdrew the Send, that frame posts the bridge's reason as the refusal.
+One Stop's answer names at most 100 messages (`AGENT_STREAM_LIMITS.withdrawnMessages`), the most Dispatch takes in one answer: first the withdrawals the bridge or the terminal's mod made, then the Sends waiting in this server's queue, then the restored reservations.
+Restored reservations count against no admission bound, so one Stop can withdraw more than that.
+Each withdrawal past the bound stays withdrawn and on disk, is left out of the answer, and is owed its answer at once rather than after the window below: a waiting Send's frame posts the error reply, a bridge withdrawal's frame posts the bridge's reason, and the recovery pass the Stop starts posts the error reply for a restored reservation where Dispatch holds it accepted and unsettled.
+A later Stop names none of them again.
 A Stop's own withdrawal whose answer never reached Dispatch is owed that answer once Dispatch can no longer record it: at once after a restart, and 65 seconds after the record (the live view's 5-second wait for the Stop's answer and its 60-second late window) in the process that made it.
 The first frame or recovery pass whose request starts after that posts the error reply if Dispatch holds the attempt accepted and unsettled.
 If recovery finds no acceptance, it makes the ordinary accept and reads that answer by the same rule.

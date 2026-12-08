@@ -4959,8 +4959,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // adds the withdrawal, and the accept's answer reads it as its action on the attempt
   // (`acceptForHandoff`). Of the Sends the plugin held, the Stop's `stopped` answer names each one
   // so recorded, and only those, so Dispatch marks Not run no Send this session could still write
-  // after a restart; one that no such answer names is answered with an error reply instead
-  // (`answerUnnamedWithdrawals`). A Send whose record could not be written is not withdrawn, and
+  // after a restart; one that no such answer names, also one past the bound of what an answer can
+  // name (`settleAgentStreamTurn`), is answered with an error reply instead
+  // (`answerWithdrawnSend`). A Send whose record could not be written is not withdrawn, and
   // goes on as if the Stop came after it. A Send whose accept is open holds no more than a
   // reservation of its pending input, which `withdrawForStop` leaves alone, so no Send is
   // withdrawn both here and there. With its record, the Stop writes its id to the session's private
@@ -5009,12 +5010,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // Answers a Send the Stop of the session `session` withdrew that no `stopped` answer names with
   // the Stop's error reply on its attempt, as one action on the attempt's owner, which shutdown
-  // waits for (`withdrawnSendReplies`). A frame may have finished the withdrawal while this
-  // action waited behind its accept: Dispatch then holds the outcome, so this action posts nothing.
-  // A reply that posts finishes the withdrawal (`withdrawalAnswered`), so no later flush recovers
-  // the attempt to answer it again; one that fails leaves the answer owed.
+  // waits for (`withdrawnSendReplies`). Dispatch never records that Stop's answer for it, so its
+  // answer is owed at once from here on (`withdrawalUnnamed`). A frame may have finished the
+  // withdrawal while this action waited behind its accept: Dispatch then holds the outcome, so
+  // this action posts nothing. A reply that posts finishes the withdrawal (`withdrawalAnswered`),
+  // so no later flush recovers the attempt to answer it again; one that fails leaves the answer
+  // owed, and the next flush posts it.
   const answerWithdrawnSend = (session: string, delivery: DeliveryReplyTarget): void => {
     const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+    nativeWrites.withdrawalUnnamed(address);
     const reply = underWay(session, () =>
       actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
         if (nativeWrites.withdrawalFinished(address)) return;
@@ -5065,15 +5069,34 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     // The answer names the inputs this Stop withdrew from Oh My Pi's queue or the plugin's
-    // handoff (`withdrawForStop`), and the Sends the plugin still held (`withdrawHeldSends`).
+    // handoff (`withdrawForStop`), then the Sends the plugin still held (`withdrawHeldSends`) while
+    // it holds fewer than the `AGENT_STREAM_LIMITS.withdrawnMessages` Dispatch takes in one answer.
+    // The first fit that bound by themselves: only a turn's first Stop withdraws them, and each is
+    // the message of a slot of its relay's `pendingInputs`, which admits no more than that bound
+    // (`reserve`), since a Send handed to the host as typed input keeps its slot for as long as its
+    // turn waits there (`UnwrittenFrames.typedTurns`). The Sends restored after a restart, and the
+    // accepts a repeated Stop finds open, count against no admission bound: each one past the bound
+    // is left out, and answered with the Stop's error reply on its attempt instead
+    // (`answerWithdrawnSend`).
+    const named = new Set(turn.stop.withdrawn);
+    const unnamed: DeliveryReplyTarget[] = [];
+    for (const delivery of turn.stop.heldSends) {
+      if (named.has(delivery.id)) continue;
+      if (named.size < AGENT_STREAM_LIMITS.withdrawnMessages) named.add(delivery.id);
+      else unnamed.push(delivery);
+    }
     const answer = encodeAgentStreamInterruptAnswer({
       v: AGENT_STREAM_PROTOCOL,
       outcome: "stopped",
-      withdrawn: [
-        ...new Set([...turn.stop.withdrawn, ...turn.stop.heldSends.map((delivery) => delivery.id)]),
-      ],
+      withdrawn: [...named],
     });
     for (const reply of turn.stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
+    if (unnamed.length === 0) return;
+    logger.warn("envoy: a Stop withdrew more Sends than its answer can name", {
+      sessionID: turn.session,
+      unnamed: unnamed.map((delivery) => delivery.id),
+    });
+    for (const delivery of unnamed) answerWithdrawnSend(turn.session, delivery);
   };
 
   interface StopWithdrawal {

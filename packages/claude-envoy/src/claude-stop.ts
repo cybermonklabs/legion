@@ -28,10 +28,21 @@ export interface StopQueueMark {
   ids?(): Promise<readonly string[]>
   /** Releases the marks at once. `stopped` is undefined where the turn did not stop; where it
    *  did, it holds the ids the stop's own answer named, and the captured messages are withdrawn
-   *  too. Resolves, never rejecting, to the ids of the captured messages withdrawn whose record in
-   *  the session's turn state is on disk, once every such record settled: the stop answers only
-   *  then, since Dispatch marks Not run every message the answer names. */
-  finish(stopped: readonly string[] | undefined): Promise<readonly string[]>
+   *  too. `named` are the ids of `stopped` whose withdrawal the host recorded itself (the mod's
+   *  note of the unread rows it withdrew), which the answer names as they are; any other id of
+   *  `stopped`, but a captured or restored message's, is a Send the Legion bridge withdrew,
+   *  whose withdrawal this queue records, since the bridge keeps no record of it. Resolves once
+   *  every record settled, to the other ids the answer names: each withdrawal whose record in
+   *  the session's turn state is on disk, the bridge's first, while the answer, with `named`,
+   *  holds fewer than `AGENT_STREAM_LIMITS.withdrawnMessages`. The stop answers only then,
+   *  since Dispatch marks Not run every message the answer names. Each withdrawal the answer
+   *  leaves out is answered with the Stop's error reply instead. An unidentifiable bridge ID
+   *  rejects after settling known withdrawals as unnamed, so Stop explicitly refuses rather
+   *  than silently omitting an unresolved Send. */
+  finish(
+    stopped: readonly string[] | undefined,
+    named?: readonly string[],
+  ): Promise<readonly string[]>
 }
 
 export interface ClaudeStop {
@@ -104,12 +115,20 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
       log(session, turn, "cannot_stop", [], began)
       return { outcome: "cannot_stop", reason: messageFor(error) }
     }
-    const waiting = await marked.finish(result.outcome === "stopped" ? result.withdrawn : undefined)
+    // The answer names a Send the bridge withdrew only once the queue's record of its withdrawal
+    // is on disk, since the bridge keeps none: Dispatch marks Not run every message it names.
+    let withdrawn: readonly string[]
+    try {
+      withdrawn = await marked.finish(
+        result.outcome === "stopped" ? result.withdrawn : undefined,
+      )
+    } catch (error) {
+      host.bridgeSettled?.(result.outcome)
+      log(session, turn, "cannot_stop", [], began)
+      return { outcome: "cannot_stop", reason: messageFor(error) }
+    }
     host.bridgeSettled?.(result.outcome)
     if (result.outcome === "stopped") {
-      const ids = new Set(result.withdrawn)
-      for (const id of waiting) ids.add(id)
-      const withdrawn = [...ids]
       log(session, turn, result.outcome, withdrawn, began)
       return { outcome: "stopped", withdrawn }
     }
@@ -287,13 +306,19 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       const committed = await mod.cancelStop(token, Math.max(1, answerBy - Date.now()))
       if (committed !== undefined) outcome = withdrawalOutcome(committed)
     }
+    // The mod's note records each unread row it withdrew, which the answer names as it is. As on
+    // the bridge path, the answer names a waiting message the armed withdrawal named only once its
+    // withdrawal's record is on disk, and no more than the answer can hold: Dispatch marks Not run
+    // every message the answer names.
+    const named =
+      outcome.outcome === "stopped"
+        ? outcome.withdrawn.filter((id) => !armedWaiting.includes(id))
+        : []
     const recorded = await marked.finish(
       outcome.outcome === "stopped" ? outcome.withdrawn : undefined,
+      named,
     )
     if (outcome.outcome === "stopped") {
-      // As on the bridge path, the answer names one of them only once its withdrawal's record is
-      // on disk: Dispatch marks Not run every message the answer names.
-      const named = outcome.withdrawn.filter((id) => !armedWaiting.includes(id))
       outcome = { outcome: "stopped", withdrawn: [...new Set([...named, ...recorded])] }
     }
     const result =

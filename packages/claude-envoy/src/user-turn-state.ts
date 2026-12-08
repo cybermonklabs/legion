@@ -24,8 +24,9 @@
 //     accept was still open. A frame of one redelivered after a restart answers the same
 //     withdrawal again rather than writing the Send after its Stop (`./user-turn-router`,
 //     `prepare`), and a Stop's own withdrawal is owed its answer until Dispatch holds the
-//     attempt's outcome: at once where a restart finds it, and once Dispatch can no longer
-//     record the Stop's answer where this process recorded it (`stopAnswerDue`).
+//     attempt's outcome: at once where a restart finds it or where no answer of the Stop names
+//     it, and once Dispatch can no longer record the Stop's answer where this process recorded
+//     it (`stopAnswerDue`).
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -56,11 +57,13 @@ type CommandReceipt = z.infer<typeof CommandReceiptSchema> | "interrupted"
 const ReceiptLifecycleSchema = z.enum(["reserved", "written", "confirmed"])
 type ReceiptLifecycle = z.infer<typeof ReceiptLifecycleSchema>
 
-/** A Stop's withdrawal of an attempt: the reason it gave (`UserTurnState.withdrawal`), and when
- *  this process recorded it, on the state's clock. One read back from the file has no time. */
+/** A Stop's withdrawal of an attempt: the reason it gave (`UserTurnState.withdrawal`), when this
+ *  process recorded it, on the state's clock, and whether no answer of the Stop names it
+ *  (`withdrawalUnnamed`). One read back from the file has no time. */
 interface Withdrawal {
   readonly reason: string
   readonly recordedAt?: number
+  readonly unnamed?: true
 }
 
 /**
@@ -176,17 +179,24 @@ export interface UserTurnState {
   withdrawal(key: string): string | undefined
   /** When the answer of the Stop that withdrew the attempt `key` names is owed
    *  (`UserTurnWithdrawals.stopAnswerDue`, `@legion/pi-shared/accept-user-turn`), while its
-   *  reservation is held and not confirmed. One a process before this one recorded is owed at
-   *  once; one this process recorded is timed from when it recorded it, on `now`'s clock. A
-   *  bridge withdrawal named by this server's Stop follows the same answer window. */
+   *  reservation is held and not confirmed. One a process before this one recorded, or one no
+   *  answer of its Stop names (`withdrawalUnnamed`), is owed at once; one this process recorded
+   *  is timed from when it recorded it, on `now`'s clock. A bridge withdrawal named by this
+   *  server's Stop follows the same answer window. */
   stopAnswerDue(key: string): StopAnswerDue | undefined
   /** The clock this state times its withdrawals by, in milliseconds. */
   now(): number
   /** Records that a Stop withdrew the write of the attempt `key` names, for `withdrawal`, and
    *  resolves once the file holding it is in place. The withdrawals made before that write starts
    *  share it. A write that fails rejects each of them and takes each back, so `withdrawal` no
-   *  longer reads it: the Send goes on as if no Stop had withdrawn it. */
+   *  longer reads it: the Send goes on as if no Stop had withdrawn it. A withdrawal made again
+   *  keeps its Stop's word that no answer names it (`withdrawalUnnamed`). */
   withdraw(key: string, reason: string): Promise<void>
+  /** Records that no answer of the Stop that withdrew the attempt `key` names it, so Dispatch
+   *  never records that answer for it: the withdrawal's answer is owed at once
+   *  (`stopAnswerDue`). It writes nothing, since the file holds no time and a restart reads
+   *  every withdrawal as owed at once. An attempt no Stop withdrew is left as it is. */
+  withdrawalUnnamed(key: string): void
 }
 
 export function userTurnState(
@@ -345,14 +355,19 @@ export function userTurnState(
     stopAnswerDue(key) {
       const withdrawal = withdrawals.get(key)
       if (withdrawal === undefined || receipts.get(key) !== "reserved") return undefined
-      return withdrawal.recordedAt === undefined
+      return withdrawal.recordedAt === undefined || withdrawal.unnamed === true
         ? { owed: "at-once" }
         : { owed: "after-window", recordedAt: withdrawal.recordedAt }
     },
     now,
     withdraw(key, reason) {
-      if (!unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, withdrawals.get(key))
-      withdrawals.set(key, { reason, recordedAt: now() })
+      const previous = withdrawals.get(key)
+      if (!unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, previous)
+      withdrawals.set(key, {
+        reason,
+        recordedAt: now(),
+        ...(previous?.unnamed === true ? { unnamed: true as const } : {}),
+      })
       pruneWithdrawals()
       withdrawalWrite ??= afterWrites(async () => {
         withdrawalWrite = undefined
@@ -372,6 +387,10 @@ export function userTurnState(
         }
       })
       return withdrawalWrite
+    },
+    withdrawalUnnamed(key) {
+      const withdrawal = withdrawals.get(key)
+      if (withdrawal !== undefined) withdrawals.set(key, { ...withdrawal, unnamed: true })
     },
     receiptAttempts: () =>
       [...receipts].filter(([, status]) => status !== "confirmed").map(([key]) => key),

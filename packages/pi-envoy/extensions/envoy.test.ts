@@ -1787,6 +1787,138 @@ describe("the live view's stop", () => {
     }
   });
 
+  // A restarted session restores every reserved Send its file names, and those count against no
+  // admission bound, so a Stop can withdraw more Sends than the most one answer names
+  // (`AGENT_STREAM_LIMITS.withdrawnMessages`, which Dispatch takes no answer past). The answer
+  // names that many, Oh My Pi's queue first, and each Send it leaves out is answered with the
+  // Stop's error reply on its attempt, owed at once: where that reply's first post fails, the next
+  // heartbeat posts it, not the Stop's answer window later.
+  test("a Stop that withdraws more restored and live Sends than its answer can name names that many and answers the rest with the Stop's error reply at once", async () => {
+    const host = createQueuedInputHost();
+    const slug = "stop-restored-overflow";
+    const restored = Array.from({ length: AGENT_STREAM_LIMITS.withdrawnMessages }, (_, index) =>
+      queuedMessageID(200 + index)
+    );
+    const recoveries: string[] = [];
+    const { agent, delivered, emit, heartbeat, replies } = await bootStop(slug, {
+      ...host,
+      idle: () => false,
+      entries: restored.flatMap((message_id) => [
+        { type: "custom", customType: HANDLED_ATTEMPT_ENTRY, data: { message_id, attempt: 1 } },
+        {
+          type: "custom",
+          customType: WRITE_RESERVATION_ENTRY,
+          data: { message_id, attempt: 1, requested: true },
+        },
+      ]),
+      // Dispatch refuses the first post of the Stop's error reply, and stores nothing of it.
+      replyRefusal: (count) =>
+        count === 1
+          ? Response.json(
+              { code: "INVALID_REPLY", error: "the reply was not stored" },
+              { status: 400 }
+            )
+          : undefined,
+      dispatch: (url, init) => {
+        if (!url.pathname.endsWith("/recover")) return undefined;
+        const messageID = url.pathname.split("/").at(-4) ?? "";
+        recoveries.push(messageID);
+        return keyedLayer(
+          () =>
+            Response.json({
+              ...storedAttempt(1, "steer", messageID),
+              accepted_as: "user_turn",
+              body: DIRECT_MESSAGE_BODY,
+              write_receipt: "pending",
+            }),
+          { judged: () => true }
+        )(url, init);
+      },
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", slug));
+    await delivered(1);
+    await settle();
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    await interrupt(turnId, "overflow-stop");
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    expect(answers("overflow-stop")).toEqual([
+      { ...stopped, withdrawn: [DIRECT_MESSAGE_ID, ...restored.slice(0, -1)] },
+    ]);
+    const unnamed = restored.at(-1) ?? "";
+    const errorReply = { ...stopWithdrewReply, path: `/api/v1/messages/${unnamed}/reply` };
+    const attemptFree = () => actOnAttempt(handledAttemptKey(unnamed, 1), () => undefined);
+    await until("the left-out Send's error reply", () => replies.length > 0);
+    await attemptFree();
+    expect(replies).toEqual([errorReply]);
+    expect(recoveries).toEqual([]);
+    await heartbeat();
+    await until("the error reply posted again", () => replies.length > 1);
+    await attemptFree();
+    expect(replies).toEqual([errorReply, errorReply]);
+    expect(recoveries).toEqual([unnamed]);
+    await heartbeat();
+    await attemptFree();
+    expect(replies).toHaveLength(2);
+    expect(recoveries).toEqual([unnamed]);
+    expect(host.queued).toEqual([]);
+  });
+
+  // Every Stop of a turn withdraws the accepts it finds open, and the turn's one answer names the
+  // inputs the first Stop withdrew from Oh My Pi's queue first. A Stop repeated after the first
+  // freed the queue's slots can find another Send's accept open, past what one answer can name:
+  // the answer names that many, and the Send it leaves out gets the Stop's error reply and never
+  // reaches the session.
+  test("a repeated Stop past what one answer can name keeps every answer to that many and answers the Send it leaves out with the Stop's error reply", async () => {
+    const host = createQueuedInputHost();
+    const slug = "stop-repeated-overflow";
+    const ids = Array.from({ length: AGENT_STREAM_LIMITS.withdrawnMessages }, (_, index) =>
+      queuedMessageID(index + 1)
+    );
+    const late = queuedMessageID(ids.length + 1);
+    const inbox = `_INBOX.${slug}`;
+    const accepting = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<void>();
+    const { agent, delivered, emit, inputs, replies } = await bootStop(slug, {
+      ...host,
+      idle: () => false,
+      accept: async (count) => {
+        if (count <= ids.length) return { accepted: true, body: `Queued Send ${count}` };
+        accepting.resolve();
+        await answered.promise;
+        return { accepted: true, writeReceipt: "pending" };
+      },
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    try {
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `${slug}-${index}`, { messageID }));
+      }
+      await settled("every queued Send at the host", delivered(ids.length));
+      await interrupt(turnId, "first-stop");
+      expect(host.queued).toEqual([]);
+      agent.push(directDispatchEnvelope("steer", `${slug}-late`, { messageID: late }), inbox);
+      await settled("the late Send's accept to reach Dispatch", accepting.promise);
+      await interrupt(turnId, "second-stop");
+      await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+      const answer = { ...stopped, withdrawn: ids };
+      expect(answers("first-stop")).toEqual([answer]);
+      expect(answers("second-stop")).toEqual([answer]);
+    } finally {
+      answered.resolve();
+    }
+    await until("the late Send's frame to settle", () => relayAnswers(inbox).includes("done"));
+    await until("the late Send's error reply", () => replies.length > 0);
+    await actOnAttempt(handledAttemptKey(late, 1), () => undefined);
+    expect(replies).toEqual([{ ...stopWithdrewReply, path: `/api/v1/messages/${late}/reply` }]);
+    expect(inputs).toHaveLength(ids.length);
+    expect(host.queued).toEqual([]);
+  });
+
   test("a host without withdrawQueued accepts 101 Sends with unanswered host calls and reserves no Stop slots", async () => {
     const answer = Promise.withResolvers<UserInputResult>();
     const host = createQueuedInputHost(() => answer.promise);

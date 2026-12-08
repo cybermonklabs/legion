@@ -61,10 +61,11 @@ interface Receipt {
   // before its message tag can be used; a handled card is never positive receipt evidence.
   recoverNative: boolean;
   // When the answer of the Stop that withdrew the Send is owed to Dispatch (`stopAnswerOwed`):
-  // at once for a withdrawal a process before this one recorded and did not finish, or one whose
-  // record this process could not write, which no answer of the Stop names (`withdrawHanded`);
-  // and timed from its record, on `Date.now`'s clock, for one this process recorded. None once
-  // the withdrawal is finished (`withdrawalAnswered`), or for a Send no Stop withdrew.
+  // at once for a withdrawal a process before this one recorded and did not finish, for one whose
+  // record this process could not write (`withdrawHanded`), and for any other no `stopped` answer
+  // names (`withdrawalUnnamed`); and timed from its record, on `Date.now`'s clock, for one this
+  // process recorded. None once the withdrawal is finished (`withdrawalAnswered`), or for a Send
+  // no Stop withdrew.
   stopAnswerDue: StopAnswerDue | undefined;
   // Whether Dispatch holds the outcome of the attempt a Stop withdrew (`withdrawalAnswered`),
   // saved with the record (`answered`).
@@ -384,6 +385,17 @@ export class NativeWriteReceipts {
 
   withdrawn(address: CommandAddress): boolean {
     return this.receipts.get(commandAddressKey(address))?.state === "withdrawn";
+  }
+
+  /** Records that no `stopped` answer names the withdrawn Send of `address`, so Dispatch never
+   *  records that Stop's answer for it: its answer is owed at once (`stopAnswerOwed`), and the
+   *  next flush posts the Stop's error reply where the Stop's own post failed. In memory only:
+   *  a restart reads every unfinished withdrawal as owed at once. A withdrawal already finished,
+   *  or a Send no Stop withdrew, is left as it is. */
+  withdrawalUnnamed(address: CommandAddress): void {
+    const receipt = this.receipts.get(commandAddressKey(address));
+    if (receipt?.state !== "withdrawn" || receipt.withdrawalAnswered) return;
+    receipt.stopAnswerDue = { owed: "at-once" };
   }
 
   /** Records that Dispatch holds the outcome of the withdrawn attempt of `address`: no answer of
