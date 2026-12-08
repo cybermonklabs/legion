@@ -363,6 +363,8 @@ func main() {
 	st, err := openStore(ctx, cfg)
 	fatal(err)
 	fatal(st.Migrate(ctx))
+	workPool, err := st.WorkPool(ctx)
+	fatal(err)
 	// The schema those migrations created their tables in, by which the NATS writer hold's routes
 	// and the auth service's read of the hold row name the hold's tables.
 	holdSchema, err := migratedSchema(ctx, st)
@@ -396,6 +398,7 @@ func main() {
 	// reads are counted with every read after them; broker_unservable_secrets, which reads the
 	// live policy, is registered on it once that first load has answered (LoadPolicy).
 	registry := metrics.New()
+	registerDatabasePools(registry, st.Pool, workPool)
 	// The broker's two clients of the Dispatch at BROKER_PROJECT_ACCESS_URL, both nil when it is
 	// unset. Project access is read by the token exchange, every enrollment and secret request, an
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves
@@ -1073,9 +1076,8 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions and revoke-dispatch-signins subcommands must not. All four
-// open the store here, so each subcommand reaches the same database and signs in to it the same
-// way as the server.
+// this, and database-only subcommands choose whether to migrate. All database
+// callers open the store here so they use the same connection and sign-in hooks.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	mint, err := databaseSignIn(ctx, cfg)
 	if err != nil {
@@ -1978,9 +1980,7 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
-// endSessionsCommand and versionsCommand are two of the four subcommands the broker takes in
-// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand) and
-// `profiles check` (profilesCommand, profilescheck.go).
+// endSessionsCommand and versionsCommand name two database subcommands.
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -1989,10 +1989,15 @@ const (
 // runSubcommand runs the subcommand args name and answers its exit code. It is every argument
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
 // refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
-// refused the same way, naming the one that replaced it. There are five names, so a switch still
-// reads as one thing (cmd/dispatch/subcommands.go keeps a table for its eleven).
+// refused the same way, naming the one that replaced it.
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
+	case databaseRightsCommand:
+		if len(args) != 1 {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", databaseRightsCommand)
+			return 2
+		}
+		return databaseRights(stdout, stderr)
 	case endSessionsCommand:
 		if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
 			fmt.Fprintf(stderr, "broker: usage: broker %s <login>, one login and nothing else\n", endSessionsCommand)
@@ -2011,6 +2016,12 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return revokeDispatchSignIns(ctx, stdout, stderr)
+	case migrateCommand:
+		if len(args) != 1 {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", migrateCommand)
+			return 2
+		}
+		return migrate(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
@@ -2022,8 +2033,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, migrateCommand, databaseRightsCommand, profilesCheckForm)
 	return 2
 }
 

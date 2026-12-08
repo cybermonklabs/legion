@@ -578,7 +578,14 @@ func noAWSEnv(t *testing.T) []string {
 // buildBroker builds cmd/cipherd into a temporary directory and returns its path.
 func buildBroker(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
+	if dir := os.Getenv("AUDIT_BINARIES"); dir != "" {
+		binary := filepath.Join(dir, "broker")
+		if info, err := os.Stat(binary); err != nil || info.Mode()&0o111 == 0 {
+			t.Fatalf("AUDIT_BINARIES has no executable head broker: %v", err)
+		}
+		return binary
+	}
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3", "GOWORK=off")})
 }
 
 // buildBrokerWithTestTimeUnit builds cmd/cipherd with the cipher_test_time_unit tag so tests that
