@@ -92,10 +92,15 @@ type AuditExportGeneration struct {
 	Cursor audit.Cursor
 }
 
-// AuditExportDiscovery is what one REPEATABLE READ snapshot read of a generation: its state, its
-// committed cursor, the snapshot's bounds and the candidate identities after a position.
+// AuditExportDiscovery is what one REPEATABLE READ snapshot read of a generation: its state,
+// creation time, committed cursor, the snapshot's time and bounds, and the candidate identities.
 type AuditExportDiscovery struct {
 	AuditExportGeneration
+	// CreatedAt is the start of the transaction that created the generation.
+	CreatedAt time.Time
+	// DiscoveredAt is this discovery's transaction start, before its snapshot was taken: every
+	// transaction that committed before this time has an id below the snapshot's Xmax.
+	DiscoveredAt time.Time
 	// Xmin and Xmax are the snapshot's pg_snapshot_xmin and pg_snapshot_xmax. Every transaction
 	// below Xmin had ended when the snapshot was taken.
 	Xmin, Xmax uint64
@@ -183,7 +188,7 @@ func discoverAuditExport(ctx context.Context, pool *pgxpool.Pool, generation aud
 	// anchored: the generation is sealed, whose cursor is held to no anchor and so is not probed,
 	// or the cursor is its generation's start, or names a row the snapshot sees, a legacy row by
 	// id, an xid row by xact_id and id.
-	if err := tx.QueryRow(ctx, `select g.state, c.phase, c.xact_id::text, c.last_id,
+	if err := tx.QueryRow(ctx, `select g.state, g.created_at, transaction_timestamp(), c.phase, c.xact_id::text, c.last_id,
 			pg_snapshot_xmin(pg_current_snapshot())::text, pg_snapshot_xmax(pg_current_snapshot())::text,
 			case
 				when g.state = 'sealed' then true
@@ -194,7 +199,7 @@ func discoverAuditExport(ctx context.Context, pool *pgxpool.Pool, generation aud
 					where a.source_generation = g.id and a.xact_id = c.xact_id and a.id = c.last_id)
 			end
 		from audit_generations g join audit_export_cursor c on c.source_generation = g.id
-		where g.id = $1`, uuid.UUID(generation)).Scan(&state, &phase, &xact, &lastID, &xminText, &xmaxText, &anchored); err != nil {
+		where g.id = $1`, uuid.UUID(generation)).Scan(&state, &found.CreatedAt, &found.DiscoveredAt, &phase, &xact, &lastID, &xminText, &xmaxText, &anchored); err != nil {
 		return found, fmt.Errorf("read audit generation %s's export state: %w", generation, err)
 	}
 	found.Generation, found.Sealed = generation, state == "sealed"

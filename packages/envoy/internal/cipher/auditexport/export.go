@@ -54,8 +54,8 @@ type ExporterConfig struct {
 	// Runs, if set, opens the runs a batch's rows are filled from; a row that left a run, and
 	// each recheck of a stored row, still opens through Rows. Without it every row does.
 	Runs RunSource
-	// Log receives a line for each round that left a generation unexported and each archive-only
-	// row range it preserved. It names keys, positions and codes, never row content.
+	// Log receives each drained generation's horizon, each round's failures and each archive-only
+	// row range it preserved. It names keys, positions, times and codes, never row content.
 	Log *slog.Logger
 }
 
@@ -98,6 +98,11 @@ type ExporterConfig struct {
 // or database failure ends that generation's round too; the next round tries again. Nothing is
 // kept on local disk; a row whose projection fails part way advances nothing.
 //
+// At a generation's drained cursor, a horizon line certifies the newest earlier discovery whose
+// xmax is at or below the drained discovery's xmin. The exporter retains only the newest such
+// snapshot and the distinct pending xmax values; equal xmax values keep their newest time.
+// A sealed generation certifies its discovery's time directly, since every row is final.
+//
 // An Exporter runs one round at a time.
 type Exporter struct {
 	pool    *pgxpool.Pool
@@ -112,6 +117,8 @@ type Exporter struct {
 	candidates []store.AuditExportCandidate
 	witnesses  []Witness
 	scratch    []byte
+	// discoveries holds each active generation's snapshots that can still set a later horizon.
+	discoveries map[audit.SourceGeneration][]discoverySnapshot
 	// identities are the batch's candidates' identities, which its runs read; at is the index of
 	// the candidate the batch's last run started at, and run its open run, nil once closed.
 	identities []audit.ProjectionIdentity
@@ -138,6 +145,12 @@ type lagState struct {
 	failing bool
 }
 
+// discoverySnapshot is the earlier discovery time whose transactions a later xmin can cover.
+type discoverySnapshot struct {
+	at   time.Time
+	xmax uint64
+}
+
 // NewExporter returns an exporter of the database Pool reaches into Archive.
 func NewExporter(cfg ExporterConfig) (*Exporter, error) {
 	if cfg.Pool == nil || cfg.Archive == nil || cfg.Rows == nil {
@@ -149,7 +162,7 @@ func NewExporter(cfg ExporterConfig) (*Exporter, error) {
 	}
 	return &Exporter{
 		pool: cfg.Pool, archive: cfg.Archive, rows: cfg.Rows, runs: cfg.Runs, log: log,
-		stopped: map[audit.SourceGeneration]audit.Cursor{},
+		stopped: map[audit.SourceGeneration]audit.Cursor{}, discoveries: map[audit.SourceGeneration][]discoverySnapshot{},
 	}, nil
 }
 
@@ -224,11 +237,13 @@ func (e *Exporter) drainGeneration(ctx context.Context, generation audit.SourceG
 		if err != nil {
 			return err
 		}
+		completeThrough := e.completeThrough(found)
 		if len(found.Candidates) == 0 {
 			e.confirm(found.Cursor)
+			e.logHorizon(found, found.Cursor, completeThrough)
 			return nil
 		}
-		more, err := e.exportBatch(ctx, found)
+		cursor, more, err := e.exportBatch(ctx, found)
 		if err != nil {
 			if historyMismatch(err) {
 				return e.stop(generation, audit.GenerationStart(generation), err)
@@ -239,24 +254,70 @@ func (e *Exporter) drainGeneration(ctx context.Context, generation audit.SourceG
 			return err
 		}
 		if !more {
+			e.logHorizon(found, cursor, completeThrough)
 			return nil
 		}
 	}
 }
 
-// exportBatch builds, publishes and confirms one batch from found's candidates, and answers
-// whether the generation may hold more work than that batch took: it was full, it was another
-// exporter's, or the compare-and-set lost.
-func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDiscovery) (bool, error) {
+// completeThrough observes found after checking the earlier snapshots, so a discovery never
+// certifies itself. Only the newest eligible snapshot can answer again; older ones are dropped,
+// and equal xmax observations replace each other. Pending distinct xmax values stay until xmin
+// reaches them, even while a long-running transaction holds it back.
+func (e *Exporter) completeThrough(found store.AuditExportDiscovery) time.Time {
+	generation := found.Generation
+	if found.Sealed {
+		delete(e.discoveries, generation)
+		return found.DiscoveredAt
+	}
+	history := e.discoveries[generation]
+	var complete time.Time
+	keep := 0
+	for i, snapshot := range history {
+		if snapshot.xmax > found.Xmin {
+			break
+		}
+		complete, keep = snapshot.at, i
+	}
+	if keep > 0 {
+		remaining := copy(history, history[keep:])
+		history = history[:remaining]
+	}
+	snapshot := discoverySnapshot{at: found.DiscoveredAt, xmax: found.Xmax}
+	if last := len(history) - 1; last >= 0 && history[last].xmax == snapshot.xmax {
+		history[last] = snapshot
+	} else {
+		history = append(history, snapshot)
+	}
+	e.discoveries[generation] = history
+	return complete
+}
+
+// logHorizon writes exactly HorizonLine's evidence attributes, only for a confirmed drain whose
+// discovery has a completeness time.
+func (e *Exporter) logHorizon(found store.AuditExportDiscovery, cursor audit.Cursor, completeThrough time.Time) {
+	if completeThrough.IsZero() {
+		return
+	}
+	e.log.Info(audit.HorizonMessage, "generation", found.Generation.String(),
+		"created_at", found.CreatedAt.UTC().Format(time.RFC3339Nano), "cursor", cursor.Position(),
+		"sealed", found.Sealed, "complete_through", completeThrough.UTC().Format(time.RFC3339Nano))
+}
+
+// exportBatch builds, publishes and confirms one batch from found's candidates, and answers its
+// confirmed cursor and whether the generation may hold more work than that batch took: it was
+// full, it was another exporter's, or the compare-and-set lost. A failure or CAS loss confirms no
+// cursor.
+func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDiscovery) (audit.Cursor, bool, error) {
 	start := found.Cursor
 	if e.batch == nil {
 		batch, err := e.archive.NewBatch(audit.ProjectionVersion1, start)
 		if err != nil {
-			return false, err
+			return audit.Cursor{}, false, err
 		}
 		e.batch = batch
 	} else if err := e.batch.Reset(start); err != nil {
-		return false, err
+		return audit.Cursor{}, false, err
 	}
 	e.calls = windowCounts{observed: true}
 	if e.runs != nil {
@@ -271,7 +332,7 @@ func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDisco
 	for _, candidate := range found.Candidates {
 		added, err := e.batch.Add(ctx, Row{Cursor: candidate.Cursor, Open: e.opener(candidate)})
 		if err != nil {
-			return false, err
+			return audit.Cursor{}, false, err
 		}
 		if !added {
 			full = true
@@ -279,7 +340,7 @@ func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDisco
 		}
 	}
 	if err := e.endRun(ctx); err != nil {
-		return false, err
+		return audit.Cursor{}, false, err
 	}
 	e.witnesses = e.witnesses[:0]
 	summary, err := e.batch.Publish(ctx, func(w Witness) error {
@@ -287,20 +348,20 @@ func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDisco
 		return nil
 	})
 	if err != nil {
-		return false, err
+		return audit.Cursor{}, false, err
 	}
 	if summary.Adopted {
 		if err := e.checkCoverage(ctx, summary); err != nil {
-			return false, err
+			return audit.Cursor{}, false, err
 		}
 	}
 	won, err := store.AdvanceAuditExport(ctx, e.pool, start, summary.End, summary.Key, summary.Generation)
 	if err != nil {
-		return false, err
+		return audit.Cursor{}, false, err
 	}
 	if !won {
 		// Another exporter moved the cursor first: the next discovery reads where it stands.
-		return true, nil
+		return audit.Cursor{}, true, nil
 	}
 	e.confirm(summary.End)
 	e.log.Info("audit export batch confirmed", "generation", start.Generation.String(), "index", summary.Key,
@@ -308,7 +369,7 @@ func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDisco
 		"adopted", summary.Adopted, "discovery_reads", found.Reads, "source_fills", e.calls.fills,
 		"window_calls", e.calls.windows, "window_calls_observed", e.calls.observed, "runs", e.calls.runs,
 		"run_rows", e.calls.runRows, "run_rows_left", e.calls.runLeft, "per_row_selections", e.calls.perRow)
-	return full || summary.Adopted, nil
+	return summary.End, full || summary.Adopted, nil
 }
 
 // opener is a batch row's Open: the candidate's projection under the version the batch passes,
@@ -569,6 +630,9 @@ func historyMismatch(err error) bool {
 // stop records that generation's progress failed validation, its backlog counted from from, and
 // answers err.
 func (e *Exporter) stop(generation audit.SourceGeneration, from audit.Cursor, err error) error {
+	if historyMismatch(err) {
+		delete(e.discoveries, generation)
+	}
 	e.mu.Lock()
 	e.stopped[generation] = from
 	e.mu.Unlock()
