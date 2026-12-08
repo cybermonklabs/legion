@@ -99,7 +99,7 @@
 -- A change that adds one names a later prerequisite release that holds it, or has deploySteps in
 -- cmd/dispatch/supertag_nodes_test.go leave it pending in this migration's census step.
 -- Such a deployment has also applied each migration numbered above this one that the release
--- holds. At that head none of them creates a trigger or a rule on graph_nodes or graph_tuples, or
+-- holds. In that release none of them creates a trigger or a rule on graph_nodes or graph_tuples, or
 -- alters either table, so the census reads both tables there as it does in
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema. That test takes the census
 -- with every migration through 20261204124951 applied, 20261203111020 among them, over every
