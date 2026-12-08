@@ -1,5 +1,7 @@
 package daemon
 
+//ci:reads packages/daemon/internal/intake/testdata/dispatch-readback/* projectUpdate derives the fake's project events from Dispatch's captured global-log answer
+
 import (
 	"context"
 	"encoding/json"
@@ -7,6 +9,8 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -339,6 +343,43 @@ func (r *busRig) publishOn(subject string, id int64, delivered busEvent) uint64 
 	return r.publishEnvelope(subject, dispatchEnvelope(subject, id, delivered.raw()))
 }
 
+// projectUpdate derives a project event from Dispatch's captured global-log answer. Only the
+// run's project, event id and project sequence change; the event still names no issue.
+func (r *busRig) projectUpdate(id, seq int64) json.RawMessage {
+	r.t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "intake", "testdata", "dispatch-readback", "project-updated.log.json"))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var page []map[string]any
+	if err := json.Unmarshal(data, &page); err != nil || len(page) != 1 {
+		r.t.Fatalf("read the captured project update: %v, %d events", err, len(page))
+	}
+	event := page[0]
+	event["id"], event["seq"], event["project"] = id, seq, r.cfg.Project
+	event["payload"].(map[string]any)["key"] = r.cfg.Project
+	raw, err := json.Marshal(event)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return raw
+}
+
+// publishProjectUpdate publishes on Dispatch's project subject, with the envelope's own id.
+func (r *busRig) publishProjectUpdate(id int64, event json.RawMessage) uint64 {
+	r.t.Helper()
+	subject := "notifications.dispatch.project." + r.cfg.Project + ".project.updated"
+	return r.publishEnvelope(subject, dispatchEnvelope(subject, id, event))
+}
+
+// publishForeign publishes on the foreign issue's canonical subject, including its project.
+func (r *busRig) publishForeign(event busEvent) uint64 {
+	r.t.Helper()
+	project := event.Key[:strings.LastIndex(event.Key, "-")]
+	subject := "notifications.dispatch.issue." + project + "." + event.Key + "." + event.Type
+	return r.publishEnvelope(subject, dispatchEnvelope(subject, event.ID, event.raw()))
+}
+
 // publishEnvelope puts envelope on subject, with no message id, and answers its stream sequence.
 func (r *busRig) publishEnvelope(subject string, envelope map[string]any) uint64 {
 	r.t.Helper()
@@ -391,6 +432,25 @@ func (r *busRig) processed(id int64) bool {
 func (r *busRig) waitProcessed(id int64) {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("the processed_events row of dispatch-%d", id), func() bool { return r.processed(id) })
+}
+
+// waitProcessedAs waits for a processed marker, including a project-scoped rank marker.
+func (r *busRig) waitProcessedAs(source, id string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the processed_events row of "+id, func() bool { return r.processedAs(source, id) })
+}
+
+// rankState reads the daemon's persisted decision and its invalidation, not a seeded substitute
+// for the rank reader's in-memory watch.
+func (r *busRig) rankState() record.RankState {
+	r.t.Helper()
+	state, err := store.ReadOnly(r.t.Context(), r.st.Pool(), "read the rank decision", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
+		return r.records.RankState(ctx, tx, r.cfg.Project)
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return state
 }
 
 // applied publishes delivered, waits for its processed_events row and then for its delivery's

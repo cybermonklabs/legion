@@ -586,30 +586,49 @@ To open the gate, a person approves the current version, from the document's hea
 approval question in their Dispatch Inbox.
 
 <a id="a-dispatch-event-that-dispatch-does-not-store"></a>**A Dispatch event that Dispatch does not
-store.** Before the daemon acts on a Dispatch event that it takes from the `ENVOY_NOTIFICATIONS`
-stream, it reads that event back from Dispatch, by the issue that the message's subject names and
-by the number in the message's `event_id` (`dispatch-<id>`). It then applies the event as
-Dispatch stores it. An event that Dispatch does not store applies nothing and is recorded nowhere.
-The daemon acknowledges its message and writes the warning `intake: a Dispatch event that
-Dispatch does not store was dropped`, with `event_id`, `issue` (the issue key of the subject),
-`seq` (the sequence that the message's payload claims), `subject`, `stream_seq` and
-`delivery_seq`. After a read, the line has `dispatch_answer`, which is `[]`, Dispatch's answer for
-an event it does not store. An `event_id` that is not `dispatch-<id>` names no event, so the
-daemon drops its message with no read, and the line has `reason` in place of `dispatch_answer`.
-Read the event yourself, with the line's `issue` as `<KEY>` and the number of its `event_id` as
-`<id>`:
+store.** Before the daemon acts on a Dispatch event from the `ENVOY_NOTIFICATIONS` stream, it
+reads that event back by the number in the envelope's `event_id` (`dispatch-<id>`).
+It reads an issue event on the issue feed named by the message's subject.
+This includes a watched foreign issue's event that can invalidate the delivery rank decision.
+It reads a project update on Dispatch's global event log, which includes events of every owner.
+The daemon applies the stored event, not the delivered payload.
+A rank cue's `processed_events` id is `rank:<project>:dispatch-<n>`, where `<project>` is the daemon's own project.
+The envelope's id is still `dispatch-<n>`.
+
+An empty issue-feed answer (`[]`) confirms that Dispatch stores no event of that id on that issue.
+On the global log, a first event whose id is higher than the requested id confirms a gap below the safe horizon.
+No later write can fill that gap.
+In either case, the daemon acknowledges the message, applies nothing and writes no processed marker.
+It logs the warning `intake: a Dispatch event that Dispatch does not store was dropped`.
+The fields are `event_id` (the envelope's id), `issue` or `project` (the subject's owner),
+`seq` (the sequence the delivered payload claims), `subject`, `stream_seq` and `delivery_seq`.
+The line's `dispatch_answer` is `[]` for an issue-feed miss, or says the global log's first id is higher.
+An `event_id` that is not `dispatch-<n>` names no event, so the daemon drops it without a read.
+That warning has `reason` instead of `dispatch_answer`.
+
+Read an issue event yourself, with the warning's `issue` as `<KEY>` and its envelope id's number as `<id>`:
 
 ```sh
 dispatch api --path '/api/v1/issues/<KEY>/events?ids=<id>'
 ```
 
-Dispatch publishes an event only after it stores it, so an event that Dispatch published never
-reads as not stored. Something other than Dispatch put this message on a Dispatch subject: find
-which NATS users can publish on `notifications.dispatch.issue.>`. The daemon keeps no record of
-the dropped message, so an event of that id that Dispatch stores later applies when it comes. A
-replay of a message the intake gave up takes the same read, and a message that it drops closes its
-record as `no fact`, with `replay` on the line in place of `delivery_seq`. A read that fails drops
-nothing: the delivery fails with `read the Dispatch event back` and comes again
+For a project update, read the global log instead.
+Replace `<id - 1>` with the envelope id's number minus one:
+
+```sh
+dispatch api --path '/api/v1/events/log?after=<id - 1>&limit=1'
+```
+
+An empty global-log page proves neither a hit nor a gap, because the log stops at its safe horizon.
+The daemon treats it as a failed read and retries until the event becomes readable or the intake gives up at its bound.
+Retries and the give-up write no `processed_events` row.
+The real cue of that id can still invalidate the rank decision when Dispatch stores and delivers it.
+
+Dispatch publishes an event only after it stores it, so an event that Dispatch published never reads as not stored.
+For a confirmed miss, find which NATS users can publish on `notifications.dispatch.issue.>` or `notifications.dispatch.project.>`.
+A replay takes the same read.
+A confirmed miss closes its give-up record as `no fact`, with `replay` on the warning instead of `delivery_seq`.
+A failed read drops nothing: the delivery fails with `read the Dispatch event back` and comes again
 ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
 ## A parked tree did not come back after a decision
@@ -2497,9 +2516,10 @@ before every other step, for its read-back
   daemon applied an event of this id already.
 - `record the Dispatch fact applied already`: the daemon applied an event of this id already, and
   the database did not take the write that records this delivery as a duplicate.
-- `read the Dispatch event back`: the read of the event from Dispatch failed. Dispatch did not
-  answer, answered a status that is not 2xx, or answered something other than that one event or
-  an empty list.
+- `read the Dispatch event back`: Dispatch did not answer, returned a non-2xx status or redirect,
+  or returned an invalid event page.
+  An empty global-log page also fails the read: it cannot establish whether a project update exists beyond the safe horizon.
+  An empty issue-feed page confirms a miss instead, including for a watched foreign issue.
 - `decode the Dispatch event read back`: Dispatch stores the event, and the daemon cannot decode
   what Dispatch answered for it.
 - `delete the open failure of a Dispatch fact Dispatch does not store`: Dispatch does not store

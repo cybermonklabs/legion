@@ -45,11 +45,11 @@ const liveRepo = "acme/widgets"
 // keeping nothing (takeCloseWait), and the results read answers an issue with no Verification
 // document, so no check, with or without ?at=. It also stores the Dispatch events a test gives it,
 // by issue and id, and answers the daemon's read-back of one (GET
-// /api/v1/issues/{key}/events?ids=<id>, readEvent) as Dispatch's feed does, serves the event log of
-// an issue a test feeds (logAfter), answers its parked listing where a test asks it to
-// (parkedListing), and holds the reads of a document or every status write while a test holds them
-// (holdDocument, holdWrites). Anything else is a call a live proof does not expect, and fails the
-// test as workflowConfig's stand-in does.
+// /api/v1/issues/{key}/events?ids=<id>, readEvent) as Dispatch's feed does. Its global log
+// (readLog) includes project events and ends at the test's safe horizon. It serves the event log
+// of an issue a test feeds (logAfter), answers its parked listing (parkedListing), and can hold
+// document reads, status writes and delivery-rank reads (holdDocument, holdWrites, holdRankReads).
+// Anything else fails the test as workflowConfig's stand-in does.
 type liveDispatch struct {
 	t       *testing.T
 	project string
@@ -81,6 +81,13 @@ type liveDispatch struct {
 	events   map[string]map[int64]json.RawMessage
 	idReads  []liveDispatchIDRead
 	numbered int64
+	// logHorizon caps the global log at a proven id. Nil uses the newest stored id.
+	logHorizon *int64
+	logReads   []liveDispatchLogRead
+	// rankInputs adds the visible inputs of a rank decision to fixtureRank's own read set.
+	rankInputs dispatch.RankReadSet
+	rankReads  []dispatch.RankReadSet
+	heldRank   chan struct{}
 	// held is each document whose reads (GET /api/v1/artifacts/{id}) wait until the test releases
 	// them (holdDocument), and heldWrites, while it is set, holds every status write the same way
 	// (holdWrites), so a row the outbox queued stays in the outbox until the test lets it go.
@@ -278,7 +285,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if b.approvals.serve(w, req) {
 		return
 	}
-	if serveFixtureRank(b.t, w, req, b.project, b.rankIssue) {
+	if b.serveRank(w, req) {
 		return
 	}
 	if servedBootCall(b.t, w, req, b.project) {
@@ -292,6 +299,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.listIssues(req, w)
 	case req.Method == http.MethodGet && path == "/healthz":
 		_, _ = io.WriteString(w, `{"status":"ok","commit":null}`)
+	case req.Method == http.MethodGet && path == "/api/v1/events/log":
+		b.readLog(req, w)
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && req.URL.Query().Has("ids"):
 		b.readEvent(key, req, w)
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && b.feeds(key):
@@ -792,15 +801,13 @@ func (b *liveDispatch) putEvent(key string, id int64, event json.RawMessage) {
 // reaches, so no event the board numbers has its issue's sequence for its id.
 const liveEventIDs = 1_000_001
 
-// storeNext stores event, a Dispatch event of the issue its issue_key names, as Dispatch stores an
-// event before it publishes it: under the board's next event id, which no other event the board
-// stores has and which it sets as the event's id. It answers the event as stored (readEvent) and
-// the event_id Dispatch's publisher names it by on the bus, dispatch-<id>.
+// storeNext stores an issue or project event under the next global id, as Dispatch does before
+// publishing it. A project event names no issue. It returns the stored event and its envelope id.
 func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, eventID string) {
 	b.t.Helper()
 	key, _ := event["issue_key"].(string)
-	if key == "" {
-		b.t.Fatalf("store a Dispatch event that names no issue: %v", event)
+	if project, _ := event["project"].(string); key == "" && project == "" {
+		b.t.Fatalf("store a Dispatch event that names neither an issue nor a project: %v", event)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -817,6 +824,119 @@ func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, 
 	}
 	b.putEvent(key, id, stored)
 	return stored, fmt.Sprintf("dispatch-%d", id)
+}
+
+// skipEventID leaves the next global id unused, as a rolled-back event insert does.
+func (b *liveDispatch) skipEventID() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.numbered = max(b.numbered+1, liveEventIDs)
+	for b.holdsEventID(b.numbered) {
+		b.numbered++
+	}
+	return b.numbered
+}
+
+// liveDispatchLogRead records a global-log page, including its horizon and returned ids.
+type liveDispatchLogRead struct {
+	After, Through int64
+	Limit          int
+	IDs            []int64
+}
+
+// setLogHorizon sets the global log's safe horizon, independently of stored higher ids.
+func (b *liveDispatch) setLogHorizon(id int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.logHorizon = &id
+}
+
+// readLog pages every stored event, whatever owns it, in id order up to the safe horizon
+// (packages/envoy/internal/dispatch/api/events.go, listEventLog).
+func (b *liveDispatch) readLog(req *http.Request, w http.ResponseWriter) {
+	after, err := strconv.ParseInt(cmp.Or(req.URL.Query().Get("after"), "0"), 10, 64)
+	limit, limitErr := strconv.Atoi(cmp.Or(req.URL.Query().Get("limit"), "1000"))
+	if err != nil || after < 0 || limitErr != nil || limit < 1 || limit > 1000 {
+		http.Error(w, "invalid event-log page", http.StatusBadRequest)
+		return
+	}
+	b.mu.Lock()
+	through := int64(0)
+	all := map[int64]json.RawMessage{}
+	for _, events := range b.events {
+		for id, event := range events {
+			through = max(through, id)
+			all[id] = event
+		}
+	}
+	if b.logHorizon != nil {
+		through = *b.logHorizon
+	}
+	ids := slices.Sorted(maps.Keys(all))
+	page := make([]json.RawMessage, 0)
+	read := liveDispatchLogRead{After: after, Through: through, Limit: limit}
+	for _, id := range ids {
+		if id > after && id <= through {
+			page = append(page, all[id])
+			read.IDs = append(read.IDs, id)
+			if len(page) == limit {
+				break
+			}
+		}
+	}
+	b.logReads = append(b.logReads, read)
+	b.mu.Unlock()
+	if err := json.NewEncoder(w).Encode(page); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the global event log: %v", err)
+	}
+}
+
+// logReadsAfter returns each completed page lookup at after, oldest first.
+func (b *liveDispatch) logReadsAfter(after int64) []liveDispatchLogRead {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var reads []liveDispatchLogRead
+	for _, read := range b.logReads {
+		if read.After == after {
+			reads = append(reads, read)
+		}
+	}
+	return reads
+}
+
+// serveRank answers the real rank reader's request with fixtureRank, plus the test's read set.
+func (b *liveDispatch) serveRank(w http.ResponseWriter, req *http.Request) bool {
+	if req.Method != http.MethodPost || req.URL.Path != "/api/v1/projects/"+b.project+"/delivery-rank" {
+		return false
+	}
+	var ask struct{ Returned, Starting, Holding, Waiting []string }
+	if err := json.NewDecoder(req.Body).Decode(&ask); err != nil {
+		b.t.Errorf("read the rank request: %v", err)
+		w.WriteHeader(http.StatusBadRequest)
+		return true
+	}
+	decision := fixtureRank(b.project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting, b.rankIssue)
+	b.mu.Lock()
+	for key, seq := range b.rankInputs.Issues {
+		decision.ReadSet.Issues[key] = seq
+	}
+	for project, seq := range b.rankInputs.Projects {
+		decision.ReadSet.Projects[project] = seq
+	}
+	b.rankReads = append(b.rankReads, decision.ReadSet)
+	b.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(decision); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the rank decision: %v", err)
+	}
+	return true
+}
+
+// rankReadCount returns how many delivery-rank requests the board has answered.
+func (b *liveDispatch) rankReadCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.rankReads)
 }
 
 // holdsEventID says whether the board stores an event of id, of any issue, with b.mu held.
@@ -983,9 +1103,28 @@ func (b *liveDispatch) holdWrites() (release func()) {
 	return release
 }
 
-// waitHeld waits until the test releases req where it is a read of a document the test holds or
-// a status write while the test holds them, and says whether to answer it: false where the
-// daemon hung up first, which is answered 503.
+// holdRankReads holds subsequent delivery-rank requests until release, so a test can observe
+// the persisted invalidation before the reader replaces the decision.
+func (b *liveDispatch) holdRankReads() (release func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	hold := make(chan struct{})
+	b.heldRank = hold
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			b.mu.Lock()
+			b.heldRank = nil
+			b.mu.Unlock()
+			close(hold)
+		})
+	}
+	b.t.Cleanup(release)
+	return release
+}
+
+// waitHeld waits for held document reads, status writes and delivery-rank reads. It returns
+// false if the daemon hangs up first, answering that request with 503.
 func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	var hold chan struct{}
 	b.mu.Lock()
@@ -994,6 +1133,9 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	}
 	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 		hold = b.heldWrites
+	}
+	if req.Method == http.MethodPost && req.URL.Path == "/api/v1/projects/"+b.project+"/delivery-rank" {
+		hold = b.heldRank
 	}
 	b.mu.Unlock()
 	if hold == nil {
