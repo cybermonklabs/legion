@@ -1,30 +1,32 @@
 #!/usr/bin/env bash
 # Tests for `harness-pool.sh`: harnesses started by one step run beside each other, never more at
 # once than the slots and in the order queued, each in its own session with the starting step's
-# environment and working directory and SIGINT at its default; starts at the same moment take
-# entries of their own; a harness's CPU seconds are its own, and unknown rather than 0 when they
-# cannot be read; a harness started with --minutes sees its deadline and is stopped at its bound;
-# each line of a harness's log is stamped with the time it was written, a last line without a
-# newline included, the record says whether it covers the whole log, and nothing the record does
-# reaches a harness's verdict, its CPU seconds, its slot or the wait's; and the wait is the
-# verdict on every one of them, a failure, a harness that signals its own process group, a
+# environment and working directory and SIGINT at its default; a harness queued behind one that
+# has not started waits for that start before it starts its stamper; starts at the same moment
+# take entries of their own; a harness's CPU seconds are its own, and unknown rather than 0 when
+# they cannot be read; a harness started with --minutes sees its deadline and is stopped at its
+# bound; each line of a harness's log is stamped with the time it was written, a last line
+# without a newline included, the record says whether it covers the whole log, and nothing the
+# record does reaches a harness's verdict, its CPU seconds, its slot or the wait's; and the wait
+# is the verdict on every one of them, a failure, a harness that signals its own process group, a
 # recorder that was killed (before or after its harness started, or replaced by another process
 # of its pid), and a wait stopped by an INT included, and on none started, while a TERM ends the
 # wait at once with no verdict.
 #
 # Every case drives the script CI runs, in a pool directory of its own. The harnesses are small
 # bash commands that wait on marker files the case writes, and each wait for a file gives up after
-# 20 s and fails its case by name rather than hanging. Eleven checks lean on a clock. Nine lean in
+# 20 s and fails its case by name rather than hanging. Twelve checks lean on a clock. Ten lean in
 # the direction where a slow machine can only let a broken pool pass, never fail a working one:
-# the slot case gives a pool that ignored the slot 1 s to start a harness it must not, and the
-# drain case gives a wait that did not wait for a status 1 s to judge without it; the bound case
-# shortens a minute to one second through HARNESS_POOL_SECONDS_PER_MINUTE and requires that a
-# harness which would sleep 300 s is stopped; the CPU case requires a loop of a million
+# the slot case gives a pool that ignored the slot 1 s to start a harness it must not, the
+# next-in-line case gives a pool that started a harness's stamper as it was queued 1 s to start
+# it, and the drain case gives a wait that did not wait for a status 1 s to judge without it; the
+# bound case shortens a minute to one second through HARNESS_POOL_SECONDS_PER_MINUTE and requires
+# that a harness which would sleep 300 s is stopped; the CPU case requires a loop of a million
 # iterations to cost more than 0.3 s of CPU and a sleep to cost less, and the stamper's CPU case
 # requires a harness that sleeps beside a stamper that ran that loop to cost less, CPU seconds
 # that a busy machine does not add to; and the three line-time gaps require a second's sleep
 # between two lines to show as half a second or more between their stamps, which a record
-# written at the harness's end could not show at all. The tenth and eleventh lean the other way:
+# written at the harness's end could not show at all. The eleventh and twelfth lean the other way:
 # a last line without a newline, printed three seconds before its harness ends, must carry a time
 # a second or more before that end, which a stamper that read it more than two seconds late would
 # not give; and a wait sent a TERM while it polls every 5 s must be gone within 1 s, which a wait
@@ -42,8 +44,6 @@ source "$script_dir/test-lib.sh"
 
 pool="$script_dir/harness-pool.sh"
 work=$(mktemp -d)
-# What a failed case left running: each harness's session, by the id the harness published, and
-# each recorder, whose command line names its entry under $work.
 cleanup() {
   local session
   for session in "$work"/*/pool/*.session; do
@@ -56,8 +56,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# session_gone <session id>: true once no process is left in that session, false if one still is
-# after 20 s.
 session_gone() {
   local tries=0
   while pgrep -s "$1" > /dev/null; do
@@ -71,7 +69,6 @@ session_gone() {
   echo true
 }
 
-# appears <file>: true once the file exists, false if it does not within 20 s.
 appears() {
   local tries=0
   until [[ -e $1 ]]; do
@@ -85,14 +82,12 @@ appears() {
   echo true
 }
 
-# fresh <case>: points the pool at a directory of the case's own.
 fresh() {
   export HARNESS_POOL_DIR="$work/$1/pool"
   mkdir -p "$work/$1"
   m="$work/$1"
 }
 
-# run_wait: sets out (the wait's stdout and stderr) and status.
 run_wait() {
   status=0
   out=$(timeout 60 "$pool" wait 2>&1) || status=$?
@@ -143,6 +138,38 @@ check "but only once the second, queued before it, had ended" "$(is "$([[ -e $m/
 run_wait
 check "all three passed" "$(is "$status" 0)"
 check "and the wait gives each its seconds waiting for a slot" "$(contains "$out" '^::group::third: exit 0, [0-9.]* s, [0-9.]* s of CPU, after [0-9.]* s waiting for a slot$')"
+
+echo "case: a harness queued behind one that has not started waits for that start, and only then starts its stamper"
+fresh next-in-line
+export HARNESS_POOL_SLOTS=1
+# shellcheck disable=SC2016 # the stamper, not this shell, expands these
+printf '#!/usr/bin/env bash\nentry=${1##*/}\ndate +%%s.%%N > %q/"${entry%%.log}.stamper-began"\nexec %q "$@"\n' "$m" "$script_dir/harness_line_times.py" > "$m/timed-stamper"
+chmod +x "$m/timed-stamper"
+export HARNESS_POOL_LINE_TIMES="$m/timed-stamper"
+"$pool" start holder bash -c "touch '$m/holder-started'; until [[ -e '$m/release-holder' ]]; do sleep 0.05; done"
+check "the first holds the one slot" "$(appears "$m/holder-started")"
+"$pool" start ahead bash -c "touch '$m/ahead-started'; until [[ -e '$m/release-ahead' ]]; do sleep 0.05; done"
+"$pool" start behind bash -c "echo behind ran; touch '$m/behind-started'"
+# The second is next in line, the first having started: it starts its stamper while it waits for
+# the slot, so that the stamper is reading by the time the slot comes.
+check "the harness next in line starts its stamper while it waits for the slot" "$(appears "$m/001.stamper-began")"
+# Long enough for a pool that starts a harness's stamper as it is queued to have started the
+# third's. A stamper's command line names its entry's log, which pgrep reads.
+sleep 1
+check "the harness behind it, whose predecessor has not started, has no stamper process and no stamp file" "$(is "$(if pgrep -f -- "$HARNESS_POOL_DIR/002.log" > /dev/null || [[ -e $m/002.stamper-began || -e $HARNESS_POOL_DIR/002.lines ]]; then echo stamper; else echo none; fi)" none)"
+check "and neither it nor the one ahead of it has started" "$(is "$([[ -e $HARNESS_POOL_DIR/001.started || -e $HARNESS_POOL_DIR/002.started || -e $m/ahead-started || -e $m/behind-started ]] && echo started || echo waiting)" waiting)"
+touch "$m/release-holder"
+check "the one ahead of it starts once the slot is free" "$(appears "$m/ahead-started")"
+check "and the harness behind it then starts its stamper" "$(appears "$m/002.stamper-began")"
+check "no earlier than the start of the one ahead of it" "$(is "$(awk -v b="$(< "$m/002.stamper-began")" -v s="$(< "$HARNESS_POOL_DIR/001.started")" 'BEGIN { print (b >= s) ? "yes" : "no: " b " before " s }')" yes)"
+check "while its own harness still waits for the one slot" "$(is "$([[ -e $HARNESS_POOL_DIR/002.started || -e $m/behind-started ]] && echo started || echo waiting)" waiting)"
+touch "$m/release-ahead"
+check "it runs once the slot is free again" "$(appears "$m/behind-started")"
+run_wait
+check "all three pass" "$(is "$status" 0)"
+check "and the stamper it started while next in line read its log whole" "$(is "$(cat "$HARNESS_POOL_DIR/002.lines.end" 2> /dev/null || echo none)" "$(stat -c %s "$HARNESS_POOL_DIR/002.log")")"
+unset HARNESS_POOL_LINE_TIMES
+export HARNESS_POOL_SLOTS=2
 
 echo "case: a harness takes the starting step's environment and working directory"
 fresh environment
@@ -284,9 +311,6 @@ check "and the record says it is no whole one" "$(is "$([[ -e $HARNESS_POOL_DIR/
 
 echo "case: a harness whose log grows after it ended leaves a record that says it is a part"
 fresh late-writer
-# A process the harness left behind writes to the log after the stamper read it to the end: the
-# size the recorder wrote is then not the log's, and the wait drops it, so a reader calls the
-# record a part rather than the whole log.
 "$pool" start leaves-a-writer bash -c "(sleep 1; echo 'written after the harness ended'; touch '$m/late-written') & echo 'PASS: first'"
 check "the harness ended" "$(appears "$HARNESS_POOL_DIR/000.exit")"
 check "and the process it left behind wrote to its log" "$(appears "$m/late-written")"
@@ -333,14 +357,20 @@ fresh stamper-cpu
 # subshell and reads `times` there, and a subshell starts with no children's seconds, so the
 # harness's CPU is its own whatever the recorder started beside it. The loop is the CPU case's
 # million iterations, which that case requires to cost more than 0.3 s.
+#
+# The harness waits in one blocking read of a FIFO the stamper writes when its loop ends, which
+# costs no CPU however long the loop runs. The harness opens the FIFO for reading and writing,
+# so its open never waits. The stamper's write-only open waits until the harness holds it, so
+# its line cannot be lost. The read gives up after 20 s.
+mkfifo "$m/stamper-ended"
 # shellcheck disable=SC2016 # the stamper, not this shell, expands these
-printf '#!/usr/bin/env bash\n: > "$2"\ni=0\nwhile ((i < 1000000)); do i=$((i + 1)); done\ntouch %q\n' "$m/stamper-ended" > "$m/burning-stamper"
+printf '#!/usr/bin/env bash\n: > "$2"\ni=0\nwhile ((i < 1000000)); do i=$((i + 1)); done\necho ended > %q\n' "$m/stamper-ended" > "$m/burning-stamper"
 chmod +x "$m/burning-stamper"
-HARNESS_POOL_LINE_TIMES="$m/burning-stamper" "$pool" start idle-harness bash -c "tries=0; until [[ -e '$m/stamper-ended' ]]; do ((tries++ < 200)) || exit 1; sleep 0.1; done; sleep 0.5"
+HARNESS_POOL_LINE_TIMES="$m/burning-stamper" "$pool" start idle-harness bash -c "exec 3<> '$m/stamper-ended'; read -r -t 20 -u 3 _ || exit 1; sleep 0.5"
 run_wait
 check "it passes, having waited for the stamper's end" "$(is "$status" 0)"
 stamper_cpu=$(sed -n 's/^::group::idle-harness: exit 0, [0-9.]* s, \([0-9.]*\) s of CPU, .*/\1/p' <<< "$out")
-check "the sleeping harness used next to no CPU" "$(is "$(awk -v c="${stamper_cpu:-9}" 'BEGIN { print (c < 0.3) ? "yes" : "no: " c }')" yes)"
+check "the sleeping harness used next to no CPU (${stamper_cpu:-no} s read)" "$(is "$(awk -v c="${stamper_cpu:-9}" 'BEGIN { print (c < 0.3) ? "yes" : "no: " c }')" yes)"
 
 echo "case: a CPU that cannot be read is written as unknown, never as none"
 fresh cpu-unknown
@@ -437,7 +467,6 @@ export HARNESS_POOL_SLOTS=1
 check "the first harness started" "$(appears "$m/stray-started")"
 check "it published its session" "$(appears "$HARNESS_POOL_DIR/000.session")"
 stray_session=$(< "$HARNESS_POOL_DIR/000.session")
-# The next harness reads, as it starts, whether any process of the first's session is left.
 "$pool" start next bash -c "if pgrep -s '$stray_session' > /dev/null; then touch '$m/overlap'; fi; touch '$m/next-started'"
 read -r recorder _ < "$HARNESS_POOL_DIR/000.pid"
 kill -KILL "$recorder"
@@ -548,9 +577,7 @@ check "a harness started without --minutes sees none" "$(contains "$out" '^unbou
 
 echo "case: a harness past its --minutes bound is stopped, and the wait names the bound"
 fresh bound
-# A minute of one second: the bound is 2 s, and the harness would sleep 300.
 HARNESS_POOL_SECONDS_PER_MINUTE=1 "$pool" start --minutes 2 overrun bash -c "touch '$m/overrun-started'; sleep 300; touch '$m/overrun-finished'"
-# A harness that exits 124 itself, inside its bound, is a plain failure, not a stop.
 HARNESS_POOL_SECONDS_PER_MINUTE=1 "$pool" start --minutes 30 says-124 bash -c 'exit 124'
 check "the harness started" "$(appears "$m/overrun-started")"
 run_wait
@@ -592,7 +619,6 @@ fresh stopped
 "$pool" start hung bash -c "echo before the hang; touch '$m/hung-started'; until [[ -e '$m/release-hung' ]]; do sleep 0.05; done"
 check "the hanging harness started" "$(appears "$m/hung-started")"
 check "the other one ended" "$(appears "$HARNESS_POOL_DIR/000.exit")"
-# One slot for this one, held by the hanging harness: it is still queued when the wait is stopped.
 HARNESS_POOL_SLOTS=1 "$pool" start behind bash -c "touch '$m/behind-started'"
 # In a process group of its own, so the signals below reach the wait's group: the poll's sleep and
 # every process the report starts take them too. A background job of this script is no group
@@ -682,12 +708,8 @@ done
 status=0
 wait "$waiter" || status=$?
 out=$(cat "$m/wait.out")
-# A job cancelled before its wait step began: --now judges at once.
 status_now=0
 out_now=$(timeout 60 "$pool" wait --now 2>&1) || status_now=$?
-# What the cancel leaves of the running harness's record, read before it is released: every
-# record is flushed as it is read, so the line it printed before it hung is already stamped,
-# while the entry has no count of stamped bytes, which is how a reader knows it is a part.
 hung_stamped=$(cut -f2- < "$HARNESS_POOL_DIR/001.lines")
 hung_record=$([[ -e $HARNESS_POOL_DIR/001.lines.end ]] && echo whole || echo a part)
 touch "$m/release-hung"

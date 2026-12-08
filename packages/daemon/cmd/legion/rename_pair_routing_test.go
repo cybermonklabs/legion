@@ -34,7 +34,7 @@ func pairRoutedBundle(t *testing.T) string {
 	t.Helper()
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	served := servesOneOf([]ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")})
-	credential := appauth.GitHubCredential(bothOwnersInstalled{}, served, pair, nil, nil, slog.Default())
+	credential := appauth.GitHubCredential(bothOwnersInstalled{}, served, pair, nil, nil, nil, slog.Default())
 	bundle, err := credential(context.Background(), legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)
@@ -103,9 +103,9 @@ func TestAGhCommandRunsWithTheOneDirectoryEveryRepositoryItNamesRoutesTo(t *test
 	routed := func(owner, name string) (string, error) { return ghroute.DirFor(root, owner, name) }
 	for _, tc := range []struct {
 		argv        []string
-		dir         string   // the owner whose directory the command runs with; "" where it is refused
-		owner, repo string   // the repository the leak guard is told the call acts on
-		refuse      []string // what the refusal names
+		dir         string
+		owner, repo string
+		refuse      []string
 	}{
 		{argv: []string{"search", "issues", "--repo", "sjawhar/legion"}, dir: "cybermonklabs", owner: "sjawhar", repo: "legion"},
 		{argv: []string{"api", "repos/sjawhar/legion/pulls"}, dir: "cybermonklabs", owner: "sjawhar", repo: "legion"},

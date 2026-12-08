@@ -117,8 +117,8 @@ func TestAStandInDeadlineReadsItsParentsEndAtOnce(t *testing.T) {
 	errParent := errors.New("the parent's cause")
 	for _, row := range []struct {
 		name        string
-		madeAfter   bool // the stand-in is made after its parent ended, else before
-		passedAfter bool // the stand-in's pass comes after its parent ended, before any read
+		madeAfter   bool
+		passedAfter bool
 	}{
 		{name: "made under a parent that has ended", madeAfter: true},
 		{name: "read right after its parent ended"},

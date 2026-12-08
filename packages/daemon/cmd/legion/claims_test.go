@@ -25,11 +25,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -152,6 +154,9 @@ func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, sup
 
 func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) error { return nil }
 
+// MarkDeliveryRan marks nothing: these rows keep no delivery.
+func (s *memoryClaims) MarkDeliveryRan(context.Context, legionclaim.Token, string) error { return nil }
+
 // PutClaimStep records the step columns on the row alone, as the store's own narrow write does;
 // these tests read none of them.
 func (s *memoryClaims) PutClaimStep(_ context.Context, token legionclaim.Token, step supervise.StepRecord) (bool, error) {
@@ -175,6 +180,14 @@ func (s *memoryClaims) ClaimByBootTokenHash(_ context.Context, hash []byte) (sup
 		}
 	}
 	return supervise.Claim{}, false, nil
+}
+
+// ReadClaim is the row of token, as the store's own read answers it; these rows keep no delivery.
+func (s *memoryClaims) ReadClaim(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	row, known := s.rows[token]
+	return row, known, nil
 }
 
 // The tree barrier is the store's, held to its own tests: here every tree is open at epoch 1, and
@@ -279,9 +292,13 @@ func newOperatorDaemon(t *testing.T) *operatorDaemon {
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
+	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the
+	// role's step (api's workerToken) before it reaches a claim machine.
+	records := testpg.CloneStore(t, "legion_cmd_claims")
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: claims, Trees: claims, Releaser: rt, BootTokens: tokens, Project: claimsProject, OperatorToken: claimsOperatorToken, Log: quiet,
+		Pool: records.Pool(), Record: record.NewStore(),
 	}).Handler
 
 	d := &operatorDaemon{t: t, runtime: rt, conns: conns, claimSupervisor: claims, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
@@ -945,7 +962,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
 					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
 			},
-			want: `the daemon answered 400 Bad Request: role "controller" is not a role`,
+			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`,
 		},
 		{
 			name: "a bearer the daemon does not hold",
@@ -1019,7 +1036,7 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 	token := writeFile(t, "operator-token", claimsOperatorToken)
 	for _, sub := range []struct {
 		name  string
-		flags [][2]string // every required flag, with a valid value
+		flags [][2]string
 	}{
 		{"spawn", [][2]string{{"operator-token-file", token}, {"tree", "LEGION-208"}, {"issue", "LEGION-208"}, {"role", "architect"}}},
 		{"deliver", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}, {"task", "Review the plan."}}},

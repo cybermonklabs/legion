@@ -7,6 +7,14 @@ step="permission names"
 mark
 checked_names=("${CONTAINER_PERMISSIONS[@]}" "${GSA_PERMISSIONS[@]}" "${SQL_PERMISSIONS[@]}" "${FLEET_PERMISSIONS[@]}"
   "${IAM_WRITE_PERMISSIONS[@]}" "${DEPLOYMENT_MANAGER_PERMISSIONS[@]}" secretmanager.versions.access storage.objects.get)
+# Each permission's role, in first-use order, for role_perms_batch, which describes each role once,
+# before the loop, so one jq parses them all.
+roles_order=()
+for permission in "${checked_names[@]}"; do
+  granting_role "$permission"
+  roles_order+=("$GRANTING_ROLE")
+done
+role_perms_batch "${roles_order[@]}"
 declare -A roles_used=()
 for permission in "${checked_names[@]}"; do
   granting_role "$permission"
@@ -24,5 +32,9 @@ for permission in "${checked_names[@]}"; do
     unknown "$step" "$permission is not in $role's includedPermissions, so no check that names it can find a holder"
 done
 if unchanged; then
-  pass "$step" "each of the ${#checked_names[@]} permission names the IAM steps ask about is in the role that grants it ($(printf '%s\n' "${!roles_used[@]}" | sort | paste -sd ' ' | sed 's/ /, /g'))"
+  # The roles in sort's order, joined by ", " (each line break, then each space, as `paste -sd ' '`
+  # and `sed 's/ /, /g'` join them), with no process but sort.
+  sort_keys roles_used
+  roles_text="${SORTED_KEYS//$'\n'/ }"
+  pass "$step" "each of the ${#checked_names[@]} permission names the IAM steps ask about is in the role that grants it (${roles_text// /, })"
 fi

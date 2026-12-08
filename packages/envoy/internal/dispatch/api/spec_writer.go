@@ -9,13 +9,15 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // On an issue that Legion runs, a version of the issue's spec (its primary document) or of its
 // Verification document is written only by a person, by an architect of the issue, or by an
-// architect of an issue above it: the session of an architect row of issue_role_holders on the
+// architect of an issue above it: the session of an architect row of issue_role_session_holders on the
 // issue's parent chain (dispatch://INFRA-4764/spec, R1 and R2). The chain climbs only to a parent
 // of the issue's own project, as "Legion runs" does (issueChainSQL), so an issue whose parent is of
 // another project is the root of its own project's tree here. Every route that writes such a
@@ -59,7 +61,7 @@ import (
 // answer asks Legion to run it.
 
 // specWriterArchitectRole is the role whose sessions write the spec and the Verification document
-// of an issue Legion runs: the first role of legionagents.Roles.
+// of an issue Legion runs: the first role of legionclaim.Roles.
 const specWriterArchitectRole = "architect"
 
 // specDocumentName and verificationDocumentName are the names the check gives an issue's spec and
@@ -68,6 +70,18 @@ const (
 	specDocumentName         = "spec.md"
 	verificationDocumentName = "verification.md"
 )
+
+// specWriterNotArchitectRefusal is the check's refusal as an /api/v2 row declares it: every
+// /api/v2 route whose write the check judges, and may refuse, names it among its refusals
+// (v2_spec_writer_test.go holds the rows to it).
+var specWriterNotArchitectRefusal = apicode.Refusal{Condition: apicode.SpecWriterNotArchitect, Code: apicode.DocumentWriterNotArchitect}
+
+// specWriterDocumentText is the sentence an /api/v2 route that writes a version of a document
+// says of the check: write is the write, as "an edit of its spec or Verification document".
+func specWriterDocumentText(write string) string {
+	return "On an issue Legion runs, " + write + " by a session that is no person and no architect of the issue " +
+		"or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT."
+}
 
 // specWriter is who writes, as the check judges it: actor is the actor the write records, and person
 // is that the check passes the write at once, because the request's credential holds the person
@@ -203,7 +217,7 @@ func (write specWrite) documentName() string {
 // for a row that start gives no key, its parent when the parent is of the row's own project;
 // whether project_role_holder_marks holds the subject's project; that project's proven_sessions
 // and its key; the role the session $1 holds on the subject, empty for none; and the session and
-// the issue of each architect row of issue_role_holders on the chain, nearest first.
+// the issue of each architect row of issue_role_session_holders on the chain, nearest first.
 func specWriterReadSQL(start string) string {
 	return `
 	with recursive ` + issueChainSQL(start) + `,
@@ -215,16 +229,16 @@ func specWriterReadSQL(start string) string {
 	),
 	architects as (
 		select h.session, c.key, c.depth
-		from chain c join issue_role_holders h on h.issue_key = c.key and h.role = '` + specWriterArchitectRole + `'
+		from chain c join issue_role_session_holders h on h.issue_key = c.key and h.role = '` + specWriterArchitectRole + `'
 	)
 	select ` + legionOnChainSQL + `,
 		exists (select 1 from subject),
 		exists (select 1 from project_role_holder_marks m join project p on p.key = m.project_key),
 		coalesce((select pr.proven_sessions from projects pr join project p on p.key = pr.key), false),
 		coalesce((select p.key from project p), ''),
-		coalesce((select h.role from issue_role_holders h join subject s on s.key = h.issue_key where h.session = $1), ''),
-		coalesce((select array_agg(a.session order by a.depth) from architects a), '{}'),
-		coalesce((select array_agg(a.key order by a.depth) from architects a), '{}')`
+		coalesce((select h.role from issue_role_session_holders h join subject s on s.key = h.issue_key where h.session = $1), ''),
+		coalesce((select array_agg(a.session order by a.depth, a.session) from architects a), '{}'),
+		coalesce((select array_agg(a.key order by a.depth, a.session) from architects a), '{}')`
 }
 
 var (
@@ -290,7 +304,7 @@ func (refusal *specWriterRefusal) refuse() error {
 		logged = append(logged, "moved", write.moved)
 	}
 	slog.Info(specWriterRefusalLine, logged...)
-	return errorf(http.StatusForbidden, "DOCUMENT_WRITER_NOT_ARCHITECT", "%s", refusal.message())
+	return errorf(apicode.DocumentWriterNotArchitect, "%s", refusal.message())
 }
 
 // judgeSpecWriter is the check's decision on write, with no log line: nil when it passes, and else
@@ -563,11 +577,11 @@ func refuseSpecWriterOfIssueWrite(ctx context.Context, tx pgx.Tx, writer specWri
 }
 
 // labelledIssuesSQL keeps, of the issues $1, those whose own labels carry the label legion
-// (legionLabelSQL), in the order of $1: the labelled issues of a moved subtree, in the order of the
+// (legion.LabelSQL), in the order of $1: the labelled issues of a moved subtree, in the order of the
 // descendant walk (refuseSpecWriterOfMovedSubtree).
 const labelledIssuesSQL = `
 	select i.key from unnest($1::text[]) with ordinality as k(key, ord) join issues i on i.key = k.key
-	where exists (select 1 from unnest(i.labels) as label where ` + legionLabelSQL + `)
+	where exists (select 1 from unnest(i.labels) as label where ` + legion.LabelSQL + `)
 	order by k.ord`
 
 // refuseSpecWriterOfMovedSubtree is the check of writer's move of the issue key, of project,

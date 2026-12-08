@@ -1,17 +1,3 @@
-# packages/envoy/scripts/lib/legacy-subjects-gate-judge.jq
-#
-# The judgement of legacy-subjects-gate.sh, which runs this program with jq over one document of
-# what it read: the listener pods it found and what each one's log last said of its counter, each
-# listener named outside the cluster and its /metrics, the lines the NATS Job printed
-# (lib/legacy-subjects-gate-nats.sh), the times the reading began and ended, the earlier reading it
-# is compared with, or null, and, at a second reading, what it read for the five facts (facts: the
-# release gate's census of pinned builds, the hub servers that must answer the census of
-# connections, the census connection's own name, the verdict on each build a connection names, and
-# for the publishers the release gate's census of listener pins, the hub's auth.conf, the auth
-# service's BROKER_NATS_SERVICES and the operator's map). It reads nothing itself and answers
-# {verdict, lines, record}: `shut`, `unknown`, `clean` or `open`, the lines the gate prints, and the
-# record it writes.
-
 include "legacy-subjects-gate-forms";
 include "legacy-subjects-gate-publishers";
 
@@ -33,8 +19,6 @@ def log_line_bound: 180;
 #   (c)  the stream holds no old-form message.
 def fact_names: {a1: "(a1) the pins", a2: "(a2) the running clients", a3: "(a3) the publishers", b: "(b) the consumers", c: "(c) the stream"};
 
-# subject_matches($filter) says whether a subject is one a NATS filter matches: `*` matches one
-# token, a last `>` one token or more, any other token itself.
 def subject_matches($filter):
   split(".") as $s
   | ($filter | split(".")) as $f
@@ -42,11 +26,6 @@ def subject_matches($filter):
     else ($s | length) == ($f | length) and all(range(0; $f | length); $f[.] == "*" or $f[.] == $s[.])
     end;
 
-# metrics reads a listener's metrics text: whether it declares the old-form counter, the counter's
-# sample per label set, the start-time gauge's samples with the machine each names (its one label,
-# machine, unescaped; null where it has none), the one start and its machine (null when there is no
-# one sample), and the lines that name the counter or the gauge and could not be read, which make
-# the text unreadable.
 def metrics:
   split("\n") as $lines
   | "^envoy_listener_start_time_seconds(\\{machine=\"(?<m>([^\"\\\\]|\\\\.)*)\"\\})? (?<n>[0-9]+)$" as $start
@@ -64,10 +43,8 @@ def metrics:
   | .start = (if (.starts | length) == 1 then .starts[0].value else null end)
   | .machine = (if (.starts | length) == 1 then .starts[0].machine else null end);
 
-# hours is a number of seconds as hours, one decimal.
 def hours: (. / 360 | floor) / 10;
 
-# last_line is a text's last line that is not empty, or null.
 def last_line: split("\n") | map(select(length > 0)) | last;
 
 # masked_urls is a NATS_URLS as a line prints it: in each URL, split at commas as the listener
@@ -80,10 +57,8 @@ def masked_urls:
   | map(sub("^(?<s>([A-Za-z][A-Za-z0-9+.-]*://)?)(?<i>[\\s\\S]*)@"; "\(.s)\(.i | masked_userinfo)@"))
   | join(",");
 
-# cli_failure names a Job line's failed nats CLI read: its exit status and its last error line.
 def cli_failure: "the nats CLI exited \(.rc): \((.err | last_line) // "no error text" | printable)";
 
-# read_name names the read a Job line made, as the gate's lines name it.
 def read_name:
   if .leg == "stream_info" then "the request $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
   elif .leg == "consumers" then "the request $JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS at offset \(.arg | printable)"
@@ -114,8 +89,6 @@ def answer($kind):
         end
     end;
 
-# consumer_page is a consumer list page's answer, its consumers held to the shape the judgement
-# reads: a list of objects, each with a name and a configuration.
 def consumer_page:
   read_name as $read
   | answer("io.nats.jetstream.api.v1.consumer_list_response")
@@ -127,8 +100,6 @@ def consumer_page:
     else .
     end;
 
-# subject_page is a stream info answer listing subjects, held to the shape the judgement reads: a
-# count and an offset, and the subjects as a map, absent where none matched.
 def subject_page:
   read_name as $read
   | answer("io.nats.jetstream.api.v1.stream_info_response")
@@ -178,8 +149,6 @@ def read_listener($id; $fields):
       end
   end;
 
-# same_listener($l) says whether this listener reading reads the listener $l does: the same pod's
-# container, or the same listener named outside the cluster.
 def same_listener($l):
   if $l.kind == "pod" then .kind == "pod" and .uid == $l.uid and .container == $l.container
   else .kind == "outside" and .name == $l.name end;
@@ -205,7 +174,6 @@ def old_filters:
    + [$in.outside[] | read_listener("listener \(.name) at \(.url)" | printable; {kind: "outside", name, url, machine: .name, read_at: $in.started_at})]) as $listeners
 | ($pods | map(select(.running | not))) as $notrunning
 
-# --- the Job's reads ------------------------------------------------------------------------------
 | ($jl | map(select(.leg == "stream_info")) | first // null) as $streamline
 | (if $streamline == null then {problem: "the Job printed no stream read"}
    else ($streamline | answer("io.nats.jetstream.api.v1.stream_info_response")
@@ -241,7 +209,6 @@ def old_filters:
       end] as $recordresults
 | (if $keys == null then [] else [$keys[] | select(test("^[A-Za-z0-9_=./-]+$")) | . as $k | select(($records | map(select(.arg == $k)) | length) == 0)] end) as $missingrecords
 
-# --- whom the reads ran as ------------------------------------------------------------------------
 | ($jl | map(select(.leg == "user_info")) | first // null) as $userline
 | ($jl | map(select(.leg == "credential")) | first // null) as $credline
 | (if $userline != null and $userline.rc == 0 then ($userline.out | try fromjson catch null) else null end) as $userinfo
@@ -263,7 +230,6 @@ def old_filters:
           end))
    end) as $identity
 
-# --- the stream -----------------------------------------------------------------------------------
 | ($stream.value.config.max_age // null) as $maxagens
 | (if $maxagens == null then null else ($maxagens / 1000000000 | floor) end) as $maxage
 | ($stream.value.config.metadata.envoy_stream_id // null) as $streamid
@@ -293,25 +259,21 @@ def old_filters:
 
 # --- what each surface holds ----------------------------------------------------------------------
 | [
-    # The listeners.
     if $in.pods_error then {unknown: "the listeners in the cluster: \($in.pods_error | printable)"}
     elif ($in.pods | length) == 0 then {unknown: "no listener container runs in any namespace of the cluster (an image whose path ends legion/envoy running its own entrypoint, envoy-listener): a reading that found none read nothing"}
     else empty end,
     ($notrunning[] | {unknown: ("listener pod \(.ns)/\(.pod) container \(.container) is \(.state), not running: its counter cannot be read" | printable)}),
     ($listeners[] | select(.unknown) | {unknown: .unknown}),
 
-    # The Job itself.
     if ($in.job.ok | not) then {unknown: "the NATS reads: \($in.job.error // "the Job did not run" | printable)"}
     elif ($whole | not) then {unknown: "the NATS reads: the Job's log ends before its last read, so what it read is not whole"}
     else empty end,
 
-    # The stream: its info, and the identity a second reading compares.
     if $stream.problem then {unknown: "the stream's info: \($stream.problem)"}
     elif $streamid == null then {unknown: "the stream's info: its configuration carries no metadata envoy_stream_id, the identity a second reading holds it to"}
     elif ($lastseq | type) != "number" then {unknown: "the stream's info: it holds no last stream sequence (state.last_seq), the boundary a second reading reads old-form messages after"}
     else empty end,
 
-    # The consumers.
     (if ($consumerpages | length) == 0 then {unknown: "the stream's consumers: the Job printed no consumer list"} else empty end),
     ($consumerpages[] | select(.problem) | {unknown: "the stream's consumers: \(.problem)"}),
     (if $consumerpaging then {unknown: "the stream's consumers: \($consumerpaging)"} else empty end),
@@ -376,7 +338,6 @@ def old_filters:
       | select(length > 0)
       | {unknown: ("listener pod \($l.ns)/\($l.pod) container \($l.container) lists \(map("\(.name) \(.values | length) times (\(if .name == "NATS_URLS" then (.values | map(masked_urls)) else .values end | join(", ")))") | join(" and ")): the kubelet takes the last entry of a name and this reading the first, so what it runs as cannot be read; list each name once" | printable)}),
 
-    # The stream's subjects.
     ($subjectpages[] | select(.page.problem) | {unknown: "the stream's subjects under \(.family | printable): \(.page.problem)"}),
     (["notifications.dispatch.issue.>", "notifications.agent.>", "notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.kept.>"][]
       | . as $family
@@ -393,10 +354,6 @@ def old_filters:
             else ($subjects | map(select(old_form))) as $old
               | ([$old[] | {subject: ., last: $oldlast[.]}]) as $o
               | (if ($old | length) == 0 then {pass: "the stream holds \($subjects | length) subject(s) under \($family), none in an old form"}
-                 # A first reading names what it finds and shuts on none of it (below). A second
-                 # reading opens only on a stream with no old-form message at all: each old-form
-                 # subject shuts it, named apart when its last message, as the Job read it, came
-                 # after the first reading's last stream sequence.
                  elif $in.earlier == null or ($in.earlier.stream.last_seq | type) != "number" then {shut: "the stream holds \($old | length) old-form subject(s) under \($family): \($old[:5] | map(printable) | join(", "))\(if ($old | length) > 5 then ", …" else "" end)", subjects: $old}
                  else
                    ($in.earlier.stream.last_seq) as $l
@@ -409,7 +366,6 @@ def old_filters:
         else empty
         end),
 
-    # The interest records.
     (if $keysline == null then {unknown: "the interest store: the Job printed no read of its keys"}
      elif $keysline.rc != 0 or ($keysline.err | test("(?i)violation|error")) then {unknown: "the interest store's keys: \($keysline | read_name): \($keysline | cli_failure)"}
      elif ($keys | length) == 0 then {unknown: "the interest store lists no record, which a store every registration writes to never does, so the read saw nothing"}
@@ -442,7 +398,6 @@ def old_filters:
         else [] end)
    else $found end) as $found
 
-# --- the comparison with the earlier reading -----------------------------------------------------
 | (if $in.earlier == null then []
    else
      ($in.earlier) as $e
@@ -562,7 +517,6 @@ def old_filters:
       end
   end) as $a3
 | (if $in.earlier == null then [] else [
-    # (a1) the pins: the release gate's census, as daemon-release-gate.sh --clients printed it.
     ($fi.a1 // {}) as $a
     | ([$a.lines // [] | .[] | strings]) as $l
     | ([$l[] | select(startswith("PASS"))]) as $pass
@@ -645,7 +599,6 @@ def old_filters:
            end
        end)[],
 
-    # (a3) the publishers, judged above.
     $a3.entries[],
 
     # (b) the consumers: each consumer of the stream has acknowledged the last old-form message it
@@ -681,9 +634,6 @@ def old_filters:
            end
        end),
 
-    # (c) the stream: it holds no old-form message, under any family the rename moved. The
-    # families' own lines above name each old-form subject; this one states the fact, unknown
-    # wherever the surface lines call the stream's subjects unread.
     (if ($whole | not) then {fact: "c", unknown: "\(fact_names.c): the NATS reads' log ends before its last read, so what they read is not whole"}
      elif ($families | all(.whole) | not) then {fact: "c", unknown: "\(fact_names.c): the stream's subjects were not read whole"}
      elif ($emptyfamilies | length) > 0 then {fact: "c", unknown: "\(fact_names.c): the stream's subjects under \($emptyfamilies | join(", ")) read none, so the read saw nothing"}

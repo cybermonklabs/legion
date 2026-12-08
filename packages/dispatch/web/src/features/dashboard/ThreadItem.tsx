@@ -1,4 +1,10 @@
-import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryKey,
+  type QueryKeyWithDataTag,
+  type UseQueryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -13,7 +19,7 @@ import type {
   MessageWithTrees,
   MyReplyRow,
 } from "../../api/types";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { newestAttempt } from "../agents/exchange-delivery";
 import type { AskPalette } from "../ask-body/ask-text";
 import type { ReplyTarget } from "../conversation/composer-model";
@@ -27,9 +33,9 @@ import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
 import { useAgentText } from "../refs/AgentName";
 import { agentsQuery, EMPTY_AGENTS } from "../refs/agent-registry";
+import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
-import { buildIssuePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { unreadWrites } from "../threads/thread-layout";
@@ -58,12 +64,30 @@ const askTexts = (read: AskRead) => threadTexts(read.ask.question, read.replies)
 const commentTexts = (read: CommentRead) => threadTexts(read.comment.body, read.replies);
 const messageTexts = (read: MessageRead) => threadTexts(read.message.body, read.replies);
 
+/** A thread's own read as `useQueries` takes it: `Read` under `Key`, selected into the thread's
+ *  texts, its key tagged with what it holds as `queryOptions` tags one. */
+type ThreadTextsRead<Read, Key extends QueryKey> = UseQueryOptions<
+  Read,
+  Error,
+  readonly string[],
+  Key
+> &
+  QueryKeyWithDataTag<Key, Read, Error>;
+
 /** The read of a thread's own route, the one this item draws from, answering its texts
  *  (`threadTexts`) from that kind's own read, by the row's kind: Dashboard waits on it before it
  *  asks for the names those texts cite. Each `select` is one function for every render, so a read
  *  is selected again only when it changes, and a read that changes shape fails to type-check
- *  rather than answering no texts. */
-export function threadQuery(issueKey: string, row: Pick<MyReplyRow, "kind" | "thread_id">) {
+ *  rather than answering no texts. Its type is written out, with the key type each kind's own
+ *  query infers: the inferred type names a file inside TanStack Query's core, which this package
+ *  does not depend on, so its declaration could not be written (TS2742). */
+export function threadQuery(
+  issueKey: string,
+  row: Pick<MyReplyRow, "kind" | "thread_id">
+):
+  | ThreadTextsRead<AskRead, string[]>
+  | ThreadTextsRead<MessageRead, (string | undefined)[]>
+  | ThreadTextsRead<CommentRead, (string | undefined)[]> {
   switch (row.kind) {
     case "ask":
       return { ...askThreadQuery(row.thread_id), select: askTexts };

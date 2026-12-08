@@ -1,15 +1,28 @@
+/** @stack real the `/ws/live` socket's own behaviour */
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   createComment,
   createIssue,
   createProject,
+  getIssue,
+  getIssueEvents,
   patchIssue,
   publishAgentStreamFrame,
   rotateLiveSockets,
   setAgentStreamResponder,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { connect, isLiveSocket, type LiveSockets, watchLiveSockets } from "./live-socket-watch";
+import { listTrigger, pickFromList } from "./filters";
+import { keptEntry, outage, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
+import {
+  connect,
+  isLiveSocket,
+  isLiveSocketUrl,
+  type LiveSockets,
+  watchLiveSockets,
+} from "./live-socket-watch";
+import { refuseLabelSave } from "./refused-label-write";
+import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
 import { asUser } from "./users";
@@ -325,7 +338,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     let holdReconnect = false;
     let held: WebSocketRoute | undefined;
     const reconnectReleased = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       if (holdReconnect) {
         held = route;
         await reconnectReleased.promise;
@@ -369,6 +382,163 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
   }
 });
 
+async function expectRetirementNotice(page: Page, sockets: LiveSockets) {
+  // The rotation opens the page's next socket, which Dispatch now closes with 4002.
+  await rotateLiveSockets();
+  const notice = page.getByRole("status", { name: "A new version is available" });
+  await expect(notice).toBeVisible();
+  // Longer than the first reconnect's 2 s spread, in which a page that missed the code reopens.
+  await page.waitForTimeout(3_000);
+  expect(sockets.opened, "the retired page opened no further live socket").toHaveLength(2);
+  expect(sockets.open.size).toBe(0);
+  await expect(page.getByTestId("connection-pill")).toHaveCount(0);
+  return notice;
+}
+
+// A page of a build Dispatch has retired is closed with 4002 on its next socket and stops there:
+// no reconnect, no connection pill, and the notice offers Reload. The socket is the browser's own,
+// with no route in front of it, since what this row reads is the events each engine fires when
+// the server closes a socket right after its handshake: an `error` before the `close` would hand
+// the page no close code, and it would reconnect on its backoff, each socket closed with 4002 in
+// turn. The page here is visible, so it offers Reload rather than reloading. The page's first
+// socket opening and starting its feed is also what reads that no earlier row left the build
+// retired: the next reset puts back what this row's retire changed, wherever this row stopped
+// (`retireTheServedBuild`, e2e/seed.ts).
+// SLOW(>=2s): after the notice, three seconds of real time outlast the first reconnect's spread
+// (`RECONNECT_SPREAD_MS`, 2 s), in which a page that missed the close code would open another.
+test("a page whose build Dispatch retired stops its live socket and offers Reload @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Retired build" });
+
+  const alice = await asUser(browser, "alice");
+  let retired = false;
+  try {
+    const page = await alice.newPage();
+    const sockets = watchLiveSockets(page);
+    await page.goto(`/issues/${issue.key}/activity`);
+    await expect(page.getByText("Retired build", { exact: true })).toBeVisible();
+    await untilFeedStarts(sockets);
+    expect(
+      new URL(sockets.opened[0]?.url() ?? "http://none").searchParams.get("web_build")
+    ).toMatch(/^\/assets\/index-[^/]+\.js$/);
+
+    retired = true;
+    expect(await retireTheServedBuild(), "the builds this stack's live processes serve").toBe(1);
+    await expectRetirementNotice(page, sockets);
+  } finally {
+    if (retired) await restoreRetiredBuilds();
+    await alice.close();
+  }
+});
+
+// @webkit: Each engine keeps a tab's storage across a reload and asks before it unloads its own way.
+// SLOW(>=2s): Two Conversation loads and the real quiet window after the notice, which outlasts
+// the socket's first reconnect spread.
+test("a page of a retired build keeps its refused write, its kept write and its typed draft through Reload @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Work to keep" });
+  const closing = await createIssue({ project: "CORE", title: "Closed under a save" });
+  const conversation = `/issues/${issue.key}/conversation`;
+  const composer = page
+    .getByRole("form", { name: "Comment composer" })
+    .getByRole("textbox", { name: "Comment" });
+  const draft = "A comment the retired tab kept";
+  const sockets = watchLiveSockets(page);
+  const loaded = trackDocumentLoads(page);
+  await page.goto(conversation);
+  await expect(composer).toBeVisible();
+  await untilFeedStarts(sockets);
+  const { refusedKey, refusedName } = await refuseLabelSave(page, closing);
+  let refusedResends = 0;
+  page.on("request", (request) => {
+    if (request.headers()["idempotency-key"] === refusedKey) refusedResends += 1;
+  });
+
+  const path = `/api/v1/issues/${issue.key}`;
+  const status = "todo";
+  const statusTrigger = listTrigger(page.getByTestId("issue-header"), "Status");
+  const writes = watchWrites(page, "PATCH", path);
+  const answers = watchAnswers(page, "PATCH", path);
+  const network = await outage(page, `**${path}`, "PATCH");
+  await navigateInApp(page, conversation);
+  await pickFromList(statusTrigger, "Todo");
+  await expect
+    .poll(() => writes.length, "the status change attempted a request")
+    .toBeGreaterThan(0);
+  const attempt = writes[0];
+  if (attempt?.key === undefined) throw new Error("The status change sent no key");
+  const statusKey = attempt.key;
+  const keptName = `dispatch.write:${statusKey}`;
+  expect(attempt.input).toMatchObject({ status });
+  await composer.fill(draft);
+
+  let retired = true;
+  try {
+    expect(await retireTheServedBuild(), "the builds this stack's live processes serve").toBe(1);
+    const notice = await expectRetirementNotice(page, sockets);
+    expect(await keptEntry(page, keptName)).toMatchObject({
+      key: statusKey,
+      request: { body: expect.objectContaining({ status }), method: "PATCH", path },
+      state: { status: "sending" },
+    });
+    expect(answers).toEqual([]);
+    expect((await getIssue(issue.key)).status).toBe(issue.status);
+    // The docked composer keeps its draft in the tab's `away` store on pagehide, not on input.
+    await expect(composer).toHaveValue(draft);
+
+    await restoreRetiredBuilds();
+    retired = false;
+    // The old document must never send a status change Dispatch can receive.
+    page.on("request", (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) network.end();
+    });
+    const prompts: string[] = [];
+    page.on("dialog", (dialog) => {
+      prompts.push(dialog.type());
+      void dialog.accept();
+    });
+    await Promise.all([
+      page.waitForEvent("load"),
+      notice.getByRole("button", { exact: true, name: "Reload" }).click(),
+    ]);
+    expect(prompts).toEqual(["beforeunload"]);
+
+    const refusal = pendingWrites(page)
+      .getByRole("listitem")
+      .filter({ hasText: `Not saved: Labels of ${closing.key}` });
+    await expect(refusal.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(refusal.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    expect(await keptEntry(page, refusedName)).toMatchObject({
+      key: refusedKey,
+      state: { refusal: { code: "ISSUE_CLOSED", kind: "api", status: 409 }, status: "refused" },
+    });
+    await expect
+      .poll(() => answers, "Dispatch made the status change under the original key")
+      .toEqual([expect.objectContaining({ key: statusKey, replayed: undefined, status: 200 })]);
+    expect(writes.length).toBeGreaterThan(1);
+    for (const write of writes) expect(write).toEqual(attempt);
+    expect(
+      (await getIssueEvents(issue.key)).filter(
+        (event) => event.type === "issue.updated" && event.payload.status === status
+      )
+    ).toHaveLength(1);
+    await expect(statusTrigger).toHaveAccessibleName("Status Todo");
+    await expect(composer).toHaveValue(draft);
+    await expect
+      .poll(() => sockets.received.filter((type) => type === "events_start").length)
+      .toBe(2);
+    await expect(notice).toHaveCount(0);
+    expect(refusedResends, "nothing was sent under the refused write's key again").toBe(0);
+    expect(loaded).toHaveLength(2);
+  } finally {
+    if (retired) await restoreRetiredBuilds();
+  }
+});
+
 // SLOW(>=2s): a cold load in WebKit and in Firefox with the page's first live socket held open
 // through it, which each engine then has to replay the missed change on.
 // @pr: The live socket: a change committed while the page loads has to be replayed, with no reload.
@@ -385,7 +555,7 @@ test("a change committed while the page loads is shown without a reload @pr", as
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
     const loaded = trackDocumentLoads(page);
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       held = route;
       await firstSocketReleased.promise;
       connect(route);
@@ -422,7 +592,7 @@ test("a first live socket opening without a change makes no API request", async 
     const sockets = watchLiveSockets(page);
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       held = route;
       await firstSocketReleased.promise;
       connect(route);

@@ -93,8 +93,12 @@ type roomState struct {
 	parked []parkedBytes
 	// shadow is what the latest committed live write left the room to measure again the classes
 	// of the browser updates stored after its own (roomShadow), nil while none is left.
-	shadow     *roomShadow
-	settle     clock.Timer
+	shadow *roomShadow
+	settle clock.Timer
+	// settleDue is when settle was armed to fire, on the service's clock (Deps.Clock): the moment
+	// scheduleSettleAfterLocked armed it plus its delay. Only IdleForTest reads it
+	// (settlesBeforeForTest).
+	settleDue  time.Time
 	unrecorded map[pmdoc.MarkRef]time.Time
 	// departed is when each user whose browsers have all left this room lost the last of them,
 	// under both spellings a mark's `by` can carry (recordMarkAuthorDeparture). An unrecorded
@@ -174,7 +178,7 @@ type roomState struct {
 // observer of the commit (sameUpdate), whether it changed the content, whether it is durable
 // work the room's state waits on, the browser edit's in-flight credit, nil for an update no
 // browser edit credited, and cursor, the durable version the room instance the update was made in
-// stands at, which gates and then takes in the update's own append (StoreUpdateContext). seq is the
+// stands at, which gates and then takes in the update's own append (StoreUpdateStored). seq is the
 // update's commit position in that room instance (renderedReplica.seq): updates of one instance are
 // stored in seq order (flushThrough). roomCredit is, for a browser update measured as no change
 // while a live write was open, the peers connected as the room took it, outside F and with no
@@ -223,7 +227,6 @@ type queuedClass struct {
 	shadowChanged bool
 }
 
-// lockState returns room's state locked, creating it when the service holds none.
 func (s *Service) lockState(room string) *roomState {
 	return s.lookUpState(room, true)
 }
@@ -350,7 +353,7 @@ func (s *Service) forgetLocked(room string, state *roomState) {
 // and what the failed room left is the failed room's, except the
 // updates its persistence has not taken yet. Those are carried, with the counts that hold the
 // record for them: a failed room's update is dropped while the room is failed
-// (StoreUpdateContext), but ygo's stranded persistence can hand one on after the eviction has
+// (StoreUpdateStored), but ygo's stranded persistence can hand one on after the eviction has
 // cleared that failure, and a class the successor does not hold is an append stored with no
 // credit at all - the author of that keystroke is then on no version and in no pending row. An
 // in-flight credit the record still holds is reached through its update's UpdateCredit, which
@@ -511,8 +514,6 @@ func sameUpdate(queued, update []byte) bool {
 	return len(queued) == len(update) && len(queued) > 0 && &queued[0] == &update[0]
 }
 
-// unrecordedClass is the class of an update no observer recorded a class for: a content change,
-// with no credit and no room instance.
 func unrecordedClass() *queuedClass {
 	return &queuedClass{documentUpdateClass: documentUpdateClass{contentChanged: true}}
 }
@@ -581,7 +582,6 @@ func (s *Service) countsFellLocked(room string, state *roomState) {
 // guards it.
 type wakeSignal struct{ ch chan struct{} }
 
-// wait is the channel the next wake closes, made now when no waiter has made it yet.
 func (w *wakeSignal) wait() <-chan struct{} {
 	if w.ch == nil {
 		w.ch = make(chan struct{})
@@ -589,7 +589,6 @@ func (w *wakeSignal) wait() <-chan struct{} {
 	return w.ch
 }
 
-// wake closes the channel, if a waiter made one, and drops it.
 func (w *wakeSignal) wake() {
 	if w.ch != nil {
 		close(w.ch)
@@ -620,8 +619,6 @@ type editSourceMark struct {
 	quiet bool
 }
 
-// markEditSource marks where room's record stands before its load reads the pending-settlement
-// row (onLoadDocument).
 func (s *Service) markEditSource(room string) editSourceMark {
 	state := s.lockExistingState(room)
 	if state == nil {
@@ -685,8 +682,6 @@ func (s *Service) roomFailed(room string) bool {
 	return state.failed != nil
 }
 
-// roomClosed is whether room's state remembers its issue closed. A document with no state remembers
-// nothing, and its caller reads the issue (allowInject).
 func (s *Service) roomClosed(room string) bool {
 	state := s.lockExistingState(room)
 	if state == nil {
@@ -754,8 +749,6 @@ func (s *Service) holdForAdmission(room string, read issueRead) *roomState {
 	return state
 }
 
-// releaseAdmission ends the hold holdForAdmission took on state, room's, and forgets the state if
-// nothing else holds it (releaseIfUnusedLocked).
 func (s *Service) releaseAdmission(room string, state *roomState) {
 	state.mu.Lock()
 	state.admitting--
@@ -864,10 +857,6 @@ func (s *Service) releaseRoom(room string) {
 	s.roomSlots.setLocked(room, slot)
 }
 
-// roomLoaded counts a load of room among the resident rooms (residentRooms) and among the room
-// cap's places, where it takes the place a socket reserved for the room, if one did, rather than
-// a second one. It answers with the load's own token: what the load takes counts against that
-// token (countResidentBytes), and an unload of the name ends it (roomUnloaded).
 func (s *Service) roomLoaded(room string) *residentLoad {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
@@ -955,8 +944,6 @@ func (s *Service) reserveConnection() bool {
 	}
 }
 
-// releaseConnection gives back the place reserveConnection took for a socket that registered no
-// connection.
 func (s *Service) releaseConnection() {
 	s.connections.Add(-1)
 }

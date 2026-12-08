@@ -1,7 +1,8 @@
 // Package sessionanswers is the read model of what people wrote that Dispatch delivered to one
-// session: GET /api/v1/agents/{session_id}/answers' read, which the outbox's tests read back
-// through too, so the route reads what the publisher records. On a database of production's size
-// and shape, the read finds the session's events in the window through the partial GIN index
+// session: the read of GET /api/v1/agents/{session_id}/answers and of GET
+// /api/v2/agents/{session_id}/answers alike (List), which the outbox's tests read back through
+// too, so each route reads what the publisher records. On a database of production's size and
+// shape, the read finds the session's events in the window through the partial GIN index
 // events_person_words_destinations, of published_destinations and created_at, so it reads no
 // event that only other sessions' topics received, and no event that the session's topic
 // received before the window. Where the window holds far fewer of a person's events, the planner
@@ -20,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -99,17 +101,19 @@ func destinationPredicate(since, topic string) string {
 // and no such transaction runs for an hour.
 //
 // Each source names a row by its id, and each kind's ids are a set, so an item reached several ways
-// is one row. Every row is then read at its current words: an ask's current answer (asks.answer)
-// when that answer's own time is in the window, a comment's current body, a message's body, each
-// with the time of its edit and the mark of its delete, so a reader meets a post its author
-// withdrew as deleted and not as an empty line. A decline is read from its ask.resolved event
-// instead, since that event is where the read already keeps the rows whose published_destinations
-// hold the session's topic, which is what makes "each session the delivery reached" the set this
-// lists; the asks row gives it only the ask's question, the issue or document the ask is on, and
-// whether the session owns the ask. A comment or message an agent or the system wrote is left out
-// by its author; an answer is a person's by construction. The ids are compared as text, through
-// the asks_id_text, comments_id_text and messages_id_text indexes, so a payload id that is not a
-// uuid cannot fail the read.
+// is one row. Every row is then read at its current words: an ask's current answer as every read
+// of an answer shows it (R3, asks.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
+// answered, null on an ask it holds otherwise, and the row's own answer where the row names no
+// node, its answer's one record until the boot step's backfill marks it - when that answer's own
+// time is in the window; a comment or message's current body, with its edit time and deletion
+// mark. The answer is read in the statement rather than through the decoder every reader in Go
+// shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
+// `(n.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
+// fails the read as that decoder fails it. A decline is read from its ask.resolved event, whose
+// published_destinations hold the session's topic. The asks row supplies the question, owner and
+// whether the session owns the ask. The read excludes agent and system posts. IDs are compared as
+// text through the asks_id_text, comments_id_text and messages_id_text indexes, so an event with a
+// non-UUID payload ID cannot fail the read.
 //
 // owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
 // answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
@@ -120,14 +124,16 @@ func destinationPredicate(since, topic string) string {
 // replaced counts an ask's real answers as api's answerEventsQuery does: the ask.answered events
 // whose actor is the user the answer names, one per answer time (a settlement that restores an
 // answered block writes the same answer again under its editor). answer_events reads the listed
-// asks' ask.answered events by their payload id alone (events_ask_payload_id) and is materialized,
-// so the actor check runs on those few rows: with it inside the scan, the planner ANDs in
-// events_person_words_with_declines, whose predicate the check implies, and reads every entry of
-// that index for each ask.
+// asks' ask.answered events by their payload id alone (presentAnswerEvents, through
+// events_ask_payload_id; cutAnswerEvents at a cut) and is materialized, so the actor check runs on
+// those few rows: with it inside the scan, the planner ANDs in events_person_words_with_declines,
+// whose predicate the check implies, and reads every entry of that index for each ask. row_answer
+// is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
+// other arm.
 var query = `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources + itemRows + itemOrder
+	), ` + itemSources(presentAnswerEvents) + itemRows + itemOrder
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
 // destination arm, created since $1 with the session's topic $2 in its published_destinations,
@@ -156,14 +162,30 @@ var cutPublicationQuery = `
 // destination between the two statements. The one write that records it (outbox.recordBatch)
 // sets the event's published_at too, to its transaction's time where it settles the event and to
 // null where it does not, so this read counts such an event only where each later read at the
-// cut counts it.
+// cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents).
 var cutQuery = `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources + itemRows + itemOrder
+	), ` + itemSources(cutAnswerEvents) + itemRows + itemOrder
 
-const itemSources = `mentioned as (
+// presentAnswerEvents is the from item and the where clause of answer_events at the present: the
+// ask.answered events of the asks answer_ids lists, read by their type and their payload id
+// through events_ask_payload_id.
+const presentAnswerEvents = `events e
+		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)`
+
+// cutAnswerEvents is the from item and the where clause of answer_events at the cut $4 (cutQuery):
+// the events of the asks answer_ids lists from asof.AskEventsAtCut, the type tested outside it.
+// query keeps presentAnswerEvents, since only a read at a cut may take events_ask_state (migration
+// 20261120004316).
+var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$4::timestamptz`) + `
+		where e.type = 'ask.answered'`
+
+// itemSources lists the items of each source of query and cutQuery, answerEvents being the from
+// item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents).
+func itemSources(answerEvents string) string {
+	return `mentioned as (
 		select cd.comment_id::text as id
 		from comment_deliveries cd
 		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= $2 - interval '1 hour'
@@ -171,8 +193,7 @@ const itemSources = `mentioned as (
 		select distinct id from reached_by_destination where type = 'ask.answered'
 	), answer_events as materialized (
 		select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
-		from events e
-		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)
+		from ` + answerEvents + `
 	), decline_ids as (
 		-- A decline carries its own words, so the arm keeps the resolution the event recorded.
 		-- An ask holds at most one decline: a resolved ask is not resolved again (api's
@@ -201,11 +222,15 @@ const itemSources = `mentioned as (
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= $2 - interval '1 hour'
 	)`
+}
 
-const itemRows = `
-	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
+// itemRows reads each item that itemSources lists at its current words, an ask's answer as its
+// node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
+// the answer that the ask's newest state event at the cut carries.
+var itemRows = `
+	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer,
+	       null::jsonb as author, null::text as body, null::text as dispatch_words, n.answer, a.answer as row_answer,
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
@@ -215,11 +240,12 @@ const itemRows = `
 	       ` + ownsAsk + ` as owns
 	from answer_ids x
 	join asks a on a.id::text = x.id
+	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
-	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
+	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
 	union all
-	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, false,
+	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       x.mentioned,
@@ -234,7 +260,7 @@ const itemRows = `
 	left join artifacts ar on ar.id = c.artifact_id
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	union all
-	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, false,
+	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
 	       i.key, i.title, null, null, null,
 	       false, false, false,
@@ -251,7 +277,7 @@ const itemRows = `
 	-- after the resolution it carries.
 	select 'declined', a.id::text, (x.resolution->>'at')::timestamptz, null, null, null,
 	       x.resolution->'actor', x.resolution->>'reason', x.resolution->>'dispatch_words',
-	       null, false,
+	       null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       false, false, false,
@@ -326,7 +352,7 @@ func List(ctx context.Context, pool *store.Pool, session string, since time.Time
 func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	var (
 		item                                               model.SessionAnswer
-		author, answer, deletedBy                          []byte
+		author, answer, rowAnswer, deletedBy               []byte
 		deletedAt                                          *time.Time
 		body, dispatchWords, askID, askQuestion            *string
 		issueKey, issueTitle, docProject, docSlug, docName *string
@@ -335,7 +361,7 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	)
 	if err := row.Scan(
 		&item.Kind, &item.ID, &item.At, &item.EditedAt, &deletedAt, &deletedBy,
-		&author, &body, &dispatchWords, &answer, &item.Replaced,
+		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
 		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName,
 		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
 	); err != nil {
@@ -352,6 +378,17 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		var current model.AskAnswer
 		if err := json.Unmarshal(answer, &current); err != nil {
 			return model.SessionAnswer{}, fmt.Errorf("decode ask %s answer: %w", item.ID, err)
+		}
+		// The node holds no act: the answer carries the row's where the node holds the row's answer
+		// (asks.NodeAnswer.Gave), the one test asks.NodeAnswer.ApplyTo lays the act by.
+		if current.Act == nil && len(rowAnswer) > 0 {
+			var row model.AskAnswer
+			if err := json.Unmarshal(rowAnswer, &row); err != nil {
+				return model.SessionAnswer{}, fmt.Errorf("decode ask %s row answer: %w", item.ID, err)
+			}
+			if (asks.NodeAnswer{AnsweredAt: &current.At, AnsweredBy: current.User}).Gave(row) {
+				current.Act = row.Act
+			}
 		}
 		item.Relation = model.SessionAnswerRelationAnsweredAnAsk
 		if owns {

@@ -145,6 +145,12 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.resolveAsk("ask-1", { kind: "resolved", reason: "done", actor }),
   },
   {
+    method: "answerAsk",
+    route: "POST /api/v1/asks/{id}/answer",
+    call: (client) =>
+      client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
+  },
+  {
     method: "requestApproval",
     route: "POST /api/v1/artifacts/{id}/approval-requests",
     call: (client) => client.requestApproval("doc-1", { actor, summary: "Approve it" }),
@@ -332,6 +338,75 @@ const CASES: readonly WriteRowCase[] = [
     route: "POST /api/v1/issues/{key}/artifacts",
     call: (client) => client.artifact("ACME-1", content),
   },
+  {
+    method: "invokeLens",
+    route: "POST /api/v1/issues/{key}/lenses",
+    call: (client) =>
+      client.invokeLens("ACME-1", { actor, on: "dispatch://ACME-1/spec", kind: "pre-mortem" }),
+  },
+  {
+    method: "addLensFinding",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/findings",
+    call: (client) =>
+      client.addLensFinding("ACME-1", "lens/00000000-0000-4000-8000-000000000001", {
+        actor,
+        text: "A finding.",
+      }),
+  },
+  {
+    method: "writeRisk",
+    route: "POST /api/v1/issues/{key}/risks",
+    call: (client) =>
+      client.writeRisk("ACME-1", {
+        actor,
+        lens: "dispatch://lens/00000000-0000-4000-8000-000000000001",
+        heading: "Timeout",
+        early_warning: "Slow responses",
+        prevention: "Bound statements",
+      }),
+  },
+  {
+    method: "writeConstraint",
+    route: "POST /api/v1/issues/{key}/constraints",
+    call: (client) =>
+      client.writeConstraint("ACME-1", {
+        actor,
+        standard: "RFC 9110",
+        reference: "section 15",
+      }),
+  },
+  {
+    method: "writePointer",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/pointers",
+    call: (client) =>
+      client.writePointer("ACME-1", "risk/00000000-0000-4000-8000-000000000001", {
+        actor,
+        kind: "prevented_by",
+        action: "append",
+        to: "dispatch://ACME-1/spec#b-k1",
+      }),
+  },
+  {
+    method: "writeNodeState",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/state",
+    call: (client) =>
+      client.writeNodeState("ACME-1", "ACME-1/spec#r1", { actor, state: "proposed" }),
+  },
+  {
+    method: "settleNode",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/settle",
+    call: (client) => client.settleNode("ACME-1", "ACME-1/spec#r1", { actor }),
+  },
+  {
+    method: "convertPremortem",
+    route: "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+    call: (client) =>
+      client.convertPremortem("ACME-1", "premortem", {
+        actor,
+        prevented_by: [],
+        dry_run: true,
+      }),
+  },
 ];
 
 /** Which key a stand-in's 2xx names back: the request's own, as Dispatch's keyed layer does,
@@ -469,6 +544,30 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
   }
 }
 
+test("accept sends optional timing as flat fields on the existing v1 request", async () => {
+  const route = "POST /api/v1/messages/{id}/deliveries/{attempt}/accept";
+  const sent: unknown[] = [];
+  const fetchImpl = keyedLayer(async (input: Request | string | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    expect(request.method).toBe("POST");
+    expect(new URL(request.url).pathname).toBe("/api/v1/messages/message-1/deliveries/1/accept");
+    sent.push(await request.json());
+    return Response.json(
+      routeAnswer(route, { message_id: "message-1", body: "Ship it.", delivery: "steer" })
+    );
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const timing = {
+    envoy_stored_at: "2026-12-03T04:05:06.123456789Z",
+    plugin_receipt_to_accept_ms: 0,
+  };
+
+  await client.acceptMessageDelivery("message-1", 1, { actor }, undefined, timing);
+  await client.acceptMessageDelivery("message-1", 1, { actor });
+
+  expect(sent).toEqual([{ actor, ...timing }, { actor }]);
+});
+
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
   test("the table drives every row of WRITE_ROWS", () => {
     const driven = [...new Set<string>(CASES.map((row) => row.method))].sort();
@@ -490,6 +589,40 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   test("no row refuses a member it does not name, at any depth", () => {
     const strict = Object.entries(WRITE_ROWS).flatMap(([method, row]) => strictPaths(row, method));
     expect(strict).toEqual([]);
+  });
+
+  test("each message row and the accept row read an answer whose delivery carries withdrawn_at", async () => {
+    const methods: Partial<Record<WriteRowCase["method"], true>> = {
+      message: true,
+      agentMessage: true,
+      messageReply: true,
+      editMessage: true,
+      acceptMessageDelivery: true,
+    };
+    const withdrawnAt = "2026-12-01T00:00:01Z";
+    const rows = CASES.filter((row) => methods[row.method]);
+    expect(rows).toHaveLength(Object.keys(methods).length);
+    for (const row of rows) {
+      const [answer] = answersOf(row.route);
+      if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
+      const original = instance(answer.schema, "most") as Record<string, unknown>;
+      let body: Record<string, unknown>;
+      if (row.method === "acceptMessageDelivery") {
+        body = { ...original, withdrawn_at: withdrawnAt };
+      } else {
+        const [delivery] = original.deliveries as Record<string, unknown>[];
+        expect(delivery).toBeDefined();
+        body = { ...original, deliveries: [{ ...delivery, withdrawn_at: withdrawnAt }] };
+      }
+      const read = await outcome(
+        row,
+        answer.status,
+        "application/json",
+        JSON.stringify(body),
+        "this"
+      );
+      expect(read.answered, row.method).toEqual(body);
+    }
   });
 
   // The walk above opens every kind a row is built of, and reads a value that holds no member as
@@ -527,6 +660,59 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       landed: undefined,
       thrown: undefined,
     });
+  });
+
+  // `issueCommand` reads the create's `due_date` to say a day was not saved, and
+  // `issueUpdateCommand` reads the PATCH's to say what it set. A Dispatch older than due dates
+  // answers none, and that answer is still the call's: the command says itself what it means. A
+  // due date in a form no Dispatch answers is no answer of the call's.
+  test("an issue create and an issue update answered with a due date, with null and without due_date are the call's answer", async () => {
+    for (const method of ["issue", "updateIssue"] as const) {
+      const row = CASES.find((written) => written.method === method);
+      const [answer] = row === undefined ? [] : answersOf(row.route);
+      if (row === undefined || answer === undefined) {
+        throw new Error(`the table drives no ${method}`);
+      }
+      const { due_date: _, ...withoutDueDate } = instance(answer.schema, "least") as Record<
+        string,
+        unknown
+      >;
+      const day = "2026-12-03";
+      for (const [reading, body, expected] of [
+        ["a day", { ...withoutDueDate, due_date: day }, { answered: true, due_date: day }],
+        ["null", { ...withoutDueDate, due_date: null }, { answered: true, due_date: null }],
+        [
+          "no due_date, as a Dispatch older than due dates answers",
+          withoutDueDate,
+          { answered: true },
+        ],
+        [
+          "a number",
+          { ...withoutDueDate, due_date: 20261203 },
+          { answered: false, landed: DISPATCH_ANSWER_LOST },
+        ],
+      ] as const) {
+        const got = await outcome(
+          row,
+          answer.status,
+          "application/json",
+          JSON.stringify(body),
+          "this"
+        );
+        const answered = got.answered as Record<string, unknown> | undefined;
+        expect(
+          {
+            answered: answered !== undefined,
+            ...(answered !== undefined && "due_date" in answered
+              ? { due_date: answered.due_date }
+              : {}),
+            ...(got.landed === undefined ? {} : { landed: got.landed }),
+            ...(got.thrown === undefined ? {} : { thrown: got.thrown }),
+          },
+          `${method}, answered with ${reading}`
+        ).toEqual(expected);
+      }
+    }
   });
 
   for (const row of CASES) {

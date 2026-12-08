@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A role message the listener would keep for the role's next holder, whose keep no JetStream
+  answers, gets the `503` with `Retry-After: 1` whose `error` starts `envoy: the message bus did
+  not answer: `, and the request line records `bus_unavailable`. That happens while the deployed
+  `ENVOY_NOTIFICATIONS` stream does not capture the role's kept lane
+  `notifications.envoy.kept.role.<role>`, no read of its subjects made for the request confirms
+  that, and the listener holds its NATS connection or gets it back within the keep's two seconds,
+  so the keep's publish goes through JetStream and no stream answers it. It costs the sender limit
+  nothing, the role's wake report included, unless an earlier forward of the same role publish
+  failed with no refusal and may have stored the message, and publishes no refusal exception.
+  Before, the role publish got the `404` that says nothing was kept and a refusal exception went
+  out, and a send marked with a `role` was charged for its wake. A keep made while the listener
+  has no NATS connection for the whole of those two seconds sends nothing and is answered as
+  before: the role publish gets the `404` and its refusal exception, a send marked with a `role`
+  gets the `503` that says the message bus did not answer, and both are charged for the wake.
+time: 2026-11-29T09:08:11.000000000Z
+custom:
+    Issue: pr6201

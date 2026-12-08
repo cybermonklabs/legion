@@ -94,6 +94,7 @@ const (
 //
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestSecondPrefixCarriesGrantsAcrossAStoreMove(t *testing.T) {
+	t.Parallel()
 	databaseURLs := []string{storetest.URL(t), storetest.URL(t), storetest.URL(t)}
 	binary := buildBroker(t)
 	for i, step := range []struct {
@@ -212,7 +213,6 @@ func (m *storeMove) start(prefix, second, secretsFile string) *brokerProcess {
 		"BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + moveHost + "=" + rereadBoundAddress,
 		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + m.github.URL(),
-		"BROKER_DRAIN_SECONDS=0",
 	}})
 	requireHealthy(m.t, broker.Addr)
 	return broker

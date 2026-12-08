@@ -34,9 +34,6 @@ var blockIndexBacklogBeforeTheMarkQuery = `
 	select count(*), min(owed.owed_at) from (` + refs.OwedBlockIndexDebtsBeforeTheMark + `
 	) owed`
 
-// backfillMarkHeldQuery says whether document_block_versions holds the column of the backfill's
-// mark that the full backlog reads last: store_owed_rule, which migration 20261120122600 adds
-// beside the store_owed_at that migration 20261116221539 added.
 const backfillMarkHeldQuery = `select exists (
 	select 1 from pg_attribute
 	where attrelid = to_regclass('document_block_versions') and attname = 'store_owed_rule' and not attisdropped)`
@@ -51,9 +48,6 @@ const backfillMarkHeldQuery = `select exists (
 // `none`.
 const backlogClockQuery = `select created_at from events order by id desc limit 1`
 
-// BlockIndexBacklog is what the block-index reconciliation owes documents in this snapshot:
-// how many are owed an index, when the oldest of those debts was incurred, and the clock the
-// age is measured against.
 type BlockIndexBacklog struct {
 	Documents    int64
 	OldestOwedAt time.Time

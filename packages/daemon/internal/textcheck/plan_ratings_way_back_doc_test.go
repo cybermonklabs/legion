@@ -1,11 +1,5 @@
 package textcheck
 
-// This test reads the plan record's migration through migrations.WayBack, which reads the
-// store's migrations as the one above does, and internal/store's plan_ratings_way_back_test.go,
-// which runs that migration's way back, reads no text outside its package, so the guide is this
-// one's one row.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestThePlanRatingsWayBackIsOneTextInTheHeaderAndTheGuide (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`) and TestThePlanRecordMigrationsEntryLinksItsWayBack (entryLinkIn of shippedText)
-
 import "testing"
 
 // The way back of the release that rates each plan stands in two files: the header of store
@@ -14,8 +8,7 @@ import "testing"
 // each plan", which is where an operator reads it at a rollback. internal/store's
 // TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads runs the header's block over pending
 // rows and reads what it leaves; this test holds the guide's block to that one, so the block an
-// operator runs is the block that test proves. The split keeps the guide out of the daemon Go
-// lane's filter, as the phase entry's way back does (way_back_doc_test.go).
+// operator runs is the block that test proves.
 //
 // The header's block is read by the one reader of a migration's way back (migrations.WayBack),
 // which internal/store's test runs, so the text held to the guide is the text that test runs, and
@@ -52,7 +45,7 @@ func TestThePlanRatingsWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 // by the check the step records' entries take (entryLinkIn).
 func TestThePlanRecordMigrationsEntryLinksItsWayBack(t *testing.T) {
 	migration := migrationNames(t, planRatingsVersion)[0]
-	if err := entryLinkIn(shippedText(t, wayBackGuide), migration, planRatingsWayBackSection); err != nil {
+	if err := entryLinkIn(shippedPages(t), migration, planRatingsWayBackSection); err != nil {
 		t.Errorf("%s's list of the migrations recorded above %s: %v: give the entry the link [%s](#%s), since "+
 			"a rollback to a release before %s takes that section's steps with the phase entry's block",
 			wayBackGuide, phaseEntryMigration, err, planRatingsWayBackSection,

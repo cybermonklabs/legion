@@ -87,8 +87,8 @@ func workingImplementer(t *testing.T, h *harness) claim.Token {
 }
 
 // Each of the four goes through the door fresh_session and compact share: a grant that is not
-// the controller's is refused, the role `controller` names no claim, and a claim the daemon does
-// not supervise is answered 404.
+// the controller's is refused, the role `controller` names no claim, nor does `checker`, a role no
+// setting of this daemon defines, and a claim the daemon does not supervise is answered 404.
 //
 // The 404 is also the whole of the refusal of another project's claim. The door builds the token
 // from the daemon's own project (claim.NewToken(s.project, …)), so a request can name an issue
@@ -116,6 +116,10 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 				http.StatusForbidden, "CONTROLLER_REQUIRED")
 
 			refusedSaying(t, askAgentAction(t, h, op.route, "LEGION-209", claim.RoleController),
+				http.StatusBadRequest, "INVALID_ROLE",
+				"role must be one of architect, planner, implementer, tester, reviewer, merger; "+
+					"the project's controller is none of them, and "+op.invalidRole)
+			refusedSaying(t, askAgentAction(t, h, op.route, "LEGION-209", claim.Role("checker")),
 				http.StatusBadRequest, "INVALID_ROLE",
 				"role must be one of architect, planner, implementer, tester, reviewer, merger; "+
 					"the project's controller is none of them, and "+op.invalidRole)

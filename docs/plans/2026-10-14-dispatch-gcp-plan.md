@@ -67,7 +67,7 @@ clean, tests beside the code, CI's exact commands pass locally before every push
 
 ## Decisions carried from the design conversation
 
-Decisions recorded in the spec (2026-10-14): Dispatch runs on GKE Autopilot; its database is
+Decisions recorded in the spec: Dispatch runs on GKE Autopilot; its database is
 Cloud SQL for PostgreSQL; it is reached only over the deploying organization's tailnet, which is
 closed (a member reaches their own devices and the Envoy services, nothing else); anyone with a
 verified account of the organization's Workspace domain signs in (the Google sign-in mode is the
@@ -104,7 +104,7 @@ The coordinator's decisions within those, which this plan implements and never r
    the component makes is resource-level, straight to the Kubernetes service account's Workload
    Identity principal: Secret Manager accessor on the NATS seed secret. `roles/cloudsql.client`
    on that principal is a project-level grant and is the consumer's, made by its bootstrap
-   program, which its project owner applies (decision, 2026-10-14: a deploy identity that may set
+   program, which its project owner applies (a deploy identity that may set
    project IAM can grant itself any role; R30). The NATS seed stays out of Pulumi state: `envoy-infra
    seed generate` writes it into Secret Manager and the pod reads it as a file
    (`NATS_NKEY_SEED_FILE`) through the GKE Secret Manager add-on. The cookie signing key, the agent

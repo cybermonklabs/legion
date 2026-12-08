@@ -1,0 +1,61 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "asof",
+    srcs = [
+        "absent.go",
+        "answer.go",
+        "asof.go",
+        "bind.go",
+        "event_log.go",
+        "shadows.go",
+        "shadows_asks.go",
+        "shadows_documents.go",
+        "shadows_issues.go",
+        "shadows_posts.go",
+        "shadows_settings.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/asof",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/contracts"],
+)
+
+go_test(
+    name = "asof_test",
+    srcs = [
+        "absent_fields_test.go",
+        "bind_test.go",
+        "cut_test.go",
+        "events_shadow_test.go",
+        "indexes_test.go",
+        "payload_shapes_test.go",
+        "send_request_keys_test.go",
+        "shadows_closed_reopen_test.go",
+        "shadows_seed_test.go",
+        "shadows_test.go",
+        "undated_writes_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
+    deps = [
+        ":asof",
+        "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/absent-fields.json"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

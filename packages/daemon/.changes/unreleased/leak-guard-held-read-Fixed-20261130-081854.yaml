@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The leak guard checks the destination's advertised refs instead of local tracking refs.
+    A rehearsal push or a stale tracking ref can no longer make the guard skip unpublished commits.
+    If the destination's refs cannot be read, the guard refuses the push with exit status 2.
+time: 2026-11-30T08:18:54Z
+custom:
+    Issue: INFRA-6702

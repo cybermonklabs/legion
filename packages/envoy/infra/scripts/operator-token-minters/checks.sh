@@ -76,9 +76,14 @@ fi
 [ -n "$BROKER" ] || CHECK_MISSING[broker]=skip
 
 # iam_verdict CHECK MEMBER ROLE ATTACHED HOW: sets VERDICT to ok (allowed), skip (a group judged by
-# its members) or finding, with NOTE beside a finding. ATTACHED is the resource the binding is
-# made on; HOW is `expanded` for a group the analysis lists the members of, `code` for a member a
-# preview declares (its group, if any, is the live steps' to expand) or empty.
+# its members), finding, or unknown (on the broker check, a member by UID that may be the broker's
+# ServiceAccount, which the run cannot tell: broker_uid_verdict), with NOTE beside a finding, and
+# for unknown the end of its line (uid_note). Each caller branches on all four, so unknown is never
+# allowed.
+# ATTACHED is the resource the binding is made on; HOW is `expanded` for a group the analysis lists
+# the members of, `code` for a member a preview declares (its group, if any, is the live steps' to
+# expand) or empty. On every other check a member by UID, the broker's too, is judged as any member
+# is, as the broker's name member is.
 iam_verdict() {
   local check="$1" member="$2" role="$3" attached="$4" how="$5"
   VERDICT=finding NOTE=""
@@ -99,28 +104,46 @@ iam_verdict() {
         VERDICT=ok
       fi
       ;;
-    broker) if [ -n "$BROKER_WI_MEMBER" ] && [ "$member" = "$BROKER_WI_MEMBER" ]; then VERDICT=ok; fi ;;
+    broker)
+      if [ -n "$BROKER_WI_MEMBER" ] && [ "$member" = "$BROKER_WI_MEMBER" ]; then
+        VERDICT=ok
+      else
+        broker_uid_verdict "$member" || true
+      fi
+      ;;
     signing) if [ "$member" = "serviceAccount:$GSA" ]; then VERDICT=ok; fi ;;
     dm) NOTE="$NOTE, by which Deployment Manager creates a deployment's resources as the project's Google APIs service agent, which holds roles/editor there" ;;
   esac
 }
-# held_text CHECK PERMISSIONS_CSV: the check's permissions among PERMISSIONS, in the check's order.
-held_text() {
-  local permission out=""
-  for permission in ${CHECK_PERMS[$1]}; do
-    case ",$2," in *",$permission,"*) out="${out:+$out, }$permission" ;; esac
-  done
-  printf '%s' "${out:-a permission of ${CHECK_PERMS[$1]// /, }}"
+# broker_uid_verdict MEMBER: whether MEMBER is the broker's member by UID (broker_uid): sets VERDICT
+# to ok when it is, or to unknown with NOTE (uid_note) when that cannot be told; returns 1, setting
+# neither, when MEMBER is no member by UID or names another object. The broker check's verdict
+# (iam_verdict) and a chain's link from a member by UID to --broker-account (live_iam) both ask it.
+broker_uid_verdict() {
+  broker_uid "$1"
+  case "$BROKER_UID_MATCH" in
+    yes) VERDICT=ok ;;
+    unread) VERDICT=unknown; uid_note "$1" ;;
+    *) return 1 ;;
+  esac
 }
-# held_list CHECK PERMISSIONS_CSV: the same, separated by $US, for the report: every permission the
-# check asks about where the answer names none of them.
-held_list() {
-  local permission out=""
+# uid_note MEMBER: sets NOTE to the end of the UNKNOWN line of a holder MEMBER that broker_uid read
+# as unread, after the finding's sentence: whether MEMBER names the broker's ServiceAccount by its
+# UID cannot be told, and why (BROKER_UID_UNREAD, broker-uid.sh). The member and the right are in
+# the line, so two such holders never fold into one UNKNOWN.
+uid_note() { NOTE=", and whether $1 names the broker's ServiceAccount $BROKER_WORKLOAD by its UID cannot be told: $BROKER_UID_UNREAD"; }
+# held CHECK PERMISSIONS_CSV: sets HELD_TEXT to the check's permissions among PERMISSIONS, in the
+# check's order, and HELD_LIST to the same separated by $US, for the report; where the answer names
+# none of them, each holds every permission the check asks about. The shell sets them, so a
+# finding's text starts no process.
+held() {
+  local permission
+  HELD_TEXT="" HELD_LIST=""
   for permission in ${CHECK_PERMS[$1]}; do
-    case ",$2," in *",$permission,"*) out="${out:+$out$US}$permission" ;; esac
+    case ",$2," in *",$permission,"*) HELD_TEXT="${HELD_TEXT:+$HELD_TEXT, }$permission" HELD_LIST="${HELD_LIST:+$HELD_LIST$US}$permission" ;; esac
   done
-  [ -n "$out" ] || out="${CHECK_PERMS[$1]// /$US}"
-  printf '%s' "$out"
+  [ -n "$HELD_TEXT" ] || HELD_TEXT="a permission of ${CHECK_PERMS[$1]// /, }"
+  [ -n "$HELD_LIST" ] || HELD_LIST="${CHECK_PERMS[$1]// /$US}"
 }
 
 # --- Roles. ---
@@ -130,8 +153,19 @@ held_list() {
 # custom roles (step-code-iam.sh) name it so. The shell makes the name: a run asks for a role's
 # file about a hundred times, and a process for each would cost more than the describes do.
 role_file() { ROLE_FILE="$WORK/roles/${1//[^A-Za-z0-9._-]/_}"; }
+# role_perms_parse ROLE: parses $WORK/role.json into ROLE_FILE (role_file), setting ROLE_ERROR
+# and writing $ROLE_FILE.error on failure.
+role_perms_parse() {
+  if ! jq -r '[.includedPermissions[]?] | unique[]' "$WORK/role.json" >"$ROLE_FILE" 2>"$WORK/role.err"; then
+    ROLE_ERROR="gcloud iam roles describe $1 answered no JSON role: $(first_line "$WORK/role.err")"
+    rm -f "$ROLE_FILE"
+    printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
+    return 1
+  fi
+}
 # role_perms ROLE: sets ROLE_FILE (role_file) to a file listing the role's permissions, from the
-# previews' custom roles or `gcloud iam roles describe`, once a run; returns 1 with ROLE_ERROR.
+# previews' custom roles, role_perms_batch or `gcloud iam roles describe`, once a run; returns 1
+# with ROLE_ERROR.
 role_perms() {
   role_file "$1"
   ROLE_ERROR=""
@@ -143,15 +177,55 @@ role_perms() {
   if ! have gcloud; then
     ROLE_ERROR="gcloud is not on PATH, so the role $1 cannot be described"
   elif ! gcloud iam roles describe "$1" --format=json --quiet >"$WORK/role.json" 2>"$WORK/role.err"; then
-    ROLE_ERROR="gcloud iam roles describe $1 was refused (it needs iam.roles.get for a custom role): $(first_line "$WORK/role.err")"
-  elif ! jq -r '[.includedPermissions[]?] | unique[]' "$WORK/role.json" >"$ROLE_FILE" 2>"$WORK/role.err"; then
-    ROLE_ERROR="gcloud iam roles describe $1 answered no JSON role: $(first_line "$WORK/role.err")"
-    rm -f "$ROLE_FILE"
+    role_refused "$1"
+  else
+    role_perms_parse "$1"
+    return
   fi
-  if [ -n "$ROLE_ERROR" ]; then
-    printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
-    return 1
-  fi
+  printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
+  return 1
+}
+# role_perms_batch ROLE...: describes each unread ROLE in order with `gcloud iam roles describe`,
+# parses their answers in one jq into each role's ROLE_FILE, and falls back to role_perms_parse for
+# any role that jq cannot answer exactly, so role_perms finds each file or .error already written.
+role_perms_batch() {
+  have gcloud || return 0
+  local role json i batch_st=0
+  local -a ok_roles=() ok_files=() raw_args=() parts=()
+  local -A batch_seen=()
+  for role in "$@"; do
+    [ -z "${batch_seen[$role]:-}" ] || continue
+    batch_seen[$role]=1
+    role_file "$role"
+    [ ! -e "$ROLE_FILE.error" ] && [ ! -e "$ROLE_FILE" ] || continue
+    json="$WORK/role-batch-${#ok_roles[@]}.json"
+    if ! gcloud iam roles describe "$role" --format=json --quiet >"$json" 2>"$WORK/role.err"; then
+      role_refused "$role" || true
+      printf '%s' "$ROLE_ERROR" >"$ROLE_FILE.error"
+      continue
+    fi
+    raw_args+=(--rawfile "r${#ok_roles[@]}" "$json")
+    ok_roles+=("$role")
+    ok_files+=("$json")
+  done
+  [ "${#ok_roles[@]}" -gt 0 ] || return 0
+  # shellcheck disable=SC2016 # $n and $ARGS are jq variables
+  { jq -r -n --argjson n "${#ok_roles[@]}" "${raw_args[@]}" "$PART_JQ"'
+      (range($n) | $ARGS.named["r\(.)"]
+        | part(fromjson | [.includedPermissions[]?] | unique[]
+            | if type == "string" and (index("\n") | not) and (index("\u0000") | not) then . else error("-") end)),
+      ("" | halt_error('"$MERGED_OK"'))' >"$WORK/role-batch.out"; } 2>/dev/null || batch_st=$?
+  [ "$batch_st" -ne "$MERGED_OK" ] || mapfile -t parts <"$WORK/role-batch.out"
+  for ((i = 0; i < ${#ok_roles[@]}; i++)); do
+    role="${ok_roles[i]}"
+    role_file "$role"
+    if part_at parts "$i"; then
+      part_lines parts >"$ROLE_FILE"
+    else
+      cp "${ok_files[i]}" "$WORK/role.json"
+      role_perms_parse "$role" || true
+    fi
+  done
 }
 # role_listed PERMISSION: whether the role file ROLE_FILE (role_file, role_perms) lists PERMISSION.
 # Each role file is read into ROLE_LISTED once, every line of it, a last one no line break ends too,
@@ -182,3 +256,6 @@ role_granted() {
     ! role_listed "$permission" || GRANTED="${GRANTED:+$GRANTED,}$permission"
   done
 }
+# role_refused ROLE: sets ROLE_ERROR to why `gcloud iam roles describe ROLE` was refused, the first
+# line of its stderr ($WORK/role.err), for role_perms and role_perms_batch alike.
+role_refused() { ROLE_ERROR="gcloud iam roles describe $1 was refused (it needs iam.roles.get for a custom role): $(first_line "$WORK/role.err")"; }

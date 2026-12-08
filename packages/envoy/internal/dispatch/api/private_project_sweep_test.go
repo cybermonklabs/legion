@@ -44,6 +44,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -271,11 +272,11 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 				if absent.code == "OAUTH_SCOPE_REQUIRED" || absent.code == "NOT_JSON" {
 					return
 				}
-				if absent.code != codeProjectScope {
-					t.Errorf("%s at an object that does not exist: %d %s, want 403 %s", route, absent.status, absent.code, codeProjectScope)
+				if absent.code != apicode.ProjectScope.V1Name() {
+					t.Errorf("%s at an object that does not exist: %d %s, want 403 %s", route, absent.status, absent.code, apicode.ProjectScope.V1Name())
 				}
 				for _, path := range sweepHeld(pattern, rig.sweepMake(t, "PUB", kind)) {
-					if got := rig.sweepSend(t, scopedToken, method, path); got.code == codeProjectScope {
+					if got := rig.sweepSend(t, scopedToken, method, path); got.code == apicode.ProjectScope.V1Name() {
 						t.Errorf("%s at %s: %d %s, want the handler's answer, as a credential that names no project gets", route, path, got.status, got.code)
 					}
 					reached.Add(1)
@@ -341,7 +342,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 						if got != absent {
 							t.Errorf("%s at %s: %d %s, and at an object that does not exist %d %s, want one answer", set.route, path, got.status, got.code, absent.status, absent.code)
 						}
-						if got.code == codeProjectScope {
+						if got.code == apicode.ProjectScope.V1Name() {
 							refused.Add(1)
 							reached = true
 						}
@@ -359,7 +360,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 				for _, route := range byKind[kind] {
 					method, pattern, _ := strings.Cut(route, " ")
 					for _, path := range sweepHeld(pattern, rig.sweepMake(t, privateTestProject, kind)) {
-						if got := rig.sweepSend(t, namingToken, method, path); got.code == codeProjectScope {
+						if got := rig.sweepSend(t, namingToken, method, path); got.code == apicode.ProjectScope.V1Name() {
 							t.Errorf("%s at %s by the token that names the private project: %d %s, want the handler's answer", route, path, got.status, got.code)
 						}
 					}
@@ -367,7 +368,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			})
 		}
 	})
-	t.Logf("the walk reached the project check of %d routes: %d objects were refused %s", routes.Load(), refused.Load(), codeProjectScope)
+	t.Logf("the walk reached the project check of %d routes: %d objects were refused %s", routes.Load(), refused.Load(), apicode.ProjectScope.V1Name())
 	if refused.Load() == 0 {
 		t.Fatal("the walk reached no route's project check")
 	}

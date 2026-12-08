@@ -10,7 +10,7 @@ import (
 )
 
 // GET /api/v1/artifacts/{id}/changes answers what changed between two stored versions of one
-// document, read off their markdown with every decision block cut out: whether the cut is the
+// document, read off their markdown with every ask block cut out: whether the cut is the
 // whole change, whether nothing changed at all, each `##` section whose text differs or that
 // moved, named by its heading and occurrence, each run of the text outside every `##` section
 // that differs or moved, named under the heading "" with the place it stands at, and each typed
@@ -113,7 +113,7 @@ func uploadVersionsTo(t *testing.T, handler http.Handler, issueKey, name string,
 }
 
 // requireChanges fails t unless the change set names exactly sections and blocks, and is neither
-// decision-only nor unchanged.
+// ask-only (decision_only) nor unchanged.
 func requireChanges(t *testing.T, changes servedChanges, sections []servedSection, blocks []servedBlockRef) {
 	t.Helper()
 	if changes.DecisionOnly || changes.Unchanged {
@@ -210,11 +210,11 @@ func TestTheChangeSetNamesACheckWhoseRunOrWordsChanged(t *testing.T) {
 	})
 }
 
-// decisionSpec is a spec with one section of prose and a decision block in a section of its own,
-// the document the two decision tests answer the block of.
+// decisionSpec is a spec with one section of prose and an ask block in a section of its own. The
+// tests of an answered ask answer that block.
 const decisionSpec = "# Plan\n\n## Rollout\n\nThe service ships behind a flag.\n\n## Decisions\n\n" + waveAsk
 
-// answeredDecisionSpec writes decisionSpec into a new issue's spec, has alice answer its decision
+// answeredDecisionSpec writes decisionSpec into a new issue's spec, has alice answer its ask
 // block, and waits for the version settlement writes her answer into: version 2.
 func answeredDecisionSpec(t *testing.T, handler http.Handler) string {
 	t.Helper()
@@ -228,8 +228,8 @@ func answeredDecisionSpec(t *testing.T, handler http.Handler) string {
 	return issue.PrimaryArtifactID
 }
 
-// An answer a person gave to a decision block is the whole difference between the version before
-// it and the version it wrote: the change set is decision-only, and names no section and no block,
+// An answer a person gave to an ask block is the whole difference between the version before
+// it and the version it wrote: the change set is ask-only, and names no section and no block,
 // the section that holds the block included.
 func TestAnAnsweredAskAloneIsADecisionOnlyChange(t *testing.T) {
 	t.Parallel()
@@ -245,8 +245,8 @@ func TestAnAnsweredAskAloneIsADecisionOnlyChange(t *testing.T) {
 	}
 }
 
-// An answer beside a change to a section's words is no decision-only change: the changed section
-// is named, and neither the decision block nor the section holding it is.
+// An answer beside a change to a section's words is no ask-only change: the changed section
+// is named, and neither the ask block nor the section holding it is.
 func TestAnAskAnsweredBesideAChangedSectionIsNoDecisionOnlyChange(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -284,7 +284,7 @@ func sectionedPlan(sections ...string) string {
 	return "# Plan\n\n" + strings.Join(sections, "\n")
 }
 
-// A version that only swaps two sections changes the document, so it is no decision-only change,
+// A version that only swaps two sections changes the document, so it is no ask-only change,
 // and it names exactly one of the two moved: the one the later version holds second, the other
 // keeping its place among the sections both versions hold. The section after them is not named.
 func TestTheChangeSetNamesOneOfTwoSwappedSectionsMoved(t *testing.T) {
@@ -531,18 +531,18 @@ func TestTheChangeSetNamesEachRunOutsideTheSectionsWhereItStands(t *testing.T) {
 }
 
 // R2 of dispatch://INFRA-175 sends the session holding the work a task naming what an approved new
-// version changed, read off this change set. decision_only is a change that tells nobody anything
+// version changed, read off this change set. decision_only (ask blocks alone) tells nobody anything
 // of the work, and unchanged is no change at all; neither sends a task. Every other change set
 // must name a section or a block, since one that names neither tells the session the document
 // changed and nothing of where to read. This test drives the route over each kind of pair this
-// tree has met, and holds each to that invariant - exactly one of decision-only, unchanged, and
+// tree has met, and holds each to that invariant - exactly one of ask-only, unchanged, and
 // at least one item named - and to the one of the three its case must be. The store renders every
 // upload, so a version that differs from the one before it in blank lines alone is stored as the
 // same text, and is unchanged as an identical version is.
 func TestTheChangeSetEitherNamesWhatChangedOrReportsNoChange(t *testing.T) {
 	t.Parallel()
 	const (
-		decisionOnly = "decision-only"
+		decisionOnly = "ask-only"
 		unchanged    = "unchanged"
 		named        = "named"
 	)
@@ -627,13 +627,13 @@ func TestTheChangeSetEitherNamesWhatChangedOrReportsNoChange(t *testing.T) {
 		namesSome := len(changes.Sections)+len(changes.Blocks) > 0
 		switch {
 		case changes.DecisionOnly && (changes.Unchanged || namesSome), changes.Unchanged && namesSome:
-			t.Fatalf("the change set is more than one of decision-only, unchanged and naming what changed: %+v", changes)
+			t.Fatalf("the change set is more than one of ask-only, unchanged and naming what changed: %+v", changes)
 		case changes.DecisionOnly:
 			return decisionOnly
 		case changes.Unchanged:
 			return unchanged
 		case !namesSome:
-			t.Fatalf("the change set is neither decision-only nor unchanged and names no section and no block, so it says the document changed and nothing of where: %+v", changes)
+			t.Fatalf("the change set is neither ask-only nor unchanged and names no section and no block, so it says the document changed and nothing of where: %+v", changes)
 		}
 		return named
 	}
@@ -645,7 +645,7 @@ func TestTheChangeSetEitherNamesWhatChangedOrReportsNoChange(t *testing.T) {
 	}
 	artifactID := uploadVersionsTo(t, handler, createPlainIssue(t, handler, "CHG"), "plan.md", texts...)
 
-	t.Run("an answered decision block", func(t *testing.T) {
+	t.Run("an answered ask block", func(t *testing.T) {
 		if got := state(t, readChanges(t, handler, decided, 1, 2)); got != decisionOnly {
 			t.Fatalf("the change set is %s, want %s", got, decisionOnly)
 		}
@@ -742,5 +742,62 @@ func TestTheChangeSetAnswersAMissingVersionNotFound(t *testing.T) {
 	unknown := dispatchRequest(t, handler, http.MethodGet, changesPath("00000000-0000-0000-0000-00000000c0de", 1, 2), nil, "alice")
 	if unknown.Code != http.StatusNotFound || decodeBody[refusedAnswer](t, unknown).Code != "ARTIFACT_NOT_FOUND" {
 		t.Fatalf("an id that names no artifact: status=%d body=%s, want 404 ARTIFACT_NOT_FOUND", unknown.Code, unknown.Body.String())
+	}
+}
+
+// GET /api/v2/artifacts/{id}/changes answers the change set GET /api/v1/artifacts/{id}/changes
+// answers, its two versions named by the decoded query's version_from and version_to: for one
+// document and one pair the two bodies are the same bytes. /api/v1 keeps its own keys, and from
+// and to are no keys of the /api/v2 row, so a /api/v2 query naming them is refused 400
+// QUERY_KEY_UNKNOWN as any undeclared key is. A pair the /api/v2 row does not take is 400
+// INVALID_QUERY, a version the document does not have the 404 NOT_FOUND /api/v1 answers, and an id
+// that names no artifact 404 ARTIFACT_NOT_FOUND.
+func TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	artifactID := uploadDocumentVersions(t, handler, "plan.md",
+		"# Plan\n\n## Goal\n\nShip the service behind a flag.\n\n## Scope\n\nTwo regions.\n\n## Risks\n\nNone known.\n",
+		"# Plan\n\n## Goal\n\nShip the service behind a flag and a canary.\n\n## Scope\n\nTwo regions.\n\n## Rollout\n\nOne region a day.\n")
+	v2Path := func(query string) string { return "/api/v2/artifacts/" + artifactID + "/changes?" + query }
+
+	v1 := dispatchRequest(t, handler, http.MethodGet, changesPath(artifactID, 1, 2), nil, "alice")
+	v2 := dispatchRequest(t, handler, http.MethodGet, v2Path("version_from=1&version_to=2"), nil, "alice")
+	if v1.Code != http.StatusOK || v2.Code != http.StatusOK {
+		t.Fatalf("versions 1 to 2: /api/v1 answered %d %s, /api/v2 %d %s, want 200 from both",
+			v1.Code, v1.Body.String(), v2.Code, v2.Body.String())
+	}
+	if v1.Body.String() != v2.Body.String() {
+		t.Fatalf("versions 1 to 2: /api/v2 answered %s, want /api/v1's body %s", v2.Body.String(), v1.Body.String())
+	}
+	changes := decodeBody[servedChanges](t, v2)
+	if changes.ArtifactID != artifactID || changes.From != 1 || changes.To != 2 {
+		t.Fatalf("the /api/v2 answer names artifact %q versions %d to %d, want %q versions 1 to 2",
+			changes.ArtifactID, changes.From, changes.To, artifactID)
+	}
+	requireChanges(t, changes, []servedSection{
+		{Heading: "Goal", Occurrence: 0, Change: "changed"},
+		{Heading: "Rollout", Occurrence: 0, Change: "added"},
+		{Heading: "Risks", Occurrence: 0, Change: "removed"},
+	}, []servedBlockRef{})
+
+	for _, refused := range []struct {
+		path   string
+		status int
+		code   string
+	}{
+		{v2Path("from=1&to=2"), http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		{v2Path("version_from=1&version_to=2&from=1"), http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		{v2Path("version_from=2&version_to=2"), http.StatusBadRequest, "INVALID_QUERY"},
+		{v2Path("version_from=2&version_to=1"), http.StatusBadRequest, "INVALID_QUERY"},
+		{v2Path("version_from=0&version_to=2"), http.StatusBadRequest, "INVALID_QUERY"},
+		{v2Path("version_from=one&version_to=2"), http.StatusBadRequest, "INVALID_QUERY"},
+		{v2Path("version_to=2"), http.StatusBadRequest, "INVALID_QUERY"},
+		{v2Path("version_from=1&version_to=3"), http.StatusNotFound, "NOT_FOUND"},
+		{"/api/v2/artifacts/00000000-0000-0000-0000-00000000c0de/changes?version_from=1&version_to=2", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
+	} {
+		response := dispatchRequest(t, handler, http.MethodGet, refused.path, nil, "alice")
+		if refusal := decodeBody[refusedAnswer](t, response); response.Code != refused.status || refusal.Code != refused.code || refusal.Error == "" {
+			t.Errorf("GET %s: status=%d body=%s, want %d %s with a message", refused.path, response.Code, response.Body.String(), refused.status, refused.code)
+		}
 	}
 }

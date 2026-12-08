@@ -29,8 +29,6 @@ DOCKER_HUB_HOSTS = {"", "docker.io", "index.docker.io", "registry-1.docker.io"}
 
 
 def split_reference(text: str) -> tuple[str, str, str, str] | None:
-    """(host, path, tag, digest) for a string shaped like an image reference, else None. `host`
-    and `tag` and `digest` are "" where the reference carries none."""
     if not text or any(character.isspace() for character in text) or "//" in text:
         return None
     body, at, digest = text.partition("@")
@@ -90,8 +88,6 @@ def row_kind(row: object) -> tuple[str, str] | None:
     if not isinstance(row, dict):
         return None
     upstream, built = row.get(UPSTREAM), row.get(BUILT)
-    # A row with both says two different things about one digest, and a row with neither says
-    # nothing about it at all; both are the same answer here.
     if (upstream is None) == (built is None):
         return None
     kind, value = (BUILT, built) if built is not None else (UPSTREAM, upstream)

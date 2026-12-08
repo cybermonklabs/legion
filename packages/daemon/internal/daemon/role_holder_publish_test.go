@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // roleHoldersPublished is one publication of an issue's role sessions as Dispatch received it.
@@ -127,8 +128,16 @@ func (r *roleHoldersRig) suspendedBy(token claim.Token, by supervise.SuspendSour
 
 func (r *roleHoldersRig) enqueue(issue string) {
 	r.t.Helper()
+	r.enqueueAt(issue, r.clock())
+}
+
+// enqueueAt queues the role-holder publication of issue, due at at, in a transaction of its own,
+// as a claim write or the boot pass queues it (store.EnqueueRoleHolders): a test whose lane runs
+// on a held clock queues at that clock's time, so the row is due at the lane's now.
+func (r *roleHoldersRig) enqueueAt(issue string, at time.Time) {
+	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		queued, err := store.EnqueueRoleHolders(r.ctx, tx, gatePublishProject, issue, r.clock())
+		queued, err := store.EnqueueRoleHolders(ctx, tx, gatePublishProject, issue, at)
 		if err == nil && !queued {
 			r.t.Errorf("the role-holder publication of %s was refused as another project's than %s", issue, gatePublishProject)
 		}
@@ -163,6 +172,14 @@ func queuedRoleHolders(t *testing.T, pool *store.Pool) ([]string, int) {
 	return issues, len(issues)
 }
 
+// heldClaim is the Legion claim token of issue's role, the Claim a publication names for the holder
+// of that role. These tests seed no phase row that names another claim on the role's step, so
+// WorkerClaim yields the role's own token (record.WorkerClaim) and the holder's WorksStep is true.
+func heldClaim(t *testing.T, issue string, role claim.Role) string {
+	t.Helper()
+	return string(mustClaimToken(t, issue, role))
+}
+
 // The executor reads the issue's set from the claims at run time and sends it whole: a claim
 // counts while it holds its role (supervise.HoldsRole) and records a session. A retired, a
 // failed and a suspended claim whose suspension is not the idle release's leave the set, and so
@@ -178,7 +195,7 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	r.seedClaim(issue, claim.RolePlanner, "", supervise.StateQueued, time.Minute)
 
 	r.enqueue(issue)
-	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses-1"}}}}
+	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses-1", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true}}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("published %+v, want %+v", got, want)
 	}
@@ -245,7 +262,7 @@ func TestTheExecutorPublishesNoSessionItsClaimDoesNotHold(t *testing.T) {
 	}
 
 	r.enqueue(issue)
-	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses-own"}}}}
+	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses-own", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true}}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("published %+v, want %+v: only the tester holds the session it records", got, want)
 	}
@@ -269,7 +286,7 @@ func TestTheExecutorPublishesASessionOnlyWhileItsClaimHoldsEveryNameOfIt(t *test
 		role    claim.Role
 		session string
 		file    string
-		skip    supervise.HoldKind // the kind of name left unheld; "" holds every name
+		skip    supervise.HoldKind
 	}{
 		{claim.RoleArchitect, "ses-whole", "/state/sessions/2026-11-17T00-00-00-000Z_ses-whole.jsonl", ""},
 		{claim.RolePlanner, "ses-no-file-name", "/state/sessions/2026-11-17T00-00-00-000Z_ses-no-file-name.jsonl", supervise.HoldFileName},
@@ -299,7 +316,7 @@ func TestTheExecutorPublishesASessionOnlyWhileItsClaimHoldsEveryNameOfIt(t *test
 	}
 
 	r.enqueue(issue)
-	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "architect", Session: "ses-whole"}}}}
+	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "architect", Session: "ses-whole", Claim: heldClaim(t, issue, claim.RoleArchitect), WorksStep: true}}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("published %+v, want %+v: only the architect holds every name of the session it records", got, want)
 	}
@@ -307,11 +324,14 @@ func TestTheExecutorPublishesASessionOnlyWhileItsClaimHoldsEveryNameOfIt(t *test
 
 // The ready route queues the publication of its claim's issue (roleHoldersChanged) in a
 // transaction of its own, and a second ready of the same issue queues no second row: the one row
-// is made due again.
+// is made due again. The queue wakes the issue's board lane on commit (enqueueRoleHolders), the one
+// path the engine's entry that moves a step's worker reaches too (Config.PublishRoleHolders); the
+// control, that commit wake dropped, leaves the lane unwoken.
 func TestTheReadysQueueOfTheRolePublicationKeepsOneRowAnIssue(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: gatePublishProject, log: quietLogger()}
+	woke := recordWakes(w, record.LaneKey{Issue: "LEGION-208", Lane: record.LaneOf(record.OutboxKindRoleHoldersPublish)})[0]
 	tester := supervise.Claim{Token: "legion-legion-legion-208-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester}
 	for range 2 {
 		if err := w.roleHoldersChanged(context.Background(), tester); err != nil {
@@ -320,6 +340,9 @@ func TestTheReadysQueueOfTheRolePublicationKeepsOneRowAnIssue(t *testing.T) {
 	}
 	if issues, rows := queuedRoleHolders(t, pool); rows != 1 || issues[0] != "LEGION-208" {
 		t.Fatalf("the outbox holds %d role-holder publications for %v, want the one of LEGION-208", rows, issues)
+	}
+	if woke() == 0 {
+		t.Fatalf("the board lane of LEGION-208 was not woken, want it woken on commit: the ready route queues through workflowRuntime.enqueueRoleHolders, which wakes the lane")
 	}
 }
 
@@ -500,7 +523,7 @@ func (r *heldRoleRig) step(name string, state supervise.ClaimState, by supervise
 	}
 	want := []roleHoldersPublished{{Issue: heldRoleIssue, Holders: []dispatch.RoleHolder{}}}
 	if architect != "" {
-		want[0].Holders = []dispatch.RoleHolder{{Role: "architect", Session: architect}}
+		want[0].Holders = []dispatch.RoleHolder{{Role: "architect", Session: architect, Claim: string(r.token), WorksStep: true}}
 	}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		r.t.Errorf("%s: Dispatch was sent %+v, want %+v", name, got, want)
@@ -670,12 +693,12 @@ func TestTheWorkflowsBootQueuesTheRolePublicationOfALiveClaim(t *testing.T) {
 }
 
 // An end whose claim write failed with an error the daemon owes (here a broken connection,
-// supervise's writeOwed) is not lost: the claim's next decision makes the write, and that write
-// queues the issue's publication in its own transaction (store's putClaim), so the ended session
-// leaves Dispatch's set at the repair, with no restart and no other claim's change. Until then the
-// store holds the claim live, so nothing is queued, and nothing should be: a publication would read
-// the session as holding its role. Each end is driven from an idle claim through its machine over
-// the real store: a stop and a suspension.
+// supervise.SortClaimWriteFailure) is not lost: the claim's next decision makes the write, and that
+// write queues the issue's publication in its own transaction (store's putClaim), so the ended
+// session leaves Dispatch's set at the repair, with no restart and no other claim's change. Until
+// then the store holds the claim live, so nothing is queued, and nothing should be: a publication
+// would read the session as holding its role. Each end is driven from an idle claim through its
+// machine over the real store: a stop and a suspension.
 func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 	t.Parallel()
 	for _, end := range []struct {
@@ -708,7 +731,7 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 			if err := booted.queueRoleHoldersPublish(rig.ctx); err != nil {
 				t.Fatalf("the boot's queue of the role-holder publications: %v", err)
 			}
-			live := []roleHoldersPublished{{Issue: owedIssue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses_tester"}}}}
+			live := []roleHoldersPublished{{Issue: owedIssue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses_tester", Claim: string(rig.token(claim.RoleTester)), WorksStep: true}}}}
 			if got := published(); !reflect.DeepEqual(got, live) {
 				t.Fatalf("the booted tester published %+v, want %+v", got, live)
 			}
@@ -759,7 +782,7 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateWorking, time.Minute)
 	r.client.answers = []error{
 		fmt.Errorf("publish the role holders of %s: %w", issue, errors.New("Dispatch is down")),
-		&dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for PUT /api/v1/issues/" + issue + "/role-holders"},
+		&dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for PUT /api/v2/issues/" + issue + "/role-holder-session-set"},
 		&dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"},
 		&dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal server error"},
 		&dispatch.Error{Status: http.StatusBadRequest, Message: "<html>400 Bad Request</html>"},
@@ -768,7 +791,7 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	}
 	r.enqueue(issue)
 
-	sent := roleHoldersPublished{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses-1"}}}
+	sent := roleHoldersPublished{Issue: issue, Holders: []dispatch.RoleHolder{{Role: "tester", Session: "ses-1", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true}}}
 	for _, step := range []struct {
 		what    string
 		rows    int
@@ -776,7 +799,7 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 		requeue bool
 	}{
 		{what: "a Dispatch that is down", rows: 1},
-		{what: "the router's 404 NOT_FOUND of a Dispatch with no such route", rows: 1, after: time.Minute},
+		{what: "the router's 404 NO_ROUTE of a Dispatch with no such route", rows: 1, after: time.Minute},
 		{what: "a handler's 404 NOT_FOUND for a row it did not find", rows: 1, after: time.Minute},
 		{what: "a 500", rows: 1, after: time.Minute},
 		{what: "a 400 with no code, from whatever stands in front of Dispatch", rows: 1, after: time.Minute},
@@ -828,8 +851,8 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	}
 }
 
-// A Dispatch older than the route answers each publication with its router's 404 NOT_FOUND "no
-// route for …" (routes/router.go, staticHandler), and the daemon and Dispatch deploy in either
+// A Dispatch older than the route answers each publication at the /api/v2 path with its router's
+// 404 NO_ROUTE "no route for …" (routes/router.go, writeNoRoute), and the daemon and Dispatch deploy in either
 // order. So the row waits rather than fails: it logs `outbox row waits` and no ERROR line, at INFO
 // on its first run, DEBUG on the next six, and WARN from its seventh retry, when its backoff has
 // reached its cap of about a minute (waitWarnAttempts); each run leaves the row in the outbox with
@@ -852,10 +875,10 @@ func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.
 		defer mu.Unlock()
 		asked++
 		w.Header().Set("Content-Type", "application/json")
-		if !routed || req.Method != http.MethodPut || req.URL.Path != "/api/v1/issues/"+issue+"/role-holders" {
+		if !routed || req.Method != http.MethodPut || req.URL.Path != "/api/v2/issues/"+issue+"/role-holder-session-set" {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{
-				"code": "NOT_FOUND", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v1 lists every route",
+				"code": "NO_ROUTE", "error": "no route for " + req.Method + " " + req.URL.Path, "hint": "GET /api/v2 lists every route",
 			})
 			return
 		}
@@ -904,7 +927,7 @@ func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.
 	routed = true
 	mu.Unlock()
 	run()
-	if want := [][]dispatch.RoleHolder{{{Role: "tester", Session: "ses-1"}}}; !reflect.DeepEqual(landed, want) {
+	if want := [][]dispatch.RoleHolder{{{Role: "tester", Session: "ses-1", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true}}}; !reflect.DeepEqual(landed, want) {
 		t.Fatalf("once the route was served the stand-in took %+v, want %+v", landed, want)
 	}
 	if rows := outboxRows(t, r.pool); rows != 0 {
@@ -928,4 +951,103 @@ func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.
 	if !slices.Equal(levels, want) {
 		t.Fatalf("the waits logged at %v, want %v:\n%s", levels, want, logs.String())
 	}
+}
+
+// roleHoldersArrival is one PUT as heldSendDispatch took it: the set it carried and the moment it
+// came.
+type roleHoldersArrival struct {
+	holders []dispatch.RoleHolder
+	at      time.Time
+}
+
+// heldSendDispatch is a Dispatch whose first role-holders PUT answers only once release is closed,
+// or once the run's context ends. Each PUT it takes is sent on arrived as it comes, and the moment
+// the held PUT answers is sent on answered.
+type heldSendDispatch struct {
+	gatePublishDispatch
+	release  chan struct{}
+	arrived  chan roleHoldersArrival
+	answered chan time.Time
+	mu       sync.Mutex
+	held     bool
+}
+
+func (d *heldSendDispatch) PutRoleHolders(ctx context.Context, _ string, holders []dispatch.RoleHolder) error {
+	arrival := roleHoldersArrival{holders: append(make([]dispatch.RoleHolder, 0, len(holders)), holders...), at: time.Now()}
+	select {
+	case d.arrived <- arrival:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	d.mu.Lock()
+	first := !d.held
+	d.held = true
+	d.mu.Unlock()
+	if !first {
+		return nil
+	}
+	select {
+	case <-d.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	d.answered <- time.Now()
+	return nil
+}
+
+// Two changes of one issue's role holders fall inside one send: the architect's registration
+// queues the publication, and while the lane's PUT of that set is in flight the architect's claim
+// retires, which marks the lease of the run that sends it queued again (store.EnqueueRoleHolders).
+// Once that PUT answers, the run's finish frees the row (record's finishLease) and the lane runs it
+// again at once with the newer set: Dispatch is sent the empty set within one second of the first
+// answer. Dispatch takes the role of each check result from the set it holds, so until the newer
+// set lands the ended session still records as the architect. The lanes run as the daemon runs
+// them (outbox.Run), and the store wakes the issue's board lane for each publication its claim
+// writes queue, as the daemon's workflow does (workflowRuntime.wakeRoleHolders).
+func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
+	t.Parallel()
+	r := newHeldRoleRig(t)
+	d := &heldSendDispatch{release: make(chan struct{}), arrived: make(chan roleHoldersArrival, 8), answered: make(chan time.Time, 1)}
+	r.runner.dispatch = d
+	r.st.PublishRoleHolders(func(issue string) { r.runner.wake(issue, record.OutboxKindRoleHoldersPublish) })
+	ctx, cancel := context.WithCancel(r.ctx)
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		r.runner.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-ran
+	})
+
+	write := func(what string, state supervise.ClaimState) {
+		t.Helper()
+		if err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
+			Role: claim.RoleArchitect, Generation: 1, State: state, Session: "ses-1"}); err != nil {
+			t.Fatalf("%s: write the claim: %v", what, err)
+		}
+	}
+	write("the registration", supervise.StateRegistered)
+	first := testwait.Receive(t, "the PUT of the registration's set", d.arrived)
+	if want := []dispatch.RoleHolder{{Role: "architect", Session: "ses-1", Claim: string(r.token), WorksStep: true}}; !reflect.DeepEqual(first.holders, want) {
+		t.Fatalf("the first PUT carried %+v, want %+v", first.holders, want)
+	}
+	// The fake holds that PUT, so the retirement is queued while the run that sends it is in its
+	// send; the PUT answers only once the retirement has committed.
+	write("the retirement", supervise.StateRetired)
+	close(d.release)
+	answered := testwait.Receive(t, "the answer to the first PUT", d.answered)
+	second := testwait.ReceiveWithin(t, time.Second, "the PUT of the retirement's set",
+		"the row waits for the lease of the first send to lapse", d.arrived)
+	if len(second.holders) != 0 {
+		t.Fatalf("the second PUT carried %+v, want the empty set: the architect's claim retired", second.holders)
+	}
+	if gap := second.at.Sub(answered); gap >= time.Second {
+		t.Fatalf("the second PUT came %s after the first one answered, want less than a second", gap)
+	}
+	testwait.Eventually(t, "the second publication finished", func() bool {
+		_, rows := queuedRoleHolders(t, r.pool)
+		return rows == 0
+	})
 }

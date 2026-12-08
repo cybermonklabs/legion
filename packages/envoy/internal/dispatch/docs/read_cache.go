@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"runtime/debug"
 	"strconv"
@@ -88,6 +87,13 @@ var coldReadTimeout = 60 * time.Second
 // are handed out as they are, shared with every later read of the same stored head, so no caller
 // may write through them; none does, and copying them would cost every hit an allocation for a
 // table's size.
+//
+// tree is the tree it was rendered from, kept only for a document holding an ask block: the text
+// an agent reads takes the server-owned attributes off each ask block of it and reads each ask
+// block's answer from the store (TextWithAsks), which a read taking the cached rendering would
+// otherwise have to decode the stored history again for. It is shared with every read of the
+// stored head as the rest is, so no reader writes into it; the attributes are taken off a copy of
+// the path to each block that holds one (withoutAskServerAttributes).
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
@@ -95,6 +101,7 @@ type documentRead struct {
 	token      string
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
+	tree       *pmdoc.Node
 	weight     int64
 }
 
@@ -185,7 +192,7 @@ const (
 // is counted where each part of the rendering holds it - a block, a path's key, a table's list of
 // the blocks it holds - but not again on the path entries that name it. Storage that paths share
 // is counted once however many share it (tablePositionsWeight), and so is a table block's rows
-// (blockTableWeight).
+// (blockTableWeight). A kept tree is counted whole (treeWeight).
 func (read *documentRead) measure() int64 {
 	weight := readEntryOverhead + int64(len(read.artifactID)+len(read.stamp.Row)+len(read.markdown)+len(read.token))
 	weight += int64(cap(read.blocks)) * int64(unsafe.Sizeof(model.ArtifactBlock{}))
@@ -209,7 +216,32 @@ func (read *documentRead) measure() int64 {
 			positions[path.Table] = struct{}{}
 		}
 	}
-	return weight + tablePositionsWeight(positions)
+	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
+}
+
+// Overheads treeWeight counts besides attribute heaps: a node's struct, a mark's slot
+// and a child's slot.
+const (
+	treeNodeOverhead  = int64(unsafe.Sizeof(pmdoc.Node{}))
+	treeMarkOverhead  = int64(unsafe.Sizeof(pmdoc.Mark{}))
+	treeChildOverhead = int64(unsafe.Sizeof((*pmdoc.Node)(nil)))
+)
+
+// treeWeight estimates the retained heap of a tree. A nil tree holds none.
+func treeWeight(node *pmdoc.Node) int64 {
+	if node == nil {
+		return 0
+	}
+	weight := treeNodeOverhead + int64(len(node.Type)+len(node.Text)) + node.Attrs.HeapBytes()
+	weight += int64(cap(node.Marks)) * treeMarkOverhead
+	for _, mark := range node.Marks {
+		weight += int64(len(mark.Type)) + mark.Attrs.HeapBytes()
+	}
+	weight += int64(cap(node.Children)) * treeChildOverhead
+	for _, child := range node.Children {
+		weight += treeWeight(child)
+	}
+	return weight
 }
 
 // blockTableWeight is the bytes a table block's rows hold beside the strings they name: a cell's
@@ -285,6 +317,9 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 		return nil, rendered.tokenErr
 	}
 	read := &documentRead{artifactID: artifactID, stamp: stamp, markdown: rendered.markdown, token: rendered.token, blocks: rendered.blocks, paths: paths}
+	if pmdoc.HoldsAskBlock(tree.Node()) {
+		read.tree = tree.Node()
+	}
 	read.weight = read.measure()
 	return read, nil
 }
@@ -359,7 +394,7 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("cold document read panicked: %v\n%s", recovered, debug.Stack())
-			slog.Error("dispatch: cold document read panicked", "room", artifactID, "error", err)
+			s.log().Error("dispatch: cold document read panicked", "room", artifactID, "error", err)
 		}
 	}()
 	foldCtx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), coldReadTimeout)

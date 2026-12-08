@@ -37,8 +37,31 @@ import (
 )
 
 // askTurnEventTypes are the ask events a person's turn starts and ends with: the two that hand an
-// ask to a person and the two that take it back (api/events.go names the same family).
+// ask to a person and the two that take it back (api/events.go names the same family). Migration
+// 20261204124953's partial index events_issue_ask_turns names the same list in its predicate, held
+// equal by TestTheAskTurnIndexNamesTheTypesTheReadReads.
 var askTurnEventTypes = []string{"ask.opened", "ask.handed_back", "ask.answered", "ask.resolved"}
+
+// askTurnsStatement is readAskTurns' statement, with askTurnEventTypes written as SQL literals
+// once: a partial index's predicate cannot be proven from `type = any($2)` under a generic plan,
+// so the statement writes the literal `in (...)` list that matches events_issue_ask_turns
+// (dispatch://INFRA-7766) and takes one argument.
+var askTurnsStatement = `
+	select issue_key, created_at, type, coalesce(payload->>'id', ''), coalesce(actor->>'id', ''),
+		coalesce(actor->>'kind', '')
+	from events
+	where issue_key = any($1::text[]) and type in ` + sqlStringList(askTurnEventTypes) + `
+	order by created_at, id`
+
+// sqlStringList formats values as a SQL parenthesized list of single-quoted literals. Only
+// package-level constant slices are passed to it, never request input.
+func sqlStringList(values []string) string {
+	quoted := make([]string, len(values))
+	for index, value := range values {
+		quoted[index] = store.QuoteLiteral(value)
+	}
+	return "(" + strings.Join(quoted, ", ") + ")"
+}
 
 // Mark is one value of one field as of a moment: an observation Dispatch recorded, or a status
 // an event snapshotted. The value of an observation is the JSON text legion_observations holds; a
@@ -53,6 +76,18 @@ type Handoff struct {
 	Phase   string
 	Version int
 	At      time.Time
+}
+
+// StepRun is one run of a step of a role the deployment defines, as Dispatch holds it
+// (workflowstore's step node): its role, its start and its end, nil while it runs, and whether it
+// failed and returned its task to an earlier step. The fallback timeline reads it as that role's
+// time at `step` (fallbackMarks), since the event log holds no handoff of such a role and the
+// `in_progress` the workflow writes as the step starts reads as a send-back.
+type StepRun struct {
+	Role     string
+	Start    time.Time
+	End      *time.Time
+	Returned bool
 }
 
 // RunPlan is one version of the plan a run of the issue ran from, as Dispatch holds it
@@ -93,10 +128,26 @@ type Issue struct {
 	// StatusMarks is every status the issue's own events snapshotted, oldest first.
 	StatusMarks []Mark
 
+	// Runs are the runs of the steps of roles the deployment defines, oldest first (readRuns).
+	Runs []StepRun
+
+	// RunTuples is how many tuples the issue's runs hold, every value tuple and relation of each
+	// run of each of its steps, the runs Runs leaves out included, counted in the statement that
+	// reads Runs (workflowstore.IssuesSteps), so it counts the tuples of exactly the runs this
+	// population read. A stored row keeps it (legionfacts' run_tuples), which tells a row that
+	// read every run write from one that missed one.
+	RunTuples int64
+
 	// Plans is each version of the plan of each run of the issue, oldest first: what the fallback timeline reads
 	// the order of the task's steps from (phaseLine). An issue Legion ran before it recorded
 	// plans has none.
 	Plans []RunPlan
+
+	// PlanTuples is how many tuples the issue's plan nodes hold, every value tuple and relation,
+	// counted in the statement that reads Plans (workflowstore.IssuesPlans), so it counts the
+	// tuples of exactly the plans this population read. A stored row keeps it (legionfacts'
+	// plan_tuples), which tells a row that read every plan write from one that missed one.
+	PlanTuples int64
 
 	// Observed is every value a read found changed, by legion_observations field (legion's
 	// FieldPhase, FieldSlot, ClaimFieldPrefix+role and the rest), oldest first within a field.
@@ -260,8 +311,8 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 	}
 	population.fillReportedTrees()
 	keys := scope(population)
-	// The eight reads below write disjoint fields — seven take the keys above and write fields of
-	// those issues, the eighth the population's phase work — so they run together rather than
+	// The nine reads below write disjoint fields — eight take the keys above and write fields of
+	// those issues, the ninth the population's phase work — so they run together rather than
 	// one after another, as the delivery population's independent reads do (api/delivery.go).
 	// store.ReadSideBySide answers the first error recorded, so which of two failing reads names
 	// the failure is no longer fixed.
@@ -270,6 +321,7 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 		func(ctx context.Context) error { return population.readStatusMarks(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readAskTurns(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readHandoffs(ctx, pool, keys) },
+		func(ctx context.Context) error { return population.readRuns(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readPlans(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readSampled(ctx, tx, project, keys) },
 		func(ctx context.Context) error { return population.readMergeTimes(ctx, pool, keys) },
@@ -549,80 +601,57 @@ func TreeLinks(ctx context.Context, pool *store.Pool, project string) (map[strin
 	return above, nil
 }
 
-// roleEventsStatement is readRoleEvents' statement: the first event each session wrote on each of
-// the issues $1 names. It takes those issues' rows by events' unique (issue_key, seq) first and
-// keeps the sessions' among them after, as legion's readSessionIssues does and for its reason:
-// written as one condition, `issue_key = any($1)` beside the actor's kind and id, the planner,
-// which holds no statistics on actor's fields, can take the partial index on a session's id
-// (events_session_actor_created_at_idx) for a selective one and read every session event of the
-// log to intersect it with the issues' rows. TestTheRoleEventsReadReadsTheIssuesRowsByIssue holds
-// the plan to the issues' index over a million events.
-const roleEventsStatement = `
-	with scoped as materialized (
-		select issue_key, actor, created_at from events where issue_key = any($1))
-	select issue_key, actor->>'id', min(created_at) from scoped
-	where actor->>'kind' = 'session' and actor->>'id' is not null
-	group by issue_key, actor->>'id'`
-
-// readRoleEvents reads the first event each session wrote on each of the issues, and keeps the
-// ones a session titled `Legion <role> · <that issue's key>` wrote. The first event per session is
-// all the rule needs ("each role's phase starts at the first event of a session titled …"), so
-// this reads one row per session and issue rather than every event of every issue
-// (roleEventsStatement).
+// readRoleEvents reads the first event each session wrote on each of the issues through
+// legion.FirstSessionEvents and keeps, skipping the daemon's session, the earliest time of each
+// role a session titled `Legion <role> · <that issue's key>` wrote ("each role's phase starts at
+// the first event of a session titled …").
 func (p *Population) readRoleEvents(ctx context.Context, pool *store.Pool, keys []string) error {
-	rows, err := pool.Query(ctx, roleEventsStatement, keys)
+	events, err := legion.FirstSessionEvents(ctx, pool, keys)
 	if err != nil {
-		return fmt.Errorf("read the Legion session events: %w", err)
+		return err
 	}
-	defer rows.Close()
-	type sessionEvent struct {
-		issue, session string
-		at             time.Time
-	}
-	var found []sessionEvent
+	found := events[:0]
 	sessions := map[string]bool{}
-	for rows.Next() {
-		var one sessionEvent
-		if err := rows.Scan(&one.issue, &one.session, &one.at); err != nil {
-			return fmt.Errorf("scan a session event: %w", err)
-		}
+	for _, one := range events {
 		// The daemon's own session has no title and cannot be a Legion role (DaemonSession).
-		if legion.DaemonSession(one.session) {
+		if legion.DaemonSession(one.Session) {
 			continue
 		}
 		found = append(found, one)
-		sessions[one.session] = true
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the Legion session events: %w", err)
+		sessions[one.Session] = true
 	}
 	titles, err := resolveTitles(ctx, pool, sessions)
 	if err != nil {
 		return err
 	}
 	for _, one := range found {
-		parsed, ok := legion.WorkerTitle(titles[one.session])
-		if !ok || !parsed.Works(one.issue) {
+		parsed, ok := legion.WorkerTitle(titles[one.Session])
+		if !ok || !parsed.Works(one.Issue) {
 			continue
 		}
-		issue := p.Issues[one.issue]
+		issue := p.Issues[one.Issue]
 		if issue == nil {
 			continue
 		}
-		if held, seen := issue.FirstRoleEvent[parsed.Role]; !seen || one.at.Before(held) {
-			issue.FirstRoleEvent[parsed.Role] = one.at
+		if held, seen := issue.FirstRoleEvent[parsed.Role]; !seen || one.FirstAt.Before(held) {
+			issue.FirstRoleEvent[parsed.Role] = one.FirstAt
 		}
 	}
 	return nil
 }
 
 // readStatusMarks reads every status the issues' own events snapshotted: what the parked
-// subtraction and the pre-observation review rounds read.
+// subtraction and the pre-observation review rounds read. It reads events through the partial
+// index events_issue_status_marks (20261204124954), whose predicate matches its own `type like
+// 'issue.%' and payload->>'status' is not null`, so its bound in rows read is the sum over keys of
+// their status-bearing `issue.%` events — the answer's rows alone. On production (2026-12-04,
+// INFRA-1557's tree of 526 issues, dispatch://INFRA-7766), the statement before INFRA-7766 read
+// 10,265 buffers of events for an answer of 3,319 rows.
 func (p *Population) readStatusMarks(ctx context.Context, pool *store.Pool, keys []string) error {
 	rows, err := pool.Query(ctx, `
 		select issue_key, created_at, payload->>'status'
 		from events
-		where issue_key = any($1) and type like 'issue.%' and payload->>'status' is not null
+		where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null
 		order by created_at, id
 	`, keys)
 	if err != nil {
@@ -659,14 +688,15 @@ type askTurn struct {
 // that took it back, and with the zero To where neither came, which the rule reads as the issue's
 // end (Issue.AskTurns). Which of them count for the issue is keepTreeAsks's rule, which runs once
 // every read has landed.
+//
+// It reads events through the partial index events_issue_ask_turns (20261204124953) using
+// askTurnsStatement, whose literal `type in (...)` matches the index's predicate under both custom
+// and generic plans, so its bound in rows read is the sum over keys of their ask-turn events — the
+// answer's rows alone. On production (2026-12-04, INFRA-1557's tree of 526 issues,
+// dispatch://INFRA-7766), the statement before INFRA-7766 read 9,813 buffers (custom; 10,215
+// generic) of events for an answer of 8 rows.
 func (p *Population) readAskTurns(ctx context.Context, pool *store.Pool, keys []string) error {
-	rows, err := pool.Query(ctx, `
-		select issue_key, created_at, type, coalesce(payload->>'id', ''), coalesce(actor->>'id', ''),
-			coalesce(actor->>'kind', '')
-		from events
-		where issue_key = any($1) and type = any($2)
-		order by created_at, id
-	`, keys, askTurnEventTypes)
+	rows, err := pool.Query(ctx, askTurnsStatement, keys)
 	if err != nil {
 		return fmt.Errorf("read the ask events: %w", err)
 	}
@@ -790,9 +820,38 @@ func (p *Population) readHandoffs(ctx context.Context, pool *store.Pool, keys []
 	return nil
 }
 
+// readRuns reads the runs of the steps of the issues (workflowstore.IssuesSteps), keeping the
+// runs of a step of a role the deployment defines that started: a role that is not one of
+// Legion's own (ownRole), whose time the fallback timeline reads from its runs. A run of Legion's
+// own roles is left out: their phases come from their own events, handoffs and statuses. The count
+// of the tuples of each issue's runs, which the same statement read, is of every run it read
+// (Issue.RunTuples).
+func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []string) error {
+	runs, err := workflowstore.IssuesSteps(ctx, pool, keys)
+	if err != nil {
+		return err
+	}
+	for key, held := range runs {
+		issue := p.Issues[key]
+		if issue == nil {
+			continue
+		}
+		issue.RunTuples = held.Tuples
+		for _, run := range held.Steps {
+			if run.Kind != workflowstore.StepKindStep || run.StartedAt == nil || ownRole(run.Role) {
+				continue
+			}
+			issue.Runs = append(issue.Runs, StepRun{Role: run.Role, Start: run.StartedAt.UTC(), End: run.EndedAt,
+				Returned: run.Result == workflowstore.ResultFailed && run.ReturnedTo != nil})
+		}
+	}
+	return nil
+}
+
 // readPlans reads each version of the plan of each run of the issues (workflowstore.IssuesPlans), oldest first:
-// what the fallback timeline reads the order of a task's steps from (Issue.phaseLine). A plan
-// whose tasks are not exactly one keeps no steps, which reads as the default steps.
+// what the fallback timeline reads the order of a task's steps from (Issue.phaseLine), with the
+// count of the tuples of each issue's plan nodes that the same statement read (Issue.PlanTuples).
+// A plan whose tasks are not exactly one keeps no steps, which reads as the default steps.
 func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []string) error {
 	plans, err := workflowstore.IssuesPlans(ctx, pool, keys)
 	if err != nil {
@@ -803,7 +862,8 @@ func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []str
 		if issue == nil {
 			continue
 		}
-		for _, made := range held {
+		issue.PlanTuples = held.Tuples
+		for _, made := range held.Versions {
 			var steps []string
 			if len(made.Plan.Tasks) == 1 {
 				for _, step := range made.Plan.Tasks[0].Steps {

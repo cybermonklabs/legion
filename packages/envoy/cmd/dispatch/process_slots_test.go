@@ -12,8 +12,7 @@ import (
 // dispatchSlots are the slots of the lane's Postgres that this test binary's Dispatch processes
 // hold, one each from its start until it exits: at most testlimits.MaxProcessesAtOnce, the most
 // every lane's server is sized to serve at once. startDispatchProcessWith and the memory harness
-// take a process's slot with take; reserve and parallelHoldingItsProcesses are the two other ways
-// a test holds slots.
+// take a process's slot with take; reserve is the other way a test holds slots.
 //
 // No test waits for a slot while it holds one, and that is what ends every wait. A test counts the
 // slots of the tests above it as its own (processSlots):
@@ -22,17 +21,14 @@ import (
 //     start (reserve). It takes the n at once, in its turn, and holds none while it waits.
 //   - A process that a test starts while another of its own runs takes one of the test's reserved
 //     slots. A test that runs alone (no t.Parallel in it or above it) can instead take a free slot
-//     at once, because the only other holders it can meet are the paused tests of the next
-//     bullet. Neither waits. In a parallel test with no reservation the start is refused by name,
-//     whatever the slots' state, so such a test fails on every run, not only when other tests
-//     hold the slots.
-//   - A test paused at t.Parallel with a process running (parallelHoldingItsProcesses) holds its
-//     slots until the serial tests have run and its turn comes again. The pool counts those slots
-//     as paused and refuses at once, by name, a wait that could need one (slotPool).
+//     at once, and is refused by name when none is free. Neither waits. In a parallel test with no
+//     reservation the start is refused by name, whatever the slots' state, so such a test fails on
+//     every run, not only when other tests hold the slots.
 //
-// So each wait is for slots that a running test gives back without waiting for any, and the oldest
-// waiter gets its slots as soon as enough are back: the queue drains whatever the number of tests
-// and whatever -parallel is.
+// A parallel test calls t.Parallel before its first start, so no test holds a slot while paused
+// there, and every slot a waiter waits for is held by a running test that gives it back without
+// waiting for another: the oldest waiter gets its slots as soon as enough are back, and the queue
+// drains whatever the number of tests and whatever -parallel is.
 var dispatchSlots = newProcessSlots(testlimits.MaxProcessesAtOnce)
 
 // processSlots is a slotPool and the slots each test holds of it, by test name. A test counts the
@@ -122,8 +118,8 @@ func (s *processSlots) take(t testing.TB) (release func()) {
 
 // poolSlot takes a slot of the pool for a process of t, which already runs running processes of
 // its own or of tests above it, or answers why it cannot. A first process waits for its slot. A
-// further process of a test that runs alone takes a free slot at once, and of a parallel test is
-// refused: it would wait for a slot while its test holds one.
+// further process of a test that runs alone takes a free slot at once, or is refused when none is
+// free, and of a parallel test is refused: it would wait for a slot while its test holds one.
 func (s *processSlots) poolSlot(t testing.TB, running int) error {
 	if running == 0 {
 		return s.pool.take(1)
@@ -135,9 +131,8 @@ func (s *processSlots) poolSlot(t testing.TB, running int) error {
 			running, refused)
 	}
 	if !s.pool.takeFree(1) {
-		return fmt.Errorf("it starts its process number %d at once, and no process slot is free: tests paused at "+
-			"t.Parallel hold %d of the %d (testlimits.MaxProcessesAtOnce), and they come back only after the "+
-			"serial tests", running+1, s.pool.pausedNow(), s.pool.size)
+		return fmt.Errorf("it starts its process number %d at once, and no process slot is free "+
+			"(testlimits.MaxProcessesAtOnce is %d)", running+1, s.pool.size)
 	}
 	return nil
 }
@@ -158,11 +153,10 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 	return release
 }
 
-// reserve takes n slots for t, all of them before it returns, and holds them until t ends (less
-// any parallelHoldingItsProcesses gives back). A parallel test that runs n Dispatch processes at
-// once calls it before its first start, and each start of it or of its subtests then takes a
-// reserved slot without waiting (take). It takes the n at once, in its turn, and neither t nor a
-// test above it holds a slot while it waits.
+// reserve takes n slots for t, all of them before it returns, and holds them until t ends. A
+// parallel test that runs n Dispatch processes at once calls it before its first start, and each
+// start of it or of its subtests then takes a reserved slot without waiting (take). It takes the n
+// at once, in its turn, and neither t nor a test above it holds a slot while it waits.
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
 	name := t.Name()
@@ -189,42 +183,11 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 	own.reserved += n
 	s.mu.Unlock()
 	t.Cleanup(func() {
-		// What the reservation still holds: parallelHoldingItsProcesses gives back a slot the test
-		// no longer uses before it pauses.
 		s.mu.Lock()
-		held := own.reserved
 		own.reserved = 0
 		s.mu.Unlock()
-		s.pool.give(held)
+		s.pool.give(n)
 	})
-}
-
-// parallelHoldingItsProcesses calls t.Parallel for a top-level test whose Dispatch processes keep
-// running across the pause, so a product timer they wait out (a claim lapse, a sweep interval)
-// passes while the serial tests run rather than after. Before it pauses it gives back each reserved
-// slot no process uses, and counts the rest as held across the pause (slotPool.pause), which
-// refuses by name a pause that a queued start could then wait on. A subtest is refused by name: a
-// top-level test's pause lasts until the serial tests have run, which is what the pool counts on,
-// and a subtest's pause lasts only until its parent returns.
-func (s *processSlots) parallelHoldingItsProcesses(t *testing.T) {
-	t.Helper()
-	name := t.Name()
-	if _, sub := cutLast(name); sub {
-		t.Fatalf("%s pauses at t.Parallel holding its processes, and it is a subtest: only a top-level test's "+
-			"pause lasts until the serial tests have run, which is what the pool counts paused slots by", name)
-	}
-	s.mu.Lock()
-	slots := s.slotsOf(name)
-	idle := slots.reserved - slots.inUse
-	slots.reserved -= idle
-	holding := slots.held + slots.inUse
-	s.mu.Unlock()
-	s.pool.give(idle)
-	if err := s.pool.pause(holding); err != nil {
-		t.Fatalf("%s cannot pause at t.Parallel holding %d process slots: %v", name, holding, err)
-	}
-	t.Parallel()
-	s.pool.resume(holding)
 }
 
 // runsAloneEnv is the variable requireRunsAlone sets for the rest of a test. Nothing reads it:
@@ -248,18 +211,13 @@ func requireRunsAlone(t testing.TB) (refused any) {
 // waits only for the takers ahead of it. With a channel, each freed slot went to whichever taker of
 // one won it, so a taker of two holding one of its two could wait out the whole run.
 //
-// paused counts the slots held by tests paused at t.Parallel with a process running
-// (parallelHoldingItsProcesses). Those come back only once the serial tests have all run and the
-// paused test's turn comes among the parallel ones, so a take that could need one of them could
-// wait on a test that waits on it. The pool refuses such a take at once, by name (take), and also a
-// pause that would make a queued take such a one (pause). Every take it lets wait therefore needs
-// no more than the slots no paused test holds. Each of those slots is free, or is held by a running
-// test that gives it back without waiting for another (dispatchSlots), so the oldest taker always
-// gets its slots.
+// Each slot a queued taker waits for is held by a running test that gives it back without waiting
+// for another (dispatchSlots), so the oldest taker always gets its slots. A take of more slots than
+// the pool has could never be served, and the pool refuses it at once (take).
 type slotPool struct {
-	mu                 sync.Mutex
-	size, free, paused int
-	queue              []*slotTaker
+	mu         sync.Mutex
+	size, free int
+	queue      []*slotTaker
 }
 
 // slotTaker is one queued take: how many slots it needs, and the channel closed once it has them.
@@ -269,14 +227,12 @@ type slotTaker struct {
 }
 
 // take waits until n slots are this caller's, behind every taker that queued before it, or answers
-// at once why it cannot: n is more than the slots no paused test holds.
+// at once why it cannot: n is more than the pool's slots.
 func (p *slotPool) take(n int) error {
-	p.mu.Lock()
-	if n > p.size-p.paused {
-		defer p.mu.Unlock()
-		return fmt.Errorf("it needs %d of the %d process slots while tests paused at t.Parallel hold %d until "+
-			"the serial tests have run, so it could wait on a test that waits on it", n, p.size, p.paused)
+	if n > p.size {
+		return fmt.Errorf("it needs %d process slots, and there are %d", n, p.size)
 	}
+	p.mu.Lock()
 	if len(p.queue) == 0 && p.free >= n {
 		p.free -= n
 		p.mu.Unlock()
@@ -313,33 +269,4 @@ func (p *slotPool) give(n int) {
 		close(p.queue[0].ready)
 		p.queue = p.queue[1:]
 	}
-}
-
-// pause counts n held slots as held across a pause at t.Parallel, or answers why not: a queued
-// take would then need more than the slots no paused test holds.
-func (p *slotPool) pause(n int) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, taker := range p.queue {
-		if taker.n > p.size-p.paused-n {
-			return fmt.Errorf("a queued start needs %d of the %d process slots, and tests paused at t.Parallel "+
-				"would hold %d", taker.n, p.size, p.paused+n)
-		}
-	}
-	p.paused += n
-	return nil
-}
-
-// resume takes back pause's count of n slots, once the paused test runs again.
-func (p *slotPool) resume(n int) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.paused -= n
-}
-
-// pausedNow is how many slots tests paused at t.Parallel hold.
-func (p *slotPool) pausedNow() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.paused
 }

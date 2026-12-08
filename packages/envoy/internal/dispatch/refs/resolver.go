@@ -49,8 +49,6 @@ type Reader struct {
 	items map[prefixKey]string
 }
 
-// sourceReads is what the readers of one write of a source read of that source and not of its
-// writer: the issues its bare keys name and the question map of its document.
 type sourceReads struct {
 	// issues is every key a reader was asked about, to whether it names an issue, so the
 	// parts of one ask ask about a repeated key once.
@@ -67,8 +65,6 @@ type sourceReads struct {
 	pending *PendingDocument
 }
 
-// prefixKey is one short id as the resolver reads its candidates (readPrefixCandidates): the kind
-// of item it names, the owner it is resolved within, and the prefix itself.
 type prefixKey struct {
 	kind   string
 	scope  Scope
@@ -108,9 +104,6 @@ func NewReaderInScope(ctx context.Context, q Queryer, writer model.Actor, fromKi
 	return reader
 }
 
-// Origins are the server's origins the reader reads its mentions with, whose dashboard URLs are
-// references: what a write that cuts the head of the same text an edge shows cuts it against
-// (EditedTargets).
 func (r *Reader) Origins() text.Origins {
 	return r.origins
 }
@@ -226,12 +219,12 @@ func (r *Reader) Questions() (map[string]text.Ref, error) {
 	if document == "" {
 		return nil, nil
 	}
-	questions, err := questionMap(r.ctx, r.q, nil, document)
+	questions, err := questionMap(r.ctx, r.q, nil, document, defaultQuestionBlocksCache)
 	if err != nil {
 		r.failed("read the question blocks a text's `#id` names", err)
 		return nil, nil
 	}
-	source.questions = questions
+	source.questions = questions.Questions
 	return source.questions, nil
 }
 
@@ -242,7 +235,8 @@ func (r *Reader) scope() (string, error) {
 	if pending := r.source.pending; pending != nil {
 		return pending.Scope(r.ctx, r.q)
 	}
-	return scopeOf(r.ctx, r.q, nil, r.kind, r.id)
+	scope, err := scopeOf(r.ctx, r.q, nil, r.kind, r.id)
+	return scope.Document, err
 }
 
 // Items is the whole id of each short id the text writes, resolved within the owner the reference
@@ -334,7 +328,6 @@ func PrefixScope(prefix text.Prefix) (kind string, scope Scope, id string, ok bo
 	return "", Scope{}, "", false
 }
 
-// failed logs a failure reaching the database, which leaves the text indexed as it is written.
 func (r *Reader) failed(what string, err error) {
 	slog.Error("dispatch: could not "+what+"; it is indexed as it is written",
 		"kind", r.kind, "id", r.id, "error", err)

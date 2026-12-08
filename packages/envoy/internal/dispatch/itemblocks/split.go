@@ -36,7 +36,7 @@ func Split(body string) []Block {
 
 // split is Split's blocks together with the document the parser read body as, which is nil where
 // the parser refused body and where body holds only whitespace. It is the package's one parse of
-// a body the parser reads: Check reads the decision blocks of this document rather than parsing
+// a body the parser reads: Check reads the ask blocks of this document rather than parsing
 // the body a second time, since it runs on every body write. A body the parser refused is read
 // once more, by the reader that answers no refusal (pmdoc.FindDecisionCard), which is the only
 // way to see what the browser reader draws for it.
@@ -101,8 +101,6 @@ func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) 
 	return blocks, true
 }
 
-// byBlankLines cuts body at blank lines, lines of only spaces, tabs and carriage returns, into
-// blocks of type "text", each trimmed of the carriage returns and line feeds around it.
 func byBlankLines(body string) []Block {
 	var blocks []Block
 	from := -1 // the start of the block being read, -1 between blocks
@@ -128,8 +126,6 @@ func byBlankLines(body string) []Block {
 	return appendText(blocks, body, from, to)
 }
 
-// appendText appends body[from:to], trimmed of its outer carriage returns and line feeds, as a
-// block of type "text", unless from is -1 or nothing is left.
 func appendText(blocks []Block, body string, from, to int) []Block {
 	if from < 0 {
 		return blocks

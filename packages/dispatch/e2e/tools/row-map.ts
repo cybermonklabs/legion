@@ -19,13 +19,9 @@
  *    the shared seeding into the fixture and adds the lane tag to the title, and usually
  *    changes no line of what the row asserts, which is what makes "before and after" a
  *    mechanical claim rather than a prose one. A row where something did change says so, from
- *    `e2e/stub/moved-row-notes.ts`. The reason it may be stubbed is its file's own header
- *    comment.
- *  - **A row that stayed** carries its file's reason from `e2e/stub/real-stack-reasons.ts`. That
- *    module holds a list of reasons, and it reads the reason of a file the list does not name
- *    from the file's own header. A new real-stack spec file gives its reason in a `/**` comment
- *    at the very start of the file. A file the listing names that has no reason fails the
- *    generation.
+ *    `e2e/stub/moved-row-notes.ts`. The `@stack stub` text in its file says why it may be stubbed.
+ *  - **A row that stayed** carries its file's `@stack real` text, which says what server
+ *    behaviour its rows need.
  *  - **A row that left the pull-request lane** is a row with no `@pr` tag. It runs on the full
  *    lane, which the merge queue and the nightly run, so it still gates `main`.
  *
@@ -38,9 +34,14 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listing, projectArguments } from "../__tests__/playwright-listing";
-import { clockProjectNames, rowsOfListing, stubProjectNames } from "../configurations";
+import {
+  busProjectNames,
+  clockProjectNames,
+  multiprocessSpecs,
+  rowsOfListing,
+  stubProjectNames,
+} from "../configurations";
 import { movedRowNotes, newInTheStubbedLayer, unchangedByTheMove } from "../stub/moved-row-notes";
-import { realStackReasons } from "../stub/real-stack-reasons";
 import {
   committedRecordings,
   familyOf,
@@ -48,31 +49,13 @@ import {
   recordingFor,
   recordingsUnder,
 } from "../stub/recordings";
+import { stackDeclarations } from "../stub/stack-declaration";
 
 // A listing names a file relative to the config's own directory, which is `e2e/`.
 const suiteDirectory = fileURLToPath(new URL("..", import.meta.url));
 const mapPath = fileURLToPath(new URL("../row-map.md", import.meta.url));
 
-/** The first paragraph of a stub spec file's header comment, which says why its rows may be
- *  stubbed. A file with no header comment fails the generation: the reason is the whole point.
- *  `headerReasons` in e2e/stub/real-stack-reasons.ts reads a real-stack file's header by the
- *  same rule, so a change to one is made in both. */
-function stubReason(file: string): string {
-  const source = readFileSync(`${suiteDirectory}${file}`, "utf8");
-  const header = /^\/\*\*([\s\S]*?)\*\//.exec(source);
-  if (header === null) {
-    throw new Error(
-      `${file} has no header comment, so the map has no reason for the rows it holds. Write one ` +
-        "saying what its rows read and why a recording can answer it."
-    );
-  }
-  return header[1]
-    .split("\n")
-    .map((line) => line.replace(/^\s*\*? ?/, "").trimEnd())
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+const declarations = stackDeclarations(suiteDirectory);
 
 function table(header: readonly string[], rows: readonly (readonly string[])[]): string {
   return [
@@ -88,18 +71,23 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts).
-// They carry `default: false` since dispatch://INFRA-1280, so a listing that names no project
-// holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts` or
-// `nested-directive.e2e.ts` - 51 rows of those three files in this head's wall-clock listing -
-// and with the default listing alone this generation refused outright: "the listing names no
-// real-stack row in them: heavy-bodies.e2e.ts, nested-directive.e2e.ts", measured by running
-// the tool before the second listing was added, when those two were the whole of the set.
-// Neither listing names a process count, so both run one Dispatch process, which is
-// the only mode whose project list declares the wall-clock projects at all.
+// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
+// the bus project (`busProjectNames`, the same module), in one listing.
+// They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
+// project holds none of the 53 clock rows in five files, including
+// `inbox-dismissed-timing.e2e.ts`, or any row of `answer-parties.bus.e2e.ts`. With only the default
+// listing, this tool originally refused with "the listing names no real-stack row in them:
+// heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
+// Neither listing names a process count, so both run
+// one Dispatch process, which is the only mode whose project list declares these projects at all.
 const [defaultListing, clockListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(clockProjectNames)),
+  listing(
+    import.meta.url,
+    "e2e/playwright.config.ts",
+    {},
+    projectArguments([...clockProjectNames, ...busProjectNames])
+  ),
 ]);
 const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));
@@ -124,7 +112,7 @@ const movedLines = [
         `\`e2e/${row.file}\``,
         row.title,
         movedRowNotes[noteKey(row)] ?? newInTheStubbedLayer[row.file] ?? unchangedByTheMove,
-        stubReason(row.file),
+        declarations[row.file].text,
       ],
     ])
   ).values(),
@@ -171,8 +159,8 @@ if (strayFiles.length > 0) {
 // they own their file here, and only the run knows otherwise (`deadRecordingGuard`,
 // `e2e/stub/stub-test.ts`). A describe-level modifier whose condition is a function of a
 // worker fixture is seen by neither: the listing marks its rows `passed`, and Playwright runs
-// it before any test-scoped fixture. `packages/dispatch/README.md`, "The stubbed layer", says
-// so, and every stubbed row skips inside its own body.
+// it before any test-scoped fixture. `packages/dispatch/e2e/stub/README.md`, "The stubbed layer",
+// says so, and every stubbed row skips inside its own body.
 const owned = new Set(
   moved.filter((row) => row.expectedStatus !== "skipped").map((row) => recordingFor(row, ".har"))
 );
@@ -187,29 +175,34 @@ if (unowned.length > 0) {
   );
 }
 
-// One entry per real-stack file, which is the granularity the reasons are written at, with the
-// rows it still holds. A file the listing names and the reasons do not is a gap, not a blank.
-const realFiles = [...new Set(real.map((row) => row.file))].sort();
-const missing = realFiles.filter((file) => realStackReasons[file] === undefined);
+// One entry per real-stack file, which is the granularity the declarations are written at, with
+// the rows it still holds. A file with real-stack rows that does not declare the real stack would
+// carry no sentence on the server behaviour those rows need.
+const realFileSet = new Set(real.map((row) => row.file));
+const realFiles = [...realFileSet].sort();
+const missing = realFiles.filter((file) => declarations[file]?.choice !== "real");
 if (missing.length > 0) {
   throw new Error(
-    "These files hold real-stack rows and no reason, so the map would not say why their rows " +
-      "did not move. Write each file's reason in a `/** … */` comment at the very start of the " +
-      `file:\n  ${missing.join("\n  ")}`
+    "These files have real-stack rows but do not declare @stack real. Check each file's " +
+      `declaration and the project that lists it:\n  ${missing.join("\n  ")}`
   );
 }
-// And the other direction, so the list cannot keep a reason for a file that is gone or whose
-// every row moved: such an entry reads as a file the suite still has and tells a reader
-// something that is no longer true.
-const unused = Object.keys(realStackReasons).filter((file) => !realFiles.includes(file));
+// And the other direction: a file that declares the real stack and whose every row moved, or that
+// no listed project runs any more, tells a reader something that is no longer true. No project of
+// these two listings runs the multiprocess files, which declare the real stack all the same.
+const unused = Object.entries(declarations)
+  .filter(
+    ([file, { choice }]) =>
+      choice === "real" && !multiprocessSpecs.test(file) && !realFileSet.has(file)
+  )
+  .map(([file]) => file);
 if (unused.length > 0) {
   throw new Error(
-    "These files have a reason, and the listing names no real-stack row in them. A reason is a " +
-      "line of the list in e2e/stub/real-stack-reasons.ts, or the header of a file that the list " +
-      `does not name. Delete each reason:\n  ${unused.join("\n  ")}`
+    "These files declare @stack real, but the listing names no real-stack rows in them. " +
+      `Check each file's rows and project configuration:\n  ${unused.join("\n  ")}`
   );
 }
-const realLines = realFiles.map((file) => [`\`e2e/${file}\``, realStackReasons[file]]);
+const realLines = realFiles.map((file) => [`\`e2e/${file}\``, declarations[file].text]);
 
 const document = `# The row map of dispatch://INFRA-1407
 
@@ -227,9 +220,9 @@ map - and each of them carries its own \`// @pr: \` reason in the source, beside
 is where a reviewer reads it. The counts a reader wants are measured rather than listed: they
 are in k1's recorded result and in the pull request's body.
 
-A row added to a file this map already names changes nothing here. A **new spec file** does:
-its rows need a reason saying what the server decides for them, in a \`/** … */\` comment at
-the very start of the file, and the generation refuses to write a map without one.
+A row added to a file this map already names changes nothing here. Each spec file declares its
+choice in its own \`@stack\` tag. Before listing rows, the generation reads these declarations with
+\`e2e/stub/stack-declaration.ts\` and refuses any faulty declaration.
 
 ## The rows that moved
 
@@ -238,15 +231,14 @@ file the row lives in, the fixture it takes, the server behind it, and the \` @p
 gained for the lane axis; usually it touches no line of what the row asserts, which is what
 makes "before and after" a mechanical claim rather than a prose one, and a row where something
 did change says so in that column. A row of a file written in the stubbed layer from the start
-never moved, and that column says so instead. The reason a recording can answer it is its file's
-own header.
+never moved, and that column says so instead. The fourth column reads the file's \`@stack stub\`
+text, which says why a recording or a builder can answer its rows.
 
 ${table(["file", "row", "assertion before and after", "why a recording can answer it"], movedLines)}
 
 ## The rows that stayed, and the server behaviour they depend on
 
-One line per file, which is the granularity the reasons are written at
-(\`e2e/stub/real-stack-reasons.ts\`, or the file's own header). Every row of these files that
+One line per file, with the text of its \`@stack real\` declaration. Every row of these files that
 the last table does not name runs on the full lane alone: at the merge queue, which gates
 \`main\`, and on the nightly. What such a row loses is feedback on the pull request itself.
 

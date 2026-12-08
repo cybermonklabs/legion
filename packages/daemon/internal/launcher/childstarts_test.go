@@ -1,8 +1,8 @@
 // The walk loads the launcher and every package it imports from source and builds a call graph
 // over the whole program, twice: without the race detector the test took 24 s at a 1.95 GB peak on
 // a development host and 66 s at 2.34 GB in a pod, and the detector multiplies both. So the race
-// build leaves this file out, and daemon-go's plain step for what the race build cannot run runs
-// its test by name (.github/scripts/ci_job_reads.py).
+// build leaves this file out, and daemon-go's plain part for what the race build cannot run runs
+// its test by name.
 
 //go:build !race
 
@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/startwalk"
 )
@@ -38,6 +40,12 @@ var heldStarts = map[string]heldStart{
 	"(*" + launcherPackage + ".pidGuard).start -> (*os/exec.Cmd).Start":    {1, "the guard itself: it records the child's pid under the lock every reap holds"},
 	"(*" + launcherPackage + ".roleProcess).start -> (*os/exec.Cmd).Start": {1, "a generation: its manager records the pid under its own lock as it starts it, and the orphan reaper skips every manager's child"},
 	launcherPackage + ".runRoleShim -> (*os/exec.Cmd).Start":               {1, "role-init's shim, in role-init's own process: role-init's reaper skips its pid"},
+	launcherPackage + ".roleSetupStarter -> (*os/exec.Cmd).Start":          {1, "the reviewer's clone, made by role-init before runRoleShim, whose loop is role-init's first reap"},
+	// The launcher's workspace read runs its jj in a process of its own, `legion launcher
+	// workspace-read`, PID 1 of its own PID namespace, which reaps nothing: the launcher's process
+	// never calls nestedReadStarter, and the walk reaches it only as a Starter procgroup.Run may be
+	// handed.
+	launcherPackage + ".nestedReadStarter -> (*os/exec.Cmd).Start": {1, "the workspace read's jj, in workspace-read's own process, which reaps no child (WorkspaceRead)"},
 	// The session proxy's Cloud SQL connector reaches Google's credential and client-certificate
 	// code, which can start a helper the machine's own configuration names. A pod names none: it
 	// signs in as its own identity from the metadata server.
@@ -110,7 +118,7 @@ func TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt(t *testin
 		// another package the launcher calls.
 		plant(t, overlay, "../leakguard/install.go", "procgroup.Err(procgroup.Run(cmd, start))",
 			"procgroup.Err(cmd.Run())")
-		planted, err := filepath.Abs("planted_starts.go")
+		planted, err := filepath.Abs(filepath.Join(testcheckout.Dir(t), "planted_starts.go"))
 		if err != nil {
 			t.Fatal(err)
 		}

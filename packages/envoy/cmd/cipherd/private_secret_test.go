@@ -50,6 +50,7 @@ const (
 // the session naming none is denied project-not-named, told how to name the project, and its
 // command never runs; every one of them reads the untagged secret as before.
 func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
 	clusterKey := issuer.PublishKey(t, "cluster-key")
@@ -90,7 +91,6 @@ func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
 		"BROKER_API_ACCOUNTS=" + dispatchCaller + "=" + apiAccount,
 		"BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + tokenFile,
-		"BROKER_DRAIN_SECONDS=0",
 	}})
 	base := "http://" + broker.Addr
 	requireHealthy(t, broker.Addr)

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// blockRefRow is one block_refs row the backfill reads: the pair it holds, the block node it
-// is a link out of, the row's own dates and sequence, and whether the store holds that block's
-// node in a state other than gone (blockNodeStands).
 type blockRefRow struct {
 	artifactID, blockID string
 	address             string
@@ -90,10 +87,6 @@ func backfillBlockRefs(ctx context.Context, database *store.Store) (KindBackfill
 	return done, nil
 }
 
-// readBlockRefRows reads one batch of the block references naming no node, by the key a row of
-// block_refs is keyed on past its artifact, so the walk never reads one row twice
-// (BlockRefRowsStatement). Each row carries whether its block's node stands (blockNodeStands),
-// which is the guard backfillBlockRefs skips a row by.
 func readBlockRefRows(ctx context.Context, database *store.Store, after []any) ([]blockRefRow, error) {
 	rows, err := database.Pool.Query(ctx, BlockRefRowsStatement, after[0], after[1], after[2], after[3], backfillBatch, graphstore.NoEvent)
 	if err != nil {
@@ -270,9 +263,6 @@ func heldBlockRefRows(ctx context.Context, tx pgx.Tx, batch []blockRefRow) ([]bl
 	return held, nil
 }
 
-// HeldBlockRefRowsStatement is heldBlockRefRows' read of the rows of a batch, keyed by $1 to $5,
-// that still name no node and are links out of a block whose node stands, each locked `for
-// update`, in key order.
 var HeldBlockRefRowsStatement = `
 		select r.artifact_id::text, r.block_id, r.kind, r.to_kind, r.to_id
 		from block_refs r

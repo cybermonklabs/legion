@@ -1,18 +1,15 @@
 //go:build twobuild
 
 // The stored-document half of the two-build suite: each build reading, editing and keeping the
-// references of the other's documents, over the API and the document socket
-// (twobuild_harness_test.go holds the harness both halves start their builds with).
+// references of the other's documents, over the API and the document socket, and the list of
+// terms of The Spec that this build reads after the other build's moves (twobuild_harness_test.go
+// holds the harness both halves start their builds with).
 
 package main
 
 // The two-build suite's stored-document half reads this tree's side of what each build holds
 // (documentSides, whose tree is ../../internal/dispatch); the previous build's side is the copy
 // packages/envoy/scripts/build-dispatch-build.sh writes outside the checkout.
-//ci:reads packages/envoy/internal/dispatch/pmdoc/schema/blocks.json documentSides readManifest (os.ReadFile) of the current build's block manifest
-//ci:reads packages/envoy/internal/dispatch/pmdoc/testdata/corpus/*.md documentSides the current build's corpus: corpusFiles os.ReadDir, and requireCorpusCrossesBuilds os.ReadFile of each .md file it lists
-//ci:reads packages/envoy/internal/dispatch/text/testdata/dispatch-text-references.json documentSides the current build's reference fixtures, read by referencesMarkdown os.ReadFile
-//ci:reads packages/envoy/internal/dispatch/text/testdata/dispatch-href-references.json documentSides the current build's reference fixtures, read by referencesMarkdown os.ReadFile
 
 import (
 	"bytes"
@@ -26,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +39,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,7 +89,7 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			corpus:   filepath.Join(tree, "pmdoc", "testdata", "corpus"),
 			fixtures: filepath.Join(tree, "text", "testdata"),
 			manifest: currentManifest,
-			// The current page sends schema_creatable (packages/dispatch/web/src/features/doc/connection.ts).
+			// The current page sends schema_creatable (packages/proof-editor/src/transport.ts, createDocumentConnection).
 			page: currentManifest.page(true),
 		},
 	}
@@ -134,6 +134,9 @@ type manifestType struct {
 	Name       string                       `json:"name"`
 	Content    string                       `json:"content"`
 	Attributes map[string]manifestAttribute `json:"attributes"`
+	// Parents are the typed blocks this type stands in, at the end of that block's own content; a
+	// type that names none is a block of its own wherever a block stands.
+	Parents []string `json:"parents"`
 }
 
 // blockManifest is a build's pmdoc/schema/blocks.json.
@@ -181,21 +184,29 @@ func (m blockManifest) declared() map[string]elementVersions {
 }
 
 // creatable is R for the manifest: the highest since among the elements an editor of its version
-// may create, by the rule the page states (schemaCreatable in
+// may create (creates), by the rule the page states (schemaCreatable in
 // packages/dispatch/web/src/features/doc/schema-creatable.ts) and pmdoc.SchemaCreatable computes.
 func (m blockManifest) creatable() int {
 	creatable := 0
 	for _, element := range m.declared() {
-		if since, creatableSince := element.numbers(); creatableSince <= m.Version {
+		if since, _ := element.numbers(); m.creates(element) {
 			creatable = max(creatable, since)
 		}
 	}
 	return creatable
 }
 
+// creates reports whether a build of the manifest may create an element of these numbers: one
+// whose creatable_since, 1 where the manifest names none, is at most the manifest's version.
+func (m blockManifest) creates(element elementVersions) bool {
+	_, creatableSince := element.numbers()
+	return creatableSince <= m.Version
+}
+
 // pageParameters is what a build's page presents when it opens a document socket
-// (features/doc/connection.ts): the query its provider's websocket carries, and the token its
-// provider authenticates with, which is the schema version alone.
+// (packages/proof-editor/src/transport.ts, createDocumentConnection): the query its provider's
+// websocket carries, and the token its provider authenticates with, which is the schema version
+// alone.
 type pageParameters struct {
 	query url.Values
 	token string
@@ -334,7 +345,7 @@ func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 // A reader that predates the admission - its manifest names no nodes - knows no fleet: it
 // compares the page's token, which is the page's schema version alone, with its own version, and
 // answers read-only when they differ (the socket's token in
-// packages/dispatch/web/src/features/doc/connection.ts).
+// packages/proof-editor/src/transport.ts, createDocumentConnection).
 // So a release that raises the manifest version makes every page of the newer build read-only on
 // a process of the older one until the older build is gone, whatever the elements are creatable
 // from.
@@ -515,18 +526,20 @@ func corpusFiles(t *testing.T, dir string) []string {
 }
 
 // A document either build wrote reads and edits on the other. For each writer X and each file of
-// X's own corpus: a document created on X answers /text on Y and takes an append edit there, and X
-// then renders it as its first render with the appended paragraph after it; on Y, a document socket
-// opened with X's page parameters is admitted writable, its room answers its sync step 1, and it
-// is still open once every socket's room has answered. A version X wrote holding
-// every typed block of X's manifest is approved, the answer to its decision block makes Y write the
-// next version, and the approval is carried to it. A body holding every reference form of X's
-// text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it, but for the
-// edges a Y from before the unknown-kind guard drops, which it logs (requireRefsKept); a body
-// holding the forms only X's table holds has every row X wrote back, its blocks' edges included,
-// within two block-index intervals of Y's rewrite (requireWriterOnlyReferencesBack). Where Y reads
-// no tab address and X does, each trigger that owes X a document Y re-indexed is shown needed on
-// its own: a version Y writes, Y's rebuild-refs' delete from refs, and Y's block index's delete from
+// X's own corpus: a document created on X and settled answers /text on Y and takes an append edit
+// there, and X then renders it as its first render with the appended paragraph after it; on Y, a
+// document socket opened with X's page parameters is admitted writable, its room answers its sync
+// step 1, and it is still open once every socket's room has answered. A version X wrote holding
+// every typed block X creates and Y reads is approved, the answer to its ask block makes Y write
+// the next version, and the approval is carried to it: Y's version keeps each block X wrote, those
+// Y reads but does not create yet included (typedBlocksMarkdown). A body holding every reference
+// form of X's text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it,
+// but for the edges a Y from before the unknown-kind guard drops and the rows D10's grammar change
+// makes Y add, each of which it logs (requireRefsKept); a body holding the forms only X's table
+// holds has every row X wrote back, its blocks' edges included, within two block-index intervals
+// of Y's rewrite (requireWriterOnlyReferencesBack). Where Y reads no tab address and X does, each
+// trigger that owes X a document Y re-indexed is shown needed on its own: a version Y writes, Y's
+// rebuild-refs' delete from refs, and Y's block index's delete from
 // block_refs (requireEachTriggerOwesTheDocument), a row that stops and restarts both processes and
 // so runs last.
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
@@ -553,6 +566,68 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	}
 }
 
+// A move that the previous build makes changes no definition of the list of terms of The Spec
+// that this build reads. The previous build knows no root of The Spec: its move takes no lock of a
+// list and writes the issue and its events alone. This build orders each definition of a root's
+// list by when it joined the list, the later of its approval and the event of the move that
+// brought it under the root, and both builds write that event (api/spec_terms.go,
+// approvedSpecTexts). The row: through this build the person approves lease outside the root
+// first, then another definition under the root; the previous build then moves the first issue
+// under the root, and moves the keeper to a level inside the root. This build's list keeps the
+// definition approved under the root, and its read of the moved issue names that definition.
+func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T) {
+	builds := newTwoBuilds(t)
+	project := uniqueProjectKey(t, "XST")
+	root := project + "-1"
+	builds.startPrevious(t, nil)
+	builds.startCurrent(t, map[string]string{"DISPATCH_SPEC_ROOTS": root})
+	current, previous := builds.current(), builds.previous()
+	current.createProject(t, project, "The list of terms across two builds")
+	if key, _ := createDocument(t, current, project, "The root of the written account", "# The Spec\n\nThe design of the written account.\n"); key != root {
+		t.Fatalf("the first issue of %s is %s, want %s", project, key, root)
+	}
+	move := func(p *dispatchProcess, issue, parent string) {
+		t.Helper()
+		p.call(t, http.MethodPatch, "/api/v1/issues/"+issue, jsonBody(t, map[string]any{"parent": parent}), http.StatusOK)
+	}
+	approve := func(artifactID string) {
+		t.Helper()
+		current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+	}
+	const (
+		earlierLease = "The time for which one session holds one work unit."
+		listedLease  = "The right of one session to one work unit for a time."
+	)
+	level, _ := createDocument(t, current, project, "A level under the root", "# Level\n\nA level of the written account.\n")
+	move(current, level, root)
+	earlier, earlierID := createDocument(t, current, project, "Defines lease outside the root, first", "# Spec\n\n## Terms\n\n- **lease**: "+earlierLease+"\n")
+	approve(earlierID)
+	keeper, keeperID := createDocument(t, current, project, "Defines lease under the root", "# Spec\n\n## Terms\n\n- **lease**: "+listedLease+"\n")
+	move(current, keeper, root)
+	approve(keeperID)
+
+	move(previous, earlier, root)
+	move(previous, keeper, level)
+
+	type specForm struct {
+		Terms    []struct{ Term, Definition, Issue string } `json:"terms"`
+		Findings []struct{ Rule, Detail string }            `json:"findings"`
+	}
+	var read specForm
+	getJSON(t, current, "/api/v1/artifacts/"+keeperID+"/spec-form", &read)
+	if len(read.Terms) != 1 || read.Terms[0].Term != "lease" || read.Terms[0].Issue != keeper || read.Terms[0].Definition != listedLease {
+		t.Errorf("after the %s moved %s under %s and %s under %s, the current build's list is %+v; want lease once, from %s: %q",
+			builds.previousName(), earlier, root, keeper, level, read.Terms, keeper, listedLease)
+	}
+	var moved specForm
+	getJSON(t, current, "/api/v1/artifacts/"+earlierID+"/spec-form", &moved)
+	if want := "spec.md version 1 of " + keeper + " already defines this term."; len(moved.Findings) != 1 || moved.Findings[0].Rule != "term-second-definition" ||
+		!strings.HasPrefix(moved.Findings[0].Detail, want) {
+		t.Errorf("the current build's read of %s, which the %s moved under the root, has findings %+v; want one term-second-definition that starts %q",
+			earlier, builds.previousName(), moved.Findings, want)
+	}
+}
+
 // corpusSkipped are the corpus files this row leaves out, each with why. A corpus file is
 // markdown for the parsers' fixtures, which a server does not have to be able to store.
 var corpusSkipped = map[string]string{
@@ -574,9 +649,19 @@ func corpusSkips(file string, markdown []byte) bool {
 	return bytes.ContainsRune(markdown, 0)
 }
 
+// requireCorpusCrossesBuilds creates every corpus document of the writer's on the writer, then
+// waits for each to settle before any build reads it: while two builds serve, an ask block's state
+// reaches its markdown at its document's settlement alone, which keeps it in step with the ask's
+// row for the earlier build's pages (docs' rollWindowAskAttributes), since this build gives a
+// server attribute no written default (pmdoc's writtenDefault) and the earlier build writes the
+// default `state="open"` into every ask block it renders. So the writer's first render, taken once
+// the document has settled, is the document as the roll window keeps it, and the reader's append
+// changes nothing else in it. The documents are all created before the first wait, so their
+// settle delays run together.
 func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
 	fleet := builds.fleet(t)
-	var sockets []*documentSocket
+	type corpusDocument struct{ file, artifactID string }
+	var created []corpusDocument
 	files := corpusFiles(t, writer.corpus)
 	for _, file := range files {
 		markdown, err := os.ReadFile(filepath.Join(writer.corpus, file))
@@ -587,6 +672,14 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 			continue
 		}
 		_, artifactID := createDocument(t, writer.process, project, "Corpus "+file, string(markdown))
+		created = append(created, corpusDocument{file: file, artifactID: artifactID})
+	}
+	for _, document := range created {
+		waitForSettlementOwed(t, builds.database, document.artifactID, false)
+	}
+	var sockets []*documentSocket
+	for _, document := range created {
+		file, artifactID := document.file, document.artifactID
 		first := writer.process.documentText(t, artifactID)
 		reader.process.documentText(t, artifactID)
 
@@ -624,22 +717,76 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 // typedBlockID is the block id the typed-block document gives each typed block: tb-<type name>.
 func typedBlockID(name string) string { return "tb-" + name }
 
-// typedBlocksMarkdown is a document holding one block of every typed block both manifests
-// declare, each with its id and every attribute a writer sets at its default. A decision block
-// (the ask type) is given two choices, First and Second. A type only the writer's manifest
-// declares is left out: the reader could not read such a document at all, which is the point of
-// the manifest's own staging tests and not of this row, which is about what both builds read.
-func typedBlocksMarkdown(t *testing.T, manifest, reader blockManifest) string {
+// typedBlocksMarkdown is a document holding one block of every typed block the writer creates and
+// the reader reads (writerCreatesReaderReads), each with its id and every attribute the writer
+// creates and the reader reads that a writer sets at its default. The reader's build reads the
+// document and writes its next version when it takes the answer to an ask block. An ask block
+// (the ask type) is given two choices, First and Second. A build creates an element its manifest
+// declares at a creatable_since no later than the manifest's version, and reads one its manifest
+// declares at a since no later than that version, so what is written is read off both manifests,
+// whichever commit each build is.
+//
+// An element the reader reads but does not create yet is written too. A build refuses a write that
+// creates an element it reads but does not create yet, and not a write that keeps such an element
+// the document already holds (pmdoc's refuseUncreatable), so the reader's next version keeps what
+// the writer wrote. That is the order of releases this row exists for, where one release reads an
+// element before the next creates it: a build reads the decision and the reading at its version V
+// and creates them from V+1, so a writer at V+1 writes them for a reader at V. An element the
+// writer does not create, or the reader does not read, is left out: the writer would refuse the
+// create, or the reader could not read the document at all, which is the point of the manifest's
+// own staging tests and not of this row.
+//
+// Where each block stands is the manifest's to say. A type that names no parents is a block of
+// the document's own, in manifest order. A type that names parents, as the reading names the
+// decision and the ask, stands only at the end of a block of one of them, so it is written there:
+// in the block of the first of its parents the document writes, after that block's own content,
+// in manifest order among that parent's other such types. A parent's fence is one colon longer
+// than the longest fence inside it, which is how markdown closes the inner block before the outer
+// one. A type none of whose parents the document writes fails the test, as does one the document
+// reaches through no block of its own. So a document of types that name no parents, as every
+// manifest before the reading's is, is each type's three-colon block in manifest order, under the
+// document's heading.
+func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 	t.Helper()
-	blocks := []string{"# Every typed block\n"}
-	for _, typed := range manifest.Types {
-		if !slices.ContainsFunc(reader.Types, func(other manifestType) bool { return other.Name == typed.Name }) {
+	byWriter, byReader := writer.declared(), reader.declared()
+	// writerCreatesReaderReads is the rule above, for an element by its name in
+	// blockManifest.declared.
+	writerCreatesReaderReads := func(name string) bool {
+		writing, writerDeclares := byWriter[name]
+		reading, readerDeclares := byReader[name]
+		since, _ := reading.numbers()
+		return writerDeclares && readerDeclares && writer.creates(writing) && since <= reader.Version
+	}
+	var written []manifestType
+	for _, typed := range writer.Types {
+		if writerCreatesReaderReads(typed.Name) {
+			written = append(written, typed)
+		}
+	}
+	// own are the types written as blocks of the document's own, and inside the types written at
+	// the end of each parent's block.
+	var own []manifestType
+	inside := map[string][]manifestType{}
+	for _, typed := range written {
+		if len(typed.Parents) == 0 {
+			own = append(own, typed)
 			continue
 		}
+		at := slices.IndexFunc(typed.Parents, writerCreatesReaderReads)
+		if at < 0 {
+			t.Fatalf("the %s block stands only at the end of a block of %q, none of which the writer (version %d) creates and the reader (version %d) reads; teach typedBlocksMarkdown where to write it", typed.Name, typed.Parents, writer.Version, reader.Version)
+		}
+		inside[typed.Parents[at]] = append(inside[typed.Parents[at]], typed)
+	}
+	placed := 0
+	// block is typed's block, the blocks inside it included, and the length of its fence.
+	var block func(typed manifestType) (string, int)
+	block = func(typed manifestType) (string, int) {
+		placed++
 		attributes := []string{"#" + typedBlockID(typed.Name)}
 		for _, name := range slices.Sorted(maps.Keys(typed.Attributes)) {
 			attribute := typed.Attributes[name]
-			if attribute.Server || len(attribute.Default) == 0 {
+			if attribute.Server || len(attribute.Default) == 0 || !writerCreatesReaderReads(typed.Name+"."+name) {
 				continue
 			}
 			var value any
@@ -670,9 +817,81 @@ func typedBlocksMarkdown(t *testing.T, manifest, reader blockManifest) string {
 				t.Fatalf("the harness writes no %q content, as the %s block takes; teach typedBlocksMarkdown to write it", token, typed.Name)
 			}
 		}
-		blocks = append(blocks, ":::"+typed.Name+"{"+strings.Join(attributes, " ")+"}\n"+strings.Join(content, "\n\n")+"\n:::\n")
+		fence := 3
+		for _, child := range inside[typed.Name] {
+			markdown, childFence := block(child)
+			content = append(content, strings.TrimSuffix(markdown, "\n"))
+			fence = max(fence, childFence+1)
+		}
+		colons := strings.Repeat(":", fence)
+		return colons + typed.Name + "{" + strings.Join(attributes, " ") + "}\n" + strings.Join(content, "\n\n") + "\n" + colons + "\n", fence
+	}
+	blocks := []string{"# Every typed block\n"}
+	for _, typed := range own {
+		markdown, _ := block(typed)
+		blocks = append(blocks, markdown)
+	}
+	if placed != len(written) {
+		t.Fatalf("the document reaches %d of the %d typed blocks the writer (version %d) creates and the reader (version %d) reads: a type whose parents stand only inside one another is in no block of the document's own; teach typedBlocksMarkdown where to write it", placed, len(written), writer.Version, reader.Version)
 	}
 	return strings.Join(blocks, "\n")
+}
+
+// The typed-block document of the approval-carry row holds a typed block or an attribute only
+// where the writer of the pair may write it for the reader (typedBlocksMarkdown's
+// writerCreatesReaderReads). The manifest here is a small one of its own, apart from the shipped
+// one, and stages two elements as the release that adds an element stages it: the typed block role
+// and the attribute tone of note, read from 13 and created only from 14. mood, read and created
+// from 13, is created at the version that first reads it, and a manifest before 13 declares none of
+// the three. Each pair of versions must write exactly the opening lines it lists. A helper that
+// writes what the writer may not create yet writes role and tone at a writer of 13; one that holds
+// the reader to creating them leaves them out at a reader of 13, which reads them and only edits
+// beside them; and one that asks the reader to declare the type alone writes mood for a reader of
+// 12.
+func TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderReads(t *testing.T) {
+	t.Parallel()
+	empty := json.RawMessage(`""`)
+	versions := func(since, creatableSince int) elementVersions {
+		return elementVersions{Since: new(since), CreatableSince: new(creatableSince)}
+	}
+	manifest := func(version int) blockManifest {
+		note := manifestType{Name: "note", Content: "paragraph+", Attributes: map[string]manifestAttribute{
+			"title": {Kind: "string", Default: empty},
+		}}
+		if version < 13 {
+			return blockManifest{Version: version, Types: []manifestType{note}}
+		}
+		note.Attributes["mood"] = manifestAttribute{elementVersions: versions(13, 13), Kind: "string", Default: empty}
+		note.Attributes["tone"] = manifestAttribute{elementVersions: versions(13, 14), Kind: "string", Default: empty}
+		role := manifestType{elementVersions: versions(13, 14), Name: "role", Content: "block+", Attributes: map[string]manifestAttribute{
+			"type": {Kind: "string", Default: empty},
+		}}
+		return blockManifest{Version: version, Types: []manifestType{note, role}}
+	}
+	created := []string{":::note{#tb-note mood title}"}
+	staged := []string{":::note{#tb-note mood title tone}", ":::role{#tb-role type}"}
+	for _, pair := range []struct {
+		writer, reader int
+		openers        []string
+	}{
+		{writer: 13, reader: 13, openers: created},
+		{writer: 13, reader: 14, openers: created},
+		{writer: 14, reader: 13, openers: staged},
+		{writer: 14, reader: 14, openers: staged},
+		{writer: 13, reader: 12, openers: []string{":::note{#tb-note title}"}},
+	} {
+		markdown := typedBlocksMarkdown(t, manifest(pair.writer), manifest(pair.reader))
+		var openers []string
+		for line := range strings.Lines(markdown) {
+			if line = strings.TrimSuffix(line, "\n"); strings.HasPrefix(line, ":::") && line != ":::" {
+				openers = append(openers, line)
+			}
+		}
+		if !slices.Equal(openers, pair.openers) {
+			t.Errorf("a writer at version %d and a reader at %d: the typed-block document opens %q, want %q:\n%s",
+				pair.writer, pair.reader, openers, pair.openers, markdown)
+		}
+	}
 }
 
 // servedReview is a review as GET /api/v1/artifacts/{id}/reviews lists it, newest first.
@@ -684,7 +903,7 @@ type servedReview struct {
 
 func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSide, project string) {
 	if !slices.ContainsFunc(writer.manifest.Types, func(typed manifestType) bool { return typed.Name == "ask" }) {
-		t.Fatalf("the %s's manifest declares no ask block, the decision block an approval is carried by", writer.name)
+		t.Fatalf("the %s's manifest declares no ask block, the block an approval is carried by", writer.name)
 	}
 	issueKey, artifactID := createDocument(t, writer.process, project, "Every typed block", typedBlocksMarkdown(t, writer.manifest, reader.manifest))
 	askID := waitForBlockAsk(t, writer.process, issueKey, typedBlockID("ask"))
@@ -703,7 +922,7 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	// no pair the harness makes holds a build older than that: dispatch-two-builds pairs this tree
 	// with the newest release before it, which only moves forward, and dispatch-two-builds-same
 	// pairs it with its own build. So the comparison holds every field of the actor, the flag too.
-	carried := testwait.Until(t, fmt.Sprintf("the answer on the %s to the decision block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
+	carried := testwait.Until(t, fmt.Sprintf("the answer on the %s to the ask block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
 		reader.name, writer.name, dispatchTestLogin, approval.Version), func() (withOutput[[]servedReview], bool) {
 		var reviews []servedReview
 		getJSON(t, writer.process, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews)
@@ -713,7 +932,7 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	t.Logf("the %s carried the approval of version %d to version %d", reader.name, approval.Version, carried[0].Version)
 }
 
-// waitForBlockAsk waits for the ask settlement indexed from the decision block blockID of the
+// waitForBlockAsk waits for the ask settlement indexed from the ask block blockID of the
 // issue's documents, and returns its id.
 func waitForBlockAsk(t *testing.T, p *dispatchProcess, issueKey, blockID string) string {
 	t.Helper()
@@ -750,27 +969,18 @@ func (a blockAsk) String() string {
 // and the links of its href table.
 type referenceTables struct {
 	texts []struct {
-		Body   string `json:"body"`
-		Origin string `json:"origin"`
+		Body   string   `json:"body"`
+		Origin string   `json:"origin"`
+		Refs   []string `json:"refs"`
 	}
-	hrefs []struct {
-		Href string `json:"href"`
-		Ref  string `json:"ref"`
-	}
+	hrefs []hrefRow
 }
 
 func readReferenceTables(t *testing.T, fixtures string) referenceTables {
 	t.Helper()
 	var tables referenceTables
-	for name, into := range map[string]any{"dispatch-text-references.json": &tables.texts, "dispatch-href-references.json": &tables.hrefs} {
-		raw, err := os.ReadFile(filepath.Join(fixtures, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		if err := json.Unmarshal(raw, into); err != nil {
-			t.Fatalf("decode %s: %v", name, err)
-		}
-	}
+	readFixture(t, fixtures, "dispatch-text-references.json", &tables.texts)
+	tables.hrefs = hrefTable(t, fixtures)
 	return tables
 }
 
@@ -779,7 +989,7 @@ func readReferenceTables(t *testing.T, fixtures string) referenceTables {
 // the dashboard writes it and as its dispatch:// form, a paragraph each. shared holds the forms the
 // reader's own tables hold too - a text row whose body the reader's text table holds, a link whose
 // href its href table holds - and writerOnly the rest, the forms only the writer reads, or nothing
-// where the reader's tables hold every one. Two kinds of text row are left out, each logged:
+// where the reader's tables hold every one. Three kinds of text row are left out, each logged:
 //   - A row that names an origin of its own: its links are references only to a server at that
 //     origin, and both builds serve referenceServerURL here.
 //   - A row that opens a typed block (a line that starts with `:::`): the table holds the opening
@@ -787,6 +997,16 @@ func readReferenceTables(t *testing.T, fixtures string) referenceTables {
 //     the block, and the writer's manifest must declare the attribute. The row carries neither,
 //     so the writer refuses it as a document (`typed block "callout" is unclosed at document
 //     level`).
+//   - A row the writer's table lists with no reference (a negative) and the reader's text table
+//     does not hold. A negative both tables hold stays in shared, where each build must read it as
+//     no reference. One only the writer holds is no form only the writer reads, which is what
+//     writerOnly is for: the writer writes no edge for it, so a rewrite has none to drop and the
+//     writer's index none to write back, and a reader whose grammar is a later one can read a
+//     reference in it. The previous build's `No tab` row ends with `dispatch://CORE-49/decisions`,
+//     a negative there, which this build reads as the issue (D10, text.parseDispatch), and this
+//     build's own row stands in its place with the other negatives alone. Only a negative is left
+//     out on this account: every row that names a reference stays in writerOnly, so the check of
+//     the forms only the writer reads is as strict for them as it was.
 //
 // Every other row must stand alone. A writer that refuses one fails the row, so a refused row is
 // never dropped without a trace.
@@ -813,6 +1033,8 @@ func referencesMarkdown(t *testing.T, writer, reader string) (shared, writerOnly
 			t.Logf("left out the text row %q: it nests blocks past the bound a document is held to", row.Body)
 		case bodies[row.Body]:
 			both = append(both, row.Body)
+		case len(row.Refs) == 0:
+			t.Logf("left out the text row %q: it is a negative of the writer's table, which the reader's table does not hold, so it is no reference form only the writer reads: the writer writes no edge for it that a rewrite could drop, and a reader of a later grammar may read a reference in it", row.Body)
 		default:
 			only = append(only, row.Body)
 		}
@@ -829,6 +1051,117 @@ func referencesMarkdown(t *testing.T, writer, reader string) (shared, writerOnly
 		writerOnly = strings.Join(only, "\n\n") + "\n"
 	}
 	return shared, writerOnly
+}
+
+// hrefRow is a row of a build's text/testdata/dispatch-href-references.json: a dashboard link's
+// path and the reference that build reads it as.
+type hrefRow struct {
+	Href string `json:"href"`
+	Ref  string `json:"ref"`
+}
+
+// hrefTable is the href table of a build's text/testdata.
+func hrefTable(t *testing.T, fixtures string) []hrefRow {
+	t.Helper()
+	var hrefs []hrefRow
+	readFixture(t, fixtures, "dispatch-href-references.json", &hrefs)
+	return hrefs
+}
+
+// readFixture decodes the JSON file name of a build's text/testdata into into.
+func readFixture(t *testing.T, fixtures, name string, into any) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(fixtures, name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		t.Fatalf("decode %s: %v", name, err)
+	}
+}
+
+// hrefReadApart is an href the writer's and the reader's href tables both hold and map to
+// different references: the reference grammar changed between the two builds. writerRow and
+// readerRow are the refs rows the two references name (`kind id`, as documentRefs reads them), and
+// d10 is whether the two readings are D10's (decisionsReadings).
+type hrefReadApart struct {
+	href, writerRef, readerRef string
+	writerRow, readerRow       string
+	d10                        bool
+}
+
+// decisionsPage is D10's href form, the Decisions tab of an issue: `/issues/KEY/decisions`, with
+// or without a fragment.
+var decisionsPage = regexp.MustCompile(`^/issues/([A-Z][A-Z0-9]*-[1-9][0-9]*)/decisions(#.*)?$`)
+
+// decisionsReadings reports whether href is the Decisions tab of an issue (decisionsPage) and
+// readings are exactly the two readings of it D10 names, in either order: the issue KEY,
+// `dispatch://KEY/decisions`, in a build that carries D10, and the issue's decisions document,
+// `dispatch://KEY/artifact/decisions-md`, in a build before it.
+func decisionsReadings(href string, readings ...string) bool {
+	match := decisionsPage.FindStringSubmatch(href)
+	if match == nil || len(readings) != 2 {
+		return false
+	}
+	issue, document := "dispatch://"+match[1]+"/decisions", "dispatch://"+match[1]+"/artifact/"+refs.RetiredDecisionsSlug
+	return (readings[0] == issue && readings[1] == document) || (readings[0] == document && readings[1] == issue)
+}
+
+// hrefsReadApart is each href the reader's own href table maps to another reference than the
+// writer's table does, keyed by both refs rows it reads as: the writer's reading and the reader's.
+// Either build rewrites a body holding that href with its own reading, and so does either build's
+// block-index pass that re-indexes it (awaitReferencesSettled). The one such href is D10's grammar
+// change: the Decisions tab's `/issues/KEY/decisions` reads as the issue KEY in a build that
+// carries it, and as the document KEY/decisions-md in a build before it.
+func hrefsReadApart(t *testing.T, writer, reader documentSide) map[string]hrefReadApart {
+	t.Helper()
+	writerRefs := map[string]string{}
+	for _, row := range hrefTable(t, writer.fixtures) {
+		writerRefs[row.Href] = row.Ref
+	}
+	apart := map[string]hrefReadApart{}
+	for _, row := range hrefTable(t, reader.fixtures) {
+		writerRef, both := writerRefs[row.Href]
+		if !both || writerRef == row.Ref {
+			continue
+		}
+		href := hrefReadApart{
+			href: row.Href, writerRef: writerRef, readerRef: row.Ref,
+			writerRow: refRow(t, writer, row.Href, writerRef), readerRow: refRow(t, reader, row.Href, row.Ref),
+			d10: decisionsReadings(row.Href, writerRef, row.Ref),
+		}
+		apart[href.writerRow], apart[href.readerRow] = href, href
+	}
+	return apart
+}
+
+// refRow is the refs row the reference ref names, `kind id`, as documentRefs reads it; side's href
+// table maps href to ref.
+func refRow(t *testing.T, side documentSide, href, ref string) string {
+	t.Helper()
+	parsed, ok := text.ParseRef(ref, text.Origins{})
+	if !ok {
+		t.Fatalf("the %s's href table maps %s to %s, which names no reference", side.name, href, ref)
+	}
+	return parsed.Kind + " " + text.TargetID(parsed)
+}
+
+// documentReading is, for D10's href, the refs row of the reading that names the decisions
+// document: the reading of a build before D10, which only that reading of the href writes.
+func (href hrefReadApart) documentReading() string {
+	if strings.HasPrefix(href.writerRow, "artifact ") {
+		return href.writerRow
+	}
+	return href.readerRow
+}
+
+// otherReading is, for a refs row that is one build's reading of an href the two builds read
+// apart, the row the other build reads that href as.
+func (href hrefReadApart) otherReading(row string) string {
+	if row == href.writerRow {
+		return href.readerRow
+	}
+	return href.writerRow
 }
 
 // opensTypedBlock reports whether a line of body starts with the `:::` of a typed block's fence.
@@ -915,6 +1248,34 @@ func queryRows(t *testing.T, builds *twoBuilds, what, query string, args ...any)
 	return read
 }
 
+// awaitReferencesSettled waits until the document owes no pass that rewrites its refs rows
+// (testwait.Until). Every version either build writes owes the document's scope a re-index
+// (refs_grammar_owed, migration 20261103205041). The block-index tick of whichever build takes it
+// next drains that row by owing the document a block index (docs' reindexScope), and a batch of
+// the same build indexes the document's latest version whole, its references with that build's
+// own grammar (indexOwedDocument). So the rows after a write stand only once that queue holds no
+// row naming the document and its block index is at its latest version with no store mark owed
+// (document_block_versions). A wait of fixed length reads the rows before a tick that is due, or
+// between a tick of the one build and one of the other.
+func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) {
+	t.Helper()
+	testwait.Until(t, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
+		var queued, indexed bool
+		var owed string
+		if err := builds.database.Pool.QueryRow(context.Background(), `
+			select exists (select 1 from refs_grammar_owed where id = $1::uuid),
+			       coalesce((select b.version = (select max(v.number) from artifact_versions v where v.artifact_id = $1::uuid)
+			                   and b.store_owed_at is null
+			                 from document_block_versions b where b.artifact_id = $1::uuid), false),
+			       coalesce((select string_agg(kind, ', ' order by kind) from refs_grammar_owed where id = $1::uuid), '')
+		`, artifactID).Scan(&queued, &indexed, &owed); err != nil {
+			t.Fatalf("read what the document %s owes: %v", artifactID, err)
+		}
+		return fmt.Sprintf("re-index queue rows %q, block index at its latest version with no store mark %v", owed, indexed),
+			!queued && indexed
+	})
+}
+
 // waitForSettled waits until the document owes no settlement. The write that appends an update
 // records a doc_settlements_pending row in its own transaction, so the row is there when the
 // edit's call returns, and the settlement that covers the update deletes it in the transaction
@@ -935,8 +1296,9 @@ func waitForSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 // requireReferencesKeptAcrossBuilds creates the reference forms of X's text/testdata on X as two
 // bodies, split by Y's own tables (referencesMarkdown), appends a paragraph to each on Y, and
 // checks each body's refs rows:
-//   - the forms Y's tables hold too, after the rewrite and after it settled, as this row always
-//     has (requireRefsKept);
+//   - the forms Y's tables hold too, after the rewrite and after its settlement and every pass it
+//     owed have rewritten them, as this row always has (waitForSettled, awaitReferencesSettled,
+//     requireRefsKept);
 //   - the forms only X's table holds, every row X wrote, its blocks' edges included, back within
 //     two block-index intervals of Y's rewrite (requireWriterOnlyReferencesBack), where Y may drop
 //     the rows of those forms on its rewrite. When Y's tables hold every form of X's, as the
@@ -959,10 +1321,12 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 	if len(written) == 0 {
 		t.Fatalf("the %s wrote no refs rows for the body holding every reference form of its text/testdata", writer.name)
 	}
+	apart := hrefsReadApart(t, writer, reader)
 	appendParagraph(t, reader.process, artifactID, "Rewritten on the "+reader.name+".")
-	requireRefsKept(t, documentRefs(t, builds, artifactID), written, "after the "+reader.name+" rewrote the body", writer.name, reader)
+	requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+" rewrote the body", writer.name, reader)
 	waitForSettled(t, builds, artifactID)
-	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
+	awaitReferencesSettled(t, builds, artifactID)
+	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
 	t.Logf("%d of the %d refs rows the %s wrote survived the %s's rewrite", len(written)-len(dropped), len(written), writer.name, reader.name)
 	if writerOnly == "" {
 		t.Logf("the %s's tables hold every reference form of the %s's: no body of forms only the %s reads", reader.name, writer.name, writer.name)
@@ -1211,8 +1575,14 @@ func refRowsMoved(got, written []string) (lost, added []string) {
 // It may add rows, but only of a kind that written holds no row of: a kind it extracts and the
 // writer does not, such as `block` from a `#b-` link when the writer is a build before the block
 // graph. A row it adds of a kind the writer wrote means the two builds read one reference form as
-// different targets. It returns the edges the reader dropped.
-func requireRefsKept(t *testing.T, got, written []string, when, writer string, reader documentSide) []string {
+// different targets, unless that row is one build's reading of an href the two builds read apart
+// (apart, hrefsReadApart): that is D10's grammar change, which is logged. D10's href stands in the
+// rows by the reading of whichever build last indexed the body - the writer's own write, the
+// reader's rewrite, or the block-index pass of either build that re-indexes it after each - so the
+// row of written that is its document reading (`artifact KEY/decisions-md`, which only a build
+// before D10 writes from it, documentReading) is kept while the issue reading's row is held. No
+// other row of written is kept by another row. It returns the edges the reader dropped.
+func requireRefsKept(t *testing.T, got, written []string, apart map[string]hrefReadApart, when, writer string, reader documentSide) []string {
 	t.Helper()
 	keepsUnknownKinds := len(reader.manifest.Nodes) > 0
 	kinds := map[string]bool{}
@@ -1225,9 +1595,17 @@ func requireRefsKept(t *testing.T, got, written []string, when, writer string, r
 		kind, _, _ := strings.Cut(row, " ")
 		extracted[kind] = true
 	}
-	var lost, dropped, added []string
+	regrammar := func(row string, href hrefReadApart) string {
+		return fmt.Sprintf("\t%s: %s reads as %s in the %s and as %s in the %s\n",
+			row, href.href, href.writerRef, writer, href.readerRef, reader.name)
+	}
+	var lost, dropped, added, regrammared []string
 	for _, row := range written {
 		if slices.Contains(got, row) {
+			continue
+		}
+		if href, ok := apart[row]; ok && href.d10 && row == href.documentReading() && slices.Contains(got, href.otherReading(row)) {
+			regrammared = append(regrammared, regrammar(href.otherReading(row), href))
 			continue
 		}
 		if kind, _, _ := strings.Cut(row, " "); !keepsUnknownKinds && !extracted[kind] {
@@ -1237,13 +1615,24 @@ func requireRefsKept(t *testing.T, got, written []string, when, writer string, r
 		lost = append(lost, row)
 	}
 	for _, row := range got {
-		if kind, _, _ := strings.Cut(row, " "); kinds[kind] && !slices.Contains(written, row) {
-			added = append(added, row)
+		if kind, _, _ := strings.Cut(row, " "); !kinds[kind] || slices.Contains(written, row) {
+			continue
 		}
+		if href, ok := apart[row]; ok {
+			if !slices.Contains(regrammared, regrammar(row, href)) {
+				regrammared = append(regrammared, regrammar(row, href))
+			}
+			continue
+		}
+		added = append(added, row)
 	}
 	if len(dropped) > 0 {
 		t.Logf("%s, the %s dropped %d of the %d edges the %s wrote, each to a node kind it extracts none of and keeps no edge to:\n%s",
 			when, reader.name, len(dropped), len(written), writer, refRowsText(dropped))
+	}
+	if len(regrammared) > 0 {
+		t.Logf("%s, %d rows are the reading of an href the two builds read apart by D10's grammar change, other than the one written holds:\n%s",
+			when, len(regrammared), strings.Join(regrammared, ""))
 	}
 	if len(lost) > 0 || len(added) > 0 {
 		t.Fatalf("%s, the body's refs rows lack %d of the %d the %s wrote\n%s\nand hold %d rows of kinds the %s wrote that it did not write\n%s\nall rows now:\n%s",

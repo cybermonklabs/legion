@@ -3,10 +3,13 @@
 package ciphertest
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -33,6 +37,102 @@ func TestNewRigConnectsAndServesHealthz(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("GET /healthz = %d, want 200: %s", status, body)
 	}
+}
+
+// TestADeviceCodeIsRedeemedInOneRequestAndItsRefusalIsTheBrokersWords: each exchange
+// RedeemDeviceCode makes is one token request, answered with what the broker said. A code not yet
+// approved is refused authorization_pending at once, where a helper that polled would not answer
+// until the binary's deadline; an approved code is a token pair with a refresh token and the
+// credential the approval minted as its credential_id; the same code redeemed again is refused
+// invalid_grant.
+//
+// The refusal of a pending code is asked of a code of its own. The broker answers slow_down to a
+// pending code asked again within its five-second interval, so a pending poll followed at once by
+// the approved code's own would read that, not the approval.
+func TestADeviceCodeIsRedeemedInOneRequestAndItsRefusalIsTheBrokersWords(t *testing.T) {
+	rig := NewRig(t)
+	client := NewClient(t, rig.URL, strings.TrimPrefix(rig.URL, "http://"))
+	client.UIToken, client.DPoP = rig.UIToken, cipherclient.NewDPoPTransport
+	key := NewSigningKey(t)
+
+	redeem := func(t *testing.T, da *oauth2.DeviceAuthResponse) (*oauth2.Token, *deviceTokenReply, error) {
+		t.Helper()
+		// Keep the broker's actual reply for diagnostics even if the helper drops part of it.
+		reply := &deviceTokenReply{base: client.transport}
+		client.transport = reply
+		defer func() { client.transport = reply.base }()
+		token, err := client.DeviceToken(t, key, da)
+		if reply.requests != 1 {
+			t.Errorf("sent %d token requests, want 1; last broker reply: %s", reply.requests, reply)
+		}
+		return token, reply, err
+	}
+	expectRefusal := func(t *testing.T, da *oauth2.DeviceAuthResponse, code string) {
+		t.Helper()
+		_, reply, err := redeem(t, da)
+		var refusal *oauth2.RetrieveError
+		if !errors.As(err, &refusal) || refusal.Response == nil ||
+			refusal.Response.StatusCode != http.StatusBadRequest || refusal.ErrorCode != code {
+			t.Errorf("broker answered %s; got %T (%v), want *oauth2.RetrieveError 400 %s", reply, err, err, code)
+		}
+	}
+
+	t.Run("not yet approved", func(t *testing.T) {
+		expectRefusal(t, client.DeviceLogin(t, key, rig.Operator, "pending-box"), "authorization_pending")
+	})
+	t.Run("approved, then redeemed again", func(t *testing.T) {
+		da := client.DeviceLogin(t, key, rig.Operator, "device-code-box")
+		credential := client.ApproveMachineLogin(t, rig.Operator, da.UserCode)
+		token, reply, err := redeem(t, da)
+		if err != nil || token == nil {
+			t.Fatalf("broker answered %s; got %v, want a token pair", reply, err)
+		}
+		if token.AccessToken == "" || token.RefreshToken == "" || token.Extra("credential_id") != credential {
+			t.Errorf("broker answered %s; got access_token present=%t, refresh_token present=%t, credential_id=%v; want both tokens and credential_id=%s",
+				reply, token.AccessToken != "", token.RefreshToken != "", token.Extra("credential_id"), credential)
+		}
+		expectRefusal(t, da, "invalid_grant")
+	})
+}
+
+// deviceTokenReply counts requests to the pinned broker and copies the last body as the helper
+// reads it, without changing what the helper sees.
+type deviceTokenReply struct {
+	base     http.RoundTripper
+	requests int
+	status   int
+	body     bytes.Buffer
+}
+
+func (r *deviceTokenReply) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.requests++
+	r.status = 0
+	r.body.Reset()
+	resp, err := r.base.RoundTrip(req)
+	if err == nil {
+		r.status = resp.StatusCode
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.TeeReader(resp.Body, &r.body), resp.Body}
+	}
+	return resp, err
+}
+
+func (r *deviceTokenReply) String() string {
+	if r.status == 0 {
+		return "no HTTP response"
+	}
+	var body map[string]any
+	if json.Unmarshal(r.body.Bytes(), &body) == nil {
+		for _, field := range []string{"access_token", "refresh_token"} {
+			if value, ok := body[field].(string); ok && value != "" {
+				body[field] = "[redacted]"
+			}
+		}
+		return fmt.Sprintf("%d %v", r.status, body)
+	}
+	return fmt.Sprintf("%d %s", r.status, &r.body)
 }
 
 // TestTheRigIssuesTokensOfTheLifeItIsGiven: a Rig built WithAccessLifetime issues access tokens

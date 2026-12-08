@@ -15,17 +15,11 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/github-apps.sh`](#libgithub-appssh)
 
-- [`lib/namespace-rig.sh`](#libnamespace-rigsh)
-
-- [`lib/session-db.sh`](#libsession-dbsh)
-
 - [`lib/claude-transcript.sh`](#libclaude-transcriptsh)
 
 - [`lib/kind-sandbox.sh`](#libkind-sandboxsh)
 
 - [`lib/omp-home.sh`](#libomp-homesh)
-
-- [`lib/box-login.sh`](#libbox-loginsh)
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
@@ -35,14 +29,10 @@ A new script's section, and its item in the index list below, go next to the scr
 
 Every `docker run` in these scripts sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, or `--rm`):
 the proofs run on a shared devbox, where an unbounded container takes cores and memory from every other run there.
-A container is named for the pid of the driver that started it, and the kernel hands a pid out again, so Stage 4b's teardown removes by label rather than by name:
-every container it starts carries that run's own id as the docker label `legion.dev/e2e-run`, and the teardown removes a name only while the container at it carries that id (`remove_run_container`, `lib/stage4b-run-containers.test.ts`).
 What an earlier run left stays for [`lib/leftovers.sh`](#libleftoverssh) to name to the operator.
 Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
-Every scratch Postgres gets `--cpus 2 --memory 2g`, except the session databases of Stage 4a and Stage 4b, which get `--cpus 2 --memory 4g`:
-they hold every pod's Oh My Pi session for the whole run, hours for Stage 4b.
-NATS gets `--cpus 1` (0.5 in `lib/nats-stream.test.ts`) `--memory
-512m`, enough for one run's JetStream streams.
+Every scratch Postgres gets `--cpus 2 --memory 2g`.
+NATS gets `--cpus 1` `--memory 512m`, enough for one run's JetStream streams.
 A kind proof's containers on the kind network get `--cpus 2 --memory 2g`:
 each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
 The one exception is kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](#libkind-sandboxsh)):
@@ -64,48 +54,25 @@ Each item below names a script, then what it proves.
 
   `legion start` boots against a local Postgres, serves `/healthz` and `GET /legion/v1/state`, answers `GET /readyz` 200 once it serves, read after `/healthz` at the first boot and again after the restart, since the readiness latch is one-way and the booting process's own, so a daemon that answers `/healthz` while it never latches is what each of the two reads catches;
   answers `legion state` with the 22-row capability report on it (`resource-limits` open under tmux, carrying the `capabilities.decided` line to write;
-  `pool-capacity` present, since tmux runs no probe pod; `repository-cache-room` present with `source` `caches`, since tmux runs no repository cache), registers itself in the Go daemon's own legions registry, survives a restart against the same store with its first boot time intact, refuses a wrong Postgres password at once by the host and never by the password, and, as a second daemon behind a proxy that resets its first two connections to that Postgres, opens its store by trying again 1 s and then 2 s later, and serves
-
-- `stage2-tmux-supervision.sh`
-
-  the Go daemon supervises real Oh My Pi sessions
-  — the pinned build with this checkout's two plugins in an isolated profile
-  — in its private tmux server, against a real Envoy listener and NATS:
-  the plugin gate refuses another contract, a disabled plugin, a profile without the Envoy plugin, a missing skill, a skill only the role prompts load, and a task agent whose model role no one configured;
-  an agent registers, holds its Envoy role and is ready;
-  a task queued before ready runs once, its model turn through the configured route, and a retried frame starts no second turn;
-  a killed pane resumes the same session; suspend and resume keep it;
-  a stale hello is refused; an agent that never registers is retired at the deadline and counted; a restart re-adopts every live claim
-
-- `stage4a-sandbox-runtime.sh`
-
-  the Agent Sandbox runtime (`internal/runtime/sandbox`) on the production cluster, driven through the Legion daemon's restricted identity and nothing more, every check of the run keeping its sessions in a scratch Postgres of the run's own (`session_store: postgres`;
-  the daemon requires a store that keeps sessions in a database):
-  the Agent Sandbox install check accepts and refuses by name;
-  the image probe Sandbox passes; a root provisions its workspace, registers, runs under gVisor and adopts its working copy's author;
-  every container of its pod reserves the issue pod's one cpu and memory reservation with request equal to limit (the rig's overrides and the daemon's defaults both), the pod is `Guaranteed` with no affinity, and the checkpoint reads that one reservation, which all six roles share, back inside the pod:
-  `nproc` and `MemTotal` on AWS, the pod's cgroup cpu quota and `MemTotal` on GKE, where a sandboxed pod on the container-optimized compute platform reads `nproc` 2 whatever it reserves;
-  a second role joins the root's issue pod;
-  suspend, resume, a same-agent refusal of a session the table lacks, a pod killed in place, and a relaunch before registration each hold;
-  a new tree's root and child spawned at once each provision an issue pod whose Sandbox owns no claim template and whose disk is that pod's own, neither able to read the other's workspace;
-  a fresh runtime re-adopts every live pod, and the pod it killed meanwhile comes back with a disk of a new uid and an empty marker on it, the claim resuming from the table;
-  the orphan sweep honours its grace and takes the swept issue's pod and that pod's disk;
-  releasing one role leaves the issue's pod and disk, and the tree's cleanup takes both;
-  a launch that replaces an issue pod another role still runs in names the replaced pod on its Sandbox, and the running role is observed displaced and resumes into the new pod;
-  closing an issue deletes its Sandbox with the role Secrets and leaves no disk, and the resume after it brings Sandbox, pod and disk afresh with `LEGION_WORKSPACE_RECREATED=true`; and the namespace matches its snapshot.
-  Devbox only
+  `pool-capacity` present, since tmux runs no probe pod; `repository-cache-room` present with `source` `caches`, since tmux runs no repository cache), registers itself in the Go daemon's own legions registry, survives a restart against the same store with its first boot time intact, refuses a wrong Postgres password at once by the host and never by the password, and, as a second daemon behind a proxy that resets its first two connections to that Postgres, opens its store by trying again 1 s and then 2 s later, and serves;
+  a second `legion start` of the project, while its daemon serves, waits on the project's hold and does not serve, and boots once the first daemon has stopped, which frees the hold
 
 - `leak-guard-image-job.sh`
 
-  the published worker image's own `git` and `jj` refuse a push that names something private, driven as one Kubernetes Job on the image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role":
-  k1 of dispatch://INFRA-1527 — a commit whose message carries a refusable Tailscale MagicDNS host, one whose author identity carries it, one whose only hit is an added line of a tracked file, one whose only hit is the branch name, and a clean one — under `git push` and under `jj git push` in each shape jj's own help in that image enumerates (the bare shape, `--all`, `--change`, `--named` and `--deleted`, the last a ref change with no commit), with `git ls-remote` read before and after every push, the added-line case and the branch-name case reported as checks of their own, each refusal naming the record and the class and, on the head's image, the text the rule matched and the line it stands on, and the run failed outright where a shape the script drives is gone from jj;
-  a refusable push with no rule file named, which the head's image lands with no `LEAK CHECK` line printed;
+  the published worker image's own `git` and `jj` refuse a push that names something private and clear a push that can only write to a local path, driven as one Kubernetes Job on the image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role":
+  k1 of dispatch://INFRA-1527 — a commit whose message carries a refusable Tailscale MagicDNS host, one whose author identity carries it, one whose only hit is an added line of a tracked file, one whose only hit is the branch name, and a clean one — under `git push` and under `jj git push` in each shape jj's own help in that image enumerates (the bare shape, `--all`, `--change`, `--named` and `--deleted`, the last a ref change with no commit), with `git ls-remote` read before and after every push, the added-line case and the branch-name case reported as checks of their own, each refusal naming the record, the class, the text the rule matched and the line it stands on, and the run failed outright where a shape the script drives is gone from jj;
+  a refusable push with no rule file named, which lands with no `LEAK CHECK` line printed;
   k7's four setup failures at those same call sites, on the clean case — the stand-in check removed so that none resolves, a stand-in that exits 2 for an internal error, and `LEGION_PRIVATE_NAME_RULES_FILE` naming a missing file or a file that is no TOML — each of which must refuse under both commands as a setup failure (`LEAK CHECK SETUP ERROR`) and name the failure it met;
-  and, on the head's image alone, a `jj gerrit upload` of the message case run with `--config git.executable-path=/usr/bin/git`, which the image's jj wrapper must refuse before the upload starts, with exit 2, its `LEAK CHECK SETUP ERROR` line saying `git.executable-path is /usr/bin/git`, and the remote unchanged.
+  and a `jj gerrit upload` of the message case run with `--config git.executable-path=/usr/bin/git`, which the image's jj wrapper must refuse before the upload starts, with exit 2, its `LEAK CHECK SETUP ERROR` line saying `git.executable-path is /usr/bin/git`, and the remote unchanged.
 
-  - One more case, `jj-push-author-from-trailer`, on the head's image alone, drives the push step of `legion jj` in a repository of its own: one identity makes a commit with `jj new`, the implementer's identity describes it with `jj commit -m` and a `Legion-Role: implementer` trailer, and `jj git push --bookmark` sends it with `LEGION_ROLE_IDENTITIES` set for that push alone.
-    The remote commit's author must be the implementer's identity, which the step sets.
-    The control is the base branch's image from before the rule-file change, which holds the push step or not according to when it was built, so a verdict there would prove nothing.
+  - One case, `local-path`, is the one where the two arms part: the added-line case from a repository whose every remote is a local bare repository, pushed to that repository by its path with `git push` and with `jj git push --bookmark`, with the Job's rule file named and no shared check.
+    The head's hook clears a push that can only write to a local path, so on the head's image each push lands with no `LEAK CHECK` line printed.
+    On the control's image, whose hook reads every push, the rules refuse it, naming the record, the class, what matched and its line.
+    A control that lands it was built with the change, and a head that refuses it was built without it.
+    Every case but this one and `jj-push-author-from-trailer` pushes to its bare repository through a `git daemon` the probe starts inside the Job on 127.0.0.1, at a URL with a host (`git://127.0.0.1:<port>/<case>/origin.git`), so the hook reads it on both arms.
+
+  - One more case, `jj-push-author-from-trailer`, drives the push step of `legion jj` in a repository of its own whose one remote is a local bare repository: one identity makes a commit with `jj new`, the implementer's identity describes it with `jj commit -m` and a `Legion-Role: implementer` trailer, and `jj git push --bookmark` sends it with `LEGION_ROLE_IDENTITIES` set for that push alone and no shared check or rule file named.
+    The remote commit's author must be the implementer's identity, which the step sets, and the push must print the step's `legion jj: implementer: ` line and no `LEAK CHECK` line: the head's hook clears the push, and the control's guard finds nothing to say of it.
 
   The Job runs no launcher, so the daemon hands it neither the shared check nor the deployment's rule file.
   It writes a stand-in of each into its `emptyDir`:
@@ -113,9 +80,9 @@ Each item below names a script, then what it proves.
   The probe the Job runs is `leak-guard-image-probe.sh` beside the harness, which reads it in and writes it into the Job's command, since a Job holds no checkout to read it from, so the two files are one recipe and neither is changed without the other.
   Needs a pod whose projected credential may create a Job (`kubectl -n <namespace> auth can-i create jobs` answers `yes`), the image to prove by digest (`--image`, from the `Worker Image` run's `Record digest` step), and the deployment's compute class (`--node-selector`), whose value is in that deployment's own declaration and in no file of this repository.
   Each arm also runs a negative control in the same Job: a `jj git push` of the message case with `/opt/legion/bin` taken off `PATH`, so the real jj and the real git push with no wrapper and no hook, which must land on the scratch remote.
-  Its second negative control (`--control`) is the base branch's published image from before the `legion` binary stopped carrying a rule file of its own:
-  it carries the same wrappers and runs the rules embedded in its `legion`, reading no `LEGION_PRIVATE_NAME_RULES_FILE`, so it refuses the refusable push with no file named, refuses k1's cases with the Job's file named while naming the class alone, and lands the clean push with a missing or an unparseable file named, and it refuses under the shared check's two failures as the head does.
-  A run without it proves only the head, and an image built after the change is no control;
+  Its second negative control (`--control`) is main's published image of the base the change merges onto (`git merge-base <head> origin/main`), by digest, which is the image of the newest commit at or below the base that has one where no commit after it changes a file the worker image builds from (`packages/daemon/docker/worker.Dockerfile` and its inputs, held by `.github/scripts/check-image-trigger-paths.sh`), since a base need not have an image of its own; the `worker_image / build` job of that commit's `Release Packages` run logs its digest (the harness's header says how to read it):
+  it carries the wrappers and the hook, and its `legion` runs the rule file the Job names, as the head's does, so every case gets the head's verdict on it but `local-path`.
+  A run without `--control` proves only the head;
   `--dry-run` renders the manifest and validates it with `kubectl` without creating anything.
   Legion pod only
 
@@ -181,39 +148,6 @@ Each item below names a script, then what it proves.
 
   Legion pod only
 
-- `controller-start-tmux.sh`
-
-  the operator-launched controller on the Go daemon under tmux:
-  `legion config check` passes a real config, reporting after its OK line the two deployment capabilities a tmux file alone leaves open (secrets, resource-limits) and then that a daemon under tmux cannot pause its project (`pause unavailable: runtime: tmux`), and names the key on each broken variant, running no key command;
-  the boot gate refuses a plugin of another contract;
-  `legion state --config` runs no key command;
-  `legion controller start` refuses a group-readable operator token file, claims the controller role, shows in `controllerLocator`, runs Oh My Pi interactive with the controller environment and its secret only as a file, leaves Ctrl-C to Oh My Pi, and exits with its code;
-  `legion issue status` from an operator shell mints its grant with the operator bearer;
-  a second start revokes the first's capability and grants; the controller liveness probe reads the live listener.
-  Devbox only
-
-- `parked-decision-devbox.sh`
-
-  a person's decision on a parked tree reaches the operator-launched controller, against a scratch Dispatch, NATS, a real Envoy listener, the Go daemon and real agents:
-  the person's answer on a root the controller parked for a hold (its `Parked by Legion while it waits on:` mark) comes to the controller as a `parked-decision` notice, and the controller sets the root `todo`, so it is admitted again and its architect's start task names the answer;
-  the person's question on a parked root comes to the controller, which comments and leaves it parked, and a session's reply on the same ask wakes nothing;
-  the person's answer on a root an operator, the person or another session parked gets a comment and leaves it parked;
-  the person's approval of a parked root's spec is queued by the daemon as their handover (sjawhar/legion#2619) and sends no notice;
-  an answer while no controller runs is found by the next controller's start walk.
-  Devbox only (INFRA-214, A3 and A4)
-
-- `dispatch-user-turns.sh`
-
-  a person's direct Send or Aside from Dispatch's conversation page reaches a real Oh My Pi session
-  — the pinned build with this checkout's Envoy plugin in an isolated profile
-  — as that person's own user turn, the body alone, carrying its Dispatch id as the host's tag, while a BTW stays a side question;
-  the composer completes the session's slash commands, and a skill, a prompt template, a file command, an extension command, `/session`, `/compact`, `/new` and an unknown `/foo` each run from the page as they would at the session's terminal;
-  a frame a session forged claiming a person wrote it, a broadcast, an issue message, a Legion role notice and a session's re-send of the person's BTW through the retry route each arrive as a card;
-  a Send the session got as a card stays one when a frame is forged for it inside the accept's minute, while the person's retry of it is their turn;
-  the page shows each message once; after the session restarts, a replay of the Send's own envelope and a frame forged naming a Send made while it was down, over a minute old, each inject nothing, and neither does a frame a bare bus client forges for a failed Send inside its minute;
-  and Dispatch records only the Send, the Aside and the carded Send's retry as accepted.
-  Devbox only
-
 - `dispatch-session-settings.sh`
 
   Dispatch's live view shows a real Oh My Pi session's current model and thinking level and switches them (INFRA-195), run in an issue pod:
@@ -225,6 +159,18 @@ Each item below names a script, then what it proves.
   Another session, a resumed session and a new session each keep their own values.
   A session on the released pi-envoy shows the restart notice.
   A switch is stored under the person who sent it
+
+- `dispatch-live-stop.sh`
+
+  Chromium presses Stop on a real Oh My Pi session, then sends another message to the same process.
+  It also withdraws an actual queued Send and presses Stop after a different host has been killed.
+  The proof checks the session file, complete model requests, Dispatch's stored receipts, the NATS control subject and the stop log.
+  Every complete provider POST remains in the evidence and the withdrawn-body absence checks.
+  The exact-one resend check counts main conversation requests, not tool-free SDK utility requests or ephemeral turns carrying the SDK's side-channel notice.
+  It also requires one tagged user message, one browser resend POST and a new Dispatch message id.
+  It compares the base and released plugins, the released CLI and the production dashboard.
+  Separate controls use a faulty plugin and a Stop page that does not read the no-answer cause.
+  It runs against a local stack and needs no model provider key.
 
 - `envoy-session-states.sh`
 
@@ -254,22 +200,12 @@ Each item below names a script, then what it proves.
 - `claude-backend-tmux.sh`
 
   `worker_backends` on tmux: an implementer the daemon runs on Claude Code (`legion claude-bridge -- claude -p`) registers its Claude Code transcript as its session, takes its phase, is reminded by Claude Code's own `Stop` hook when a turn of its ends with that phase still open, completes it through the `legion` MCP tool's `handoff_complete` naming the Dispatch handoff record it wrote under that session beside its pushed commit, which changes nothing under `.legion/`, and, its pane killed, relaunches with `claude --resume` into the same session id, its earlier turns unchanged on disk and in its context.
-  Devbox only
-
-- `claude-backend-sandbox.sh`
-
-  `worker_backends` under `runtime: kubernetes`, on a real cluster:
-  the implementer's pod launches and its claim registers that pod's Claude Code transcript, under the `CLAUDE_CONFIG_DIR` the launch places on the pod's own disk, as its session, which its launcher keeps as a row of the session table;
-  its command line, read in the implementer's own namespaces of the pod's one `roles` container, holds `claude-bridge --` and `--session-id <id>`, runs the pinned Claude Code its generation's start script installed on the pod's disk (the image carries the pin and no Claude Code), and reads its `mcp.json` from the launcher file of its own generation;
-  Claude Code's own `Stop` hook reminds it when a turn of its ends with its phase still open;
-  it completes that phase through the `legion` MCP tool's `handoff_complete` naming the Dispatch handoff record it wrote under that session beside its pushed commit;
-  and, the pod deleted, its replacement installs its own generation's copy and runs `claude --resume <that id>` on the transcript its launcher restored from the table, its earlier bytes unchanged, and an earlier marker quoted back out of its context.
-  Devbox only
-
-- `verifiers-staging-token.sh`
-
-  `dispatch` and the Envoy listener authenticate a projected service-account token the staging EKS cluster actually minted
-  — the right audience is accepted, the other binary's audience and a missing bearer are refused, each shared token still works, half an OIDC pair refuses either boot, Dispatch starts and serves against an issuer that does not answer (`/healthz` `service_tokens` false, a JWT-shaped bearer `503 OIDC_ISSUER_UNAVAILABLE` until it discovers it in the background), the listener does the same (`/healthz` `oidc` false, `envoy_listener_oidc_issuer_discovered{issuer="cluster"} 0`, a JWT-shaped bearer 503 with `Retry-After: 1`, the shared token served), and a refused token leaves its failure class in the log and nowhere else
+  Its Oh My Pi tester then sends the issue back from testing once with the verdict `fail`, naming one correction, for a second implementer step, whose start the daemon reads with the Claude Code implementer live, and which the implementer ends by pushing that correction to the same pull request and completing again.
+  With no `docker` on `PATH` it runs Postgres on the host's `legion-testpg` and NATS with `go run` of the nats-server `packages/envoy/go.mod` pins, and with no `claude` it installs the Claude Code `/opt/legion/claude-code` pins with `npm ci` and runs that.
+  Run inside a Legion role's process, as in an issue pod, it first drops the role's own environment, and `LEGION_E2E_PROOF_HUMAN_SECRET` names a broker proxy profile of the proof human's App, which the driver's own `gh` alone runs through.
+  With no `LEGION_E2E_REVIEW_APP_KEY_COMMAND` it takes the proxy route, where both roles act as the implement App and every GitHub call made with a role's credential goes through the secrets broker's airlock proxy.
+  Before its teardown it reads its own Claude Code step's record with `step-models-check.sh`, which judges that second step and whose `--lower-one` control must fail it.
+  Devbox, from the operator's own session, or Legion issue pod
 
 - `burstable-kind.sh`
 
@@ -294,6 +230,26 @@ Each item below names a script, then what it proves.
   build hold one clone of `tmux/tmux`, with no legacy repository directory or mount, narrow refs,
   no tags and a default-branch-only repository cache
 
+- `cache-remake-kind.sh`
+
+  on two throwaway kind clusters under gVisor, the restarted daemon updates two issue pods' boot Secrets after their shared cache is remade.
+  The head recovers an issue pod that already loops on the old token.
+  The base leaves that pod and a second replacement pod on the cache's 401.
+
+- `issue-pod-start-kind.sh`
+
+  on two throwaway kind clusters with Agent Sandbox v1.0.3 and gVisor, made one after the other on one GitHub-hosted runner at a branch's head alone, the second of two issue pods of `rust-lang/crates.io-index` that Legion's own loader, `sandboxOptions` and Sandbox runtime build runs its `workspace-init` in at most half the time at the head that it takes at the base, the head's merge base with `main`, each arm on its own commit's worker image;
+  at the head that pod's log gives each step's duration, and the durations add up to the run within 10 s, and in both arms its workspace holds the whole tree of a tip of the default branch with no change
+
+- `issue-pod-start-small-kind.sh`
+
+  `issue-pod-start-kind.sh` on `tmux/tmux`, where the head's `workspace-init` runs at most 10 s longer than the base's: a pod of a small repository starts no slower
+
+- `tar-pin.sh`
+
+  run as a GitHub-hosted proof on a branch and each night on `main`, the GNU tar pin of `worker.Dockerfile` is the newest tar of Ubuntu 26.04's `resolute-security main`, read through apt from the archive's signed Sources index, whose stanza gives the pin's two SHA-256s, else the run prints the three `ARG` lines of the newer version to paste;
+  and the stock tars of Debian 13 and Ubuntu 26.04 still fail the image's tar checks, with `openat2` answering and under `openat2-enosys`, each in the one shape that makes the custom tar needed, while a stock tar that passes them fails the run, saying that the custom tar can go for its family
+
 - `dispatch-claimant-delivery.sh`
 
   Dispatch's outbox delivers a person's answer, comment or untargeted message on an issue a session has claimed to that session's own `notifications.agent.<session>`, driven over HTTP through the real `envoy-dispatch` against a loopback PostgreSQL the caller names and a NATS of the run's own:
@@ -309,7 +265,7 @@ Each item below names a script, then what it proves.
   each `dispatch: request` line names its `Host`, and a sign-in's callback line names its person, address and user agent;
   a link at a served or a former address is a reference to the API, to `rebuild-refs` and to the `dispatch` command configured with either served address, and one at another address is none;
   behind a trusted proxy each caller is logged and limited by the client the proxy appended, never by an entry it wrote, a peer in no range keeps the rightmost entry, and a range that is no network or trusts every peer refuses the start.
-  Run against a base binary (`DISPATCH_BIN`) or the base commit's command (`DISPATCH_CLI`), it is the change's negative control
+  Run against a base binary (`DISPATCH_BIN`) or the command of the commit before INFRA-5491 (`DISPATCH_CLI`), it is the change's negative control
 
 - `dispatch-two-builds.sh`
 
@@ -327,12 +283,45 @@ Each item below names a script, then what it proves.
 
 - `hook-prompt-two-builds.sh`
 
-  the daemon that keeps a hook prompt's row waiting while no live session holds its role ships before the listener that refuses to keep a role publish naming no source session, driven through `TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce` (a real daemon, a real listener binary, a `nats-server` container and a loopback PostgreSQL the caller names) from two trees — the tree of the commit `--base-commit` names, taken with `git archive` into the run's own work directory, which for this proof is `legion-v23.21.0`, the daemon release before that change, and this checkout — with the listener of either tree (`LEGION_E2E_REPO_ROOT`):
-  the base tree's test passes with the base tree's listener, which is the negative control;
-  with this checkout's listener the base tree's test fails on the line that says no message reached the released role's woken session, since that daemon ends each prompt's row at the listener's 404;
-  and this checkout's test passes with this checkout's listener, each prompt reaching the woken session once.
-  Run by hand from a full checkout with go, git, tar and docker.
-  Each case reads its subtest's own result: PASS only with the subtest's `--- PASS` line and `go test` exiting 0, FAIL only with its `--- FAIL` line and a non-zero exit, and SKIP or UNKNOWN, which no case takes, for a skip or anything else; [`lib/hook-prompt-two-builds.test.ts`](lib/hook-prompt-two-builds.test.ts) (`bun test scripts/e2e/lib`) drives that reader over a stand-in `go`
+  Runs `TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce` with a real daemon, listener, JetStream and loopback PostgreSQL.
+  Without `--legacy-case`, use `legion-v23.21.0` as `--base-commit`.
+  The base daemon delivers both prompts with the base listener but loses them at this checkout's default 404 refusal.
+  This checkout's daemon waits and delivers each prompt once with this checkout's listener.
+
+  For `--legacy-case`, use `--base-commit 2326c5d65772d3fbd040d91e70b8c8c314f32a88`.
+  The script patches only the archived tests and builds the listener from this checkout.
+
+  - `keep` enables `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`.
+    Both publishes get 202 before the next holder receives both prompts.
+
+  - `keep-with-stopped-agent` also verifies a matching stopped agent and an answering project before either publish.
+
+  - `refuse` turns the setting off.
+    The script reports `EXPECTED REFUSAL` only if both replies are 404 and the subtest fails on the delivery timeout.
+
+  Run from a full checkout with `go`, `git`, `tar` and `jj`.
+  Set `LEGION_TEST_PG_DSN` to dedicated loopback PostgreSQL where the test can create and drop databases.
+  Never use a sessions database.
+  Leave both NATS URLs unset to use Docker, or start your own loopback JetStream server:
+
+  ```bash
+  nats_store=$(mktemp -d "${TMPDIR:-/tmp}/hook-prompt-nats.XXXXXXXX")
+  go run github.com/nats-io/nats-server/v2@v2.15.1 -a 127.0.0.1 -js -p 4222 -m 8222 -sd "$nats_store"
+  ```
+
+  The test empties that server's streams.
+  Never use a shared server or a local port forward to one.
+  Both URLs must use `127.0.0.1` or `[::1]` with explicit ports and no credentials, paths, queries or fragments.
+
+  ```bash
+  LEGION_TEST_PG_DSN='postgres://test@127.0.0.1:5432/legion_test?sslmode=disable' \
+    LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222 \
+    bash scripts/e2e/hook-prompt-two-builds.sh --base-commit 2326c5d65772d3fbd040d91e70b8c8c314f32a88 --legacy-case keep
+  ```
+
+  Stop NATS and remove `$nats_store` when the proof ends.
+  The legacy log prints the Go verdict and HTTP replies.
+  A build failure, skip or missing verdict cannot pass.
 
 - `verification-results.sh`
 
@@ -367,23 +356,40 @@ Each item below names a script, then what it proves.
   when its claim fails because its launches ran out, the root's architect is told in a `worker-died` and hears the child's next notice too, and the child's next phase start relaunches the claim in the same session with fresh budgets;
   and a child's architect is suspended with the child when the root's architect writes `backlog` on it, and the child's rerun resumes that session
 
+- `retro-after-close.sh`
+
+  when an issue Legion started closes and its last run had no retro, Legion runs that retro after the close, in the way it runs a production check after a merge (dispatch://INFRA-5602), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with the real Envoy listener beside the Dispatch and GitHub stand-ins and each claim the proof needs played over the daemon's own HTTP routes and worker stream:
+  each retro's agent gets one task after the close, which says the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that a finding goes to the tree's root architect and not to the issue's own architect, and that a requirement another open child of the same parent carries is pending and goes to no one;
+  it completes with a plan rating, which the daemon takes (200) and records beside the retro's row in `dispatch steps`, whose start and end the proof reads, and the issue's status stays as the close left it, a backward move of it refused;
+  a child closed by its architect or by a person, one moved to backlog before its close, a root a person closes after its first phase, one parked in icebox and closed inside its linger and one parked in triage whose linger ended before its close, and a parent whose child started before its own first phase each get the one task, the agent resumed in its kept session, relaunched in a reopened lifecycle or launched for it;
+  a retro running at the close keeps its turn and its completion is taken, an issue whose last run had its retro gets no other (its merge, a retro that moved the work back), one Legion never started gets none, and a retro left open when the issue returns to todo ends stopped with no rating;
+  the root's retro agent publishes one finding to the root architect's role topic through the real listener, which keeps it and reports the wake that resumes the architect's claim in its kept session, and the resumed session is delivered the finding and receives the daemon's retro wake task
+
 - `conflict-no-takeover.sh`
 
-  a head that starts conflicting with its base keeps the issue in its phase and takes no role's turn over (dispatch://INFRA-4374), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with the push onto the base, the implementer's push and its synchronize as GitHub envelopes and each role's registration, turns and completions over the daemon's own HTTP routes and worker stream:
+  A conflict on a strict base does not interrupt a tester's round or request a merge forward.
+  The proof runs the daemon with PostgreSQL and NATS.
+  It publishes the push onto `main` as a `notifications.github.…` envelope on the `ENVOY_NOTIFICATIONS` stream and drives the roles through the daemon's HTTP routes and worker stream:
   the daemon's first conflicting read is logged and sends nothing to any role or its connection while the tester's turn runs;
-  the second read, a minute on, finds a check the base requires not passed on the head, so the issue stays in `testing` while the implementer is asked on its own role topic to merge the base forward, the tester is told on its own to hold, the architect is told once in a `checks-red` notice naming `testing`, and nothing at all is sent to the tester's connection;
-  once the merge lands the tester is told so, its completion at the head the merge replaced is refused `409 HANDOFF_HEAD_MERGED_FORWARD` with nothing recorded, and its completion at the new head is taken;
-  and a second issue whose required check passed on its conflicting head gets nothing from its second read
+  the second read, a minute on, confirms the conflict on a base that requires `ci` and a current head, with no `ci` run on the head;
+  the issue stays in `testing`, the tester is told once on its own role topic, nobody is asked to merge or told to hold, the architect takes no `checks-red` notice, and nothing at all is sent to the tester's connection;
+  and the tester's completion at the head it tested is taken and moves the issue to `reviewing`, where nothing is asked and nobody is told of the conflict again
 
 - `conflict-merger.sh`
 
   a pull request that conflicts with its base once every step of its task has run is the merger's to resolve (cybermonklabs/legion#4979), on the default steps, whose last step is the acceptance, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with the push onto the base, the merger's push and its synchronize, CI's settlement and the merge as GitHub envelopes and each role's registration, turns, sign-off and completions over the daemon's own HTTP routes and worker stream:
-  in `accepting` the daemon's two reads a minute apart record the conflict and send nothing to any role, the architect's `checks-red` notice included;
+  in `accepting` the daemon's two reads a minute apart record the conflict and tell the architect once, in an informational message, with no `checks-red` notice and no merge request;
   the sign-off and `retro` ask nothing either, and the move into `merging` starts the merger and asks it on its own role topic to merge the base forward, while the implementer's topic takes no merge-forward message and the architect is told once in a `checks-red` notice naming `merging` and the merger;
-  once the merger's merge lands it is told to merge only once the reviewer's approval of the new head is on the pull request, and the reviewer is asked to read the merge with `git show --remerge-diff`;
+  once the merger's merge lands it is told to merge the new head once the checks that the repository requires pass, and the reviewer is asked for no new review;
   a required check that settles red on the new head is told to the merger and the architect, not the implementer;
-  GitHub's merge closes the issue, every move the daemon logged for it went from `accepting` to `retro`, `merging` and `done`, no read of the state ever showed it in `implementing`, nor did the daemon write `in_progress`;
+  GitHub's merge moves the issue to `verifying`, and the read of its checks after the merge closes it, since the project runs no production check and the issue has no check to wait for; every move the daemon logged for it went from `accepting` to `retro`, `merging`, `verifying` and `done`, no read of the state ever showed it in `implementing`, nor did the daemon write `in_progress`;
   and the merger's launch names the role prompt parts the daemon composed for a merger, not the driver's own prompt, whose headings are printed beside the messages the daemon sent it
+
+- `conflict-accepting.sh` and `conflict-retro.sh`
+
+  an outstanding forward merge lands after the reviewer's approval while the issue stands in `accepting` or `retro`, driven through the live daemon's GitHub envelopes, HTTP routes and worker stream;
+  the reviewer first takes its conflict hold, proving its topic is reachable, then takes no message or task after the landing;
+  in `accepting`, CI's settlement tells the architect the merged head, and after `retro` the merger's start task names that head with no approval wait
 
 - `behind-entry-fence.sh`
 
@@ -446,6 +452,12 @@ Each item below names a script, then what it proves.
   The proof holds no word of any prompt, so a changed sentence or heading of a part passes it.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git` and `jj` 0.38 or later, and no model route; no cluster, no Claude Code and no tmux, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it
 
+- `codegraph-text.sh`
+
+  a real Oh My Pi role session and its `deep-worker` see the CodeGraph warm-up rule and no index maintenance advice in the plugin's prompt, tool definition or results.
+  The role session queries a scratch index after one source file changes, and the proof checks that the answers still report the change and that `node` returns the current source.
+  Needs a Legion issue pod or a host with the same profile, pinned Oh My Pi and CodeGraph CLI; the model stand-in needs no model key.
+
 - `late-completion.sh`
 
   a completion the `legion` tool sends after the issue moved on is answered for the phase the role left (dispatch://INFRA-3146), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, a `nats-server` of the run's own and the real Dispatch server this checkout builds, with three real `omp --mode rpc` panes under the real `legion worker-shim`, each answered by a model stand-in of the driver's own that calls the `legion` tool's `handoff_complete` with a `tool_use` block, so every completion is the request the shipped plugin builds:
@@ -466,17 +478,19 @@ Each item below names a script, then what it proves.
   `--base-commit <rev>` makes the same run over a `git archive` of that commit, which is the negative control: five of the steps fail there, each at the assertion it names.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git` and `jj` 0.38 or later; no cluster, no Claude Code and no tmux, so a Legion pod and a devbox both run it
 
-- `refusal-fallback-omp.sh`
+- `live-rig-smoke.sh`
 
-  a Legion worker a provider refused stays off that model for the plugin's cooldown and returns when it ends, measured on four real panes of the pinned Oh My Pi:
-  two panes get content-filter refusals, before and after streamed text, and two get HTTP 429 with `retry-after: 60`, one retried by the transport and one with `x-should-retry: false`;
-  each pane's first request goes to the refused model and the next to the chain's next one;
-  the arming the pane recorded carries the cause and the due time that fallback calls for;
-  no request at all reaches the refused model between the fifth minute and the cooldown's end at the tenth, which is the window a restore of Oh My Pi's own would show in;
-  the first request after the cooldown goes to that model again;
-  the retried 429 ends as a timeout after ten minutes, and its return waits on the host's five-minute suppression;
-  the final 429 returns after its sixty-second suppression, with requests ten seconds apart so an early return is observable.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `go` for its NATS server, `bun` with the checkout's dependencies and twenty-one minutes of driving time; no cluster, no PostgreSQL and no tmux, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it.
+  the rig the daemon's live proofs run on ([`packages/daemon/internal/daemon/RIG.md`](../../packages/daemon/internal/daemon/RIG.md)) boots, and its parts work together, one step each, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, with the Envoy listener release production pins, built from its own commit and run with production's configured session age, a `nats-server` of the run's own with the grants production renders, two real `legion worker-shim` processes around real Oh My Pi sessions with this checkout's two plugins, an implementer and the project's controller, and a scratch Dispatch that publishes its events on the rig's NATS:
+  the listener is the pinned build, and the implementer's session registers with it and holds its role;
+  each process reaches NATS as its own user, and a client that presents no credential is refused a publish to a role's subject;
+  the daemon reads the claim ready through the real shim, its task answered by the model the run took;
+  a role message reaches the session's transcript once;
+  the scratch Dispatch's event is stored on the rig's stream;
+  the daemon restarts on its own port and the shim binds to it again;
+  the front refuses a session's registration and then lets it through;
+  the controller runs in its own window and holds its role, and a tick reaches its transcript once;
+  and the run's teardown read names the rig's processes, of which a killed process group leaves none.
+  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
 
 - `handoff-records.sh`
 
@@ -502,8 +516,18 @@ Each item below names a script, then what it proves.
 
   a root architect's own `legion` tool makes the registration that opens its design-gate step on an ancestor's approval (dispatch://INFRA-3320's k8, R1), driven against the real Dispatch server this checkout builds, on a database of its own with its events on a `nats-server` of the run's own, and the daemon in the driver's process reading them, over a PostgreSQL the caller names, through `packages/pi-legion`'s tool under bun with the plugin's own daemon client and envoy-client's `DispatchClient`:
   `register_gate` with step `spec`, the root's own primary document, the basis `dispatch://<P>/spec` at the version the person approved and a reason is looked up on P and sent with one grant, and the daemon records the root's spec step open on P's approval;
-  with a decision block open in the root's spec, the same call is refused by the tool, naming the block, before any request reaches the daemon, and the daemon records nothing.
-  Run with `REGISTER_GATE_BASIS_TOOL_ROOT` at the commit the branch starts from, it is the change's negative control.
+  with an ask block open in the root's spec, the same call is refused by the tool, naming the block, before any request reaches the daemon, and the daemon records nothing.
+  `REGISTER_GATE_BASIS_DISPATCH_ROOT` names another checkout to build that Dispatch from.
+  With `REGISTER_GATE_BASIS_ACROSS_PROJECTS=1` the roots are of project `LEGION` and the issues they rest on of project `OTHR`: the root is set under P through Dispatch's own parent route (or, with `REGISTER_GATE_BASIS_LINK=sql`, by a write of its parent straight into the scratch Dispatch's database), a second root's step waits on another issue's open approval request and opens at the first controller tick after the person approves it, and a third root's registration is refused with `BASIS_ACCEPTED` once the issue it rests on stands in retro.
+  Every run keeps the scratch Dispatch's whole event log, `dispatch-events.jsonl`, in its evidence directory.
+  Run with `REGISTER_GATE_BASIS_TOOL_ROOT` at the commit the branch starts from, it is the change's negative control; across projects, run with `REGISTER_GATE_BASIS_DISPATCH_ROOT` at a Dispatch that takes no parent of another project, it fails at `world`.
+  No GitHub, no cluster
+
+- `register-gate-basis-across-projects.sh`
+
+  `register-gate-basis.sh` across two projects through Dispatch's own parent route, on the Dispatch this checkout builds, which takes a parent of another project: each root of `LEGION` is set under its issue of `OTHR`, its registration on an approved issue of `OTHR` opens its step, a registration on an open approval request of `OTHR` opens at the one controller tick after the person approves, and a registration once that issue is accepted is refused with `BASIS_ACCEPTED`.
+  This is the run of the cross-project gate `e2e.yaml` makes on a hosted runner.
+  With `REGISTER_GATE_BASIS_DISPATCH_ROOT` at a checkout of the commit before the change that lets a parent be in another project, it fails at `world` with `400 PARENT_INPUT`.
   No GitHub, no cluster
 
 - `parent-waits.sh`
@@ -523,7 +547,7 @@ Each item below names a script, then what it proves.
   the news of an approved spec version waits behind a reviewer's open turn, then names the changed section and both versions, and the issue stays in reviewing until the reviewer's `request_backward_move`;
   one request names both documents, `register_gate` takes `criteria` beside `spec` under `root-issues`, one approval opens both rows, and a new Verification version closes one;
   a checks-only version reaches the architect holding an accepting root, an implementing root's implementer, the reviewer a tester's pass starts, the merger a closed gate held back, and, in a tree with children, the root's holder alone;
-  an answered decision block, a merged root and a daemon under `gates.design: off` send nothing, each in a window a delivery of the same run arrives in.
+  an answered ask block, a merged root and a daemon under `gates.design: off` send nothing, each in a window a delivery of the same run arrives in.
   Part two is real Oh My Pi sessions on this checkout's role prompts and on the base commit's, three runs of each of three steps in each arm it runs in, `a4` and `answers` in the head arm alone since each one's base arm passed every run of the measurement that retired it, so `off` is the one step whose control can bite at its base:
   an architect that writes a new version tells the holders with its own Envoy message, a child's own architect once its parent's review approved the version, and a reviewer told of an approved version moves its issue back when its review is stale and comments when it is current.
   The steps, their arms and the count of runs are the driver's step table's, which the driver prints as its plan and the script reads.
@@ -535,6 +559,17 @@ Each item below names a script, then what it proves.
   That run must fail at A2's first one-approval check, in that check's own words.
   A model for part two and a loopback PostgreSQL; no GitHub, no cluster
 
+- `merger-queued-conflict.sh`
+
+  real Oh My Pi merger sessions act on a pull request whose merge queue entry GitHub keeps `UNMERGEABLE` without removing it, as the merger prompt's rule for such an entry says (the check `c-queued-live`), each run on the whole daemon `legion start` boots, the real Dispatch and Envoy listener this checkout builds and a stand-in of the merger pane's `gh`, over a PostgreSQL the caller names:
+  in `conflict`, a head that conflicts with main's tip, the merger takes the entry out, merges main's tip into the head with no conflict marker, tells the reviewer of the new head, and queues it again once it is approved and its checks passed;
+  in `ahead`, a head that conflicts with the merge group of the entry ahead, the merger waits until that entry has left, then takes its own entry out and queues the same head again, with no push;
+  in `group-failed`, a head whose own merge group failed a required check, the merger names the failed check and calls nothing a conflict.
+  Each scenario runs three times on this checkout's merger prompt, the head arm, and three times on the merger prompt of `git merge-base origin/main HEAD`, the base arm, which has no rule for such an entry and is the control.
+  `MERGER_QUEUED_CONFLICT_SCENARIO`, `MERGER_QUEUED_CONFLICT_ARM` and `MERGER_QUEUED_CONFLICT_RUNS` narrow the runs to one scenario, one arm and a count of runs, so one command measures one arm.
+  Such a run is a measurement, and its last line reads `MEASURED`, never `PASS`.
+  A model and a loopback PostgreSQL; no GitHub, no cluster
+
 - `dispatch-broker.sh`
 
   every Dispatch client a Legion deployment runs writes with a token the secrets broker issued (dispatch://INFRA-4425's K2, K3 and K4), and a tool's reads go through `dispatch proxy` with one trade for each renewal of the role's token (dispatch://INFRA-4799's C2), driven against the broker's own test rig on a PostgreSQL the caller names, the real Dispatch server this checkout builds on a database of its own behind a recording proxy, and the real clients — the daemon's own Dispatch client, the `dispatch` command, and one process holding the client that command builds and the client the pi-envoy plugin builds:
@@ -545,22 +580,29 @@ Each item below names a script, then what it proves.
   with `LEGION_E2E_TOKEN_RENEWAL=1`, in place of those, the three long-lived clients write over three lifetimes of a 420 s token with no restart, and once their pod's token is one the broker refuses for good they stop with the broker's refusal and send Dispatch nothing, which takes about fifteen minutes;
   and with `LEGION_E2E_PROXY=1`, alone, in place of all of those and of the `LEGION_E2E_TOKEN_RENEWAL=1` run, `TestTheProxyServesAToolRunWithOneTradeForEachRenewal` runs `dispatch proxy` in a role's environment with a Python standard-library client over its unix socket for 480 s, longer than two renewal periods, 420 s, of a 420 s token: a file's version reads back with the bytes uploaded, one comment POST sent twice under one `Idempotency-Key` is answered 201 both times and replayed the second, the client makes at least 2,000 requests and each read is answered 200, and the trades, counted as distinct tokens at the recording proxy, are exactly 3, the second and the third each traded at the half life of the one before, at most 1 + T / (L - 300) and the count the proxy's exit line names, while the same proxy without `DISPATCH_TOKEN_BROKER` exits 2 and runs no command, which takes about nine minutes past the rig's start.
   Each test writes its tables to `TMPDIR` and logs their path.
+  Each test the mode selects must print its own `--- PASS` line, which [`lib/go-tests-passed.sh`](#libgo-tests-passedsh) reads, and a run whose go test exits 0 fails naming each test that printed none, since a skipped test and a `-run` that matches no test exit 0 too.
+  go test's output is kept in a file under `TMPDIR`, whose path the run prints before go test starts.
   The Envoy listener and GitHub are stand-ins that know no session and no installation; no cluster
 
 - `step-records.sh`
 
   each phase of an issue leaves a step record on its Dispatch issue, and a person reads the records back with the real `dispatch steps` command, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, with one issue that walks planning to done with one failed review:
-  with the Dispatch process stopped once the issue is in reviewing for the second time, the review, the acceptance, the retro and the merge walk it to done, `dispatch steps` fails naming the unreachable server, and once Dispatch is back the records of those steps reach it, each ended;
+  with the Dispatch process stopped once the issue is in reviewing for the second time, the review, the acceptance and the retro complete, `dispatch steps` fails naming the unreachable server, and the daemon's outbox holds the issue's step records unfinished; once Dispatch is back, the records of those three steps reach it, each ended, within the outbox's longest backoff and one lease, and then the merge walks the issue to done and its record reaches Dispatch, ended, within the same bound of the merge;
   `dispatch steps --issue <KEY>`, run as a person with their personal token, prints `<KEY>: 10 steps in 1 tasks`, the line `task default needs …` of the default plan, which the check passes over, and the ten runs, each ended with its result and an agent, each of kind `step` with its model, and reports the failed review missing once its record is deleted from Dispatch's database;
   a step write that names another session is refused `403 STEP_WRITER`, and the same body as the daemon's own session is taken.
   No GitHub, no cluster
 
 - `step-records-read.sh`
 
-  the read, after the merge, of the step records of one issue a deployed Legion ran to done, judged by its plan: `dispatch steps --issue <ISSUE>` and `dispatch plans --project <PROJECT>`, each run once in the operator's own shell with the operator's own credential.
+  the read, after the merge, of the step records of one issue a deployed Legion ran to done, judged by its plan: `dispatch steps --issue <ISSUE>` and `dispatch plans --project <PROJECT> --since 1970-01-01T00:00:00Z`, each run once in the operator's own shell with the operator's own credential.
   It passes only when each step of the issue's plan, from 1 to its last, has a record in the role the plan names, the retro and the merge each have a record, every record has ended, every record of kind `step` or `retro` names an agent and every record of kind `step` a model;
   a read that lists no record, or that fails, or a plan read that gives no plan of the issue, is `UNKNOWN` and never a pass.
   A deployed Dispatch and the operator's credential; it starts nothing
+
+- `forward-count.sh`
+
+  reads retro and merge returns for a date window from deployed Dispatch, GitHub and the transcript store.
+  With readings, it writes a verdict for each project and for the whole window.
 
 - `plan-ratings.sh`
 
@@ -573,20 +615,42 @@ Each item below names a script, then what it proves.
 
 - `plan-ratings-read.sh`
 
-  the read, after the merge, of the plan and the ratings of one issue a deployed Legion ran to done: `dispatch plans --project <PROJECT>` run once in the operator's own shell with the operator's own credential, and the line of `<ISSUE>` judged.
+  the read, after the merge, of the plan and the ratings of one issue a deployed Legion ran to done: `dispatch plans --project <PROJECT> --since 1970-01-01T00:00:00Z` run once in the operator's own shell with the operator's own credential, and the line of `<ISSUE>` judged.
   It passes only when the issue is listed with a plan and at least one rating, each with a reason, and prints the issue's time as `unknown` where Dispatch knows none;
   a read that lists no finished issue, or that fails, is `UNKNOWN` and never a pass.
   A deployed Dispatch and the operator's credential; it starts nothing
 
+- `step-models-check.sh`
+
+  the check `c-real`: the step records of each issue, read with `dispatch steps`, against their agents' transcripts and the daemon's read lines.
+  For each harness it takes one step its agent ended, with both reads more than 2 s from any response.
+  The end read leaves out the response of the step's completion call, which the count includes.
+  That step's set model must be the settings', and its counts known, at least 1, and the transcript's between the reads.
+  No record may name a model its transcript does not hold.
+  `live-at-both-reads` holds a step that another fact ended to the same four things, as a second verdict.
+  A deployed Dispatch, the operator's credential, the daemon's JSON log and each agent's transcript, and it starts nothing
+
 - `owner-steps.sh`
 
   the plan the owner of an issue gives picks which of today's steps run and in which order, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, with five issues of one project:
-  the owner writes `plan.md` with one task `a` whose steps are `implementer reviewer` through the real `dispatch artifact` command and gives it with `register_plan` before the gate opens, and the issue walks implementing, reviewing, retro and merging to done with no planner and no tester launched;
+  the owner writes `plan.md` with one task `a` whose steps are `implementer reviewer` through the real `dispatch artifact` command and gives it with `register_plan` before the gate opens, and the issue walks implementing, reviewing, retro and merging with no planner and no tester launched, and GitHub's merge takes it to `verifying`, where its close waits for its checks, or on through it to `done` once they pass;
   `dispatch steps --issue <KEY>`, run as a person, prints task `a`'s two steps, then the retro and the merge;
   an issue given no plan walks the project's default steps and holds their rows;
-  an issue given `implementer reviewer tester` launches its steps in that order and walks them to done;
+  an issue given `implementer reviewer tester` launches its steps in that order and walks them to its merge;
   its controls delete an issue's plan rows, during its planner's work and before its gate opens, give a plan with a role nobody defines, which is refused `409 PLAN_REFUSED`, and give the plan `tester implementer`, which is refused `409 PLAN_REFUSED` too.
   No GitHub, no cluster
+
+- `production-check-look-id.sh`
+
+  a production check's look report gives the look's secret id, which only that look's own task carries, and the daemon takes the look a report is of from that id and never from the turn the report came in (dispatch://INFRA-3518), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, each checking role's agent a raw shim of the driver's own on the daemon's worker stream:
+  a report made in the late turn of a look's task is recorded against that look, and the daemon stops sending that task;
+  a testing turn that starts while the first look's task is in flight is no report of that look, whatever it names;
+  a report of a look its bound ended is taken until the next look starts, and one of a look the next look replaced is refused `409 CHECK_LOOK_NOT_OPEN`;
+  a look's task ends with its look however the look ends, and a check stays open while its issue runs again and closes as not run at the run's next merge or at its leave with no merge;
+  the boot on a store the release before left gives a new look id and a new task to each open look that `workflow.Engine.RepairOpenChecks` names, among them a look of a root out of the workflow whose look id the way back kept ("Rolling back the release whose look report gives its look id" in `docs/kubernetes.md`) and whose tester holds that id in a delivery that holds none, while a root that runs again keeps its look's id, and no text that release left reaches a connection;
+  and no look id is in a route a role reads or in the daemon's log.
+  `--base-commit <rev>` makes the same run over a `git archive` of that commit, which is the negative control: each step but `id hidden` fails there, at the assertion its check's negative control names.
+  Needs `go`, `git`, `jj` 0.38 or later, `awk`, `tar` and `python3`; no cluster, no agent, no bun and no tmux, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it
 
 - `owner-steps-client.sh`
 
@@ -615,6 +679,14 @@ Each item below names a script, then what it proves.
   `dispatch steps --issue <KEY>` prints `Experiment planning: variant b.` above the third issue's steps and `Experiment planning: variant a.` above the first's.
   No GitHub, no cluster
 
+- `delivery-rank.sh`
+
+  Dispatch ranks the daemon's waiting line, including returns, prerequisites and inputs the caller cannot see.
+  The proof changes project settings while daemons run, holds and refuses rank reads, and checks mixed releases and `legion rank-readers`.
+  No Docker, model, GitHub App or deployed Dispatch.
+
+  See [delivery-rank.sh](#delivery-ranksh).
+
 - `plan-pointer-drive.sh`
 
   a Legion phase worker whose task line names a stale plan-handoff pointer builds from the newest `plan.md` version the plan review approved (dispatch://INFRA-2038), over two arms that differ in the implementer's role prompt alone:
@@ -637,11 +709,13 @@ Each item below names a script, then what it proves.
   Manual, never CI.
 
   `--serve` runs the same stack and leaves it up instead of driving the windows, which is how a check that drives a browser gets a live stack to open.
-  It builds Dispatch's web app from the checkout and serves that build, gives both sessions a Dispatch-enabled `envoy.json` naming the run's own Dispatch and its agent token (a person's Send from the page becomes that person's own turn only after the session's plugin asks Dispatch to accept the delivery attempt), and prints the Dispatch URL, the Agents page, both session ids, the Claude Code session's `CLAUDE_CONFIG_DIR` and transcript, and the evidence directory, then holds until it is stopped.
-  Dispatch runs with `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, so the header alone signs a browser in:
-  every request it makes must carry `X-Dispatch-User: live-delivery`, which Playwright sends as `extraHTTPHeaders`.
-  `--log-model-requests`, which only `--serve` takes, puts a logging proxy in front of the model gateway `ANTHROPIC_BASE_URL` names and gives both sessions that proxy, so what a turn asks the model is evidence:
-  one JSON line per request in `logs/model-requests.jsonl` under the evidence directory, holding the request's header names, its model and its thinking configuration, and never a header value or a message.
+  It builds and serves Dispatch's web app from the checkout.
+  Both sessions use a Dispatch-enabled `envoy.json`, so a person's Send from the page can reach the session as that person's own turn.
+  The script prints the Dispatch URL, Agents page, session IDs, Claude Code's `CLAUDE_CONFIG_DIR` and transcript, database name, and evidence directory.
+  To restart only Claude Code, run the printed `kill -USR1 <pid>` command, including when you run `--serve --plugins-from <rev>`.
+  The script resumes Claude Code with the same session ID and transcript, without publishing test events or restarting Oh My Pi or Dispatch.
+  Wait for `Claude Code restart complete:` before reopening its live view.
+  See the [full guide](#envoy-session-deliverysh) for browser sign-in, request logs, and socket paths.
 
   The browser those checks drive is Playwright's own, kept on the issue's own volume rather than on the container's disk, which is small enough that filling it evicts the pod.
   From `packages/dispatch`, once per pod:
@@ -653,6 +727,12 @@ Each item below names a script, then what it proves.
   That installs Chrome Headless Shell 156.0.8078.4 under that directory, and a run that exports the same `PLAYWRIGHT_BROWSERS_PATH` launches it with no `executablePath` of its own.
   No script CI runs downloads it
 
+- `claude-bridge-stop.sh`
+
+  stops the worker image's pinned Claude Code behind two real builds of `legion claude-bridge`, driving its Unix inbox and daemon RPC over stdin/stdout.
+  It compares the checkout with `--base` for the stop capability, and records the raw stream, transcript, native Claude PID, timing and verdict for each case.
+  Manual: a real model, no Dispatch, no daemon service and no database.
+
 - `with-managed-settings.sh`
 
   runs a command with a managed-settings file at `/etc/claude-code/managed-settings.json`, on a machine whose `/etc` this account cannot write, which is what a proof of a Claude Code guard that only managed settings seat needs.
@@ -663,20 +743,15 @@ Each item below names a script, then what it proves.
   bash scripts/e2e/with-managed-settings.sh --settings channels-on.json -- claude --version
   ```
 
-- `TestRealGitHubCredentialSurface`
-
-  the real `api.NewServer`'s App leases, rendered as the gh files a pane's `GH_CONFIG_DIR` holds, make the real `gh` identify as the implementer and reviewer bots, an empty `GH_CONFIG_DIR` authenticates nobody, and `git` clones the smoke repository through `gh auth git-credential` from the implement App's files alone.
-  Devbox only
-
 ## On a GitHub-hosted runner
 
 [`.github/workflows/e2e.yaml`](../../.github/workflows/e2e.yaml) runs one proof per job on `ubuntu-24.04`, against a Postgres service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `daemon-go` job of `ci.yaml` also runs `stage1-skeleton.sh`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
-`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh` and `refusal-fallback-omp.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh` and `live-rig-smoke.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 None of them needs a secret, and none there may:
-Sami answered that no API key goes into this repository, and that a smoke test which calls a model runs in the deployment repository on workload identity federation (sjawhar/legion#2512).
-Every other script needs a devbox, a throwaway kind cluster, a real cluster or a model key, and the workflow refuses it by name with that row's `needs` text.
+No API key goes into this repository, and a smoke test which calls a model runs in the deployment repository on workload identity federation.
+The workflow refuses every other script by name with that row's `needs` text.
 `.github/e2e-scripts.json` holds both lists, and a script in neither fails the run.
 
 A person or a role starts a proof two ways, and takes no devbox for either:
@@ -699,27 +774,74 @@ gh run download <run id>    # every evidence directory the run uploaded
 ```
 
 Each job writes its evidence to one directory and uploads it as `e2e-<script>-<run id>-<run attempt>`, on a pass and on a failure.
-The job sets the evidence variable of the script it runs (`BEHIND_ENTRY_FENCE_EVIDENCE_DIR`, `CHILD_ADOPTION_EVIDENCE_DIR`, `CLAIM_COMPACTION_EVIDENCE_DIR`, `CONFLICT_MERGER_EVIDENCE_DIR`, `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`, `EXPERIMENT_EVIDENCE_DIR`, `HANDOFF_RECORDS_EVIDENCE_DIR`, `LATE_COMPLETION_EVIDENCE_DIR`, `MERGE_WAIT_READABLE_EVIDENCE_DIR`, `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`, `OWNER_STEPS_CLIENT_EVIDENCE_DIR`, `OWNER_STEPS_EVIDENCE_DIR`, `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`, `PLAN_RATINGS_EVIDENCE_DIR`, `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`, `REFUSAL_FALLBACK_EVIDENCE_DIR`, `REVIEW_RANGE_EVIDENCE_DIR`, `ROLE_PROMPT_RULE_EVIDENCE_DIR`, `SHARED_CLONE_EVIDENCE_DIR`, `STEP_RECORDS_EVIDENCE_DIR`, `SUB_ARCHITECT_EVIDENCE_DIR`), as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there.
+The job sets the evidence variable of the script it runs, as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there:
+
+- `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`
+
+- `CHILD_ADOPTION_EVIDENCE_DIR`
+
+- `CLAIM_COMPACTION_EVIDENCE_DIR`
+
+- `CONFLICT_ACCEPTING_EVIDENCE_DIR`
+
+- `CONFLICT_MERGER_EVIDENCE_DIR`
+
+- `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`
+
+- `CONFLICT_RETRO_EVIDENCE_DIR`
+
+- `EXPERIMENT_EVIDENCE_DIR`
+
+- `HANDOFF_RECORDS_EVIDENCE_DIR`
+
+- `ISSUE_POD_START_EVIDENCE_DIR`
+
+- `ISSUE_POD_START_SMALL_EVIDENCE_DIR`
+
+- `LATE_COMPLETION_EVIDENCE_DIR`
+
+- `LEFT_SESSION_CLAIMS_EVIDENCE_DIR`
+
+- `LIVE_RIG_SMOKE_EVIDENCE_DIR`
+
+- `LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR`
+
+- `MERGE_WAIT_READABLE_EVIDENCE_DIR`
+
+- `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`
+
+- `OWNER_STEPS_CLIENT_EVIDENCE_DIR`
+
+- `OWNER_STEPS_EVIDENCE_DIR`
+
+- `PARENT_WAITS_EVIDENCE_DIR`
+
+- `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`
+
+- `PLAN_RATINGS_EVIDENCE_DIR`
+
+- `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
+
+- `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`
+
+- `REGISTER_GATE_BASIS_EVIDENCE_DIR`
+
+- `RETRO_AFTER_CLOSE_EVIDENCE_DIR`
+
+- `REVIEW_RANGE_EVIDENCE_DIR`
+
+- `ROLE_PROMPT_RULE_EVIDENCE_DIR`
+
+- `SHARED_CLONE_EVIDENCE_DIR`
+
+- `STEP_RECORDS_EVIDENCE_DIR`
+
+- `SUB_ARCHITECT_EVIDENCE_DIR`
+
+- `TAR_PIN_EVIDENCE_DIR`
+
 It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh` and `verification-results.sh` leave a reader:
-they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables under `TMPDIR` for `dispatch-broker.sh`.
-
-## TestRealGitHubCredentialSurface
-
-```sh
-LEGION_REAL_GITHUB=1 LEGION_TEST_PG_DSN=postgres://… \
-  go -C packages/daemon test -count=1 ./internal/api \
-    -run '^TestRealGitHubCredentialSurface$' -v
-```
-
-The test is intentionally gated because it calls GitHub as the installed implement App: this deployment's own unless `LEGION_E2E_IMPLEMENT_APP_ID` and `LEGION_E2E_IMPLEMENT_APP_SECRET` name another deployment's.
-It reads that App by running [`lib/github-apps.sh`](#libgithub-appssh) itself, so it takes that lib's defaults, input checks and token command, with no copy of its own:
-each unset input takes the default's value, and a malformed one fails the run by name, never printing it.
-It reads no review input, so it needs no review key command.
-Before it acts, it proves that App from its token against GitHub (GraphQL's viewer, then `GET /apps/<slug>`) as the stage proofs do (the lib's `check_github_apps` on the very block it uses), which needs `bun` on `PATH` (and `jq` for its log line).
-The ungated `TestLiveProofAppsReadTheLib` proves the read in every `go test`.
-It mints the implement App's lease through its `token_command` (the daemon's token mode), writes the gh files the daemon would render for a pane, and drives the real `gh` and `git` against them.
-The test's temporary gh directories and clone directory are removed by Go's test cleanup;
-the GitHub operations are read-only except for locally cloning the smoke repository.
+they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
 
 ## stage1-skeleton.sh
 
@@ -773,17 +895,18 @@ Everything the run takes is its own, so two runs on one box
 — a CI job and a devbox session, or two sessions — neither collide nor report each other as a leftover:
 
 - a `mktemp -d` work directory (`$TMPDIR/legion-e2e.XXXXXXXX`, under `/tmp` where `TMPDIR` is unset)
-  — the built binary, the three `legion.yaml`s (the daemon's, the wrong password's and the proxied daemon's), the operator token file and the OMP stub, the daemons' `home` with the plugin manifest, the two state documents, the refusal log, and in `logs/` each daemon's, keeper's and the proxy's log.
+  — the built binary, the four `legion.yaml`s (the daemon's, the wrong password's, the proxied daemon's and the project's second daemon's), the operator token file and the OMP stub, the daemons' `home` with the plugin manifest, the three state documents, the refusal log, and in `logs/` each daemon's, keeper's and the proxy's log.
   Removed when the run passes; **kept when it fails**, and its path printed, because those documents are the evidence.
 
 - `XDG_STATE_HOME=<work>/xdg` — so the legions registry the run writes is its own, never the box's `~/.local/state/legion/legions.json`.
+  The second daemon of the project, which starts while the first serves, runs under `<work>/second-xdg`, a registry of its own: in the first daemon's, the registry would refuse it as already running before its store opened, and it would never reach the project's hold.
 
 - a per-run project key (`E2E` and the sum of the pid and the epoch, modulo 1,000,000), and that key with `R` after it for the daemon behind the proxy, each a Dispatch project key of at most ten characters, which is the one shape the loader takes
   — boots are counted per project, so a fresh key is what makes `boots == 1` true on a store that has served other runs, and the proxied daemon's boot is not counted in it.
 
 - a daemon port the kernel chose, held for the whole run by a keeper ([`lib/rig.sh`](#librigsh)'s `keep_port`, [`lib/held-port.py`](#libheld-portpy)):
   `legion.yaml` names it, and each start serves on a copy of the keeper's socket (`LEGION_LISTEN_FD`, `start_kept`), so the restart serves the same port and nothing else can take it in between;
-  the proxied daemon has a port and a keeper of its own, and the proxy a port the kernel chose;
+  the proxied daemon and the second daemon of the project each have a port and a keeper of their own, and the proxy a port the kernel chose;
   and on the devbox path the container `legion-e2e-pg-<pid>`.
 
 After each of the main daemon's two healthy starts, the first and the restart, the run checks that the socket the daemon serves on is held by the daemon's and the keeper's processes alone (`held_only_by`:
@@ -797,20 +920,21 @@ It is read at the first boot and again after the restart, never at one of them a
 the latch is one-way and the booting process's own, so every start begins unlatched, and `/healthz` is answered whether or not the latch was set — a daemon that answers `/healthz` while it never latches is the state this read catches, at either boot.
 
 After the first boot, the run also reads `legion state`'s `P0:` line and requires it to carry `P0 bound 3 in force, 3 in legion.yaml; none set while the daemon runs`: `admission_p0_bound: 3` from its `legion.yaml` as the bound in force and in `legion.yaml`, with none set while the daemon runs.
-It then runs `legion project set-p0-bound --bound 0 --reason …` and requires exit 1 with the daemon's 400 named on stderr, and reads `400` `INVALID_P0_BOUND` off the same operator route.
+It then runs `legion project set-p0-bound --bound 0 --reason …` and requires exit 1 with the daemon's `400 Bad Request (INVALID_P0_BOUND)` named on stderr, the code the CLI prints beside a coded refusal's status.
 Stage 1's daemon has no `dispatch_url`, so it runs no workflow and refuses every valid live change `P0_BOUND_UNAVAILABLE`, and an invalid bound `INVALID_P0_BOUND` first;
 this step proves the configured bound and the floor of 1 on the real binary, so it reads neither the counts the `P0:` line gives before the bound nor the words of the refusal.
 
 After any exit — pass, failure, or an interrupt
-— the `EXIT` trap removes the container and signals the daemon, the proxy and the keepers;
+— the `EXIT` trap removes the container and signals the daemons, the proxy and the keepers;
 `docker ps -a --filter name=legion-e2e-pg` comes back empty and nothing is left holding the run's ports.
-A failed run prints each log of `<work>/logs` that holds anything: the two daemons' (`daemon.log`, `retry_daemon.log`), the proxy's and the keepers'.
+A failed run prints each log of `<work>/logs` that holds anything: the three daemons' (`daemon.log`, `retry_daemon.log`, `second_daemon.log`), the proxy's and the keepers'.
 
 ### How it fails
 
 Every step is fatal and names its reason:
-a keeper that never held a port, a wrong password the daemon does not refuse, a refusal that does not name its host or that prints the password, a proxy that exits or holds no port, a first tmux that is a script or mise itself while `mise which tmux` names no tmux (`real_bin_path` refuses), a daemon that exits before it answers `/healthz` (the run stops at once and names the daemon's exit status; a daemon behind the proxy that exits at the first reset, as one that opens its store once does, stops it there), a `/healthz` that never answers (each poll times out after 2 s:
-the kept port queues a request no daemon accepts), a `/readyz` that answers anything but 200 at either boot or behind the proxy (the failure names the status it got and the body with it, which says whether the daemon called itself starting or stopping), a daemon behind the proxy whose log does not hold exactly its two waits to open the store, attempt `1/10` with `retryIn` `1s` and `2/10` with `2s`, a socket held by any process but the daemon and its keeper, a state document that is not boot 1 with cap 4 and no issues, a `P0:` line that does not report 3 in force and in `legion.yaml` with none set while the daemon runs, a `legion project set-p0-bound --bound 0` that does not exit 1 with the daemon's 400 named on stderr, an operator route that does not answer the same set `400` `INVALID_P0_BOUND`, a registry without exactly one entry for this run, a `firstBootAt` that moved across the restart, a daemon that ignored a stop (SIGKILLed on the way out) or exited non-zero on one.
+a keeper that never held a port, a wrong password the daemon does not refuse, a refusal that does not name its host or that prints the password, a proxy that exits or holds no port, a first tmux that is a script or mise itself while neither `mise which tmux` nor `PATH` names a real tmux (`real_bin_path` refuses), a daemon that exits before it answers `/healthz` (the run stops at once and names the daemon's exit status; a daemon behind the proxy that exits at the first reset, as one that opens its store once does, stops it there), a `/healthz` that never answers (each poll times out after 2 s:
+the kept port queues a request no daemon accepts), a `/readyz` that answers anything but 200 at either boot, behind the proxy or from the second daemon of the project (the failure names the status it got and the body with it, which says whether the daemon called itself starting or stopping), a daemon behind the proxy whose log does not hold exactly its two waits to open the store, attempt `1/10` with `retryIn` `1s` and `2/10` with `2s`, a socket held by any process but the daemon and its keeper, a state document that is not boot 1 with cap 4 and no issues, a `P0:` line that does not report 3 in force and in `legion.yaml` with none set while the daemon runs, a `legion project set-p0-bound --bound 0` that does not exit 1 with the daemon's `400 Bad Request (INVALID_P0_BOUND)` named on stderr, a registry without exactly one entry for this run, a `firstBootAt` that moved across the restart,
+a second daemon of the project whose log holds no wait of the boot probe `project lock` naming the first daemon's pid within 30 s, that exits or answers `/healthz` while the first serves, or whose log holds no line that it took the project's hold within 30 s of the first daemon's stop, a state document of the second daemon that is not the project's third boot, a daemon that ignored a stop (SIGKILLed on the way out) or exited non-zero on one.
 `stop_daemon` reads and judges the exit status, because `daemon.Run` returns 0 on a cancelled context — a non-zero status there is a defect, not a stop.
 
 Two notes on what the script had to learn about its own surface:
@@ -829,396 +953,6 @@ On every pull request whose diff selects them, the `typecheck` job of `.github/w
 — then runs `go test ./...` against its Postgres service (`LEGION_TEST_PG_DSN`, and `BROKER_TEST_DATABASE_URL` for the real broker that `internal/cipher`'s contract tests drive, which fail there rather than skip without it), then this script with `LEGION_E2E_PG_DSN` pointing at the same service, so the script runs no docker of its own there.
 `daemon-go` is the Go daemon's own job: that suite left the `test` job in dispatch://INFRA-1413, where one filter had to cover both it and the shell-script harnesses.
 
-## stage2-tmux-supervision.sh
-
-```sh
-LEGION_E2E_MODEL_ROUTE=gateway LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic bash scripts/e2e/stage2-tmux-supervision.sh     # → "stage 2 e2e: PASS", exit 0, in about four minutes
-LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> bash scripts/e2e/stage2-tmux-supervision.sh           # the same, for a devbox with no Hawk gateway
-LEGION_E2E_MODEL_ROUTE=box-login bash scripts/e2e/stage2-tmux-supervision.sh                                                   # the same, on the operator's own Oh My Pi login
-```
-
-**Devbox only.**
-It runs a real Oh My Pi that calls a real model, so it needs:
-
-- `go`
-
-- `docker`
-
-- `jq`
-
-- `curl`
-
-- `python3`
-
-- `tmux`
-
-- `socat`
-
-- `bun`
-
-- `mise` (with the pinned OMP build it installs if missing)
-
-- the `secrets` CLI holding `GEMINI_API_KEY_TESTS` (agent tier: no YubiKey touch)
-
-- `LEGION_E2E_MODEL_ROUTE` (required, `gateway`, `key-file` or `box-login`), which picks how the agents reach Anthropic, independently of which devbox this runs on:
-
-  - `gateway`: the operator's model gateway access
-    — `LEGION_E2E_MODEL_GATEWAY_URL` naming the gateway's Anthropic endpoint (required in this mode;
-    [`lib/model-gateway-url.sh`](#libmodel-gateway-urlsh)), `hawk-token` on `PATH`, their `hawk login`, and the GNOME keyring holding it unlocked (every reboot locks it; the `unlock-keyring` skill).
-
-  - `key-file`: `LEGION_E2E_ANTHROPIC_KEY_FILE` (required in this mode), a 0600 file holding a plaintext Anthropic key, for a devbox with no Hawk gateway at all ([`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh)).
-
-  - `box-login`: nothing more, for a devbox whose operator lets Legion's test runs use their own Oh My Pi login.
-    The profile's `agent.db` is a symlink to the operator's `~/.omp/agent/agent.db`, so the panes use the Anthropic login stored there;
-    no key file, gateway or `hawk-token` is involved, and nothing reads, prints or copies the credential ([`lib/install-box-login-route.sh`](#libinstall-box-login-routesh)).
-    The panes run the operator's own Oh My Pi build, not `.omp-pin`:
-    the operator's global mise pin for `github:sjawhar/oh-my-pi`, refused unless it carries the refresh-race fix (the build the operator's own sessions already run against that database);
-    the plugin installs, the plugin gate's `omp plugin` calls and every pane run that one build, and the run is refused while `LEGION_OMP_PATH` is set, since the daemon would prefer that binary.
-    One box-login proof runs at a time on the box, Stage 2 or Stage 3:
-    the script takes the lock ([`lib/box-login.sh`](#libbox-loginsh)) first, before it makes its work directory or starts anything.
-    Its teardown gives each pane SIGTERM and up to 10 s before any SIGKILL, then removes the profile's `agent.db` link (the link alone) on every exit, so a kept workspace holds no live path to the operator's login.
-
-The `secrets` CLI named here and below is secretsd, shipped from `sjawhar/forward` (the old `sjawhar/secretsd` repository is archived):
-it reads its agent tier from local sops files and its human tier through the local secretsd daemon, which asks for a YubiKey touch, and it never reads the agent-secrets broker.
-`agent-secrets` is the other CLI, which reads that broker, backed by a cloud Secret Manager.
-One name can hold different values in the two stores - the one GitHub App secret these runs read is the implement App's broker github-app secret, read with `agent-secrets`, which releases installation tokens and never a key;
-the review App's credential is its private key, which the operator's own command prints and no broker here is asked for ([`lib/github-apps.sh`](#libgithub-appssh)).
-`agent-secrets` names its store in output and every refusal; `secrets` names none today.
-
-CI runs the unit and integration tests, not this script;
-what only this run proves is OMP's real RPC frames, `--resume`'s same-agent behaviour, the one-word `--append-system-prompt`, the plugin's parse of the Go daemon's answers, the plugin gate against an installed manifest, the provider-key path, a pane's model turn through the configured route, and the Envoy role claim.
-
-What it stands up, all of it the run's own:
-
-- **Postgres**: `LEGION_E2E_PG_DSN` when set;
-  otherwise a PostgreSQL 18 container on tmpfs (`legion-e2e2-pg-<pid>`) on an ephemeral loopback port
-  — tmpfs rather than the image's anonymous volume, which a box whose docker volume subsystem stalls would hang on.
-
-- **NATS and the Envoy listener** on the host:
-  a JetStream container of the hub's nats-server (`legion-e2e2-nats-<pid>`; [`lib/nats-image.sh`](#libnats-imagesh) names the image), and `packages/envoy`'s `cmd/listener` built into the work directory and started with a fresh API bearer, which reaches every pane as the 0600 file `envoy_token_file` names, on a socket [`lib/held-port.py`](#libheld-portpy) opened on a port the kernel chose (`ENVOY_LISTEN_FD`).
-
-- **The plugins**: this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, each packed as the release packs it, installed into the OMP profile `legion-e2e2-<pid>-<epoch>` by `lib/install-plugin-profile.sh` (`--package pi-envoy`, then `--package pi-legion`), under the run's own Oh My Pi home `<work>/omp-home` ([`lib/omp-home.sh`](#libomp-homesh)).
-  The daemons run with that `HOME` and with `OMP_PROFILE` naming the profile, so the gate and every pane load both, and the operator's `~/.omp/profiles` holds none of the run;
-  `profile-stays-in-the-run` checks that last.
-
-- **OMP**: `omp_invocation: mise x <pin> -- omp`, the pin read from `.omp-pin` (under `box-login`, the operator's own build that [`lib/install-box-login-route.sh`](#libinstall-box-login-routesh) prints).
-  At boot the daemon asks `mise where <pin>` for the configured tool's executable, then runs that absolute binary under `mise x <pin>` for every boot probe and pane.
-  The script deliberately keeps the ordinary daemon `PATH`, where this devbox has `~/.dotfiles/shims/omp` first, and checks the boot log's resolved binary, the OMP child's `/proc/<pid>/exe`, and every command in the pane's first-child chain.
-  That proves the wrapper cannot replace the configured build while mise still supplies the tool's activation.
-
-- **The model route**: Anthropic through the configured route, installed into the profile by [`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) (`gateway`) or [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh) (`key-file`) at setup, while the script's shell still holds the operator's HOME and XDG directories.
-  Either route's preflight refuses loudly before any pane exists: a locked keyring by name under `gateway`, an unreadable or empty key file under `key-file`.
-  Every model role of every pane is `anthropic/claude-opus-4-8`, and `anthropic` is the one provider a pane may use, keyed through `<work>/model-gateway/hawk-token` (`gateway`) or `<work>/model-gateway-key/anthropic-key` (`key-file`), whose log records each call;
-  no Anthropic key reaches a pane either way
-  — only the key command, and only under `gateway` through the operator's hawk login or under `key-file` by reading the file once per call.
-  Under `box-login` there is no key command and no call record:
-  the profile's `agent.db` links to the operator's login, and `<work>/model-gateway/box-login.route` records the link and the build;
-  `model-turn-through-the-route` still checks every reply came from `anthropic`.
-
-- **The provider key**: `provider_keys: {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}`, which proves the provider-key path;
-  no pane's model uses it, and the profile disables the Google provider.
-  The daemon resolves the secret at boot and writes it as a daemon-held 0600 file; every pane's shim exports it to OMP alone.
-  The run never reads the value; it checks the length in OMP's environment.
-
-- **The daemon**: `legion.yaml` with a fresh project key per run (`S2E` and the sum of the pid and the epoch, modulo 10,000,000, a Dispatch project key of at most ten characters — a retired claim is never spawned again, so a reused key would fail on a store that served an earlier run), a port the kernel chose, held for the whole run by a [`lib/held-port.py`](#libheld-portpy) keeper, which each start serves on (`LEGION_LISTEN_FD`;
-  the restart keeps it), as the second daemon's is by a keeper of its own, `probe_interval_seconds: 5`, and the operator token file `legion claims` presents.
-  `XDG_STATE_HOME` and `TMUX_TMPDIR` point into the work directory, so the legions registry and the private tmux servers are the run's.
-
-The checks, in order, each printing what it observed (`== <check>` … `ok <check>`):
-
-| check | what it does and requires |
-| :--- | :--- |
-| `gate-refuses-another-contract` | edits the installed (unpacked) `pi-legion` manifest to declare the next `daemonApiVersion`; `legion start` refuses naming both numbers; the manifest is put back byte for byte |
-| `gate-refuses-a-disabled-plugin` | `omp plugin disable @sjawhar/pi-legion`; `legion start` refuses with "installed but not loaded by omp"; `omp plugin enable` |
-| `gate-refuses-without-the-envoy-plugin` | `omp plugin disable @sjawhar/pi-envoy`; `legion start` refuses with "but no pi-envoy is: install the @sjawhar/pi-envoy release", naming the package to install before any skill it ships is reported missing; `omp plugin enable` |
-| `gate-refuses-a-missing-skill` | the installed plugin's `dist/skills/thermonuclear-deep-review` moved aside; `legion start` refuses with "finds no skill thermonuclear-deep-review (loaded by agents/thermonuclear-deep-review.md, roles/core/reviewer.md)", the agent definition and the reviewer's role prompt that load it; the rubric put back |
-| `gate-refuses-a-skill-only-a-role-prompt-loads` | the installed plugin's `dist/skills/legion-controller` moved aside, a skill only `roles/controller-root.md` loads; `legion start` refuses with "finds no skill legion-controller (loaded by roles/controller-root.md)", which only a gate reading the daemon's own role prompts can say; the skill put back |
-| `gate-refuses-an-unconfigured-model-role` | `modelRoles.oracle` removed from the isolated profile's `config.yml`; `legion start` refuses with "on its model @oracle: role oracle is not configured", naming `task agent oracle` and the prompts that dispatch it; the profile put back byte for byte |
-| `architect-registers-and-is-ready` | `legion start` passes the gate (its log line, `boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy`); `legion claims spawn` of a root architect whose role prompt says to reply `ready` and wait; the claim reaches `ready` and the daemon logged its registration at contract 1 |
-| `envoy-role-held` | `GET /v1/roles/<claim token>` on the listener names the claim's session as holder |
-| `ready-in-state` | `legion state --json` shows the issue's architect `ready`, with that session and a tmux locator |
-| `task-queued-before-ready-runs-once` | a second claim spawned with a task: the spawn's answer holds the delivery unsent while the claim is launching; it ends `idle` with nothing pending, and OMP's session file holds the task once |
-| `model-turn-through-the-route` | every assistant turn in that claim's session file ran on the `anthropic` provider as the profile's pinned model (`anthropic/claude-opus-4-8`), none ending in an error, and the key command served more calls than its preflight, which records none |
-| `retried-frame-starts-no-second-turn` | stops the claim's shim (SIGSTOP) and delivers a task: every send goes unanswered, and the daemon sends the same delivery id again at the next sweep (`the prompt was lost to the transport` twice in its log); resumed, the shim hands OMP the first frame and answers the repeat from its record — the session file holds the task once, and no prompt failure is charged |
-| `kill-pane-resumes-the-same-session` | `tmux kill-pane` on the architect: the next generation is ready in a new pane with the same session, its OMP started with `--resume=<session file>`, and the Envoy role still held |
-| `suspend-keeps-the-session` | `legion claims suspend`: `suspended`, no locator, the pane gone, the session and its file kept |
-| `resume-on-demand` | `legion claims resume`: `ready` at the next generation in a new pane, same session |
-| `stale-generation-hello-refused` | writes a hello carrying generation 1's boot token to `<state_dir>/worker-stream.sock`: the daemon closes it with nothing written and logs `rejected hello (stale worker generation)` |
-| `unregistered-agent-retired-at-the-deadline` | a second daemon, with a project key of its own built as the first's is (`S2D` in place of `S2E`), whose `LEGION_OMP_PATH` stub answers the plugin gate and the boot's `config get retry.modelFallback --json`, and otherwise sleeps, with a 10 s registration deadline (5 s × 2): the claim's shim connects and its process lives, the agent never registers, and at the deadline the process is retired and one launch failure counted |
-| `restart-readopts-the-live-panes` | SIGTERM, then start again: `boots` +1, both claims keep their generation, incarnation and pane, no pane opens or closes, and a task delivered after the restart runs once — over the connection the shim's reconnect hello opened |
-| `omp-child-environment` | the boot log names the resolved pinned OMP binary for both probes and panes; the pane's process is `/bin/sh -c`; the one process below it that runs that exact executable is the pane's OMP ([`launched`](#libprocess-treesh)), and no process on the line up from it to the pane's shell runs the OMP wrapper that remains first on the ordinary daemon PATH; the pane's shell and that OMP carry all four XDG base directories under `<state_dir>/home` and no `DBUS_SESSION_BUS_ADDRESS` (LEGION-206 P1, with the gateway route in place); OMP carries `GEMINI_API_KEY` (length only) that its shim does not, and no `ANTHROPIC_API_KEY`, `GEMINI_API_KEY_TESTS`, `SOPS_AGE_KEY_FILE` or `SECRETSD_CONFIG` |
-| `stray-pane-reaped-after-the-grace` | opens a window marked as the daemon's (`@legion_owner`) holding no recorded pane, and an unmarked one beside it: the periodic orphan sweep (every 60 s, 120 s grace) reaps the marked one no sooner than 120 s after it opened, and keeps the unmarked window and both claims' panes |
-| `stop` | `legion claims stop` of the root architect is refused — 409, "the tree's root claim ends only when its tree closes; suspend it to stop its process; no workflow issue backs its tree, so legion claims close ends it" — and moves nothing: its state, generation, and pane are what they were; `legion claims suspend` suspends the root; `legion claims stop` of a second worker, S2-3's tester, retires it and its pane is gone; no workflow issue backs S2-1, so `legion claims close` of its root closes the tree while its first worker is still live: the root and the worker are both retired and the worker's pane is gone; `legion stop` ends the daemon with exit 0 |
-| `every-turn-through-the-route` | [`lib/check-model-route.sh`](#libcheck-model-routesh) over every session in the isolated profile, each subagent's included: every assistant turn was served by the `anthropic` provider, the route's; and its negative control, a copy of one captured session with a turn rewritten as Bedrock's, is refused |
-
-Every wait is bounded and names what it waited for;
-a failed assertion prints `FAIL <check>: <why>` and exits 1, and any other failing command names the check it ended.
-A failed run also [notes](#libmodel-gateway-unservedsh) each agent that could have failed that check for want of a model key, and still exits 1.
-The `EXIT` trap — on a pass, a failure, or an interrupt
-— stops both daemons (SIGKILL after 10 s), under `box-login` gives every process of the run SIGTERM and up to 10 s and removes the profile's `agent.db` link, kills both private tmux servers, stops the listener, ends every process of the run still alive with everything under it ([`stop_marked_processes`](#libprocess-treesh): each that carries the run's mark, `LEGION_E2E_RUN`, or a daemon pane's `XDG_CONFIG_HOME` under the work directory, and no other), removes both containers and the OMP profile, and removes the work directory when the run passed (keeping it, with `transcript.log` (the whole run), `daemon.log`, `deadline.log`, `listener.log`, the model key command's log and each refusal's log, when it did not).
-The trap still runs when whoever reads the run's output goes first, for example a supervised launcher's own `tee` stopped with the run, and a stop follows:
-the run's output goes through [`lib/transcript.sh`](#libtranscriptsh)'s `tee`, which outlives the reader.
-The transcript's `tee` starts before the run exports its mark, so it carries none, and the teardown's sweep, which ends only the run's marked processes, leaves it running to write the run's last line.
-
-Three things the run had to learn about its surface:
-
-- The shim is a Go process, which starts its child from whichever thread runs the goroutine:
-  the first-child walk reads `/proc/<pid>/task/*/children`, never the main thread's list alone.
-
-- OMP takes the session to resume as `--resume=<file>`, one argument.
-
-- The shipped orphan sweep is the only reaper after boot (boot's own reconcile runs with grace 0), so the stray is opened after the restart and the check waits up to five minutes.
-
-## stage3-devbox-workflow.sh
-
-```sh
-LEGION_E2E_MODEL_ROUTE=gateway LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic SMOKE_UPSTREAM_NATS=nats://<host>.<tailnet>.ts.net:4222 \
-LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
-  bash scripts/e2e/stage3-devbox-workflow.sh     # → "stage 3 e2e: PASS", exit 0
-LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> SMOKE_UPSTREAM_NATS=nats://<host>.<tailnet>.ts.net:4222 \
-LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
-  bash scripts/e2e/stage3-devbox-workflow.sh     # the same, for a devbox with no Hawk gateway
-LEGION_E2E_MODEL_ROUTE=box-login SMOKE_UPSTREAM_NATS=nats://<host>.<tailnet>.ts.net:4222 \
-LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
-  bash scripts/e2e/stage3-devbox-workflow.sh     # the same, on the operator's own Oh My Pi login
-```
-
-**Devbox only; CI does not run this script.**
-It runs real Oh My Pi agents and real GitHub Apps, and sees one disposable pull request merged into `sjawhar/legion-smoke` by its own merger:
-the merge is the merger agent's `gh pr merge --squash --match-head-commit`, under the subject and the empty body it passes itself, and the proof only reads it (`await_merger_merge`), never merging it by hand.
-The run needs:
-
-- `go`
-
-- `docker`
-
-- `jq`
-
-- `curl`
-
-- `python3`
-
-- `tmux`
-
-- `bun`
-
-- `mise`
-
-- `gh`
-
-- `shellcheck`
-
-- the `secrets` CLI
-
-- the `agent-secrets` client reaching the secrets broker that holds the implement App's github-app secret (this deployment's own unless `LEGION_E2E_IMPLEMENT_APP_SECRET` names another deployment's)
-
-- `LEGION_E2E_REVIEW_APP_KEY_COMMAND` (required, no default), shell text that prints the review App's PEM private key on stdout, which `prerequisites` runs once, here on the driver, in the operator's own environment — so it may read their `HOME`, their own gcloud or kubectl configuration and any variable of their shell — into `$work/app-key/review/key.pem`, 0600 in a directory of mode 0700 that cleanup removes on every exit:
-  the daemon never runs it, and the review App's `private_key_command` is a `cat` of that file, from which the daemon mints and renews that App's tokens ([`write_github_apps --key-dir`](#libgithub-appssh));
-  the review App asks the broker for nothing, and this repository, being public, carries no key and no name of the store a deployment keeps one in ([`lib/github-apps.sh`](#libgithub-appssh))
-
-- `LEGION_E2E_MODEL_ROUTE` (required, `gateway`, `key-file` or `box-login`), which picks how the agents reach Anthropic, independently of which devbox this runs on:
-
-  - `gateway`: the operator's model gateway access
-    — `LEGION_E2E_MODEL_GATEWAY_URL` naming the gateway's Anthropic endpoint (required in this mode;
-    [`lib/model-gateway-url.sh`](#libmodel-gateway-urlsh)), `hawk-token` on `PATH`, their `hawk login`, and the GNOME keyring holding it unlocked (every reboot locks it; the `unlock-keyring` skill).
-
-  - `key-file`: `LEGION_E2E_ANTHROPIC_KEY_FILE` (required in this mode), a 0600 file holding a plaintext Anthropic key, for a devbox with no Hawk gateway at all ([`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh)).
-
-  - `box-login`: nothing more, for a devbox whose operator lets Legion's test runs use their own Oh My Pi login:
-    the profile's `agent.db` is a symlink to the operator's, no key file, gateway or `hawk-token` is involved, and nothing reads the credential ([`lib/install-box-login-route.sh`](#libinstall-box-login-routesh)).
-    The panes run the operator's own Oh My Pi build (its global mise pin, refused unless it carries the refresh-race fix) in place of `.omp-pin` for the plugin installs and every pane;
-    the daemon runs without `LEGION_OMP_PATH` under every route (it would outrank `omp_invocation`), each daemon start must log that build's own `bin/omp` as its resolved binary, and a box-login run with `LEGION_OMP_PATH` set is refused.
-    The script takes the one-at-a-time lock ([`lib/box-login.sh`](#libbox-loginsh)) first, before it makes its work or evidence directory or starts anything, and its teardown (the `EXIT` trap and `services-stopped`) gives every pane SIGTERM and up to 10 s before any SIGKILL, after the failure-path production audit, then removes the profile's `agent.db` link before transcripts are kept.
-
-`SMOKE_UPSTREAM_NATS` (required) names the production Envoy NATS the GitHub bridge subscribes on by its fully-qualified name on the operator's tailnet, the `nats://<host>.<tailnet>.ts.net:4222` URL the operator's `envoy.json` names as `envoy.natsUrls` (the hub's host changes when the hub moves), never a bare alias, which only a resolver's search domain completes ([the rig-alias learning](../../docs/solutions/testing/a-rig-container-alias-that-is-momentarily-unheld-resolves-through-the-tailnet-to-production.md));
-`prerequisites` refuses a run without it, and refuses a value that is not one NATS URL naming a host with a dot.
-`STAGE3_PRODUCTION_ENVOY_URL` (default `http://127.0.0.1:9020`, a standing local port-forward's own address) names the operator's Envoy listener directly instead (`production-untouched`'s own documentation below has the check), for a devbox with no such forward running;
-the operator's own `envoy.json` names the production Envoy's real address (`envoy.url`).
-The script prints neither value.
-The bridge connects to that upstream as the nkey user a command run from the operator's shell resolves for it (`lib/operator-nats-seed.ts`, `envoySettings` with `ENVOY_NATS_URL` set to that upstream):
-`NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, else the `envoy.natsSeed` of the operator's envoy.json when its `envoy.natsUrls` are exactly that upstream, and without a credential when none names one;
-a file's seed written for other servers, or a file that turns Envoy off, stops the bridge naming it.
-Every process the rigs start against their own no-auth NATS (the listener, the Envoy Dispatch server, the Go daemon;
-stage 2 and the other local rigs unset every variable below outright) runs without `NATS_NKEY_SEED`/`NATS_NKEY_SEED_FILE`, and the Go daemon also without the daemon seed's `NATS_DAEMON_NKEY_SEED`/`NATS_DAEMON_NKEY_SEED_FILE`, since the Go client refuses an nkey against a server with no users;
-`lib/nats-stream.ts`, which stage 4b runs against production NATS, resolves the operator's seed the same way and reads the one newest message matching each preflight subject within the caller's budget.
-The proof human is the devbox's ordinary `gh` — the dotfiles shim, acting as the `sjawhar-agent` App
-— for its reviews, its reads, and its merge;
-it is never a Legion App, and the run needs no personal access token (`GH_PUBLIC_REPO_PAT` cannot read the private smoke repository anyway).
-The shim routes `gh` to that App only from the operator's own Oh My Pi session, so the run starts there:
-a plain shell's `gh`, a tmux window's included, is the user's own login, a Legion pane's is one of Legion's Apps, and a personal `GH_TOKEN` in the environment makes any session's `gh` that token's owner.
-`prerequisites` refuses to start, before the run's first write to GitHub, unless `gh` acts as `sjawhar-agent[bot]` ([`require_proof_human`](#libworkflowsh)).
-The daemon mints the implement App's installation tokens itself through that App's `token_command`, `agent-secrets <secret> … -- …`, and mints and renews the review App's from the key its `private_key_command` prints, which is a `cat` of the key file `prerequisites` already wrote the operator's key command into, never that command itself.
-`prerequisites` first runs [`read_app_logins`](#libworkflowsh), which runs the same two commands once, in `lib/app-logins.ts`, to prove each App from a token of its own — the release the implement App's command gives, and the token the review App's key mints for an installation of itself — against GraphQL's viewer, which names the bot, and GitHub's `GET /apps/<slug>`, which must answer the configured id and the role's write permission, and to read each App's bot login, the login every check that names an App compares with, before the run's first write anywhere.
-The agents' model is Anthropic through the configured route:
-[`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) (`gateway`) or [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh) (`key-file`) or [`lib/install-box-login-route.sh`](#libinstall-box-login-routesh) (`box-login`) routes the isolated profile there in `prerequisites`, where the gateway and key-file routes' preflight refuses loudly before any pane exists (a locked keyring by name under `gateway`, an unreadable or empty key file under `key-file`), and the box-login route refuses a box with no operator login or an operator build without the refresh-race fix, and the daemon is given no `provider_keys` (the Google provider answered long workflow turns with empty responses, so the agents are not Gemini-backed).
-No YubiKey touch is required under `key-file` or `box-login`, and no key value enters the script's shell, a pane, an argv, or the transcript, under any route.
-
-The proof human's `gh` has to stay authenticated for the whole run.
-A full run takes about 85 minutes, longer than the one hour a GitHub App installation token lives: the production check after the close now holds a look the first look's own `wake_at` starts before the bound's last look, and the bound moved out with it.
-The devbox shim keeps it authenticated, because it asks for a current token on every call.
-A `GH_TOKEN` exported once does not: it expires partway through, and every later `gh` call, the review-round waits and the teardown's pull request close included, fails with `HTTP 401: Bad credentials`.
-A run started outside the shim exports no `GH_TOKEN` (it outranks any config file) and instead points `GH_CONFIG_DIR` at a private 0700 directory holding gh's `config.yml` (`version: "1"`) and a 0600 `hosts.yml` (`github.com:` with `oauth_token: <token>`, `user: x-access-token` and `git_protocol: https`).
-A background loop rewrites `hosts.yml` from a newly minted `sjawhar-agent` installation token at least every 4 minutes, since a cached mint can hand out a token with as little as 5 minutes left.
-It writes a temporary file in the same directory and renames it over the old one, so no `gh` reads a half-written file, and it stops when the run exits.
-`require_proof_human` still checks that this `gh` acts as `sjawhar-agent[bot]` before the run's first write.
-
-The script stands up a scratch Postgres, NATS, Envoy listener, native Dispatch server, and a subscribe-only production-Envoy GitHub bridge in one temporary directory.
-It installs this checkout's two plugins in an isolated OMP profile and runs the Go daemon with a separate state directory, private tmux server, ports the kernel chose and [`lib/held-port.py`](#libheld-portpy) holds until each service serves on its own (the daemon's and Dispatch's by a keeper for the whole run, since both restart on the port every pane names, so every poll of either carries a timeout), a root-only Dispatch project whose `production_check` is written out as `tester` (the word the key takes, so the run proves the setting is read where Stage 4b's rig names no key and proves the default), `admission_cap: 2`, `review_round_cap: 3`, `production_check_hours: 0.5` (the production check's bound, 14 days by default, brought inside the run:
-30 minutes, after the look the first look's own `wake_at` starts, since a look open at the bound defers it by the look's own two-hour bound, and two looks took up to 10 minutes each from the task to the report in acceptance runs;
-the linger keeps its default 72 h, the tree's close being Stage 4b's proof), and the root design gate armed.
-Its host-side helpers are [`lib/rig.sh`](#librigsh), and the workflow's vocabulary (Dispatch, the daemon's state, the agents, the proof human, the handoff checks) is [`lib/workflow.sh`](#libworkflowsh);
-the script defines only its runtime's reads, its scratch services, its production guards, and its checks.
-
-Production is off limits, and the proof checks that rather than assuming it.
-Every registered pane's OMP environment must carry `DISPATCH_URL`, `DISPATCH_TOKEN_FILE`, `ENVOY_URL`, and `ENVOY_NATS_URL` for this rig's scratch servers, and no `ANTHROPIC_API_KEY`, which would take its turns off the configured route.
-A watcher checks each pane the daemon launches
-— the ones it starts on its own included
-— as soon as its OMP process exists, before the plugin registers and so before any turn;
-a mismatch kills the private tmux server and aborts naming the pane, and the audit fails naming any launch the watcher never saw.
-At the end, a read-only audit reads every production Dispatch event from a baseline event id read at boot, whatever owns it (an issue, a document, a project or none), by paging `GET /api/v1/events/log?after=` by id, and reads the production projects.
-It fails on any such event a rig session authored or that names the rig's project key, and on any production project naming that key, then reads the operator's Envoy listener (`GET /v1/sessions`, `STAGE3_PRODUCTION_ENVOY_URL`, default `http://127.0.0.1:9020`) and fails on any rig session.
-A read that fails, or a read that does not carry the baseline event itself (the control that the read covers the run's window), fails the audit.
-A production Dispatch without the event-log route (a build from before it) answers it 404; the audit says so and reads that build's `/ws/live` replay instead (`lib/dispatch-live-events.ts`, resuming after the baseline less one, for 25 s), which carries every event whatever owns it, with the same control.
-The audit writes nothing.
-It reads the operator's Dispatch as a command run from the operator's shell resolves it ([`lib/operator-dispatch.sh`](#liboperator-dispatchsh)), with the `DISPATCH_TOKEN` the script read at start and took out of its environment, so nothing the run starts inherits it.
-A file, URL or token that prevents Dispatch fails the baseline read, naming it; with no Dispatch configured, there is none to audit.
-The scratch Dispatch runs with `HOME` and `XDG_CONFIG_HOME` in the run's work directory, so it reads no envoy.json of the operator's.
-
-It proves admission order and a child that stands in its tree with no slot of its own
-— a slot is one issue the daemon has started, held as "Admission and the `legion` label" in `docs/site/src/content/docs/legion/concepts.md` says; this child's tree has not opened its design gate, so the daemon has not started the child and it waits at `admitted` in no line; it is parked to `backlog` as soon as that is seen, which is all it was filed for, so it holds up no issue above it
-— then drives a root from `todo` through an architect's spec and gate registration, which the architect does on its own (the proof never prompts it:
-its first turns come from the task its start carries and the daemon's `catch-up` notice, and the root's primary document is the proof's one-file smoke spec), the root's wait on the human at its gate (`awaiting_person`, the slot it took at its admission kept, architect live), the human approval, the root's resume with no further slot, planner, implementer pull request, tester, reviewer, the architect's acceptance at `accepting`, retro, the merger's own merge of the head it read, which closes the issue (`merger-merge`), and the tester's production check after the close, its first look, the look that look's own `wake_at` starts and the bound's last look (`production-check-bound`).
-It also proves three changes-requested rounds, each posted by the reviewer pane, which then completes its phase
-— a request for changes ends the round whether or not the reviewer has completed, so once the issue is back in implementing the proof reads the reviewer's handoff record on the Dispatch issue under the reviewer's claim session, and each review, like the final approval, names the issue branch's head at that round's reviewer completion, the implementer's last pushed head (the order the Go reviewer prompt gives;
-the proof names only the decision); in round one the proof human, a GitHub App and so a bot account like a CI bot and none of Legion's role Apps, also opens a file-level review thread (the run reads the thread's author back and stops, naming it, when the devbox `gh` posted as anything else, such as the user after its App routing failed).
-The implementer answers that thread in round one's correction and resolves it with its own `gh` (the pull request author's `resolveReviewThread`), as it does every thread it answers;
-the round-two reviewer adjudicates it, replying in its own words and naming its node id to the implementer as accepted (the review App cannot resolve a thread, so the reviewer names the threads it accepts and the implementer resolves them with plain `gh`;
-this one it already had), so the thread then carries the reviewer's reply and stays resolved.
-No word of a reply resolves anything.
-Each round names one concrete correction the spec permits (a distinct line appended to the smoke file, the one product file the implementer's pull request changed, which the run records and requires to be exactly one;
-the correction counts only in that file's patch on the pull request) and reaches testing only on that round's own implementer handoff (the daemon's phase record must hold the implementer's handoff for that round when the issue reaches testing; each planner, implementer, tester and reviewer completion names a Dispatch handoff record written by that role's claim session, never a commit, and the pushed tip the implementer's completion reports is authored and committed by the implement App, read from the issue's workspace).
-It also proves `pr-blocked` and a held worker after its launch budget and the architect's retry relaunching it, a root whose human decides at the design gate that no change is needed (`architect-closes-a-no-change-root`:
-the root waits on the person keeping its slot, the human's changes request answers it and the root resumes at `admitted` with its architect's session resumed, which `close_root` requires;
-the architect then ends its tree with `close_root`, the daemon posts its reason on the issue before it writes `done` ([`lib/stage3-no-change-close.jq`](lib/stage3-no-change-close.jq), tested by `bun test scripts/e2e/lib`, a message its author deleted counting as not posted), every status write on the issue is the daemon's, the slot the close frees goes to the next root, and the journal has the root's wait, the gate's changes request, one slot release (the close) and one slot take (its admission), the close, the linger and the architect's suspension), restart during implementation, a pending status write while Dispatch is down, and the Go pane's credentials (`in-agent-credentials`):
-in one bash tool call of a real implementer pane, `gh` — the launcher directory's `legion gh` wrapper, over the daemon's PATH's real gh (`LEGION_GH_PATH`)
-— authenticates as the implement App's bot (`role_app implementer`) from the repository owner's directory of the claim's gh bundle, which the pane's `GH_CONFIG_DIR` names and which holds `config.yml` and `hosts.yml` alone;
-the bundle's root (`LEGION_GH_OWNERS_DIR`), as the pane's own `ls` lists it in that tool call's result, holds that owner's directory and nothing but other owners' directories and `renames.txt`, and as the host holds it, holds that owner's directory and the bundle's `renames.txt`, and beside them only other owners' directories, since a bundle holds one directory per owner account the App is installed on, which GitHub decides and the run does not, and no directory for a repository (INFRA-2543 R2);
-the shared clone's helper is `!legion git-credential` with `credential.useHttpPath`;
-a `task` subagent of that pane does the same with no bash command of the parent's first, since it inherits the same directory, and `gh auth status` names account `x-access-token`;
-nothing of the pane's redeems a grant for GitHub, no pane carries a grant file, and no agent runs `legion` from bash, so there is no `idle-pr-read` checkpoint, which proved a per-read grant mint (LEGION-262) that no longer exists.
-`notices-reach-architects-alone` reads every phase-worker session in the isolated profile (a session's role is its newest Envoy role claim) and fails on any workflow notice delivered to one:
-every notice kind is for an architect — the issue's own, or the one above it the daemon routes it to — on that architect's role topic, and the run's `pr-blocked`, the reviewer's `phase-finished` at its approval (the architect's acceptance cue) and `worker-died` are each checked in their architect's session where they are written.
-The end of the issue is the new order's (LEGION-781).
-`final-review-cycle` first sends the architect a `sign_off` while the issue still sits in `reviewing` (the tester's completion started the reviewer, which waits for the proof's instruction), the acceptance's negative control:
-the daemon refuses it `SIGNOFF_OUTSIDE_ACCEPTING`, read in the architect's session by the refusal's own sentence, and the phase does not move.
-The reviewer's approval then moves the issue to `accepting`, which the checkpoint reads directly:
-no worker starts (the implementer's claim holds no retro task, `claim_pending_phase`), the daemon queues no status write and the board keeps `needs_review`, and the architect holds the reviewer's `phase-finished` notice.
-`retro-handoff` prompts the architect to accept: its `sign_off` moves the issue to `retro` (the daemon log's `workflow: phase changed …
-from=accepting to=retro trigger=sign_off`, `phase_change_logged`), the board to `retro`, and starts the implementer's retro.
-`merger-merge` sees the merger's own merge close the issue: the daemon's read of the merged pull request writes `done` (`… from=merging to=done
-trigger=pull_request_merged`, the board `done` within 60 s), the production check opens on the merge commit at its first look, woken by the merge (`check_opened_on`), and the root's close lingers the tree:
-`legion claims list --json` shows the architect, planner, implementer, reviewer and merger `suspended` and the tester alone live (`claim_states_are`, which takes the spared role, the one the project's `production_check` names), handed the first look in its pane.
-The proof sends the tester nothing at a look,
-so the fixture's instructions say a check task waits for no message and acts on the daemon's task as written
-— this proof has no production and no deploy role, so the tester leaves `Production: pending deploy of <merge commit>` on the pull request and reports `pending`, with a `wake_at` three minutes on, the fixture's instruction for a first look:
-the check stays open with `looks: 1, lookOpen: false` (`check_look_reported`, within 600 s of the look's start), the daemon records the wake that report named (`check_wake_named`, the daemon log's `workflow: production check wake named` for look 1) and suspends the tester's claim, session kept, beside the five.
-After the smoke main's cleanup, `production-check-bound` waits first for the look that wake starts, look 2, the tester's, woken by `check wake` (`check_look_open ISSUE tester 2 "check wake"`, or the daemon log's record of the look once it ends, within 900 s):
-nothing else wakes a check, so without the report's own `wake_at` only the bound would look again.
-That look asks for an hour, which falls at or past the bound and names no look of its own, so the bound starts the last one (`last_look_started`: a look open, `lastWake.kind: bound`, `last: true`, or the check already closed by a tester that reported it first, within 1800 s of the checkpoint's start, which is what remains of the 30 minutes;
-a bound deferred by a look still open when it came due fails here by name), and the run sees the tester, whose task names the last look, write that the check did not run within the bound and report `pending`, and the check close as `not_run` (`check_closed`:
-the state omits `check`, the issue `done`;
-`last_look_logged` and `check_closed_as` hold the daemon log to a look started on the bound as `last`, and the `not_run` close) and the tester's claim `retired` beside the five `suspended`.
-Each wait for a tree's architect to be suspended once its tree lingers (`await_tree_suspended`) is bounded by `phase_seconds`, the proof's budget for an agent's turn:
-the daemon holds that suspension until the architect's turn ends and names it no deadline, and a timeout prints the architect's claim from `legion claims list` (its state and whether its suspension is held).
-After the first look's report, `smoke-main-clean` first holds that the merged pull request carried no handoff:
-no commit of it changes only `.legion/` (`pull_request_legion_only_commits`) and no file it merged is under `.legion/`, since every role's handoff is a record on the Dispatch issue, which each phase's `assert_handoff_record` read back as written by that role's claim session.
-The proof human then removes every `.legion/` file and `docs/solutions/` learning from the smoke `main` through one merged fixture pull request, and the run checks that `main` carries none:
-a proof merge carries no retro learning, since retro commits nothing, and the cleanup removes any learning or `.legion/` an earlier merge left, so the next run starts from a base carrying no other issue's files.
-The smoke `main` requires the `gate` check, which has not started when the fixture pull request is created, and GitHub refuses a merge before it passes, so the cleanup first waits up to 600 s, named in the transcript, for the pull request's merge state to read `CLEAN`, `UNSTABLE` or `HAS_HOOKS` (`smoke_pr_mergeable` in `lib/workflow.sh`).
-A failed read is a poll that has not seen it yet, and a timeout names the last state read.
-The fixture pull request's branch is `proof/clean-main-<project, lowercased>`, and the cleanup fails, naming it, when a branch of that name is there before it makes its own:
-an earlier run left that one, and the cleanup neither uses nor removes it.
-To go on, delete that branch on `sjawhar/legion-smoke`, which also closes a pull request open on it, and run again.
-That checkpoint, `smoke-main-clean`, is the fixture's teardown, not the workflow under test.
-It begins only once every checkpoint before it has passed, the first issue's workflow through its daemon merge, the close it made and the production check's first look included.
-A failure there stops the run like any other:
-the checkpoints after `smoke-main-clean`, from `production-check-bound` through `cleanup-is-complete`, do not run, so its result is no report on them.
-The `EXIT` trap's teardown follows its `FAIL smoke-main-clean` line as for any failure.
-The run's last line is then `stage 3 e2e: FAIL (fixture teardown, check smoke-main-clean): every checkpoint before it passed,
-…`, unless a production guard tripped during the checkpoint:
-the pane watcher recorded an endpoint violation (`$evidence/pane-endpoint-violation.txt`, which aborts the cleanup's wait), or the after-failure production audit, the run's first at this point, found rig writes or could not confirm there were none.
-With either, no such line is printed and the ordinary failure stands.
-The run exits non-zero either way, and the smoke `main` may still carry the leftovers the cleanup was to remove;
-the trap closes the fixture pull request if it is still open and deletes its branch (below).
-From the proof's merge (Stage 4b takes it before the merger merges, since that merge can follow the merger's assignment by seconds) until that cleanup passes, the run holds the smoke `main`:
-an exclusive `flock` on `/tmp/legion-e2e-smoke-main.<owner>-<repo>.lock`, shared by every Stage 3 and Stage 4b run on the box (`hold_smoke_main` in `lib/workflow.sh`).
-Another run's merge inside that window adds the same paths and GitHub refuses it as unmergeable.
-A run that finds the lock held names the holder, says every minute how long it has waited, and fails after 45 minutes naming it.
-The lock is on an open descriptor, so a holder that dies or is killed frees it with no stale lock left behind.
-Each check is named in the transcript; negative controls demonstrate that the status-actor, held-worker and worker-notice assertions reject deliberately corrupted observations before the captured observations pass again (the worker notice's:
-a copy of one phase-worker session with a `pr-blocked` delivery appended).
-Once every agent is gone, `model-turns-through-the-route` runs [`lib/check-model-route.sh`](#libcheck-model-routesh) over every agent session in the isolated profile, each subagent's included:
-it fails on any assistant turn or model selection that is not the `anthropic` provider's, the route's, and its negative control (a copy of one captured session with a turn rewritten as Bedrock's) is kept in the evidence as `model-route-control/`.
-It runs after `services-stopped` has stopped the watcher, the daemon and the private tmux server and found no proof process left, since an idle agent takes a turn on the next event the daemon delivers, and before the transcripts are copied and the profile removed.
-It then runs over the copied transcripts too, and fails unless they hold the same turns, sessions and subagents.
-
-`STAGE3_FROM=held` or `STAGE3_FROM=restart` is a development aid for iterating on the later scenarios against a fresh rig:
-it skips the first issue's workflow (the proof human closes that root, which frees its admission slot as the merge's close would), `restart` also skips the held worker, and the credential and idle-read checks read `STAGE3_PR` (default: the newest smoke pull request).
-`STAGE3_UNTIL` is the other development aid.
-`STAGE3_UNTIL=prerequisites` stops once `prerequisites` has passed (the tools, the inputs, the proof human, the smoke repository read and the model route), before the rig starts anything, and removes the scratch work directory.
-`STAGE3_UNTIL=rework` drives the first issue through its three review rounds, the per-round handoff checks, and the final review, to the reviewer's approval and the issue in `accepting`, then skips every later scenario.
-Such a run skips the status-actor check, which needs the first issue's whole history, ends `stage 3 e2e: development run from <step> finished (not the proof)` (or `until <step>`), and is never cited as the proof; only a full run is.
-
-Evidence survives every outcome in `STAGE3_EVIDENCE_DIR` (default a fresh `/tmp/legion-e2e3-evidence.XXXXXXXX`, printed at exit):
-`transcript.log` (the whole run), every agent transcript, the daemon, Dispatch, listener, and bridge logs, the model route's call record (`model-gateway/`:
-`hawk-token.{log,calls}` under `gateway`, `anthropic-key.{log,calls}` under `key-file` — never the key command itself, which under `key-file` lives under its own `--key-dir`, removed on every exit
-— and `box-login.route` under `box-login`, which names the link, the database path and the build, never a credential), state captures, negative-control outputs, the pane endpoint checks, and the production audit.
-A passing run's last three checks stop every process, kill the private tmux server and remove both containers (`services-stopped`), check the model route (`model-turns-through-the-route`), and close every pull request the run still has open on the smoke repository
-— its own, by branch, the daemon's `legion/<project>-*`;
-the proof human's fixture pull request merged in `smoke-main-clean` — before removing the isolated OMP profile and the scratch work directory, the agents' workspaces with it (`cleanup-is-complete`); each shows what it removed gone.
-The proof merges only the pull request its human-merge check merges, so the held-worker and outbox proofs are open when the run reaches here.
-A close GitHub refuses fails the check with gh's reason; a close whose branch delete failed is reported as closed with the reason the branch stayed.
-On any exit the `EXIT` trap does the same teardown, except that a failure keeps the scratch work directory and prints its path.
-For a run that did not pass, the trap also closes the run's own pull requests, best effort:
-it prints each close to stderr, and a close GitHub refuses leaves that pull request open and prints gh's reason, with a line saying some may still be open.
-When the run stopped inside `smoke-main-clean`, after the cleanup made its branch and before its merge deleted it (a merge GitHub answered with a 504, the wait that timed out), the trap also closes the fixture pull request if it is still open, with a comment naming the run, and deletes the branch (`close_smoke_cleanup` in `lib/workflow.sh`).
-It acts only on the branch the run recorded making, by its exact name, so a run that never reached the cleanup closes nothing of it, and another run's `proof/clean-main-<project>` is never touched.
-It prints the URL of each pull request it closed and of each it could not close, with gh's reason, and names a branch it could not delete.
-A failed run also [notes](#libmodel-gateway-unservedsh) each agent that could have failed the check for want of a model key, and still exits 1.
-The trap still closes the run's pull requests in two further cases ([`lib/transcript.sh`](#libtranscriptsh)):
-
-- whoever reads the run's output goes first, for example a supervised launcher's own `tee` stopped with the run.
-  The run keeps going, and the transcript still gets every line;
-
-- the transcript's disk fills.
-  The run keeps going, and its output still reaches anyone reading.
-  GNU `tee`, the devbox's, keeps the transcript only up to the point its disk filled and never reopens it, even once space returns;
-  busybox `tee` picks the transcript up again once there is room.
-
-## stage3-4b13b-acceptance.sh
-
-```sh
-LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic SMOKE_UPSTREAM_NATS=nats://<host>.<tailnet>.ts.net:4222 \
-ACCEPT_PG_CONTAINER=<postgres container> ACCEPT_PG_PORT=<its host port> ACCEPT_NATS_BIN=<nats-server> \
-LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
-  bash scripts/e2e/stage3-4b13b-acceptance.sh     # → "acceptance 4b.13b: PASS at <head>", exit 0
-```
-
-**Devbox only; CI does not run this script.**
-The live acceptance of LEGION-208 task 4b.13b.
-It stands up the Stage 3 rig from the same `lib/rig.sh` and `lib/workflow.sh`, with the same inputs (the model gateway, the production NATS, the required `LEGION_E2E_REVIEW_APP_KEY_COMMAND` and the optional other App inputs of [`lib/github-apps.sh`](#libgithub-appssh)) and the same proof human as [`stage3-devbox-workflow.sh`](#stage3-devbox-workflowsh)
-— the Hawk gateway route only, since this script has not taken Stage 3's own `LEGION_E2E_MODEL_ROUTE` — so it too runs from the operator's own Oh My Pi session and refuses to start in `prerequisites` when `gh` acts as anyone but `sjawhar-agent[bot]`.
-It creates no Docker container: the daemon and Dispatch take their own databases in the running Postgres container `ACCEPT_PG_CONTAINER` names (user `postgres`, password `ci`), and NATS is the native `ACCEPT_NATS_BIN`.
-It runs `admission_cap: 5`, which is Stage 3's configuration's one difference beside the merge queue, and the number is the peak the lane's own narrative needs: the cap counts the issues the daemon has started, roots and children alike, and each of the three roots keeps the slot it took at its admission while it waits on the person at its closed gate, so the three hold three of the five while their work stands short of its review and root 1's two children take the rest at `rerun-a-closed-child`.
-At the cap of 3 this lane ran before, those three roots would have held every slot and the child could never have reached planning.
-Real agents drive the task's surfaces through it:
-a Go prompt part a restart rewrites, the refused root stops, the phase reminder (a planner whose turn ends with its phase open is reminded, and the tool's `handoff_complete` closes the phase, after which no reminder comes), the architect's own `backlog` in Dispatch (set back on the root, standing on a child) and `rerun_child` with its refusal, the phase-finished notice's summary and verdict, each root's `accepting` after its reviewer's approval and the architect's `sign_off` there (`reviewers`), the merger's own merge of the pull request under the squash message it writes itself (`merger-merges-with-its-own-squash-message`, which reads the merge commit back and refuses one carrying the branch's own commit messages), a design gate re-closed in `merging` holding that merge until the proof human approves the new version (`a-reclosed-gate-holds-the-merge`, where the merger, told to merge once the closed message has reached it, ends its turn on a `WAITING` line that names the opening, the pull request is still open with nothing armed or queued a minute later, and the merge follows the approval once the opening reaches the merger), that the merger's pane carries no grant file and ran no `legion` from bash (`merger-pane-mints-no-grant`), and the early-merge and closed-unmerged notices, where a merge the merger did not make still closes the issue (`done`).
-Every proof pull request is retargeted to a scratch base before any merge (the two the merger merges to bases of their own, cut from the same main commit), so the smoke main is never merged into, and both bases are deleted at the end.
-The evidence is kept in `ACCEPT_EVIDENCE_DIR` (default the kept scratch work directory's `evidence/`), `transcript.log` (the whole run) among it.
-A run that ends on its soft failures gets [notes](#libmodel-gateway-unservedsh) for its first soft-failing check, from that check's own start.
-The `EXIT` trap closes every proof pull request still open and deletes the proof branches and both bases, also when whoever reads the run's output goes first or the transcript's disk fills, as in [stage 3](#stage3-devbox-workflowsh).
-The transcript's `tee` ([`lib/transcript.sh`](#libtranscriptsh)) starts before the run exports its mark, so it carries none, and the teardown's sweeps, which end only the run's marked processes, leave it running to write the run's last line.
-
 ## claude-backend-tmux.sh
 
 ```sh
@@ -1231,6 +965,11 @@ LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM priva
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> LEGION_E2E_MODEL_BASE_URL=<gateway base URL> \
 LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
   bash scripts/e2e/claude-backend-tmux.sh     # the same through an Anthropic-compatible model gateway: no Anthropic key
+LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> \
+  bash scripts/e2e/claude-backend-tmux.sh     # the same on the proxy route: no review App key command, both roles the implement App
+LEGION_E2E_PROOF_HUMAN_SECRET=GITHUB_APP_SJAWHAR_AGENT \
+LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> LEGION_E2E_MODEL_BASE_URL=<the in-cluster model gateway's base URL> \
+  bash scripts/e2e/claude-backend-tmux.sh     # the same from a Legion issue pod, on the proxy route, whose gh is not the proof human
 ```
 
 The key file may come from a secret store whose client puts the key in one command's environment (the form `agent-secrets <NAME> -- <command>` takes).
@@ -1253,9 +992,13 @@ The key is written 0600, never printed and never in an argv, and the subshell's 
 Claude Code has no box-login route: Claude Code 2.1.309 writes `~/.claude/.credentials.json` by writing a temporary file and renaming it over the old one, without following a symlink, so a symlinked credentials file would be replaced on its first token refresh and the operator's own file would keep a refresh token that is already spent.
 This script keeps its key file and gateway.
 
-**Devbox only; CI does not run this script.**
+**CI does not run this script.**
+It runs in two places.
+On a devbox it runs from the operator's own Oh My Pi session, on either route to GitHub below, and that session's `gh` is the proof human.
+In a Legion issue pod it runs on the proxy route, with `LEGION_E2E_MODEL_ROUTE=key-file`, the model gateway's key file as `LEGION_E2E_ANTHROPIC_KEY_FILE`, `LEGION_E2E_MODEL_BASE_URL` the in-cluster model gateway, `LEGION_E2E_PROOF_HUMAN_SECRET=GITHUB_APP_SJAWHAR_AGENT` and no `LEGION_E2E_REVIEW_APP_KEY_COMMAND`.
 It proves `worker_backends` on the tmux runtime: a real Go daemon whose `legion.yaml` puts the implementer on Claude Code (`worker_backends:
-{implementer: claude}`) drives one scratch Dispatch issue, a real Oh My Pi architect and planner take it to implementing, and the implementer runs as `legion claude-bridge -- claude -p …` in its pane.
+{implementer: claude}`) drives one scratch Dispatch issue, a real Oh My Pi architect and planner take it to implementing, the implementer runs as `legion claude-bridge -- claude -p …` in its pane, and its completion moves the issue to testing, where the daemon starts an Oh My Pi tester.
+That tester's verdict `fail` sends the issue back from testing once, for a second step of the same Claude Code implementer, live in its relaunched pane, which is the step the run's reading of its own step records judges.
 The checks:
 
 - `claude-implementer-registers`: the implementer's claim registers its Claude Code transcript, `<state>/claude/<claim token>/projects/<cwd>/<session id>.jsonl`, as its session file and the session id as its session;
@@ -1267,14 +1010,15 @@ The checks:
 - `stop-hook-reminds-the-open-phase`: told to answer in one line of prose and call nothing, the implementer ends a turn with `implementing` still open, so the pane's `legion` MCP server answers Claude Code's `Stop` hook with `{"decision":"block","reason":…}` (`legion_phase_hook`, the hook entries of `packages/claude-envoy/legion/hooks/hooks.json`, the endpoint `packages/claude-envoy/src/legion-phase-hook.ts`).
   The transcript holds that reason as one `Stop
   hook feedback` user turn carrying the reminder's own wording
-  — "This reminder repeats at the end of every turn", a sentence that both `owedReminder` and `UNREAD_REMINDER` in `packages/pi-shared/src/phase-stall.ts` carry, so a later rewording of the rest of either text does not break the proof silently
+  — "This reminder repeats at the end of every turn", a sentence of `owedReminder` in `packages/pi-shared/src/phase-stall.ts`, the only reminder text, so a later rewording of the rest of it does not break the proof silently
   — and an assistant turn follows that feedback, so the block carried the turn on in the same session rather than ending it.
   The run moves no `LEGION_STALL_*` number:
   this first reminder of a run is the hook's own answer as the turn settles, not a timer's, and the instruction before it resets the run of reminders, so no wait here rides on those four delays.
 
-- `claude-implementer-handoff`: told through Dispatch to make the spec's one-file change, push it, write its handoff with `dispatch handoff-write` and call the `legion` tool's `handoff_complete`, it does:
+- `claude-implementer-handoff`: told through Dispatch to make the spec's one-file change, push it, write its handoff with `dispatch handoff-write`, open a pull request from the issue branch and call the `legion` tool's `handoff_complete`, it does:
   the daemon records the completion's Dispatch handoff record, which Dispatch holds as the issue's `implement` handoff written by the implementer's claim session (its Claude Code session, `assert_handoff_record`), and its commit, which the implement App authored and committed, which is on `sjawhar/legion-smoke` and which changes nothing under `.legion/`, and the transcript holds the `mcp__legion__legion` call with a result that is not an error.
-  No pull request is opened.
+  Exactly one pull request is open on `legion/<issue>` at the completion, and the teardown closes it.
+  The daemon refuses a completion of implementing with none open, unless GitHub cannot be read or a merged one is recorded (`HANDOFF_NO_PULL_REQUEST`).
 
 - `claude-background-tasks`: the implementer's Claude Code carries no `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` and keeps `CLAUDE_CODE_DISABLE_CRON=1`, read once from `/proc/<pid>/environ` (the runtime never sets the first,
   so an operator who wants background tasks off sets it itself).
@@ -1289,16 +1033,37 @@ The checks:
   its pane killed, the claim relaunches one generation on, registers the same session id and transcript path, runs `claude --resume <that id>`, and the transcript's bytes from before the kill are unchanged.
   The resumed session, asked to quote the marker its earlier instruction carried, quotes it, so the earlier turns are in its context and not only on disk.
 
+- `claude-implementer-second-step`: the run sends the issue back from testing once, for a second implementer step, which `step-models-c-real` judges.
+  The check first waits for the Oh My Pi tester the daemon started at the implementer's handoff to register, and reads the one file the pull request changes.
+  Told through Dispatch to fail the change, the tester records its test handoff with the verdict `fail`, naming one correction the spec permits (a line of the run's own appended to the end of that file), and calls `handoff_complete` with that verdict and no `return_to`, changing no file itself.
+  The issue returns to implementing at review round 0, since a tester's fail is no review round, the daemon records the tester's verdict `fail`, and Dispatch holds the tester's record ([`assert_handoff_record`](#libworkflowsh)).
+  The new step starts with the Claude Code implementer live, so the daemon reads its calls at that start:
+  the check waits up to 120 s for the daemon log's `workflow: a step used a read of its agent's calls` line with `side` `start`, `kind` `step` and the implementer's claim token, and a run whose start read never comes fails here by name rather than at the reading.
+  Once the step's task has reached the implementer's session and the turn that answers it has ended, with the claim idle and holding no task, the implementer is told to make that correction, commit it on the issue branch, push it to the same pull request, write its handoff with `dispatch handoff-write` and call `handoff_complete` again.
+  It then ends its turn with a closing reply of about 800 words: the comparator refuses a step with a response ending within 2 s of either read, past the one that holds the completion call, and in an issue pod a one-line closing reply ended 1.310 s after the end read and one of about 200 words 1.989 s after it.
+  The issue returns to testing at review round 0 on the completion's new Dispatch record and a new commit, which the implement App authored and committed, which is the tip of `legion/<issue>` on `sjawhar/legion-smoke`, and whose copy of the file ends with the correction's line.
+
 - `every-launch-endpoint-checked`: every pane the daemon launched, Oh My Pi or Claude Code, was checked by the watcher before it registered.
   The watcher reads an agent's environment once, NUL-delimited;
   an environment it cannot read is not checked, never clean, and is recorded with why in the evidence's `pane-endpoints-unchecked.txt`, which this check's failure names.
 
-Inputs.
-The App inputs ([`lib/github-apps.sh`](#libgithub-appssh)) name the two role Apps:
-`LEGION_E2E_IMPLEMENT_APP_ID`, `LEGION_E2E_IMPLEMENT_APP_SECRET` and `LEGION_E2E_REVIEW_APP_ID` are optional, and a run here sets none of them and takes this deployment's own, while `LEGION_E2E_REVIEW_APP_KEY_COMMAND`, shell text that prints the review App's PEM private key on stdout, is required and has no default.
-`LEGION_E2E_MODEL_ROUTE` (required, as Stage 2's and Stage 3's is) picks the Oh My Pi agents' route — the architect's and the planner's:
+- `step-models-c-real`: before the teardown the run reads its own Claude Code step's record, as an operator reads one with [`step-models-check.sh`](#step-models-checksh).
+  The step it judges is the implementer's second, from `claude-implementer-second-step`: the comparator takes a step only on one read of its agent's calls at its start and one at its end, the daemon reads at a step's start only an agent whose launch is live then (`keepStartTotals`, `packages/daemon/internal/workflow/step_models.go`), and the implementer's first step started before its claim launched.
+  It writes the agents file `step-models/agents.json` in the evidence directory from `legion claims list`: each claim with a session file, by claim token, with its transcript copied beside the file and named by that copy, its harness `claude` for the implementer and `omp` for every other role, and its `setModel` read from the run's own settings, never from a record.
+  The Claude Code claim's is `anthropic/` and the `model` of its claim directory's `settings.json`, and an Oh My Pi claim's is the `modelRoles` default of the run's Oh My Pi profile's `config.yml`; a copy of each settings file is kept beside the agents file.
+  It then runs `step-models-check.sh --issue <issue> --daemon-log <evidence>/logs/daemon.log --agents <that file>` against the run's own Dispatch, as the daemon's Go live proofs run it: a `dispatch` first on its `PATH` runs this checkout's CLI under `bun`, `DISPATCH_URL` is the scratch Dispatch and `DISPATCH_TOKEN_FILE` the run's agent token, and nothing else of the caller's environment reaches it but `PATH` and the run's mark, so no Dispatch, token or session of an operator's shell is read.
+  The first output must hold the comparator's line `PASS: c-real: harness claude: …`, and the same reading with `--lower-one`, its negative control, its line `FAIL: c-real: harness claude: …`: that reading's `c-real: FAIL`, its last line but one, is the verdict over every harness, which an Oh My Pi step's fault alone would make.
+  Both outputs are in the run's notes and in the evidence's `step-models-check.txt` and `step-models-check-lower-one.txt`.
+  The first reading's own `c-real` verdict covers every harness of the agents file: it is noted whatever it is and fails nothing, since this run exists for `c-real`'s Claude Code half.
 
-- `gateway`: the Hawk model gateway, as in [`stage3-devbox-workflow.sh`](#stage3-devbox-workflowsh), with `LEGION_E2E_MODEL_GATEWAY_URL` (required in this mode) and `hawk-token` on `PATH` ([`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh)).
+Inputs.
+The App inputs ([`lib/github-apps.sh`](#libgithub-appssh)) name the role Apps and pick the route to GitHub:
+`LEGION_E2E_REVIEW_APP_KEY_COMMAND`, shell text that prints the review App's PEM private key on stdout, takes the key route where it is given, set even to an empty value, which that route refuses by name, and the proxy route where it is unset (below).
+`LEGION_E2E_IMPLEMENT_APP_ID` is optional on either route, and `LEGION_E2E_IMPLEMENT_APP_SECRET` and `LEGION_E2E_REVIEW_APP_ID` are optional on the key route; a run here sets none of them and takes this deployment's own.
+The proxy route reads neither of those two, so it refuses a run that sets either, or the retired `LEGION_E2E_REVIEW_APP_SECRET`, by name and without printing the value.
+`LEGION_E2E_MODEL_ROUTE` (required) picks the Oh My Pi agents' route, every pane on the run's Oh My Pi profile — the architect's, the planner's and, once the implementer's completion moves the issue to testing, the tester's:
+
+- `gateway`: the Hawk model gateway, with `LEGION_E2E_MODEL_GATEWAY_URL` (required in this mode) and `hawk-token` on `PATH` ([`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh)).
 
 - `key-file`: `LEGION_E2E_ANTHROPIC_KEY_FILE` (required in this mode unless `LEGION_E2E_CLAUDE_KEY_FILE` names the file), a 0600 file holding a plaintext key for the model endpoint, for a devbox with no Hawk gateway at all ([`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh)).
   `hawk-token` is not required here.
@@ -1319,2256 +1084,434 @@ The run copies the pane's key once into its work directory, 0600, and writes the
 a `settings.json` whose `apiKeyHelper` is a command that prints that copy, and whose `model` is `claude-sonnet-5`.
 So no pane's environment carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_FOUNDRY_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, which the watcher checks for every agent process, and the key is in no argv and no transcript.
 `CLAUDE_E2E_EVIDENCE_DIR` names the evidence directory; by default it is a fresh one under `/tmp`.
+`LEGION_E2E_PROOF_HUMAN_SECRET` (optional, no default) gives the run its proof human where the caller's `gh` is not it, as in a Legion issue pod (the proof human, below).
 
-The rig is Stage 3's without the GitHub ingress bridge:
-scratch Postgres, NATS, Envoy listener and native Dispatch from [`lib/rig.sh`](#librigsh), the workflow's vocabulary from [`lib/workflow.sh`](#libworkflowsh), the transcript checks from [`lib/claude-transcript.sh`](#libclaude-transcriptsh) over the transcript's file on the devbox, `admission_cap: 1`, and the design gate off, so the architect's gate registration starts planning with no approval.
-The daemon is started with the real `gh`, `jj`, `tmux` and `bun` that `mise which` names first on its `PATH`, which every pane inherits ([`real_bin_path`](#librigsh):
-the run's own `HOME` hides mise's global config from the box's shims, where a pane's `jj` shim hands the call back to itself, exit 127), so all four must be pinned in mise.
+The rig is scratch Postgres, NATS, Envoy listener and native Dispatch from [`lib/rig.sh`](#librigsh), the workflow's vocabulary from [`lib/workflow.sh`](#libworkflowsh), the transcript checks from [`lib/claude-transcript.sh`](#libclaude-transcriptsh) over the transcript's file on the devbox, `admission_cap: 1`, and the design gate off, so the architect's gate registration starts planning with no approval.
+Postgres and NATS are docker containers where `docker` is on `PATH`.
+Where it is not, as in a Legion issue pod, Postgres is a private cluster of the host's `legion-testpg` (with `psql`, which creates its `dispatch` database and reads the daemon's database there, where with `docker` the run reads it with `docker exec … psql`), its data directory in the run's work directory (`LEGION_TESTPG_DIR`) and its log the evidence's `logs/postgres.log`, on a loopback port the kernel picked for user `legion_e2ecc` with no password;
+and NATS is `go run github.com/nats-io/nats-server/v2@<version>`, the version `go list -m` reads from `packages/envoy/go.mod`, waited for up to 300 s, since `go run` builds it first.
+`prerequisites` refuses a host with neither `docker` nor `legion-testpg`, naming both.
+Both DSNs the run writes (`legion.yaml`'s `postgres_dsn` and Dispatch's `DATABASE_URL`) name whichever server started, and the run's notes say which it was.
+The daemon is started with the real `gh`, `jj`, `tmux` and `bun` first on its `PATH`, which every pane inherits ([`real_bin_path`](#librigsh):
+the run's own `HOME` hides mise's global config from the box's shims, where a pane's `jj` shim hands the call back to itself, exit 127): each is the one `mise which` names, and where mise pins none, as in a Legion issue pod, the first on `PATH` that is the program itself, past the pod's wrapper scripts, so each must be pinned in mise or have its real binary on `PATH`.
+Every Oh My Pi pane runs the build `.omp-pin` names (`omp_invocation: mise x <pin> -- omp`), which the run first installs with `mise install` when mise has none, unless `LEGION_OMP_PATH` is set, as a Legion issue pod sets it to its own Oh My Pi:
+that binary outranks the invocation, so the run installs nothing, both plugin installs run that binary too ([`lib/install-plugin-profile.sh`](#libinstall-plugin-profilesh) `--omp-path`), and its notes name `LEGION_OMP_PATH` and the first line of its `--version`.
 `LEGION_CLAUDE_PATH` is set to the `claude` on the operator's `PATH`, `LEGION_BUN_PATH` to that real `bun`, and `LEGION_CLAUDE_PLUGIN_DIR` to the run's own copy of the claude-envoy plugin, which it builds from this checkout into its work directory (`packages/claude-envoy/scripts/build.ts --out`), with `dist/envoy-channel.js` and `legion/` fresh.
 That build refuses any Bun but the release the repository's `.bun-version` pins, so the `bun` first on the run's `PATH` must be that release:
 `prerequisites` compares `bun --version` with the pin and refuses another by name.
 On a devbox whose version manager defaults to another release, put the pinned release's own `bin` directory first on `PATH` for the run.
-Legion's role Apps resolve as Stage 3's do:
+With no `claude` on `PATH` (and `npm` there instead), `prerequisites`, once the proof human and the smoke repository have passed it, installs the Claude Code `/opt/legion/claude-code` pins as an issue pod's own Claude launch does (`claudeCodeBlock`, `packages/daemon/internal/runtime/sandbox/plugins.go`):
+it copies that directory's `package.json` and `package-lock.json` into `$work/claude-code`, runs `npm ci --ignore-scripts --omit=dev` there with a cache in the work directory, which it deletes once `npm ci` has succeeded, and its output in the evidence's `logs/claude-code-install.log`, refuses a binary whose `--version` does not name the release `package.json` pins, naming both, and runs the platform package's own `claude` (`linux-x64` on x86_64, `linux-arm64` on aarch64), which `LEGION_CLAUDE_PATH` then names.
+Legion's role Apps reach GitHub by one of two routes (`read_role_apps`, `write_role_apps`).
+On the key route, where `LEGION_E2E_REVIEW_APP_KEY_COMMAND` is given:
 the daemon runs the implement App's `token_command`, `agent-secrets <implement App secret> … -- …` (`agent-secrets`, which `prerequisites` requires on `PATH`;
 the secret name `LEGION_E2E_IMPLEMENT_APP_SECRET` gives), so that App's installation tokens come from the secrets broker's github-app secret, while the review App's key is resolved before the daemon starts:
 `prerequisites` runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, here on the driver, in the operator's own environment, into `$work/app-key/review/key.pem` (0600, in a directory of mode 0700 that cleanup removes on every exit), and the daemon reads it through that App's `private_key_command`, a `cat` of that file, and mints and renews that App's tokens from the key itself.
-`prerequisites` proves each App from a token of its own ([`read_app_logins`](#libworkflowsh)) before the run's first write.
+The proxy route, where no key command is given, is a Legion issue pod's, whose secrets broker serves no review App:
+both roles act as the implement App `legion-implementer`, and `legion.yaml`'s `github_apps` names that App's id for both roles with `one_app_for_both_roles: true`, the daemon's setting that takes one App for both roles.
+Every GitHub call the run makes with a role's credential goes through the secrets broker's airlock proxy, so no process of the run holds a GitHub token or an App key, only placeholders that the proxy alone replaces.
+Each role's `token_command` ([`write_github_apps --proxy`](#libgithub-appssh)) runs a nested `agent-secrets GITHUB_WRITE` run, or `GITHUB_READ` for a read-only request, narrowed with `--target sjawhar/legion-smoke`, and prints a release for `sjawhar` whose token is that run's placeholder, or no installation for any other account.
+The driver's proof of the App runs inside an `agent-secrets GITHUB_WRITE --target sjawhar/legion-smoke` run of its own, and the daemon starts inside one such run of six hours (`start_daemon`), whose proxy address, `NO_PROXY` and trust variables the daemon and every process it starts inherit, its panes' `gh` among them.
+Right before `legion start`, inside that run, the run's certificate bundle is copied to `airlock-bundle.pem` in the work directory, and `legion.yaml`'s `runtime.tmux.pane_env` names that copy as `GIT_SSL_CAINFO`, in the one block that also holds `ANTHROPIC_BASE_URL` where a model base URL is named, so each pane's `git` trusts the proxy:
+the daemon hands a pane no `GIT_SSL_CAINFO` of its own environment.
+The listener and Dispatch run outside any proxy run.
+On either route `prerequisites` proves each App from a token of its own ([`read_app_logins`](#libworkflowsh)) before the run's first write, and the run's notes name in one line each role's App, by its login and id, and its broker profile, and the proof human's App and profile (`note_github_route`).
 The proof human is the devbox's ordinary `gh` acting as `sjawhar-agent[bot]` ([`require_proof_human`](#libworkflowsh)), so the run starts from the operator's own Oh My Pi session.
-The `EXIT` trap stops every process and container, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.
+A Legion issue pod has no such session, and its `gh` acts as the pod's own role App, so there `LEGION_E2E_PROOF_HUMAN_SECRET` names a broker proxy profile of the proof human's App, in the form `agent-secrets <NAME> --target <owner>/<repo> -- <command>` takes:
+`agent-secrets` puts a placeholder, never a token, in the variable `<NAME>` and points its command's `HTTPS_PROXY` and CA variables at the broker's proxy, which puts the App's token in place of the placeholder on the smoke repository's calls alone.
+The run writes a `gh` of its own into a 0700 directory of its work directory, which runs the real `gh` (the first on `PATH` that is the program itself, past the pod's `/opt/legion/bin/gh`, a wrapper that refuses `GH_TOKEN`) under `agent-secrets <NAME> --target sjawhar/legion-smoke --ttl 2h`, with `GH_TOKEN` the placeholder and a 0700 `GH_CONFIG_DIR` of its own, and puts that directory first on the driver's `PATH`:
+every `gh` call of the driver and its libraries, under `timeout` too, then acts as the proof human, which `require_proof_human` holds to `sjawhar-agent[bot]` as on a devbox.
+The run's notes name the profile and the real `gh`.
+The daemon, the listener and Dispatch are given the `PATH` from before, so none of them, and no pane, finds that `gh`: each keeps its own credentials.
+A value that is not letters, digits and underscores, at most 64 and not beginning with a digit, is refused without being printed.
+Run inside a Legion role's process (`LEGION_ROLE` set), as in an issue pod, the script first drops that role's own environment, which every process the run starts would otherwise inherit:
+its Oh My Pi session and profile (`PI_*`, `OMP_*`, `OMPCODE`), among them the deployment's live session store, which holds every agent's conversation, and the role's own agent directory;
+its GitHub routing (`GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST`, and `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`), whose credential helper hands out the role's own App tokens;
+its production Envoy and Dispatch (`ENVOY_*`, `DISPATCH_*`);
+and its Legion role (`LEGION_*`), all but the run's own `LEGION_E2E_*` inputs and `LEGION_OMP_PATH`.
+Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECRETS_*` among it, and the run's notes name each variable it dropped, never a value.
+With `LEGION_ROLE` unset, as in an operator's own session, it drops nothing.
+The `EXIT` trap stops every process and container, `legion-testpg`'s cluster with `legion-testpg stop` and the `go run` of nats-server with its tree before the sweep of the run's processes, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.
 
-## claude-backend-sandbox.sh
+## dispatch-live-stop.sh
 
-```sh
-LEGION_E2E_RUNTIME_CONTEXT=<restricted context> \
-LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<digest of the branch's image> \
-LEGION_E2E_STORAGE_CLASS=gp2 \
-LEGION_E2E_POD_SERVICE_ACCOUNT=<ServiceAccount the pods run as> \
-LEGION_E2E_CLAUDE_KEY_FILE=<file holding an Anthropic API key> \
-LEGION_E2E_CLAUDE_MODEL=<model id> \
-[LEGION_E2E_MODEL_BASE_URL=<gateway base URL>] \
-LEGION_E2E_POD_REACHABILITY=aws-private-ip \
-LEGION_E2E_MODEL_ROUTE=gateway \
-LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic \
-LEGION_E2E_MODEL_GATEWAY_AUDIENCE=<gateway audience> \
-LEGION_E2E_DAEMON_PORT=<port> LEGION_E2E_WORKER_STREAM_PORT=<port> \
-LEGION_E2E_DISPATCH_PORT=<port> LEGION_E2E_ENVOY_PORT=<port> LEGION_E2E_NATS_PORT=<port> \
-LEGION_E2E_SESSION_DB_PORT=<port> \
-LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
-  bash scripts/e2e/claude-backend-sandbox.sh     # → "claude backend sandbox e2e: PASS", exit 0
+This proof stops a running turn from Dispatch's live view.
+It runs on Linux with Go, Bun, Git history, `jq`, `curl`, `psql`, `tar` and Python 3.
+Set `LEGION_TEST_PG_DSN` to a loopback PostgreSQL server with pgvector in its template database.
+The script creates and drops only its own database.
+It builds the checkout and the comparison commits under `TMPDIR` and starts an Envoy listener, NATS and two Dispatch processes on loopback.
+The no-responder page control starts a third Dispatch process only when its Stop-capable comparison SPA differs from the selected production SPA.
+They share the database and bus, and every Dispatch process runs this head's backend.
+Each Dispatch process serves a different dashboard.
+The default Oh My Pi checks use only a local stand-in model.
+It answers text, calls `sleep 60`, or streams for 60 seconds.
+The opt-in `claude-*` checks forward real requests to the operator's model gateway.
+The queue check witnesses a streaming reply for at least 30 seconds and confirms that the unique second Send remains in the host's steering queue just before Stop.
+Oh My Pi can move a sleeping bash tool to the background and run the next Send before Stop.
 
-# A cluster whose pods cannot reach the devbox at all (GKE's shape), with no Hawk gateway; the six
-# ports are free ports on the devbox, and the runtime kubeconfig is built as below. The two
-# optional lines put both lanes on an Anthropic-compatible model gateway whose gateway key the key
-# file holds, the second for a gateway the pods reach at a cluster address the devbox cannot:
-LEGION_E2E_OPERATOR_CONTEXT=<operator context> \
-LEGION_E2E_RUNTIME_KUBECONFIG=<file> \
-LEGION_E2E_RUNTIME_CONTEXT=<restricted context> \
-LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<digest of the branch's image> \
-LEGION_E2E_STORAGE_CLASS=standard-rwo \
-LEGION_E2E_POD_SERVICE_ACCOUNT=<ServiceAccount the pods run as> \
-LEGION_E2E_CLAUDE_KEY_FILE=<file holding an Anthropic API key, or the gateway key> \
-LEGION_E2E_CLAUDE_MODEL=<model id> \
-LEGION_E2E_POD_REACHABILITY=bridge \
-LEGION_E2E_MODEL_ROUTE=key-file \
-[LEGION_E2E_MODEL_BASE_URL=<gateway base URL as the pods reach it>] \
-[LEGION_E2E_MODEL_PREFLIGHT_BASE_URL=<the same gateway as the devbox reaches it>] \
-LEGION_E2E_DAEMON_PORT=<port> LEGION_E2E_WORKER_STREAM_PORT=<port> \
-LEGION_E2E_DISPATCH_PORT=<port> LEGION_E2E_ENVOY_PORT=<port> LEGION_E2E_NATS_PORT=<port> \
-LEGION_E2E_SESSION_DB_PORT=<port> \
-LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
-  bash scripts/e2e/claude-backend-sandbox.sh     # the same, through the bridge; needs docker
-```
-
-**Devbox only; CI does not run this script.**
-It proves `worker_backends` under the Kubernetes runtime:
-the rig of [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) on the cluster of [`stage4a-sandbox-runtime.sh`](#stage4a-sandbox-runtimesh).
-A real Go daemon on the devbox, whose `legion.yaml` carries `worker_backends: {implementer: claude}` and `runtime: kubernetes`, drives one scratch Dispatch issue;
-a real Oh My Pi architect and planner take it to implementing in the issue's pod, and the implementer then runs in that pod's one `roles` container, in namespaces of its own (`legion launcher role-init`), as `legion claude-bridge -- claude -p
-…` — the Claude Code its pod's start script installed at launch from the image's pin (the image carries the pin, `/opt/legion/claude-code`, and no Claude Code), the image's `@sjawhar/claude-envoy` as its MCP server and Legion plugin, its `mcp.json` written by the launcher into the generation's private directory, and its `CLAUDE_CONFIG_DIR` at `/legion/scratch/state/implementer/claude`, the role's own state home on the pod's own disk, which dies with the pod (`docs/kubernetes.md`, "The disk dies with its pod").
-Every pod of the run keeps its sessions in a scratch session database of the run's own (`session_store: postgres`):
-the architect's and planner's Oh My Pi sessions are only there, and the implementer's launcher saves its transcript there as a row keyed by the file's absolute path and restores it from there in a replacement pod (`docs/kubernetes.md`, "Where a Claude Code session lives across pods").
-It is the first rig to run `runtime: kubernetes`, so what the tmux proof reads from `/proc` and a pane's own files this one reads with `kubectl exec` and `kubectl get` against that pod, and the session table with `psql` in the session database's container;
-it judges the transcript, read in the pod, with the tmux proof's own checks ([`lib/claude-transcript.sh`](#libclaude-transcriptsh)), and starts the session database with Stage 4b's `session_db_start` ([`lib/session-db.sh`](#libsession-dbsh)).
-The planner, told to plan, has 2700 s to reach implementing, Stage 4b's planning budget (its plan checks, gap analyst and plan-review rounds run on the operator route's own models), and the run prints the time it took beside that budget.
-The checks, in order, which is the tmux proof's:
-
-- `claude-implementer-registers`: the implementer's pod launches and its claim registers that pod's Claude Code transcript, `<CLAUDE_CONFIG_DIR>/projects/<cwd>/<session id>.jsonl`, as its session file and the session id as its session.
-  `CLAUDE_CONFIG_DIR` is read back from the environment of the container's Claude Code (`/proc/<pid>/environ`, through `kubectl exec`), not from the pod's spec:
-  the runtime sets only the kubelet-resolved variables on the container and carries every plain `NAME=value`, this one among them, in the launcher's start command (`launchEnvironment` in `packages/daemon/internal/runtime/sandbox/manifest.go`).
-  The transcript is read in the pod and is not empty, and the session table already holds its row:
-  the claim registers it only once the launcher's first save has committed.
-
-- `claude-pod-runs-the-bridge`: the container's command line holds `claude-bridge --` and `--session-id <that id>`;
-  the binary the bridge names, and the process under it, is the Claude Code this generation's start script installed, `/legion/scratch/state/implementer/legion-claude-code/g<generation>/node_modules/@anthropic-ai/claude-code-linux-x64/claude` on the pod's disk (`claudeCodeBinary`, `packages/daemon/internal/runtime/sandbox/plugins.go`), never `/usr/local/bin/claude`, which the pod's image does not carry;
-  that binary, run in the pod, prints the version the image's pin names;
-  and the `--mcp-config` it names is a file of this generation's private directory, which the launcher wrote there.
-
-- `stop-hook-reminds-the-open-phase`: while the implementer still holds its phase
-  — open in the daemon's record since its start task, and not yet completed
-  — it is told to answer in one line of prose, to call nothing and to begin no line with WAITING, so it ends a turn with that phase open and the pod's `legion` MCP server answers Claude Code's `Stop` hook with `{"decision":"block","reason":…}`.
-  The instruction is an Envoy delivery, which puts the run of reminders back at zero (the `inbound` case of `packages/pi-shared/src/phase-stall.ts`).
-  Once the daemon has the phase's completion, it answers that the claim owes nothing and no reminder comes:
-  that is why this check runs before `claude-implementer-handoff` completes the phase, never after.
-  The transcript holds the block's reason as one `Stop hook feedback` user turn carrying the reminder's own wording, "This reminder repeats at the end of every turn" (a sentence that both `owedReminder` and `UNREAD_REMINDER` in `packages/pi-shared/src/phase-stall.ts` carry, so a later rewording of the rest of either text does not break the proof silently), and an assistant turn follows that feedback, so the block carried the turn on in the same session.
-  The run moves no `LEGION_STALL_*` number.
-
-- `claude-implementer-handoff`: told through Dispatch to make the spec's one-file change, push it, write its handoff with `dispatch handoff-write` and call the `legion` tool's `handoff_complete`, it does:
-  the daemon records the completion's Dispatch handoff record, which Dispatch holds as the issue's `implement` handoff written by the implementer's claim session (its Claude Code session, `assert_handoff_record`), and its commit, which the implement App authored and committed (read with `jj` in the pod's own workspace), which is on `sjawhar/legion-smoke` and which changes nothing under `.legion/`, and the transcript holds the `mcp__legion__legion` call with a result that is not an error.
-  No pull request is opened.
-
-- `pod-deleted-resumes-the-same-claude-session`:
-  the transcript's size and the `sha256sum` of those bytes are read in the pod, and the pod is deleted, its disk and the transcript's file with it.
-  Once no pod holds the deleted one's uid, and before the replacement's turn, the session table is read from the devbox (`docker exec … psql` in the session database's container):
-  the transcript's row has a `byte_len` of at least that size, and the row's content followed by its parts in `start_offset` order, as Oh My Pi and `ompsessions.Read` reassemble it, begins with those bytes (the same `sha256sum` of its first *n* bytes).
-  The claim relaunches at a later generation
-  — its `generation` in `legion claims list`, read just before the deletion, which the daemon state's claim view does not carry
-  — in a pod of another uid, registers the same session id and the same session file, runs `claude --resume <that id>` — the copy the replacement's own start script installed under the new generation's directory, the deleted generation's install gone with the deleted pod's disk
-  — and the transcript its launcher restored from the table begins with the same bytes (the same `sha256sum`, taken in the new pod).
-  The issue's architect and planner, which ran in the same pod, each run a later generation in the replacement pod (its uid) and register there:
-  each is an Oh My Pi that loads its session index from the table with the Claude Code rows in it.
-  The resumed session, asked to quote the marker its implementation instruction carried, quotes it, so the earlier turns are in its context and not only in the table.
-
-The image.
-`LEGION_E2E_IMAGE` must be the branch's own published worker image, by digest:
-a pull-request run of `.github/workflows/worker-image.yaml` publishes `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of the built commit>` and records that tag's digest, so the image must be built from the branch under test
-— the one carrying Claude Code's pin and the `@sjawhar/claude-envoy` plugin in the image — before this proof can run, and a tag is refused.
-Iteration may run the same script body against a throwaway kind cluster with Agent Sandbox and gVisor ([`lib/kind-sandbox.sh`](#libkind-sandboxsh), the pattern of the three kind proofs), which loads the same image by digest into the node's containerd;
-the recorded run is the one against the cluster.
-
-Inputs, every one of them refused by name when unset, before the run reads a tool, a key or the cluster.
-`LEGION_E2E_RUNTIME_CONTEXT` (required) and `LEGION_E2E_RUNTIME_KUBECONFIG` (default `~/.kube/legion-daemon-production`) name the restricted identity the runtime runs as, which the operator supplies and the run never builds or stands in for (the operator context is never it;
-[The runtime identity on GKE](#the-runtime-identity-on-gke) builds one), and `LEGION_E2E_OPERATOR_CONTEXT` (default `production`) the admin context this script's own reads of the namespace, the pods and its teardown use.
-`prerequisites` holds the runtime identity to listing the namespace's Sandboxes.
-`LEGION_E2E_IMAGE` (required, by digest) and `LEGION_E2E_STORAGE_CLASS` (required:
-the StorageClass of the issue pod's own disk, a generic ephemeral volume, since the cluster has no default) are the pod's.
-`LEGION_E2E_PRIORITY_CLASS` (optional) names a PriorityClass of the cluster for the run's pods:
-the bridge pod's `priorityClassName`, and `runtime.kubernetes.scheduling.priority_class` in the run's `legion.yaml`, so the daemon gives it to the issue pod, the image probe and the repository cache through the product's own setting.
-Unset, none of them has one and the `legion.yaml` carries no `scheduling` block.
-Set, the run's pods preempt lower-priority work on a full node, and only a higher class (a cluster's own system pods) preempts them;
-`prerequisites` refuses a class the operator context cannot read on the cluster.
-A priority-0 bridge pod on a full GKE node was preempted by the cluster's `kube-dns` mid-run on 2026-10-26, which is why the input exists.
-`LEGION_E2E_CLAUDE_KEY_FILE` (required) names a file holding the key the Claude Code implementer reaches its model with, an Anthropic API key or the gateway key of the endpoint `LEGION_E2E_MODEL_BASE_URL` names;
-the run copies it once (0600), holds the endpoint to accepting it (`GET /v1/models`, the key in a 0600 header file and never an argv), and creates the providers Secret the runtime names for the project with it, which `provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY}` hands every pod
-— so the key travels as a mounted Secret the shim exports into the agent's environment, and never in the pod's spec, which refuses a credential-shaped name.
-`LEGION_E2E_CLAUDE_MODEL` (required) is that lane's non-credential `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
-`LEGION_E2E_MODEL_BASE_URL` (optional; an `http://` or `https://` URL with no credentials, refused by name otherwise) is the endpoint the key is for, Anthropic's own when unset:
-an Anthropic-compatible model gateway (a LiteLLM proxy, say) whose gateway key the key file holds, so the run needs no Anthropic key.
-The pod's Claude Code calls it under either route, as the non-credential `ANTHROPIC_BASE_URL` in the same `pod.env`, and under `key-file` the Oh My Pi roles call it too:
-the run's copy of `models-key-file.yml` names it as the `anthropic` provider's `baseUrl` in place of Anthropic's own, and the repository's file stays as it is.
-`LEGION_E2E_MODEL_PREFLIGHT_BASE_URL` (optional, and only with `LEGION_E2E_MODEL_BASE_URL`, which it defaults to) is the same endpoint as the devbox reaches it, for a gateway the pods reach at a cluster address the devbox cannot resolve: the key's preflight reads it.
-With a base URL named the preflight holds the endpoint to more ([`lib/model-endpoint.sh`](#libmodel-endpointsh)):
-`GET /v1/models` with no key must not answer 200, or the endpoint checks no key, and the alias its `GET /key/info` names for the key is noted (or that it names none).
-`LEGION_E2E_MODEL_ROUTE` (required, `gateway` or `key-file`) is the route the pod's *Oh My Pi* roles take, the operator route's own as Stage 4a takes it:
-under `gateway`, `{pod,models}.yml` with `LEGION_E2E_MODEL_GATEWAY_URL` and `LEGION_E2E_MODEL_GATEWAY_AUDIENCE` (both required then);
-under `key-file`, `{pod,models}-key-file.yml`, which carry no projected token and read the same Secret's `ANTHROPIC_API_KEY`.
-`LEGION_E2E_POD_SERVICE_ACCOUNT` (required, under both routes) is the ServiceAccount the deployment's pods run as, checked by [`lib/pod-service-account.sh`](#libpod-service-accountsh).
-The run puts it in place of the `${POD_SERVICE_ACCOUNT}` placeholder in its copy of the chosen route's pod fixture, `pod.yml` or `pod-key-file.yml`.
-`LEGION_E2E_POD_REACHABILITY` (required, `aws-private-ip` or `bridge`) is how the pods reach the run's services on the devbox ([Pod reachability](#pod-reachability), below), and `LEGION_E2E_DAEMON_CONTAINER_MOUNTS` (optional, `bridge` only) the extra read-only mounts of the daemon's container there.
-The App inputs ([`lib/github-apps.sh`](#libgithub-appssh)) name the two role Apps:
-`LEGION_E2E_IMPLEMENT_APP_ID`, `LEGION_E2E_IMPLEMENT_APP_SECRET` and `LEGION_E2E_REVIEW_APP_ID` are optional, and a run here sets none of them and takes this deployment's own;
-`LEGION_E2E_REVIEW_APP_KEY_COMMAND`, shell text that prints the review App's PEM private key on stdout, is required and has no default.
-`prerequisites` refuses a malformed one by name, never printing it, and proves each App from its token ([`read_app_logins`](#libworkflowsh)) before the run's first write;
-the daemon's `github_apps` is the block proved, and no process the run starts inherits an App secret.
-`CLAUDE_SANDBOX_E2E_EVIDENCE_DIR` names the evidence directory;
-by default it is a fresh one under `/tmp`, kept and printed, holding the transcript of the run, the daemon's log, the `legion.yaml` and pod fixture the run wrote, the implementer's Claude Code transcript as the session table holds it, and the namespace snapshots.
-
-The six ports are required in both modes, have no default and must differ:
-`LEGION_E2E_DAEMON_PORT`, `LEGION_E2E_WORKER_STREAM_PORT`, `LEGION_E2E_DISPATCH_PORT`, `LEGION_E2E_ENVOY_PORT`, `LEGION_E2E_NATS_PORT` and `LEGION_E2E_SESSION_DB_PORT`;
-`prerequisites` refuses one that is unset, not a number, the same as another, or taken.
-The rig is the tmux proof's — scratch Postgres, NATS, Envoy listener and native Dispatch from [`lib/rig.sh`](#librigsh), the workflow's vocabulary from [`lib/workflow.sh`](#libworkflowsh), `admission_cap: 1`, the design gate off, and the smoke repository `sjawhar/legion-smoke`, where the implementer pushes a branch and opens no pull request
-— plus the scratch session database, a second Postgres (the pinned image CI tests against, on tmpfs, `--cpus 1`), whose password reaches docker through an owner-only env file and whose pod-facing URL, `postgres://legion:<password>@<host>:<port>/sessions`, is written only to an owner-only file the providers Secret's `SESSION_DSN` key is made from (`session_dsn_secret: SESSION_DSN`), neither printed.
-Its services are dialled from inside a pod, so every one of them binds the address [Pod reachability](#pod-reachability) picks:
-the devbox's private address under `aws-private-ip`, on a port the devbox's security group admits from the Legion nodes ([Port admission](#port-admission)), or its loopback under `bridge`, on a port that need only be free on the devbox.
-The daemon's and Dispatch's own Postgres is theirs alone and stays on loopback.
-Legion's role Apps resolve as the tmux proof's do, through the implement App's `token_command` and the review App's `private_key_command`, and in neither mode does the daemon run the operator's key command:
-that command runs here, once, in this shell's own environment, and the review App's `private_key_command` is a `cat` of the 0600 file it wrote, under `aws-private-ip` in `$work/app-key` ([`write_github_apps --key-dir`](#libgithub-appssh)) and under `bridge` in the App credential directory below ([Pod reachability](#pod-reachability));
-no token and no key passes through this shell either way, and the proof human is the devbox's ordinary `gh` acting as `sjawhar-agent[bot]` ([`require_proof_human`](#libworkflowsh)), so the run starts from the operator's own Oh My Pi session.
-
-Everything the run creates in namespace `legion` carries its own `legion.dev/project` label
-— the run's Dispatch project lowercased, which is the daemon's own claim token for it
-— and [`lib/namespace-rig.sh`](#libnamespace-rigsh) owns it:
-`prerequisites` refuses to start while the namespace holds anything under that label, `snapshot` records the run's own objects before it, and the `EXIT` trap copies the implementer's transcript out of the session table, stops the daemon, removes its container and then (under `bridge`) stops the token refresher and removes the App credential files, stops the scratch services, removes the other containers, deletes everything under that label, closes any pull request of the run's project and deletes the issue's branch, and then compares the namespace with its snapshot.
-Under `bridge`, the bridge's own pod, Service and auth Secret carry the same label, and `bridge_stop` deletes them by their one exact name before that comparison runs.
-Nothing outside `legion` is touched.
-
-### Pod reachability
-
-`LEGION_E2E_POD_REACHABILITY` picks how the pods reach the run's six services on the devbox, as Stage 4a's does ([The bridge](#the-bridge-legion_e2e_pod_reachabilitybridge)):
-
-- **`aws-private-ip`**: the pods reach the devbox at its private address, which `prerequisites` reads from instance metadata, refusing the run when it is unreachable or holds no `local-ipv4`.
-  The six services bind that address, each on a port the devbox's security group admits from the Legion nodes ([Port admission](#port-admission)).
-  This mode needs no bridge, and the daemon runs on the devbox as a plain process.
-
-- **`bridge`**: for a cluster whose pods cannot reach the devbox at all (no tailnet, no routable private address — GKE's shape).
-  The six services bind the devbox's loopback, each on a port that need only be free on the devbox, and `begin bridge`, right after `begin snapshot`, stands up [`lib/bridge-tunnel.sh`](#libbridge-tunnelsh) over all six:
-  one pod and one ClusterIP Service of the run's own, both named `bridge-` and the run's project label, whose Service carries one port per service, named `p<port>`, and whose reverse tunnel forwards each back to `127.0.0.1:<port>` on the devbox.
-  The pods dial the Service's cluster-DNS name, `bridge-<label>.legion.svc.cluster.local`.
-
-The daemon and the pods read one `legion.yaml`, so under `bridge` its URLs name that Service, which the devbox cannot resolve.
-The daemon alone runs in a container on the devbox's own network:
-`docker run --network host --add-host <that name>:127.0.0.1`, so the services it dials on loopback and the API and worker stream it binds are the devbox's, and that name maps to loopback in the container's `/etc/hosts` alone.
-Production runs this daemon in a pod, so a static binary in a container is close to how operators run it;
-the mode needs docker, which both modes need anyway, and no root.
-
-Neither `agent-secrets` nor the operator's review key command can run in that container:
-a broker that checks a process's ancestry (`agent-secrets` refuses with `NOT_A_SESSION`) finds none across the container's pid namespace, and the key command is the operator's own shell text, written for the devbox and for whatever holds the key there.
-The key command is the driver's in every mode — no daemon of any proof runs it — so what `bridge` moves to the devbox is the implement App's `agent-secrets` call, and what it changes for the review App is only the directory its key file goes in.
-So under `bridge` `prerequisites` runs both on the devbox instead, minting the implement App's releases through `agent-secrets` and writing the review App's private key once from its key command, into owner-only files of a directory of the run's own, `$XDG_RUNTIME_DIR/legion-e2eccs-app-tokens.<pid>.<random>` ([`mint_app_tokens`](#libgithub-appssh)):
-`implement/_all.json` (every installation), `implement/<owner>.json` and `implement/<owner>.read.json` (the run's repository owner's, read-write and read-only), and `review/key.pem`, each written to a temporary file of the same directory and renamed over the old one, each file 0600 in a directory of mode 0700.
-Each role's one credential command in `legion.yaml` then reads its own file with `cat`, which is what [`write_github_apps --token-dir`](#libgithub-appssh) writes, naming the directory `mint_app_tokens` already wrote rather than resolving the key again:
-the implement App's `token_command` the release of the owner and read-only flag the daemon asks for, and the review App's `private_key_command` the key, as in every other mode — the block `check_github_apps` proves against GitHub, and the very commands it runs.
-An installation token lasts an hour, so a background refresher ([`start_app_token_refresher`](#libgithub-appssh)) mints every release file again every 15 minutes, well before the daemon runs its command again once fewer than 20 minutes remain on a lease;
-a refresh that fails prints one line naming the App and keeps the last good files.
-It never touches the key file: a private key does not expire, and that App asks the broker for nothing.
-The App credentials exist as owner-only files on the devbox user's tmpfs for the run's lifetime alone:
-`prerequisites` refuses, by name and before the run reads a tool, an `XDG_RUNTIME_DIR` that is unset, not the devbox user's own, not of mode 0700, or not a tmpfs (by `stat -f -c %T`, tmpfs or ramfs);
-the `EXIT` trap stops the refresher and removes the directory once the daemon's container is gone, on every exit it sees (a failure, a signal, a run stopped while the credentials are minted), and when the directory is still there it prints `FAIL cleanup: the App credential files remain in <dir>` and the run exits 1.
-A driver killed outright cannot clean up, so `prerequisites` also removes, naming each in a note, any such directory whose driver is gone:
-its pid is no live process that started no later than the directory last changed ([`lib/leftovers.sh`](#libleftoverssh)'s `leftover_owner`), so a later process given a dead driver's pid is not taken for it.
-A secret whose grant asks a person's approval waits there for the approval, with no bound — the implement App's github-app secret, where a deployment holds it at human tier rather than the agent tier this deployment's default has;
-a denial or an expired request fails the run, naming the App by its role and id, and the `EXIT` trap removes what was minted.
-The container:
-
-- runs the run's own `legion`, built static (`CGO_ENABLED=0`), in `mirror.gcr.io/library/busybox:1.37@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e`, pinned by digest:
-  the daemon needs nothing of an image, and busybox carries the `sh`, `tr` and `cat` the two Apps' credential commands run there ([`lib/github-apps.sh`](#libgithub-appssh));
-
-- runs as the devbox user (`--user <uid>:<gid>`), with `--init`, whose reaper at pid 1 hands the daemon the TERM docker delivers and reaps whatever a credential command or auth plugin leaves orphaned;
-
-- mounts every path at its own path, so every path `legion.yaml` names works unchanged:
-  the run's scratch directory read-write (the binary, `legion.yaml`, the state directory, the token files);
-  read-only, the runtime kubeconfig, the auth plugin its context's user execs (if it names one), resolved on the devbox as the daemon resolves it, the devbox's `/etc/ssl/certs`, the file `GOOGLE_APPLICATION_CREDENTIALS` names (if it names one), the App credential directory, each existing absolute path a passed variable below names (a gcloud configuration directory), and each path of `LEGION_E2E_DAEMON_CONTAINER_MOUNTS` (optional), a colon-separated list of absolute host paths for what the auth plugin reads beyond its own binary (a gcloud configuration directory, say), refused by name with the other inputs when an entry is not an existing absolute path or holds a comma;
-
-- has `HOME` a directory of the scratch directory's (0700) and `PATH` the image's `/bin` followed by the auth plugin's directory, and takes from the caller's environment only the variables whose names start with `CLOUDSDK_`, `GOOGLE_APPLICATION_CREDENTIALS` and `KUBECACHEDIR`, each by name (`-e NAME`, never a value on an argv);
-  nothing else of the caller's enters it, so neither the App secrets nor the review App's key command nor `agent-secrets`' settings nor the NATS seeds nor `ANTHROPIC_API_KEY` can.
-  `agent-secrets` is neither mounted nor run there, so the devbox's may be a version manager's shim.
-
-The docker client runs attached in the background, its output appended to the daemon's log, and is the pid the run stops:
-its default `--sig-proxy` hands the container the TERM, and the `EXIT` trap then removes the container by name (`legion-e2eccs-daemon-<pid>`, which `refuse_leftovers` reads like the run's other containers) before the App credential files, the bridge and the teardown.
-The bridge's watchdog stops the daemon with `docker kill --signal TERM` on that name.
-
-`prerequisites` proves the container before the run creates anything, once the App credentials are minted and proved:
-`getent hosts <that name>` must resolve nothing on the devbox;
-the auth plugin must resolve to a regular executable;
-and a probe container run with exactly the daemon's `docker run` arguments, which one helper builds for both, must print the devbox user's own uid and gid, an `/etc/hosts` line mapping the name to `127.0.0.1`, and the auth plugin, looked up by name, at the path the devbox resolves it to, started once with `--help` inside it and refused when the container's shell cannot execute it (126 or 127):
-busybox holds no dynamic loader and no interpreter, so a dynamically linked binary or a script cannot run there.
-The same probe runs each App's one credential command from `github-apps.yaml` — the implement App's `token_command`, with no owner named, and the review App's `private_key_command` — with its stdout, the release or the key, sent to `/dev/null`, which is what shows the file each reads is mounted and readable there, and refuses either one's non-zero exit, naming the command and its stderr.
-A role whose block carries both credential fields, or neither, is refused there by name too, since exactly one a role is what the daemon admits.
-A second run of that container then runs the auth plugin as client-go runs it
-— the kubeconfig exec stanza's args and env (handed to docker in an owner-only env file, never on an argv) and `KUBERNETES_EXEC_INFO` set to `{"apiVersion":"<the stanza's apiVersion>","kind":"ExecCredential","spec":{"interactive":false}}` — and requires an `ExecCredential` of that apiVersion with a non-empty `status.token`, printing the token's length alone.
-When it refuses, the remedy is a runtime kubeconfig whose user runs `gke-gcloud-auth-plugin --use_application_default_credentials` with `GOOGLE_APPLICATION_CREDENTIALS` naming an application-default credentials file, which the container already mounts and is passed:
-by default the plugin shells out to `gcloud`, which busybox cannot run.
-Each observed value is printed.
-`getent` is required beside the tools both modes need (`sha256sum` among them, which holds the session table's copy of the transcript to the pod's).
-
-### The runtime identity on GKE
-
-The runtime runs as the Legion daemon's restricted identity, never the operator's, and that identity stays the operator's input:
-on GKE it is the ServiceAccount `legion-daemon` in namespace `legion`, which the run reads from a kubeconfig the operator builds outside the repository, owner only (0600).
-Its cluster server and certificate authority are the operator context's, and its user is a token for `legion-daemon` that outlives the run.
-The token is written into the file by a here-document, never given to `kubectl config set-credentials --token`, whose arguments every process on the machine can read;
-and it is written into the kubeconfig itself rather than a `tokenFile` beside it, because `claude-backend-sandbox.sh` mounts the kubeconfig alone into the daemon's container:
+Read `.commit` from production Dispatch's `/healthz` into `production_commit`.
 
 ```sh
-kubeconfig=<file>     # owner-only, outside the repository; not ~/.kube/legion-daemon-production
-operator='<operator context>'
-(umask 077 && : >"$kubeconfig")
-server=$(kubectl config view --raw --minify --context "$operator" -o jsonpath='{.clusters[0].cluster.server}')
-ca=$(kubectl config view --raw --minify --context "$operator" -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
-token=$(kubectl --context "$operator" -n legion create token legion-daemon --duration=<longer than the run, e.g. 8h>)
-cat >"$kubeconfig" <<EOF
-apiVersion: v1
-kind: Config
-clusters:
-- name: legion-runtime
-  cluster:
-    server: $server
-    certificate-authority-data: $ca
-users:
-- name: legion-daemon
-  user:
-    token: $token
-contexts:
-- name: '<restricted context>'
-  context:
-    cluster: legion-runtime
-    user: legion-daemon
-    namespace: legion
-EOF
-unset token
-chmod 0600 "$kubeconfig"
-kubectl --kubeconfig "$kubeconfig" --context '<restricted context>' -n legion auth can-i --list
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-stop.sh
 ```
 
-The last line is the identity check: its list holds `sandboxes.agents.x-k8s.io` with `create`, `get`, `list`, `watch`, `patch` and `delete`, and none of the operator context's own rights.
-Name the file as `LEGION_E2E_RUNTIME_KUBECONFIG` and the context as `LEGION_E2E_RUNTIME_CONTEXT`, and name the cluster's admin context as `LEGION_E2E_OPERATOR_CONTEXT` (default `production`) when it has another name.
-A token that expires mid-run takes the runtime's access with it, so its duration must outlast the whole run.
+- `LIVE_STOP_OLD_WEB_COMMIT` is required and must name that commit in local Git history.
 
-## Port admission
+- `LIVE_STOP_BASE_COMMIT` defaults to `73ef500901ef80b19ee88ad03fed922b9a44f586`, the pi-envoy commit before it handled Stop.
+  The script packs that plugin for `base-plugin-negative-control`.
+  This plugin comparison does not change the checkout's base and is separate from the queue-withdrawal control.
+  For the focused checks below, the merged Stop base can be used without selecting that earlier plugin check.
 
-The devbox's security group admits TCP 13370-13375 from the Legion nodes, six ports, and nothing wider:
-widening it is a change to the deployment repository's infrastructure, not either stage script.
-The Legion daemon that once ran on the devbox and held 13370/13371 there has moved into the cluster; nothing on the devbox holds them today.
-That makes all six ports available to a lane's own identity, not five beside a fixed occupant
-— confirm with `ss` before relying on it, since the harness's own `ports_free` and taken-port checks are the authority at run time and this note only the architecture behind them.
+- `LIVE_STOP_RELEASED_PI_ENVOY` defaults to `21.71.0`.
+  The script prints the release tag and commit.
+  An override needs its local Git tag.
 
-The admitted range matters under `LEGION_E2E_POD_REACHABILITY=aws-private-ip` alone, where pods dial the devbox's private address.
-Under `bridge` (Stage 4a's and the Claude Code sandbox proof's) the pods dial the run's own bridge Service and never the devbox, so no security-group admission is needed:
-each port need only be free on the devbox, and a bridge run takes none of the six.
+- `LIVE_STOP_CHROMIUM` defaults to `/usr/local/bin/chromium`.
+  `LEGION_TEST_OMP` defaults to `/opt/omp/bin/omp`.
+  For the queue proof, set `LEGION_TEST_OMP` to `bin/omp` from the archive at `.omp-pin`, not the pod's older `omp.real`.
+  The evidence records its absolute path and SHA-256.
 
-Each lane needs the ports it binds itself, and the scripts need different sets, which is where "two or three" confusion comes from:
+- `LEGION_E2E_NATS_BIN` can name a local `nats-server`.
+  If unset, the script builds v2.15.1 inside the run's directory.
 
-- **Stage 4b**: three, `LEGION_E2E_DAEMON_PORT` (default `13372`), `LEGION_E2E_WORKER_STREAM_PORT` (default `13373`) and `LEGION_E2E_SESSION_DB_PORT` (required, no default), the port of the run's own scratch Postgres, which every pod of the run keeps its Oh My Pi session in:
-  the daemon requires a store that keeps sessions in a database, since an issue pod's disk dies with the pod and a session kept on it would die too, and the run's is Postgres.
+- `LIVE_STOP_ONLY` takes comma-separated check names.
+  The selected checks run in the order below.
+  A check can prepare its own stopped turn or withdrawal when the earlier check did not run.
 
-- **Stage 4a**: two, `LEGION_E2E_WORKER_STREAM_PORT` (default `13373`, the same name and default Stage 4b reads) and `LEGION_E2E_SESSION_DB_PORT` (required, no default:
-  the run's own scratch Postgres, which every check's pods read).
+- `LIVE_STOP_BUILD_CACHE` can name a directory you created under `TMPDIR`.
+  The script reuses Go and Bun build inputs there and leaves that directory for you to remove.
 
-- **[`claude-backend-sandbox.sh`](#claude-backend-sandboxsh)**:
-  six, `LEGION_E2E_DAEMON_PORT`, `LEGION_E2E_WORKER_STREAM_PORT`, `LEGION_E2E_DISPATCH_PORT`, `LEGION_E2E_ENVOY_PORT`, `LEGION_E2E_NATS_PORT` and `LEGION_E2E_SESSION_DB_PORT`, all required with no default, all distinct:
-  its daemon's API and worker stream, and the scratch Dispatch, Envoy listener, NATS and session database its pods dial, which are the devbox's own.
-  Under `aws-private-ip` it takes all six admitted ports, leaving none for another lane, so it runs alone;
-  under `bridge` the six need only be free on the devbox.
+| Check | What it verifies |
+| --- | --- |
+| `stop-running-turn` | The browser click ends the active bash turn, with at most 2 seconds between the click and the saved abort, and the page says the turn stopped. |
+| `next-message-same-session` | The same Oh My Pi process and session answer the next Send. |
+| `queued-send-withdrawn` | Stop withdraws the queued Send and marks it Not run before a resend creates one new message. |
+| `queue-withdrawal-negative-control` | Removing only host withdrawal makes the same positive queue assertions fail on a surviving body. |
+| `no-responder-page` | A real Stop press after host exit reports `no_responder` without a late-stop warning. |
+| `no-responder-page-negative-control` | The earlier Stop SPA fails the same no-warning assertion against this head's backend. |
+| `base-plugin-negative-control` | The base plugin finishes its bash turn while the page offers no Stop and says the session does not report its turns. |
+| `nothing-to-stop-when-idle` | Stop answers `nothing_to_stop` and changes no session entry. |
+| `ended-turn-stops-nothing` | Stop names a past turn, and the current turn finishes on its own. |
+| `press-as-turn-ends` | When the session ends its turn without publishing a frame, the stale Stop press reports that there was nothing to stop. |
+| `cannot-stop-sessions` | Neither session shows Stop: one gives its reason, and the silent session shows that it is not answering. |
+| `codex-session` | The rig reports whether Codex is installed and why it starts none; the live-view browser matrix covers the corresponding page states. |
+| `who-may-stop` | Unauthenticated, shared bearer and malformed-session requests publish no interrupt, while a trusted-header person and a personal token with `person` scope each stop a turn. |
+| `withdrawn-not-run` | Both people see the same two withdrawal marks, including after reload; HTTP omits `withdrawn_at` on the other session's attempt, the released CLI reads the body, and Send again stores one new message. |
+| `released-pi-envoy-ignores-interrupt` | Stop times out in five seconds, the turn finishes, and the released plugin answers a later replay. |
+| `old-page-ignores-turn-frame` | The older page receives a withdrawal event and shows its normal update banner, with the same conversation and without Stop or withdrawal marks. |
+| `stop-log-line` | Every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks. |
 
-Both stage scripts default `LEGION_E2E_WORKER_STREAM_PORT` to `13373`, so two lanes at their defaults
-— two Stage 4b's, two Stage 4a's, or one of each
-— collide there; set at least one override to run two lanes together, and give each lane its own session-database port, which neither defaults.
-With six admitted ports, a Stage 4a lane takes two and a Stage 4b lane three, so three Stage 4a lanes or two Stage 4b lanes fit at once; more needs the admitted range widened.
-A Claude Code sandbox run under `aws-private-ip` takes all six and names every one of them itself, so it runs while no stage lane does.
+- `queued-send-withdrawn` witnesses a stream for at least 30 seconds.
+  The host queue and submission log identify the unique Send and its tag.
+  Stop returns exactly that Dispatch id, removes its queued body, and records one private withdrawal entry without a user message.
+  The next unrelated model request excludes the body.
+  No model request contains the private entry.
+  The page shows Not run and Send again.
 
-## stage4a-sandbox-runtime.sh
+  One resend creates one new id, tagged user message and model request.
+
+- `queue-withdrawal-negative-control` runs the same positive assertions with a separately packed head plugin.
+  Its only source change removes the host withdrawal invocation and leaves normal abort intact.
+  Evidence must show the surviving body in a queue, transcript user message or model request before the specific assertion failure is accepted.
+
+- `no-responder-page` starts a separate host that runs a turn and shows Stop.
+  After SIGKILL and an awaited exit, a real press gets 409 `AGENT_NO_ANSWER` with cause `no_responder`.
+  The passive NATS control observer is absent for that press.
+  The matching route log names `no_responder`.
+  The page shows no late-stop warning and says:
+
+  > The stop reached no session.
+  > Nothing stopped.
+
+- `no-responder-page-negative-control` repeats the same press and positive no-warning assertion against this head's backend.
+  The real Stop SPA is at commit `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
+  Only the assertion failure on an actual “The turn may still stop” warning is accepted.
+  This is not the production-SPA comparison.
+
+- `stop-log-line` checks that every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks.
+  Bus counts exclude only the recorded no-responder presses made while the passive observer was absent.
+  Those presses still require their actual HTTP answers and route logs.
+  Observed presses retain their bus order checks.
+
+Run the two positive checks and their deliberate faults together to reuse builds:
 
 ```sh
-LEGION_E2E_RUNTIME_CONTEXT=<restricted context> \
-LEGION_E2E_RUNTIME_IDENTITY_KIND=aws-iam-role \
-LEGION_E2E_PLATFORM=eks \
-LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<digest> \
-LEGION_E2E_POD_REACHABILITY=aws-private-ip \
-LEGION_E2E_MODEL_ROUTE=gateway \
-LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic \
-LEGION_E2E_MODEL_GATEWAY_AUDIENCE=<gateway audience> \
-LEGION_E2E_STORAGE_CLASS=gp2 \
-LEGION_E2E_POD_SERVICE_ACCOUNT=<ServiceAccount the pods run as> \
-LEGION_E2E_SESSION_DB_PORT=<port> \
-LEGION_E2E_REPO_SECOND_OWNER=<owner>/<name> \
-LEGION_E2E_PREVIOUS_IMAGE=<worker image of main at contract 37 or 38, before one container@sha256> \
-  bash scripts/e2e/stage4a-sandbox-runtime.sh     # → "stage 4a e2e: PASS", exit 0
-
-# A cluster whose pods cannot reach the devbox at all (GKE's shape), with no model gateway:
-LEGION_E2E_RUNTIME_CONTEXT=<restricted context> \
-LEGION_E2E_RUNTIME_IDENTITY_KIND=kubernetes-service-account \
-LEGION_E2E_PLATFORM=gke-autopilot \
-LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<digest> \
-LEGION_E2E_POD_REACHABILITY=bridge \
-LEGION_E2E_MODEL_ROUTE=key-file \
-LEGION_E2E_STORAGE_CLASS=standard-rwo \
-LEGION_E2E_POD_SERVICE_ACCOUNT=<ServiceAccount the pods run as> \
-LEGION_E2E_SESSION_DB_PORT=<port> \
-LEGION_E2E_REPO_SECOND_OWNER=<owner>/<name> \
-LEGION_E2E_PREVIOUS_IMAGE=<worker image of main at contract 37 or 38, before one container@sha256> \
-  bash scripts/e2e/stage4a-sandbox-runtime.sh     # → "stage 4a e2e: PASS", exit 0
+LEGION_TEST_OMP="$archive_omp" \
+LEGION_E2E_NATS_BIN="$nats_server" \
+LIVE_STOP_BASE_COMMIT=10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346 \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+LIVE_STOP_ONLY=queued-send-withdrawn,queue-withdrawal-negative-control,no-responder-page,no-responder-page-negative-control,stop-log-line \
+bash scripts/e2e/dispatch-live-stop.sh
 ```
 
-**Devbox only, against a real cluster; CI compiles the harness (`go vet -tags e2e ./...` in the `typecheck` job of `ci.yaml`) and does not run it.**
-Stage 4a's gate: `internal/runtime/sandbox` drives Agent Sandbox pods in namespace `legion` from the devbox, the way the 4b daemon will.
-Four independent inputs — never auto-detected from one another
-— pick the cluster's shape: `LEGION_E2E_RUNTIME_IDENTITY_KIND` (`aws-iam-role` or `kubernetes-service-account`, how the runtime authenticates), `LEGION_E2E_PLATFORM` (`eks` or `gke-autopilot`, which platform-specific Go-harness relaxations apply
-— the gVisor cpu floor, the ephemeral-storage clamp, the extended-duration affinity, the cgroup cpu quota in place of `nproc`), `LEGION_E2E_POD_REACHABILITY` (`aws-private-ip`, today's shape, or `bridge`, for a cluster whose pods cannot reach the devbox at all
-— GKE's shape; [below](#the-bridge-legion_e2e_pod_reachabilitybridge)) and `LEGION_E2E_MODEL_ROUTE` (`gateway`, today's shape, or `key-file`, for a cluster with no model gateway in front of Anthropic).
-The script needs:
-
-- `go`
-
-- `kubectl`
-
-- `curl`
-
-- `ss`
-
-- `agent-secrets`
-
-- `diff`
-
-- `docker` (the scratch session database)
-
-- `jq` and `bun` (the `plugins` step, below)
-
-- `aws` only under `LEGION_E2E_RUNTIME_IDENTITY_KIND=aws-iam-role` (the runtime kubeconfig's `aws eks get-token`)
-
-- the secrets broker holding the implement App's github-app secret under the name `LEGION_E2E_IMPLEMENT_APP_SECRET` gives (agent tier:
-  no person's grant), with `LEGION_E2E_IMPLEMENT_APP_ID` that App's id ([`lib/github-apps.sh`](#libgithub-appssh);
-  both optional, defaulting to the default pair, and each refused by name when it is set and malformed)
-
-Stage 4a acts as the implement App alone, so it reads no review App input.
-`prerequisites` proves the App from its token (`check_github_apps implement`:
-GraphQL's viewer under the token names the bot, and GitHub's `GET /apps/<slug>` must answer that id and `contents: write`) before the run writes anything.
-The harness's token manager runs, with `sh -c`, the implement App's token command the script hands it (`LEGION_E2E_IMPLEMENT_APP_TOKEN_COMMAND`, the lib's own `app_token_command`, [`lib/github-apps.sh`](#libgithub-appssh)), `agent-secrets <SECRET> --ttl 12h --reason=legion-live-proof-github-app-token … -- sh -c 'printf %s "$<SECRET>"'`, with the owner, the repositories and the read-only flag each lease needs in its environment:
-the `agent-secrets` client asks the broker for a release of the App's installation tokens and puts it in the environment of that one `sh` child, which prints it on a pipe the harness reads into memory.
-No key exists on the devbox; the release is written to no file and appears in no argv, and only an installation token enters each claim's Secret.
-`previous-layout`'s harness, an older commit's, read a key instead;
-the script copies `testdata/previouslayout/live_app_test.go.txt` over that commit's `live_app_test.go` before it builds it, so it mints from the same `LEGION_E2E_IMPLEMENT_APP_TOKEN_COMMAND`, which its environment carries on.
-
-The `plugins` step packs this checkout's own `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` for `stale-plugin-install`'s own Resume through `lib/pack-plugin.sh`, as every proof that installs a branch-built plugin does:
-it points a staged copy of each package's manifest at its built `dist` bundle exactly as the release workflow does before publishing (`scripts/pi-plugin-prepack.sh` packs no other manifest), runs `bun pm pack` in that copy with the prepack's build report on stderr, writes nothing in the checkout, and prints the tarball's path alone (the checkout needs `bun install --frozen-lockfile` first, since the bundle resolves `@legion/*` through the root's `node_modules`).
-That checkpoint's negative control packs nothing of its own:
-it names the published `@sjawhar/pi-legion@9.6.1` by exact version, which the daemon-rendered install script resolves to `@sjawhar/pi-legion@9.6.1` for `bun add` and bun fetches from the registry inside the pod.
-
-Every pod carries the operator route's pod fixture for the chosen `LEGION_E2E_MODEL_ROUTE`, read through the daemon's own loader (`config.ReadPodFile`):
-the ServiceAccount `LEGION_E2E_POD_SERVICE_ACCOUNT` names, which the pods run as, and a ConfigMap holding the route's `models.yml` and `overlay.yml` (every role Legion's prompts reach, `enabledModels` holding each session to anthropic, and each provider a pod could reach without the route disabled).
-Legion holds none of it.
-Before the harness runs, the script creates the run's own copy of that ConfigMap as the operator, `legion-operator-route-<project>`, labelled with the run's project, so another run in the namespace can neither see nor delete this one's route.
-
-- **`gateway`** ([`pod.yml`](../../deploy/kubernetes/operator-route/pod.yml), [`models.yml`](../../deploy/kubernetes/operator-route/models.yml)):
-  one projected token for the model gateway's audience;
-  `models.yml`'s `baseUrl` gets `LEGION_E2E_MODEL_GATEWAY_URL` in place of its `${MODEL_BASE_URL}` placeholder, `pod.yml`'s token audience gets `LEGION_E2E_MODEL_GATEWAY_AUDIENCE` in place of its `${MODEL_TOKEN_AUDIENCE}` placeholder, so `operator-token` checks the token against it, and its ServiceAccount gets `LEGION_E2E_POD_SERVICE_ACCOUNT` in place of its `${POD_SERVICE_ACCOUNT}` placeholder.
-
-- **`key-file`** ([`pod-key-file.yml`](../../deploy/kubernetes/operator-route/pod-key-file.yml), [`models-key-file.yml`](../../deploy/kubernetes/operator-route/models-key-file.yml)):
-  no projected token at all (`operator-token`'s ServiceAccount, automount and no-API-token checks still run and pass;
-  its one projected-token check is skipped, since there is nothing for it to read);
-  `models.yml`'s `baseUrl` is Anthropic's own endpoint directly, keyed by `ANTHROPIC_API_KEY` read back from a `provider_keys` entry the shim exported into the agent's environment.
-  `pod-key-file.yml`'s ServiceAccount gets `LEGION_E2E_POD_SERVICE_ACCOUNT` in place of its `${POD_SERVICE_ACCOUNT}` placeholder, as the gateway route's does.
-  Neither `LEGION_E2E_MODEL_GATEWAY_URL` nor `LEGION_E2E_MODEL_GATEWAY_AUDIENCE` is read in this mode.
-  No check anywhere in the harness makes a real model round trip (the pods run a stub agent, decision 7;
-  Legion's own image probe makes none either), so the script generates `ANTHROPIC_API_KEY` as a local, never-printed placeholder
-  — this proves the key-file plumbing (`provider_keys`, the shim's export, `models.yml`'s command reading it back), never a working Anthropic credential.
-
-It also creates the run's providers Secret, `legion-<project>-providers`, with one key (`stage4a`, a random value no model route reads) that the harness's `provider_keys` hands every agent as `STAGE4A_PROVIDER_KEY`, so every pod and the probe run with the providers Secret mounted, as a deployment with `provider_keys` does;
-a second key, `stage4a_sessions`, the scratch session database's URL, which every runtime of the run projects (`session_dsn_secret`), since the run's store is `session_store: postgres`, whose key that is (the daemon requires a store that keeps sessions in a database, and the run's scratch Postgres is one);
-and, under `LEGION_E2E_MODEL_ROUTE=key-file`, the placeholder `ANTHROPIC_API_KEY` key above.
-
-The script starts that session database itself:
-a throwaway Postgres (the pinned image CI tests against) in a docker container on the devbox, bound to the devbox's private address under `LEGION_E2E_POD_REACHABILITY=aws-private-ip` or to loopback behind the bridge under `=bridge`, at `LEGION_E2E_SESSION_DB_PORT`, which pods reach as they reach the worker stream, and removes it on every exit.
-Its password is the run's own, reaches docker through an owner-only env file, and the URL (with the host every pod dials, not the devbox's own bind address) is written only to an owner-only file the harness and the providers Secret read; neither is printed.
-It is what a role carries across a pod now that a pod's disk dies with it:
-the harness records each claim's session there as `legion sessions import` copies one, and every resume of the run names that recorded path, which the role launcher looks up in the table and never on a disk.
-
-### The bridge (`LEGION_E2E_POD_REACHABILITY=bridge`)
-
-GKE's pods have no route to the devbox at all:
-no tailnet bridge, no routable private address (measured live, 2026-10-17:
-the devbox's tailnet address timed out from a `legion` pod, which could reach only in-cluster Services).
-[`lib/bridge-tunnel.sh`](#libbridge-tunnelsh) stands in for that reachability with a reverse tunnel, entirely of the run's own.
-It serves two callers: this stage, over two ports (the worker stream's and the session database's), and [`claude-backend-sandbox.sh`](#claude-backend-sandboxsh), over six (its daemon's API and worker stream, the scratch Dispatch, Envoy listener, NATS and session database; [Pod reachability](#pod-reachability)).
-Here:
-
-1. **`begin bridge`**, right after `begin snapshot` (so a leaked bridge object shows up in `namespace-clean`'s before/after diff even if its own teardown fails) and before `begin session-db`:
-   the operator context creates one pod and one ClusterIP Service, both named `bridge-<project>` and labelled `legion.dev/project=<project>`, running `mirror.gcr.io/jpillora/chisel` (pinned by digest) as a reverse-tunnel server
-   — non-root, read-only root filesystem, every capability dropped, and carrying the same eviction-protection annotation pair every Legion issue pod does (`cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, `karpenter.sh/do-not-disrupt: "true"`)
-   — without them the bridge pod, alone on its own node, is fair game for GKE's node consolidation mid-run.
-   Only the chisel server's *data* ports, the ones the caller names, are on the Service, each a Service port named `p<port>` (here the worker stream's and the session database's);
-   its control port is never exposed by the Service or the cluster network, reachable only through `kubectl port-forward` under the operator context.
-
-2. The devbox holds a `kubectl port-forward` to the bridge pod's control port, and a `chisel` client
-   — built from pinned source (`go install github.com/jpillora/chisel@v1.11.8`) into the run's scratch directory, never installed system-wide
-   — asks the server, over that port-forward, to open one reverse listener per named port, each proxying back to 127.0.0.1 on the devbox, where the caller's services already bind (here the worker stream listener and the scratch Postgres).
-   The harness waits for every listener's `tun: proxy#R:<port>=>` line in the bridge pod's log before any pod under test is started.
-
-3. **A dropped `kubectl port-forward` is recovered, not fatal**:
-   the watchdog that polls both processes every 5s restarts a dead port-forward itself, on the same local port, so the chisel client's own bounded reconnect (`--max-retry-count 30 --max-retry-interval 2s`, finite rather than chisel's default of forever) can pick the tunnel back up without reconfiguring anything.
-   Only two things still send the script itself `SIGTERM`, failing the run loudly:
-   a port-forward that cannot be restarted within 60s of dropping, or the chisel client exiting because its own retry budget is exhausted.
-   On either, the watchdog prints the bridge pod's last events, read with the operator context (its node's when the pod's are gone), so a preemption or an eviction is named with what caused it, then calls the caller's `kill_harness`, which stops what the run drives (here the Go test process;
-   in the Claude Code sandbox proof, its daemon), and signals the script, whose `EXIT` trap tears the run down at once.
-   The Claude Code sandbox proof then ends with `FAIL bridge: <reason>; the bridge pod <name>: <its events>`, whatever check was running.
-   Every command on that path is guarded, since the watchdog runs under the caller's `errexit`:
-   a failing `kill` of a port-forward already gone once ended the watchdog before it signalled, and the run failed minutes later at an unrelated check (2026-10-26).
-
-4. Pods dial `tcp://bridge-<project>.legion.svc.cluster.local:<port>` for the worker stream and the same host at the session-database port
-   — the advertised host (`LEGION_E2E_STREAM_ADVERTISE_HOST`, internal to the harness) the Go runtime hands every launch, distinct from the host its own listener binds (`LEGION_E2E_STREAM_HOST`, loopback in this mode).
-
-5. **Teardown** (`bridge_stop`, the first step of `teardown_sequence`, the one function both a passing run's own flow and `cleanup`'s fallback call, so it always runs before `namespace_clean` takes its snapshot):
-   stops the watchdog, the chisel client and the port-forward, then deletes the bridge's auth Secret, pod and Service by their one exact name
-   — never by broader selection, the same discipline [`lib/namespace-rig.sh`](#libnamespace-rigsh) holds every other object the run creates to.
-
-Each item below names an input and its default, then what it means.
-
-- `LEGION_E2E_RUNTIME_CONTEXT` — required
-
-  the kubeconfig context of the Legion daemon's restricted identity
-
-- `LEGION_E2E_RUNTIME_KUBECONFIG` — `~/.kube/legion-daemon-production`
-
-  the kubeconfig file holding that context, kept apart from the devbox's own
-
-- `LEGION_E2E_RUNTIME_IDENTITY_KIND` — required
-
-  `aws-iam-role` (an assumed IAM role mapped to RBAC group `legion-daemon`, EKS's shape) or `kubernetes-service-account` (a plain `system:serviceaccount:<namespace>:legion-daemon` with no such mapping, GKE's shape);
-  `identity`'s assertions and a `network path` failure's diagnostics branch on it
-
-- `LEGION_E2E_PLATFORM` — required
-
-  `eks` or `gke-autopilot`: the cluster's own platform, independent of identity and pod reachability.
-  Every platform-specific relaxation in the Go harness (the gVisor cpu floor, the ephemeral-storage clamp, the extended-duration-pods affinity, the cgroup cpu quota check in place of `nproc`) keys off this field alone
-
-- `LEGION_E2E_OPERATOR_CONTEXT` — `production`
-
-  the devbox's admin context, for operator steps only
-
-- `LEGION_E2E_IMAGE` — required
-
-  the worker image under test, by digest: a `worker-image.yaml` build of the branch under test (ci.yaml's `worker-image` job on its pull request, or a dispatched run)
-
-- `LEGION_E2E_POD_REACHABILITY` — required
-
-  `aws-private-ip` (the devbox's private address, directly routable) or `bridge` (a reverse tunnel through a scratch pod+Service of the run's own, for a cluster whose pods cannot reach the devbox at all;
-  [above](#the-bridge-legion_e2e_pod_reachabilitybridge))
-
-- `LEGION_E2E_MODEL_ROUTE` — required
-
-  `gateway` (a model gateway, today's shape) or `key-file` (no gateway: `ANTHROPIC_API_KEY` reaches the agent as a provider key)
-
-- `LEGION_E2E_STORAGE_CLASS` — required
-
-  the issue volumes' StorageClass — AWS's `gp2`, GKE's `standard-rwo`, or whatever else the cluster under test defaults to;
-  the cluster has no default of its own to fall back on
-
-- `LEGION_E2E_POD_SERVICE_ACCOUNT` — required
-
-  the ServiceAccount the deployment's pods run as, put in place of the `${POD_SERVICE_ACCOUNT}` placeholder in the run's copy of the operator route's `pod.yml` or `pod-key-file.yml`;
-  checked by [`lib/pod-service-account.sh`](#libpod-service-accountsh)
-
-- `LEGION_E2E_MODEL_GATEWAY_URL` — required under `LEGION_E2E_MODEL_ROUTE=gateway`, unused under `key-file`
-
-  the model gateway's Anthropic endpoint, the `baseUrl` the run's copy of the fixture's `models.yml` names;
-  checked by [`lib/model-gateway-url.sh`](#libmodel-gateway-urlsh)
-
-- `LEGION_E2E_MODEL_GATEWAY_AUDIENCE` — required under `LEGION_E2E_MODEL_ROUTE=gateway`, unused under `key-file`
-
-  the audience the model gateway accepts on a worker's projected ServiceAccount token, put in place of the `${MODEL_TOKEN_AUDIENCE}` placeholder in the run's copy of the operator route's `pod.yml`;
-  checked by [`lib/model-gateway-audience.sh`](#libmodel-gateway-audiencesh)
-
-- `LEGION_E2E_WORKER_STREAM_PORT` — `13373`
-
-  the port the harness binds for the worker stream;
-  the same name and default Stage 4b reads for its own worker-stream port, so two runs
-  — two Stage 4a's, or a Stage 4a and a Stage 4b — collide on it by default and need distinct values to run at once
-
-- `LEGION_E2E_SESSION_DB_PORT` — required
-
-  a port the scratch session database listens on, reachable everywhere the worker-stream port is (under `aws-private-ip`, one the devbox's security group admits from the Legion nodes;
-  under `bridge`, forwarded through the same tunnel); refused when it is not a number, is the worker stream's port, or is taken
-
-- `LEGION_E2E_REPO_SECOND_OWNER` — required
-
-  `<owner>/<name>`, a repository under an owner other than `sjawhar` on which both Legion Apps are installed, where `second-owner` provisions an issue;
-  refused when unset, not `<owner>/<name>`, or under `sjawhar`.
-  Nothing is pushed to it
-
-- `LEGION_E2E_PREVIOUS_IMAGE` — required
-
-  a worker image, by digest, built from a commit of `main` at daemon API contract 37 (the pod-owned disk, whose harness records each claim's session for the fixture) or 38 (the blocked issues, the same harness) and before one container (its issue pods run six role containers) that this checkout contains;
-  refused when not pinned by digest, when its `org.opencontainers.image.revision` is a commit `origin/main` or this checkout does not contain, when that commit already runs one container, or when the daemon API contract `scripts/daemon-contract.sh <rev>` prints for that commit is neither 37 nor 38.
-  `previous-layout` builds that commit's own harness and runs it on the image
-
-- `LEGION_E2E_IMPLEMENT_APP_ID` — the default pair's implement App
-
-  the App's numeric id, which GitHub's `GET /apps/<slug>` must answer under the App's token ([`lib/github-apps.sh`](#libgithub-appssh))
-
-- `LEGION_E2E_IMPLEMENT_APP_SECRET` — the default pair's implement App secret
-
-  the agent-tier secrets broker github-app secret the `agent-secrets` client releases that App's installation tokens from;
-  `prerequisites` proves it is that id's App, and the harness mints the App's installation tokens from it
-
-- `STAGE4A_FROM` — unset
-
-  a development entry point: any check after `identity` except `stale-incarnation`, which rides `kill-role-init`'s relaunch;
-  the harness refuses any other name at `identity`, before it creates anything.
-  `identity` always runs; the checks before the entry point are skipped, and each later check first puts the claims it needs where the full run would have left them, through the same runtime calls
-  — `STAGE4A_FROM=pod-update` launches that checkpoint's own issue pod and runs the update round in it, and `STAGE4A_FROM=pod-update-fleet` launches both of its issue pods and runs a round in each, as every other entry point does for its own claims.
-  A run that reaches `cache-lost-volume`, `pod-update` or `pod-update-fleet`, entered there or before it, pushes that checkpoint's own branch to the run's repository
-  — one per issue, so two for `pod-update-fleet` — and deletes each again when the run ends.
-  The run ends `stage 4a e2e: every check from <check> passed — a development run, never the proof`, and is never cited as the proof
-
-- `STAGE4A_EVIDENCE_DIR` — a fresh `/tmp/legion-e2e4a-evidence.XXXXXXXX`
-
-  kept on every outcome and printed at exit:
-  `transcript.log` (the whole run), `runtime.log` (the runtime's and the listener's JSON log lines), and the two namespace snapshots
-
-- `LEGION_E2E_AGENT_SECRETS_URL` — unset (the `secrets-*` checks report `SKIPPED-BLOCKED`)
-
-  the agent-secrets broker the run enrolls pods with
-  — the **production** broker (Plan D, the broker design's AWS deployment plan), never a development slot (below).
-  The `secrets-*` checks run only when this input, `LEGION_E2E_AGENT_SECRETS_ACCOUNT` and `LEGION_E2E_AGENT_SECRETS_AUTO_SHA256` are all set, and each one of them left unset holds every `secrets-*` check at `SKIPPED-BLOCKED`.
-  The stage is unattended: `secrets-approval-ask` makes one request for `LEGION_E2E_APPROVAL`, asserts the approver the broker names for it is that secret's single owner and not the shared marker `anyone`, and then cancels its own request, so no card waits on a person and none is left behind.
-  The run's own broker login asks no one either: it logs in as the daemon does, with a token for `LEGION_E2E_AGENT_SECRETS_ACCOUNT`
-
-- `LEGION_E2E_AGENT_SECRETS_ACCOUNT` — unset
-
-  `<namespace>/<name>` of a ServiceAccount of the proof's own that the production broker's `BROKER_SERVICE_LOGINS` lets log in as `legion-daemon` and that no pod runs as, never the production daemon's:
-  each account holds one launcher credential, which every login moves to its own key, so a run logging in as a running daemon's account would take that daemon's credential, and the two would trade it for the whole run.
-  The script refuses an account any pod in its namespace runs as, naming the pods.
-  It mints an hour-long token for the account with the operator context (`kubectl create token … --audience <audience> --duration 1h`;
-  the broker refuses a longer one) into an owner-only file it never prints, and mints it again every half hour while the run lasts;
-  the harness logs in with that token, reading the file afresh at each login, as a daemon off the cluster does; no person approves it.
-  The audience is the one the namespace's daemons enroll their pods for, read through the operator context from each ConfigMap's `legion.yaml` ([`lib/broker-audience.ts`](#libbroker-audiencets)), and the harness enrolls the run's pods for the same one:
-  so the run proves enrollment against the broker the deployment enrolls with.
-  With this or any other `LEGION_E2E_AGENT_SECRETS_*` input unset, the harness starts no login and every `secrets-*` check reports `SKIPPED-BLOCKED`;
-  a refused login blocks them with the broker's answer, never fails the stage
-
-- `LEGION_E2E_AGENT_SECRETS_AUTO_SHA256` — unset
-
-  the `sha256sum` of the dummy value Sami seeded into the production broker's secret store for `LEGION_E2E_AUTO` (`owner=shared`, `tier=agent`:
-  every session and pod gets it automatically) — the harness never sees the value itself, only its hash
-
-- `LEGION_E2E_AGENT_SECRETS_BIN` — `$work/agent-secrets` (built by the script; not read from the environment)
-
-  the checkout's `agent-secrets` CLI (`packages/envoy/cmd/cipher`), run directly from the devbox for the `secrets-old-uid-and-revocation` check's before/after-revocation reads
-
-**Why the production broker, with dummy secrets, and not a development slot.**
-A dispatch-project development slot cannot host this proof, for three reasons Plan D established:
-its broker verifies tokens of the *staging* cluster's issuer, and the pods this harness launches carry the production cluster's;
-it lives in the staging VPC and cannot reach production Dispatch;
-and it may not run a Dispatch of its own (the GitHub App's credentials cannot cross accounts), so no person could sign in to decide a credential record there.
-Instead the proof runs against the **production broker** with two throwaway secrets in its namespace, tagged (`LEGION_E2E_AUTO`:
-`owner=shared`, `tier=agent`, granted automatically to every pod;
-`LEGION_E2E_APPROVAL`: `tier=human` under a single owner no person holds, so a request for it stays pending on that owner's page alone and on no signed-in person's
-— a pod has no operator, and the broker's policy names no issue assignee;
-Sami's values seeded after Plan D's apply, its owner retagged away from `shared` for INFRA-1665)
-— "before any real secret moves" is exactly this state, and it is what spec Acceptance 2's "a live worker pod on a development slot" means here.
-
-Two identities, so the runtime is proven under exactly the RBAC it ships with.
-The runtime and the harness's own reads use the restricted one;
-the admin context only runs what an operator does beside the daemon
-— `kubectl exec`, PVC phases, the pod uid cross-checks, a Secret's boot token (hashed in process, never printed), the namespace list, and, on a network-path failure, the diagnostic that identity kind calls for:
-under `aws-iam-role`, the node the pod ran on and its EC2NodeClass's security groups (Karpenter's CRD, meaningless off AWS);
-under `kubernetes-service-account` (GKE), the reverse-tunnel bridge's own processes and pod log instead
-— [`lib/bridge-tunnel.sh`](#libbridge-tunnelsh)'s `chisel` client and `kubectl port-forward`, since there is no node mapping to read.
-Every evidence line names which one observed it (`[runtime]`, `[operator]`, or `[harness]` for the listener and its resolver).
-
-The harness hosts the worker stream itself, bound at `LEGION_E2E_STREAM_HOST` (the devbox's private address from instance metadata under `aws-private-ip`, or loopback under `bridge`) and advertised to pods at `LEGION_E2E_STREAM_ADVERTISE_HOST` (the same address under `aws-private-ip`;
-the bridge's ClusterIP Service DNS name under `bridge`) and port `LEGION_E2E_WORKER_STREAM_PORT` (default 13373)
-— within the devbox's admitted range ([Port admission](#port-admission)) under `aws-private-ip`;
-the bridge's own tunnel in `bridge` mode, so no devbox port needs admitting from the cluster — and refuses to start while anything holds it, naming the holder.
-Its resolver accepts only each claim's current generation and records every hello with the claim, the generation, and the hash of the token presented.
-The pods run a stub agent under the real Go shim:
-it appends its pod's uid to a marker file on the pod's own disk and sleeps, so the runtime's whole path runs with no model and no provider key.
-That marker proves a role's identity within one pod and nothing across pods
-— the disk dies with the pod, so a replacement starts with an empty one — and continuity across a pod is read from the session table instead.
-The runtime's settings: a 5-minute boot timeout, 3 registration intervals, a 15-second termination grace, a 10-second probe interval, storage class `LEGION_E2E_STORAGE_CLASS` (AWS's `gp2`, GKE's `standard-rwo`), a 20Gi issue volume, the daemon's default reservations with the issue pod's overridden field by field (`liveIssueOverride`:
-2500m CPU and 4 GiB, request equal to limit, and a 10Gi ephemeral-storage limit and request), as a deployment's `runtime.kubernetes.resources.issue` does, the controller's pod at the defaults, and no scheduling, so no pod selects or tolerates anything of a node pool:
-no pod asks for or keeps off another pod's node.
-
-The checks, in order, each printing what it observed and then `CHECK <name>: PASS`:
-
-Each item below names a check, then what it does and what it requires.
-
-- `identity`
-
-  refuses to start unless the runtime context is set and authenticates as someone other than the operator;
-  under `LEGION_E2E_RUNTIME_IDENTITY_KIND=aws-iam-role` a SelfSubjectReview shows the assumed `…legion-daemon` role in group `legion-daemon`, and under `=kubernetes-service-account` the bare `system:serviceaccount:<namespace>:legion-daemon` identity with no such mapping;
-  `list secrets -n legion` is 403; a SelfSubjectRulesReview (`can-i --list`) in every namespace finds no grant beyond the plan's and the repository cache's Service reads (`services` list, watch in `legion`);
-  access reviews, which reach the cluster's webhook authorizer that a rules review cannot enumerate, deny every kind of impersonation, `serviceaccounts/token`, pod create and exec, secret list and create, PVC get, nodes, RBAC create/update/patch/escalate/bind, and Sandboxes outside `legion`, beside three positive controls, one of them `watch services` in `legion`
-
-- `installed`
-
-  `CheckInstalled` with production's `InstallRef` passes under the `resourceNames` grants
-
-- `boot-refusal-negative`
-
-  `CheckInstalled` naming `legion-no-such-controller` refuses, naming that Deployment and the 403 the `resourceNames` grant answers, without blaming the CRD
-
-- `image-probe`
-
-  `ProbeImage` on the image under test, with the daemon's own probe command (`--role-references` with the checkout's role prompts' references, and `--provider-env-dir`, the run having a provider key), its probe pod carrying the operator's pod, passes;
-  its log confirms `daemon-api-version` equal to the daemon's contract, `agent-models=resolved` (every task agent the prompts dispatch resolved its model under the operator's pod) and `capabilities=checked` (every image-site capability of the list every worker is held to present, the table printed before the OK line), and the report carries the `model-fallback=<on|off>` mark the pod read;
-  the probe pod, read while the probe runs, carries one container whose cpu and memory request equals its limit and equals the probe's own reservation (`probeReservation()`, 500m and 1Gi over a 5Gi disk bound and a 1Gi disk request, the one the daemon's `imageProbe` hands it and no issue pod's share), `status.qosClass` `Guaranteed` and no affinity, and the same pod with its cpu limit raised past its request is refused by the reservation rule naming the container (the negative control); and the probe Sandbox is deleted
-
-- `image-probe-negative`
-
-  with `modelRoles.oracle` removed from the run's ConfigMap, `ProbeImage` on the same image is refused naming `task agent oracle` and `role oracle is not configured`;
-  the ConfigMap is restored before the check ends, so every later check boots on it
-
-- `image-probe-capability-negative`
-
-  on a second runtime built from the run's Options with `PUPPETEER_EXECUTABLE_PATH=/nonexistent/chromium` added to the operator's pod env (the shared runtime's pod untouched), `ProbeImage` on the same image is refused naming `capability browser is missing`:
-  the probe runs the browser the variable names as Oh My Pi would, so a wrong value in an operator's pod env is caught at boot; the probe Sandbox is deleted
-
-- `image-probe-missing-volume-negative`
-
-  on a second runtime built from the run's Options with a volume `operator-missing`, from ConfigMap `<operator ConfigMap>-missing`, which does not exist, added to the operator's pod volumes and mounted at `/etc/legion-operator-missing` (the shared runtime's pod untouched), `ProbeImage` on the same image is refused naming `cannot mount volume "operator-missing"`, `ConfigMap "<name>"` and the kubelet's `configmap "<name>" not found`, within 45 s of the probe pod's `PodScheduled` transition (two 15 s event rechecks and slack for the poll's tick and the kubelet's first volume sync;
-  the noted durations show how soon after scheduling it came) and with no retry (no `never completed within its retry budget`):
-  a FailedMount for an operator volume whose object is missing is read on the first event read after the kubelet records it, not waited out to the budget; the probe Sandbox is deleted
-
-- `root-ready`
-
-  Spawn of the root: its Sandbox Ready, the returned locator's `podUid`, container (`roles`) and
-  process incarnation, the init log (`pods/log`) carrying `workspace-init: /legion/workspaces/sjawhar/legion-smoke/s4a-1 on legion/S4A-1`, and a hello registered at generation 1 with that generation's token.
-  The root is the run's first issue pod, so its launch makes the repository cache Sandbox
-  (`legion-<project>-cache-<owner>-<repo>-<hash>`, recorded for teardown first).
-  Once the cache is Ready, the root's provision log carries `workspace-init: <n> bytes from the
-  repository cache http://<cache>.<namespace>.svc:8418 in <d>, its history verified in <d>; <m>
-  bytes from GitHub for the delta (<k> refs)`, with `<m>` under 1 MiB.
-
-- `gvisor`
-
-  `uname -r` in the root pod is gVisor's emulated kernel (`…-gvisor`), not the node's, and the pod's `runtimeClassName` is `gvisor`
-
-- `resources`
-
-  the root pod's one `roles` container and its init container each reserve the issue pod's one reservation, `runtime.kubernetes.resources.issue` as the rig sets it (`liveIssueOverride`:
-  2500m CPU, 4Gi of memory, and ephemeral-storage 10Gi as both request and limit), cpu and memory with request equal to limit, so the pod is `Guaranteed`;
-  it carries no affinity but GKE Autopilot's own extended-duration one under `LEGION_E2E_PLATFORM=gke-autopilot`;
-  `/proc/meminfo`'s `MemTotal` inside the pod is within 3 % of the `roles` container's memory limit on both platforms, the pod cgroup's own limit as gVisor sizes the sandbox;
-  on AWS `nproc` inside the pod is max(2, ⌈cpu⌉), gVisor taking the cpu count there from the pod's own cgroup;
-  on GKE Autopilot's container-optimized compute platform the check reads the pod's cgroup cpu quota directly instead (`/sys/fs/cgroup/cpu/cpu.cfs_quota_us` and `cpu.cfs_period_us`, identical in every container of the pod) and asserts it is Σ cpu limits, since a sandboxed pod there reads `nproc` 2 whatever it reserves (measured 2026-11-05 at 2, 2.5, 3, 4 and 6 CPU, each on an 8-vCPU node, dispatch://INFRA-928/artifact/measurements-2026-11-05-md)
-
-- `operator-token`
-
-  the root pod runs as the fixture's ServiceAccount with `automountServiceAccountToken: false` and no API server token, in every mode;
-  under `LEGION_E2E_MODEL_ROUTE=gateway` the fixture's one projected token, at its mount, is also checked
-  — a JWT for the fixture's audience, subject the pod's ServiceAccount, and exactly the fixture's lifetime, read into the harness's memory and only its claims printed.
-  Under `=key-file`, only that one projected-token check is skipped:
-  `pod-key-file.yml` mounts no projected token, there being no gateway to authenticate to, and the check still passes
-
-- `pod-baseline`
-
-  the stub agent the root's shim started (read from `/proc/<pid>/environ`) has `PI_CONFIG_FILES` = the operator's overlays alone, exactly as the pod carries them, since Legion writes no overlay of its own;
-  `PI_CONFIG_DIR=.omp`, `OMP_SESSION_STORAGE=sql` with `OMP_SESSION_SQL_DSN_FILE` naming the session database's URL file (no pod keeps a session on its disk, which dies with it), `XDG_STATE_HOME=/legion/scratch/state/architect` (the root claim's role:
-  the state home is the one directory of the issue's scratch a role has to itself, so Oh My Pi's browser broker lock, an abstract unix socket named from a path under the state root, is one name per container of the pod rather than one across it), `TMPDIR=/legion/scratch/tmp` (the issue's own temporary directory, the one every role of the pod is told:
-  the runtime names it, so an agent falling back to the image's `/tmp` is the regression this value catches), and the operator's other variables;
-  neither `OTEL_SDK_DISABLED` nor `PI_AUTO_QA` (no baseline sets them);
-  `/legion/scratch/state/architect/omp/profiles/legion` is a directory in the root's container (the shim makes it before Oh My Pi starts;
-  Oh My Pi reads the state home only where it already exists);
-  `/legion/scratch/tmp`, the agent's `TMPDIR`, is a directory in the root's container too, made by the shim before Oh My Pi started, since nothing else creates the temporary directory a role is told;
-  the shim itself (the agent's parent `legion worker-shim`;
-  the container's PID 1 is its `legion launcher`) has the operator's `PI_CONFIG_FILES` alone;
-  and the image's `omp config get`, run under the agent's environment in a repository whose `.omp/config.yml` sets it, reads `compaction.remoteEndpoint` as the repository set it, and with an operator overlay setting the endpoint named after the agent's overlays reads the operator's endpoint
-
-- `setup-ran`
-
-  the shared runtime's `runtime.kubernetes.setup` runs before every successful role stub agent:
-  each record in the issue marker precedes that role's own `<role>:<pod uid>/<generation>` record;
-  it ran in the agent's resolved working directory, as the pod's configured uid, and its parent pid became the agent through the wrapper's later `exec`.
-  Every git the setup runs starts under `env -i` with an allowlist alone:
-  the role's `PATH` and `LEGION_GH_OWNERS_DIR` (the one variable `legion git-credential` reads for an owner the bundle holds a directory for, sjawhar's here), its `GIT_CONFIG_COUNT/KEY/VALUE` entries, an empty temporary `HOME`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`, so no `GIT_CONFIG`, `GIT_DIR`, askpass, token, locale or other variable of the role's environment reaches it.
-  `git ls-remote https://github.com/sjawhar/legion-smoke HEAD` succeeds from a fresh empty directory (`mktemp -d`, recorded as `git_from` and removed when the setup exits) outside the issue clone, with `GIT_CEILING_DIRECTORIES` at that directory's parent, so a `.git` above it (an operator's volume at `/tmp`, or one an earlier generation's agent wrote) cannot rewrite or authenticate either call.
-  The same ls-remote with every command-scope helper value emptied, the negative control, must be refused for want of a credential:
-  git's own `fatal: could not read Username for '<url>': terminal prompts disabled` (or `Password`, when it already has a username), as the whole of its stderr, since a remote's error message reaches stderr after git's own `fatal: remote error:` line and could otherwise supply that text.
-  Since legion-smoke is private, that refusal is what proves the success came from the role's helper.
-  The record names the control `ok`, `refused` or `failed`, and for `failed` its exit status and first stderr line with control characters removed and any GitHub token, JWT or URL user info replaced by `***`.
-  The check refuses a `git_from` that is not absolute or lies in the setup's directory, and one still present in the pod after the setup exited.
-  A control that succeeded fails the check as a repository that needs no helper, and one that failed any other way (no DNS, a GitHub error, its 60-second timeout) fails it as `the negative control failed for another reason: <that line>`, so an outage reads as an outage.
-  From the agent's directory, the issue clone, the setup reads every `credential.*.helper` key with `git config -z`, so a newline in a value cannot forge a record, in git's read order, as git runs them for one github.com request.
-  An empty `credential.helper` or `credential.https://github.com.helper` resets the list;
-  any other helper key, which git applies to github.com under several URL forms, counts as an entry.
-  It classifies the list as `expected` when it is exactly one command-scope `!legion git-credential`, `other` otherwise, and records only the classification, the nonempty-helper count, the list's length after the last reset and the record count, never helper text or a token.
-  Stage 4a builds `sandbox.Options` directly, so the `runtime.kubernetes.setup` configuration-to-Options boundary is held by `TestKubernetesSetupReachesTheSandboxRuntime`
-
-- `setup-negative`
-
-  a second runtime built from the run's Options but with setup `[/bin/sh, -c, exit 7]` launches throwaway issue `S4A-8`.
-  Its shim hello registers before it spawns any child;
-  then the role is observed `Gone` with exit code 7, the agent's stub marker is absent, and the `roles` container's log carries, behind the role's prefix, `legion setup: runtime.kubernetes.setup exited 7; not starting Oh My Pi`.
-  The check deletes the throwaway Sandbox, and its pod's own disk goes with its pod
-
-- `provider-key`
-
-  the stub agent's environment (`/proc/<pid>/environ`) carries `STAGE4A_PROVIDER_KEY` equal to the run's providers Secret's `stage4a` key, read back through the admin context and never printed;
-  the shim's (the agent's parent) carries no such variable
-
-- `adopt-working-copy`
-
-  `AdoptWorkingCopy` with the implement App's bot identity; `jj log -r @ -T author` in `$LEGION_WORKSPACE` shows it
-
-- `worker-shares-issue-pod`
-
-  a second role of the issue starts in the root issue's existing pod:
-  the same `podUid`, the locator's container `roles` for both roles, and the root's init-container identities unchanged (no init container runs again)
-
-- `secrets-two-roles-enrolled`
-
-  the root and worker share one actual pod UID but each hello enrolls under its own role-generation slot;
-  each role has a private 0600 `key.pem` and enrollment id and the two ids differ, while one projected token for the broker's audience remains shared by the pod
-
-- `secrets-automatic-grant`
-
-  the root's `agent-secrets LEGION_E2E_AUTO -- …` runs with the automatic secret's value (proven by its sha256 against the operator's `LEGION_E2E_AGENT_SECRETS_AUTO_SHA256`, never the value itself);
-  the root's and the worker's separate `request`s each grant, with two distinct grant ids
-
-- `secrets-cross-pod-negative`
-
-  the worker cannot touch the root's request or grant
-  — reading the request (GET /v1/requests/{id}) or revoking the grant (POST /v1/grants/{id}/revoke) is 403 `NOT_YOURS`, and the root's grant still works after the attempt
-  — nor use its own key beside the root's enrollment id (401 `PROOF_INVALID`: the proof's thumbprint is not the enrollment's)
-
-- `secrets-copied-token-negative`
-
-  the root pod's projected token presented for another pod UID is refused 403 `POD_IDENTITY_MISMATCH`;
-  sharing that token inside its one issue pod does not prove a different pod
-
-- `secrets-self-enroll-negative`
-
-  from inside the root's pod, an enrollment attempt without the daemon's launcher proof is refused and the pod's enrollment (`agent-secrets self`) is unchanged after
-
-- `secrets-approval-ask`
-
-  a request for the approval-gated secret comes back pending with a credential-request record id (decision 16:
-  the secret's owner and tier pick the approver at request time, naming no issue);
-  the approver the broker names for it is `LEGION_E2E_APPROVAL`'s single owner, not the shared marker `anyone`, so the card is on that one owner's page and not on every signed-in person's, and the check's evidence line names the approver it read;
-  the harness then cancels its own request (`agent-secrets cancel <request id>`) and reads the request back `cancelled`
-  — unattended, waiting on nobody and leaving no pending card behind
-
-- `suspend`
-
-  Suspend of the worker: when it returns the runtime's watch no longer holds that claim and its old locator probes `Gone`;
-  the shared Sandbox stays `Running`, the pod UID and root role stay alive, nothing answers to the Sandbox-owned claim name an issue's volume had before this release (`issue-<sandbox>`), and the pod's own disk (`<pod>-issue`) is `Bound` and owned by that pod
-  — a role's stop takes neither the pod nor its disk
-
-- `role-isolation`
-
-  a second role starts as a process of its own namespaces in the same `roles` container.
-  Entered as its agent sees the pod (`nsenter -t <its role-init> -U -m -p -i`, then the shim's `-U`), it reads its own gh bundle at `/var/run/legion/gh`, finds `/var/run/legion/roles` empty (no sibling's gh, private or agent-secrets directory, and no launcher token, its own neither), and its `/proc` lists only its own role-init (PID 1), shim and agent, not the root's; it stops while the root stays Alive.
-  That a role cannot signal a sibling is proven by `internal/launcher`'s role-init tests (`TestRoleInit*`, "signal-outside"), not live
-
-- `resume`
-
-  Resume of the first worker: a new process incarnation and hello generation in the unchanged shared pod;
-  the marker holds exactly the old and new process incarnations
-
-- `stale-plugin-install`
-
-  a Resume the harness marks as installing a stale-plugin pair (LEGION-164), naming the checkout's own packed `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` tarballs `kubectl cp`'d into the worker's pod:
-  the pod's uid and creation time are unchanged and its Sandbox is `Running`, the installed pair under `legion-plugins/g<generation>` matches the packed versions and the daemon's contract, and the shim's own `/proc/<pid>/cmdline` (the one process of the launch chain the agent's own execs never touch) carries `--extension` for both installed roots in place of the image's.
-  Negative control: naming the published `@sjawhar/pi-legion@9.6.1` by exact version
-  — no tarball of its own, installed from the registry inside the pod, so this proves the version→package mapping (LEGION-164:
-  a bare version reaches `bun add` as `@sjawhar/pi-legion@9.6.1`, never a bare dist-tag) end to end too
-  — a second Resume installs it (contract 23) but the wrapper's own check ends the child before `exec`, the runtime observes it `Gone`, the pod is still the same uid, and the first generation's own install directory is gone, replaced by the second's
-
-- `same-agent-negative`
-
-  a Resume naming a session the table lacks is refused by the role launcher before any child runs (`resume session <path>: the session table holds no such session`), observed as gone;
-  the shared pod remains available, then a correct resume writes the second marker and never the refused process.
-  A file on the pod's disk decides nothing either way: the launcher never looks there
-
-- `kill-role-init`
-
-  the operator SIGKILLs the worker's role-init from the `roles` container (the container's PID 1, the launcher, serves every role, so it is never killed):
-  the runtime reports `Gone` from the launcher's report of that generation's exit (killed by a signal), no process of the worker's PID namespace is left, the root stays Alive in the same pod, and `Resume(prev=dead)` starts a new generation in that pod with the Sandbox generation unchanged;
-  the pod's own disk is the same claim at the same uid — only one role's processes died, so neither the pod nor its disk went
-
-- `stale-incarnation`
-
-  across that relaunch, every observation carrying the new process is alive or uncertain, the gone carried the old process, and `Suspend(old)` leaves the Sandbox `Running` on the same pod
-
-- `secrets-old-uid-and-revocation`
-
-  a separate issue pod is deleted and resumed to a new pod UID.
-  Its copied old key fails after revocation, and a replacement's identity under the old UID is refused 403 `POD_IDENTITY_MISMATCH`
-
-- `respawn-before-register`
-
-  a role spawned on a token the resolver withholds, stopped before any hello, starts again in its existing issue pod at generation 2 and registers only that second token
-
-- `independent-provision`
-
-  a new tree's root and its child spawned at once each get an issue pod of their own:
-  each init log names its own workspace and the branch it started from (`workspace-init: <dir> on legion/<issue> from <default branch>`), each Sandbox owns no volume claim template at all, each pod's own disk is `<pod>-issue`, Bound and owned by that pod, and the two disks' uids differ, each pod's `/legion/repos/github.com/<owner>` holds the clone alone with no lock beside it, each clone's `jj workspace list` names its own issue's workspace and not the other's, the workspace's `@-` is the repository's default-branch head as GitHub names it (`default_branch`, which the harness reads once with the implement App's token), never the literal `main` (`workspace @- <sha> = default_branch <name> @ <sha>`), and each clone passes `git fsck --connectivity-only`.
-  Nothing orders the two provisions: each works on its own disk.
-  Negative control: each pod's `ls` of the other issue's workspace path answers `No such file or directory`, while the same path exists in that issue's own pod.
-  Which node each pod lands on is not checked: no pod asks for or keeps off another's node
-
-- `second-owner`
-
-  an issue on `LEGION_E2E_REPO_SECOND_OWNER`, a repository of another owner, gets an issue pod whose init log names its workspace from that repository's default branch as GitHub names it, whose launch makes that repository's own cache (recorded for the teardown first) and whose `workspace-init` provision reads the cache tar and GitHub delta, and whose agent is told `LEGION_GH_OWNERS_DIR=/var/run/legion/gh` (one directory per owner account its App is installed on, the run's two owners among them), `GH_CONFIG_DIR` its own owner's directory and `LEGION_GH_PATH=/usr/local/bin/gh`.
-  Under the agent's own environment its gh, the image's `legion gh` wrapper, answers `gh api repos/sjawhar/legion-smoke --jq .full_name` from sjawhar's directory;
-  `git ls-remote` of sjawhar/legion-smoke through the clone's `legion git-credential` helper answers its `HEAD`;
-  and the request a `git push` there opens with, `GET https://github.com/sjawhar/legion-smoke.git/info/refs?service=git-receive-pack` sent with the credential that same helper gives for it, answers `200` and an `application/x-git-receive-pack-advertisement`, which is what GitHub answers a token that may write.
-  The role of an issue on one owner's repository writes another owner's: what it reaches is the accounts its App is installed on.
-  Negative control: the real gh with the issue owner's own directory answers `404` on sjawhar/legion-smoke, which is private to its owner, so the wrapper's pick is what reads it.
-  Nothing is pushed to either repository: the advertisement request is the read a push opens with, and writes no ref
-
-- `repository-cache`
-
-  the cache the root's launch made is Ready in the runtime's stores at its Service, `http://<cache>.<namespace>.svc:8418`, which the cluster holds as the controller made it:
-  controlled by `Sandbox/<cache>`, selecting `agents.x-k8s.io/sandbox-name-hash` at the hash of the cache's name, and headless (`clusterIP: None`) with no `externalName`, the shape the launch checked;
-  inside the cache's pod, `curl localhost:8418/healthz` with no token answers `ready: true` and `defaultBranchOnly: true` for the repository, with bytes and a fetch time no older than its refresh and two minutes, at the commit GitHub named for the default branch at that fetch:
-  the branch's head now, or, when another run has merged into the shared repository since, a commit on the branch's first-parent line whose next commit landed after the cache's fetch (less ten seconds), logged;
-  and `/tar` answers 401 naming nothing without its token and 200 with the token its container holds, handed to curl on its stdin (`-H @-`), never in a process's argv
-
-- `cache-second-pod`
-
-  another issue pod of the run's repository (`cache-b`, on an issue key of its run's own, `S4A-<n>` with `<n>` the FNV-1a hash of the run's project), launched while the cache is Ready, logs its cache tar and GitHub delta, `<m>` under 1 MiB;
-  its clone owns its packs, has no tags and passes `git fsck --connectivity-only`
-
-- `cache-lost-volume`
-
-  with the cache warm, the harness first deletes the `cache-b` branches killed runs left (cache-b's shape, at the harness's own commit, committed more than 4 hours ago, longer than any run lives since the script stops the harness at `-test.timeout 150m`;
-  a run by hand with a longer timeout must not share the repository with other runs), then pushes `legion/S4A-<n>`, `cache-b`'s branch, as a commit of its own on the default branch's head, adding `.legion-e2e/S4A-<n>.txt` (GitHub's git data API;
-  deleted when the harness ends, and only while it still names that commit, so the run's teardown never deletes a branch the run did not push), checks that commit is neither the default branch's nor the head the cache serves, and checks inside the cache's pod that its clone lacks it (`git cat-file -e`);
-  then, with no runtime running, deletes `cache-b`'s Sandbox, which takes its pod and, with the pod, the disk its workspace was on
-  — what every stop of an issue now leaves.
-  A fresh runtime relaunches `cache-b` into a new Sandbox and a new pod with a disk of its own, whose provision reads the cache again and, while the cache still lacks the commit, brings more than no bytes from GitHub for the delta, whose init log reads `workspace-init: <dir> on legion/S4A-<n> from <default branch>`, whose workspace's `jj log -r @-` is the pushed commit, and whose `.legion-e2e/S4A-<n>.txt` holds the pushed line: the branch is where the work survived
-
-- `re-adopt`
-
-  the listener and runtime closed, a separate issue pod deleted while none runs, then a fresh listener and `sandbox.New` with `ReconcileOrphans(known)`:
-  the living claims are alive with their recorded processes and unchanged pods and Sandbox generations, the deleted issue is gone with its recorded process, every living shim says hello again with its current token, and the claim is then resumed into the replacement pod from the session the table holds
-  — a new pod uid, a disk of the same name at a new uid owned by that new pod, and a marker on it holding the resumed incarnation alone, the killed pod's disk and marker having gone with it
-
-- `orphan-sweep`
-
-  a running separate issue Sandbox left out of `known` survives a sweep with a 1-hour grace, and a sweep with a 1-second grace while its tree's lifecycle is open;
-  once its tree's cleanup is recorded confirmed and the runtime and listener are replaced, a 1-second sweep deletes it, and the swept issue's disk goes with it (`kubectl get pvc <pod>-issue`:
-  none) — the Sandbox's delete takes its pod, and the pod takes its own disk.
-  The suspended role and every known issue Sandbox survive
-
-- `cleanup-reaps-the-issue`
-
-  the two halves of what a stop leaves, on the run's first issue.
-  Release of one worker ends only its role process:
-  the shared issue Sandbox stays `Running`, the root role stays Alive, and the pod and its own disk stay as they were.
-  Then `CleanupTree` on that tree — the daemon's durable whole-issue effect, which this direct runtime harness calls itself, having no store or outbox
-  — deletes every issue Sandbox of the tree and hands none over: the Sandbox is `NotFound`, and the disk the issue's work was on is gone with its pod
-
-- `displaced`
-
-  a launch that replaces an issue pod another role still runs in (LEGION-729):
-  its own issue `S4A-6`, whose architect runs when the operator deletes the implementer's launcher Secret (`<sandbox>-implementer-boot`), an operator's fault, as `kill-role-init`'s SIGKILL is.
-  The implementer's Spawn then finds the pod no longer binds its launcher and replaces it under the restricted identity:
-  a new pod uid, the same Sandbox uid `Running`, and the Sandbox annotated `legion.dev/displaced-pod` with the replaced pod's uid, by the merge patch that set it `Suspended`, which the cluster's admission admits for the daemon's identity.
-  The architect's end is observed at its recorded locator as `Gone` or `NotRecordedProcess` with `Displaced` set, the verdict the supervisor resumes charging nothing;
-  the architect's Resume, from the session the table holds, starts in the implementer's new pod, registers with its new generation's token and probes Alive.
-  The pod that went took its disk with it, so the new pod's is a claim of its own
-  — the same name, owned by the new pod, a new uid — and the marker on it holds the resumed incarnation alone, never the replaced one.
-  Both roles are then suspended, the new pod kept
-
-- `pod-update`
-
-  an update round over a live issue pod (INFRA-484), on an issue of its own, `S4A-<n>` with `<n>` the FNV-1a hash of the run's project and this checkpoint's name, whose architect and implementer run in that issue's one pod.
-  `PodDrift` of the pod their launch just made names nothing, for both of them.
-  The operator then patches that Sandbox's pod template (`kubectl patch sandbox <name> --type=json`), replacing the configuration it records its pod was built from (`legion.dev/pod-shape`) with the same shape at a disk a gibibyte larger
-  — what no running pod can be changed to carry — and `PodDrift` then names `disk <recorded>, now <configured>` and nothing else, for both workers: the reason the round is opened on.
-  Both are tasked, and while only the architect has answered the pod is not replaced:
-  over a settle window nothing in it is observed ending, the pod keeps its uid and stays Running, its Sandbox stays `Running`, and both processes probe `Alive`.
-  Each worker answers as its own agent in the pod, never as the harness:
-  it commits the work it holds in the issue's workspace, pushes it to `legion/S4A-<n>` through the clone's own `legion git-credential` helper, and reports that branch's head, which `git ls-remote` as the same App names on GitHub (the branch is deleted when the run ends, and only while it still names what that push put there).
-  With both answers in, `ReplacePod` ends the round:
-  each worker's process is observed at its recorded locator as `Gone` or `NotRecordedProcess` with `Displaced` set
-  — and never `Gone` without it between its task and its answer, the turn no round may cut — and each resumes from the session the table holds into the one new pod, which reads no drift, where `git ls-remote` as the architect's own App still names the branch at the head the implementer reported: the pushed work outlived the pod that held it.
-  Both roles are then suspended, the new pod kept
-
-- `pod-update-fleet`
-
-  one pod-template change drifting every pod of two issues at once (INFRA-419), each issue on a run key of its own (`S4A-<n>`, the FNV-1a hash of the run's project and that checkpoint's name) with an architect and a worker in its own pod.
-  Both Sandboxes record the one configuration this runtime builds an issue pod from, and `PodDrift` of both pods names nothing before the change.
-  The operator then patches that one moved shape onto both Sandboxes (`legion.dev/pod-shape` at a disk a gibibyte larger, `kubectl patch sandbox <name> --type=json` for each), and `PodDrift` then names `disk <recorded>, now <configured>` and nothing else for all four workers: one change, every pod.
-  Each issue's pod is still a round of its own.
-  The second issue's two workers answer — each as its own agent in its pod, committing and pushing its work to its own issue's branch through the clone's own `legion git-credential` helper and reporting that branch's head
-  — and `ReplacePod` ends that issue's round: its two processes are observed at their recorded locators as `Gone` or `NotRecordedProcess` with `Displaced` set and resume from the session table into its one new pod, which reads no drift.
-  The first issue's pod is untouched by that:
-  over a settle window nothing in it is observed ending, it keeps its uid and stays Running with its Sandbox `Running`, and both its workers probe `Alive`, its own two having answered nothing.
-  They then answer, its pod is replaced in turn into a second new pod, and no worker of either issue — each issue's architect, a root's own claim, among them — was ever observed `Gone` or `NotRecordedProcess` without `Displaced` between its task and its answer: no round cut a turn.
-  Each issue's branch still names the head its last worker reported, read as that role's own App from the new pod.
-  What a round leaves in an issue's record — a completion it accepts, a park or a wait on a person it never writes — is the daemon's half and `internal/daemon`'s own round tests hold it;
-  this checkpoint is the runtime's.
-  The four roles are then suspended, the two new pods kept
-
-- `previous-layout`
-
-  with this runtime stopped, the previous release's own Stage 4a harness (built from `git archive` of `LEGION_E2E_PREVIOUS_IMAGE`'s revision (a commit of main at contract 37, the pod-owned disk, or 38, the blocked issues, before one container) with `packages/daemon/internal/runtime/sandbox/testdata/previouslayout/fixture_test.go.txt` added) launches issue `S4A-10`'s architect and tester on `LEGION_E2E_PREVIOUS_IMAGE`, one pod of six role containers, each claim's marker at the root of that pod's own disk and its session recorded in the run's session table;
-  their locators are taken over as store migration 0054 rewrites them (container `roles`) and this runtime starts:
-  each role's first observation is `StaleAddress` naming the six containers, the architect's Resume replaces the pod with one `roles` container, the tester's old process reads `Displaced` (uncharged) and resumes into the same new pod, each from the session the table holds, and each role is charged exactly one new generation, registers once at it, and its marker on the new pod's own disk holds the resumed incarnation alone, a later one than the previous incarnation the fixture recorded
-  — the old pod's disk, and its line, went with that pod
-
-- `postgres-resume`
-
-  the run keeps every session in the scratch database, and a new tree's root spawned under that runtime registers with `OMP_SESSION_STORAGE=sql`, `OMP_SESSION_SQL_DSN_FILE=/var/run/legion/providers/OMP_SESSION_SQL_DSN` and `LEGION_WORKSPACE_RECREATED=false` in its agent's environment, and never the URL.
-  The harness writes this one role's session into the table itself, as `legion sessions import` copies one whose disk is gone, at a path the pod's disk holds no file at, dated an hour before the pod's workspace was created.
-  Suspended, the root's Resume naming a path the table lacks is refused by its launcher with `the session table holds no such session` and registers nothing;
-  its Resume from the copied path registers that generation's token, so the launcher found the session in the table through the pod's URL file, and the agent's environment (`LEGION_WORKSPACE_RECREATED=true`) says the workspace was recreated since the session was last written
-
-- `issue-suspend-resume`
-
-  the whole of the change on an issue of its own:
-  its role runs, its session is in the table, and `SuspendIssue` closes it as the daemon's durable close effect does
-  — the Sandbox `Suspended`, its pod waited out, then the Sandbox deleted with the six role Secrets it owned.
-  Nothing of the issue is left: `get sandbox` is `NotFound` and `get pvc <pod>-issue` answers none.
-  The resume that follows is a launch from nothing:
-  a new Sandbox, a new pod, and that pod's own disk under the same name with a new uid and the new pod as its owner, the agent carrying on from the table with `LEGION_WORKSPACE_RECREATED=true` and a marker holding its resumed incarnation alone
-
-- `namespace-clean`
-
-  the script's last step, after the teardown and outside the harness:
-  the run's own Sandboxes, Secrets, PVCs, pods and ConfigMaps are exactly the snapshot taken before the run:
-  those labelled with its project, and those with no project label whose name carries the run's label, as written or as a claim token carries it, which the teardown's label selector would leave behind.
-  Another system's objects in the shared namespace, labelled or not, are not the run's and are not compared
-
-Everything the run creates carries the project label `s4a-<UTC timestamp>-<4 hex>`, and the claim tokens carry the same value without its dashes.
-The harness appends each Sandbox's name to a record before the Sandbox can exist.
-On any exit the `EXIT` trap runs [`lib/namespace-rig.sh`](#libnamespace-rigsh)'s teardown:
-it refuses to act on a project without the `s4a-` prefix, deletes every recorded Sandbox by its exact name and then the Sandboxes labelled with that exact project (never by label existence), the run's ConfigMap by the same label and its providers Secret by name, waits for the owned Secrets, pods and PVCs to follow, deletes by the same exact label any Secret or PVC still left after 90 listings, and runs `namespace-clean` when the harness did not get to it.
-Nothing outside `legion` is touched.
-
-What the run had to learn about production (AWS, `LEGION_E2E_RUNTIME_IDENTITY_KIND=aws-iam-role`):
-
-- **Nothing ties a pod to a node.**
-  Every issue pod owns its volume and carries no affinity, so the scheduler bin-packs it wherever a node of the cluster has room for its reservation, and Karpenter adds a node when none has.
-  Under the tree-volume layout before LEGION-632 every pod of a tree had to join the node of the tree's first pod, and a `c7a.medium`'s 8 pod slots, 7 of them daemonsets, left no room for a second:
-  that is what the `legion` NodePool's floor, `karpenter.k8s.aws/instance-cpu` Gt 3 (set in the cluster's own infrastructure code), was set for while Legion's pods ran on that NodePool.
-
-- gVisor on production reports `4.19.0-gvisor` from `uname -r`.
-
-- The worker image has no `kill` binary; the exec runs the shell's builtin.
-
-What the run had to learn about GKE (`LEGION_E2E_RUNTIME_IDENTITY_KIND=kubernetes-service-account`, a production GKE cluster the daemon deploys into), each confirmed against a real, already-running production issue pod as well as this run's own:
-
-- **gVisor floors a lone small Sandbox's cpu to 500m.**
-  A single-container Sandbox (the image probe, 250m configured then) was admitted with its container's cpu request and limit both raised to 500m, request and limit together so it stayed Guaranteed;
-  an issue pod, whose one `roles` container already reserves well past that, is admitted at exactly its configured cpu, unchanged.
-  The harness floors only the probe's expectation to match (`gvisorCPUFloor`, `live_lifecycle_test.go`).
-  The probe now reserves 500m, the floor itself, so the floor raises nothing for it.
-
-- **Every container's ephemeral-storage limit is clamped to its request, and GKE Autopilot caps a whole pod's summed requests at 10Gi regardless.**
-  Confirmed live on a bare debug pod and on every container of a real production issue pod:
-  each admitted with request = limit = its configured request, whatever higher limit was configured;
-  a gVisor-sandboxed pod's ephemeral storage is never burstable here, so the harness checks the request's value in place of the configured limit (`gkeEphemeralStorageClamped`) for the image probe, whose request is the daemon's own fixed value.
-  The issue pod's reservation, the rig's `liveIssueOverride`, sets ephemeral-storage 10Gi as both request and limit, so the clamp changes nothing there.
-  GKE Autopilot's Warden admission webhook refuses to schedule a pod whose summed ephemeral-storage request passes 10Gi (naming `autogke-pod-limit-constraints`, "higher than the Autopilot maximum of 10Gi";
-  seen live when the six role containers of the earlier layout each asked for their own limit, about 110Gi in all).
-  With every role in one `roles` container, that cap is the issue pod's one reservation itself:
-  `runtime.kubernetes.resources.issue.ephemeral_storage` and its request, at most 10Gi on GKE Autopilot, shared by all six roles.
-
-- **GKE Autopilot adds its own NodeAffinity to every issue pod.**
-  Any pod carrying `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` (every issue pod's annotation;
-  the image probe omits it) is given a `cloud.google.com/extended-duration-pods` NodeAffinity on admission, protecting it from disruption for up to seven days.
-  It is GKE's own addition, not a pod or anti-affinity the pod spec asks for, and still admits the pod to any node whose pool carries that label
-  — the reservation rule tolerates exactly this one shape, never any other affinity (`isGKEExtendedDurationAffinity`).
-
-- **A gVisor-sandboxed pod on GKE Autopilot's container-optimized compute platform reads `nproc` 2 whatever it reserves, so `resources` asserts the pod's cgroup cpu quota there instead.**
-  Measured 2026-11-05 (dispatch://INFRA-928/artifact/measurements-2026-11-05-md):
-  probe pods at 2, 2.5, 3, 4 and 6 CPU, each on an 8-vCPU node, all read `nproc` 2, and the pod's cgroup cpu quota (`/sys/fs/cgroup/cpu/cpu.cfs_quota_us` over `cpu.cfs_period_us`, identically presented by every container, since one gVisor sandbox covers the whole pod) read Σ cpu limits exactly at each of those sizes;
-  the probe pods that requested 2, 3, 4 and 6 CPU also read `sched_getaffinity` 2 and `cpuset.cpus` `0-1`.
-  A live issue pod at 3 CPU on an 8-vCPU node read the same 2, and so did Go's `runtime.NumCPU` and Python's `os.cpu_count` in it.
-  So the count there is neither the pod's own cgroup limit nor the size of the node under it:
-  the nodes held 8 vCPU and the pods read 2.
-  The earlier reading, 2026-10-17, says the same thing:
-  two debug pods summing to 2.5 and to exactly 3.0 cores (one container each at 1 and 2 cores) both reported `nproc=2` on an 8-vCPU node with 7.91 allocatable, while the quota tracked the configured sum exactly in both.
-  A pod of the same cluster placed on a node of a named machine series (`cloud.google.com/machine-family`) read `nproc` 3 at a 3-CPU limit, its whole reservation, where max(2, ⌈Σ cpu limits⌉) holds.
-  The pod's cgroup cpu quota, read from `/sys/fs/cgroup/cpu/cpu.cfs_quota_us` and `cpu.cfs_period_us`, is what `resources` now asserts on GKE;
-  `nproc` is logged, never asserted, there.
-  AWS keeps the original `nproc` assertion, proven reliable there.
-
-- **The harness's own direct Postgres connection needs the bind host, not the advertise host.**
-  the harness's `writeSession`, which records every claim's session and which `postgres-resume` calls once more of its own, dials the scratch database directly from the devbox;
-  under `bridge` mode the pod-facing advertise host is the bridge's cluster-DNS name, which the devbox itself cannot resolve.
-  A second DSN file, at the bind host (loopback under `bridge`), is written for the harness alone; pods and the providers Secret still get the original.
-
-- **This script's own `set -e` treats `kill`, `wait` and `kubectl get` succeeding at exactly what they were asked to do as a fatal error, if nothing guards them.**
-  The actual cause of every "every `CHECK` passed, then the script exits before teardown runs at all" failure this lane hit (confirmed by `strace -f -e trace=kill,tkill,tgkill,execve`, after a GKE API-consistency theory, this devbox's own tooling, a watchdog race, and a shared process group were each ruled out by direct evidence first):
-  three bare statements in `bridge_stop` — `wait PID` for a process it had just killed (which reports 128+15=143, bash's own encoding for "killed by that signal"), a bare `kubectl get` on an object that has just, correctly, become `NotFound`, and `kill PID` on a process already dead (an empty-but-expected race between the watchdog's own exit and `bridge_stop`'s cleanup)
-  — each returns a nonzero status at exactly the moment its own job finishes successfully, and `set -e` ends the whole script right there, having nothing to do with an external signal at all.
-  Every one of those three needs its own `|| true`;
-  a guard around only some of them still fails the same way, intermittently, since which one fires first depends on timing.
-  Confirmed in isolation (not just live) with a six-line repro before the final fix:
-  a bare `kill $pid; wait $pid` reliably exits 143 printing nothing after it; the same two lines each followed by `|| true` run to completion.
-
-- **A dropped `kubectl port-forward` does not have to end the run.**
-  Two full-length runs died outright to a transient drop during this lane's work.
-  `kubectl port-forward` never retries itself, but nothing about a drop invalidates the chisel client's tunnel state (its auth, its reverse listeners) if the port-forward comes back on the same local port
-  — so the bridge's watchdog now restarts a dropped port-forward itself (confirmed live:
-  killing the process mid-run let it recover and the run continue), only failing the run if a restart can't land within 60s, or the chisel client's own bounded reconnect (`--max-retry-count 30 --max-retry-interval 2s`, not chisel's default of forever) gives up first.
-
-- **A lone pod on its own node is fair game for node consolidation.**
-  A bridge pod without the eviction-protection annotations every issue pod carries ran fine for ten minutes, then vanished outright mid-run (not a graceful shutdown:
-  its chisel client's log shows the connection refused, not closed)
-  — consistent with GKE reclaiming the underutilized Node-Auto-Provisioned node it was alone on.
-  The watchdog's port-forward recovery is the right answer to a dropped connection, never to the pod itself being gone (every restart attempt correctly failed `NotFound` once it was);
-  the actual fix is the same `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` and `karpenter.sh/do-not-disrupt: "true"` pair every issue pod already carries, now on the bridge pod too.
-
-- **This cluster's `autopilot-default-resources-mutator` admission webhook adjusts the bridge pod's cpu on create**, and bringing up the fresh Node-Auto-Provisioned node it needs can take close to the original 120s `Ready` wait budget; raised to 240s.
-
-## stage4b-sandbox-tree.sh
-
-Stage 4b's gate for the Go coordinator: the Go daemon drives real issue trees on the Agent Sandbox runtime.
-It runs in the production cluster's namespace `legion`, against production Dispatch, the production Envoy listener and production NATS, in the disposable Dispatch project LEGSMOKE and the smoke repository `sjawhar/legion-smoke`.
-The daemon runs on the devbox as the Legion daemon's restricted identity, with `bind: 0.0.0.0`, as a daemon that runs as a pod binds, and its pods dial its worker stream at `advertise_host`, the devbox's private address, and keep their Oh My Pi sessions in a scratch Postgres the run starts beside it (`session_store: postgres`:
-the daemon requires a store that keeps sessions in a database, since an issue pod's disk dies with the pod).
-Tree 1 runs the whole workflow to `done`;
-while its planner holds, the driver files two children under it, each in an issue pod and on a disk of its own, closes one as `done` and moves the other to the backlog.
-Two more children are filed while tree 1 stands in `accepting`, which moves it to `awaiting_children`, where the daemon refuses its sign-off until the proof human has moved both to the backlog, one at a time; it then comes back to `testing`, whose round runs on its head merged with the base's tip and asks no role to merge the base forward, and the merge closes it.
-Its `legion.yaml` names `runtime.kubernetes.plugins` with the latest published `@sjawhar/pi-legion` and `@sjawhar/pi-envoy`, resolved at run time:
-the branch-built daemon links no release plugin pair, so without it the run would boot in the degraded mode (`plugins: none` from `legion config check`) instead of the pair a stale-plugin relaunch would install, even though this run's own claims register at the branch daemon's own contract and so never go stale enough to trigger that install.
-It sets `linger_hours: 0.5` (tree 1's linger runs from the close its merge brought on, and holds its production check's first look and suspension, the smoke main's cleanup and the check's bound;
-`close` then waits for the expiry) and `production_check_hours: 0.25` (the check's bound, 14 days by default, brought inside the run:
-15 minutes, after the first look's report, since a look open at the bound defers it by the look's own two-hour bound).
-Its project names no `production_check`, so the role its checks are handed to is the default, the tester, where Stage 3's rig writes the word out.
-Its instructions tell each look to ask for its next one an hour on, which falls at or past that bound and so names no look of its own:
-the first look and the bound's last are the only two, which is what the root's pod reads between them need.
+Here `archive_omp` names the verified pinned archive executable, `nats_server` an existing local NATS executable, and `production_commit` the actual production `/healthz` commit.
+Keep `LEGION_TEST_PG_DSN`, `TMPDIR` and any Chromium/cache overrides set as above.
+To run either control alone with those inputs exported:
 
 ```sh
-LEGION_E2E_RUNTIME_CONTEXT=<restricted context> LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<digest> \
-  LEGION_E2E_POD_SERVICE_ACCOUNT=<ServiceAccount the pods run as> \
-  LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic LEGION_E2E_MODEL_GATEWAY_AUDIENCE=<gateway audience> \
-  LEGION_E2E_DISPATCH_URL=https://<dispatch> LEGION_E2E_ENVOY_URL=http://<listener>:<port> LEGION_E2E_NATS_URL=nats://<nats>:4222 \
-  LEGION_E2E_DISPATCH_TOKEN_FILE=<0600 file> LEGION_E2E_DISPATCH_DEFAULT_ASSIGNEE=<email of a person signed in to Dispatch> \
-  LEGION_E2E_ENVOY_TOKEN_SECRET_ID=<secret id> \
-  LEGION_E2E_SESSION_DB_PORT=<port> \
-  LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
-  bash scripts/e2e/stage4b-sandbox-tree.sh        # → "stage 4b e2e: PASS", exit 0
-STAGE4B_UNTIL=<checkpoint> …                      # a development run: stops after that checkpoint, never PASS
-STAGE4B_DESIGN_GATE=root-issues STAGE4B_UNTIL=spec-posted …   # the design gate, armed, on tree 1 alone
-LEGION_E2E_POD_FILE=<block.json> STAGE4B_UNTIL=deployment-pod-block …   # a deployment's own worker pod block, before it ships
-LEGION_E2E_PROJECT=S4B2 LEGION_E2E_DAEMON_PORT=13370 LEGION_E2E_WORKER_STREAM_PORT=13371 LEGION_E2E_SESSION_DB_PORT=<port> \
-  LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
-  bash scripts/e2e/stage4b-sandbox-tree.sh        # a second lane beside a default-identity run; S4B2 is created if missing
+LIVE_STOP_ONLY=queue-withdrawal-negative-control bash scripts/e2e/dispatch-live-stop.sh
+LIVE_STOP_ONLY=no-responder-page-negative-control bash scripts/e2e/dispatch-live-stop.sh
 ```
 
-The repository names no production service.
-`LEGION_E2E_MODEL_GATEWAY_URL` is the model gateway's Anthropic endpoint (checked by [`lib/model-gateway-url.sh`](#libmodel-gateway-urlsh)), which the run writes into its copy of the operator fixture's `models.yml` and the controller's profile.
-`LEGION_E2E_DISPATCH_URL`, `LEGION_E2E_ENVOY_URL` and `LEGION_E2E_NATS_URL` are production Dispatch, the production Envoy listener and production NATS, by the operator's fully-qualified names for them.
-`prerequisites` refuses a value that is unset, names a bare alias, or carries a path, naming the variable and never its value.
-
-`LEGION_E2E_MODEL_GATEWAY_AUDIENCE` is the audience the model gateway accepts on a worker's projected ServiceAccount token.
-The run puts it in place of the placeholder in its copy of the operator route's `pod.yml`, which the daemon loads, and `pod-shape` holds every pod to exactly that one token.
-`LEGION_E2E_POD_SERVICE_ACCOUNT` (required) is the ServiceAccount the deployment's pods run as, checked by [`lib/pod-service-account.sh`](#libpod-service-accountsh).
-The run puts it in place of the `${POD_SERVICE_ACCOUNT}` placeholder in that same copy of `pod.yml`, and `pod-shape` holds every pod to that account.
-`LEGION_E2E_DISPATCH_TOKEN_FILE` names a file only its owner can read (no group or other permission bits) holding a bearer of the Dispatch agents' client:
-the one an agent session's own Dispatch configuration resolves, `DISPATCH_TOKEN_FILE`, then `DISPATCH_TOKEN`, then `dispatch.token` in the envoy.json the session reads (`packages/envoy-client/src/dispatch-config.ts`).
-Dispatch answers that bearer as an agent session, the actor its HTTP routes and its document websocket require.
-`LEGION_E2E_DISPATCH_DEFAULT_ASSIGNEE` (required, no default) is the email of a person who has signed in to production Dispatch:
-the default assignee the run's project names when `prerequisites` creates it (`ensure_project`, [`lib/workflow.sh`](#libworkflowsh)).
-Every project names the person its unowned work lands on, and the agents' bearer acts for nobody, so Dispatch refuses that create naming none (400 `INVALID_PROJECT`) or naming somebody who never signed in (400 `ASSIGNEE_NOT_ALLOWED`), for a project that already exists too.
-`prerequisites` refuses the variable unset or not shaped as an email, naming the variable and never its value;
-the repository carries no person's email.
-`LEGION_E2E_ENVOY_TOKEN_SECRET_ID` is the Secrets Manager id of the production Envoy listener's API token, which `prerequisites` reads with the devbox admin role.
-Both bearers land in 0600 files under the run's scratch directory.
-`prerequisites` refuses the token file when the variable is unset, or names something that is not a readable regular file, whose group or others have any permission bit (read through a symlink, from the file it names), or that holds only whitespace;
-each refusal names the variable and the path, never what the file holds.
-It refuses the other three when they are unset or malformed (the audience through [`lib/model-gateway-audience.sh`](#libmodel-gateway-audiencesh)), naming the variable and never its value.
-`preflight` reads Dispatch's `whoami` with the run's bearer and requires an agent session;
-the same read with an invalid bearer, its negative control, must be refused 401.
-
-The App inputs ([`lib/github-apps.sh`](#libgithub-appssh)) name the two role Apps:
-`LEGION_E2E_IMPLEMENT_APP_ID`, `LEGION_E2E_IMPLEMENT_APP_SECRET` and `LEGION_E2E_REVIEW_APP_ID` are optional and default to this deployment's own, and `LEGION_E2E_REVIEW_APP_KEY_COMMAND`, shell text that prints the review App's PEM private key on stdout, is required and has no default.
-`prerequisites` proves each App is its id's App ([`read_app_logins`](#libworkflowsh)), default or input, before `ensure_project`, the run's first write anywhere.
-The daemon's `github_apps` is the block it proved.
-
-`STAGE4B_UNTIL` must name a checkpoint below; any other value is refused.
-Every development switch here is refused above `ensure_project`, the run's first write anywhere, so a mistyped one costs production Dispatch nothing.
-`STAGE4B_SKIP_CONTROLLER=1`, refused without `STAGE4B_UNTIL`, runs none of the checks of `controller`, `full-agent-negative` or `controller-walk` and only takes tree 3 out, printing `CHECK <checkpoint>: SKIPPED (…)` for each of the three, so a development run can reach a later checkpoint while a defect of the controller's own is unfixed;
-it also skips the GitHub credential check in `controller` and the one in `daemon-controller-liveness`'s phase 1, so a run with it proves neither controller's gh.
-`STAGE4B_EVIDENCE_DIR` keeps the evidence (default:
-a fresh `/tmp` directory, printed at the end):
-the transcript, the daemon log, `run.json` (source revision, image and plugin), the pod watch, each checked pod's spec, every agent transcript (the pods' under `transcripts/pods/`, the operator's controller's under `transcripts/controller/`, and under `transcripts/daemon-controller/<pod>/` the controller the daemon launched in `daemon-controller-liveness`, whose sessions are also among the pods'), the interest samples, the audit files and the negative controls.
-The pods' transcripts are copied from the session database before the teardown removes it, each at a name derived from its session key, so no key places a file outside `transcripts/pods/`;
-that directory holds the pods' sessions alone, so no key a pod writes can take a name the harness writes beside it (`controller`, `daemon-controller`).
-A key the copy refuses (its name empty, `.` or `..`, shared with another key, or resolving outside the directory) or cannot read is named, never its bytes, and skipped while every other session is still copied, and any key left out fails the teardown check `transcripts`, as does a failure to copy the operator's controller's sessions out of the run's profile before the teardown removes it.
-No role pod runs before the session database accepts connections, so a run that stopped earlier, a refusal in `prerequisites` or `preflight` among them, has no pod session to lose:
-the teardown copies nothing from that database, says so in a `transcripts:` note, and fails no check for it.
-Oh My Pi's sql storage creates the session table when it starts, so a started database with no session table means no role pod's Oh My Pi ever reached it.
-Before the daemon starts, no role pod can have run, and the copy says so in a note and copies nothing;
-once the daemon has started, the copy fails the teardown check `transcripts`, naming the database.
-The directory a copy writes in is the harness's own, never a path an agent's value chooses:
-the reviewer's subagents' go under `review-pair/subagents/`, a name the harness fixes, and the launched controller's under `transcripts/daemon-controller/<pod>/`, named for the pod the daemon launched it in, as the daemon's claim locator records it.
-The session file an agent records only selects which sessions to copy;
-the reviewer's stem is kept as data in `review-pair/session-stem`, so a reader can tell which session the pair came from.
-The copy still refuses, by name and never cleaned, a directory name that is not a plain one of `[A-Za-z0-9._-]`, is `.` or `..`, or does not resolve directly inside `review-pair/` or `transcripts/daemon-controller/`, and writes nothing of that copy:
-a second fence behind the harness's own names.
-What the run built is printed by [`lib/built-from.sh`](#libbuilt-fromsh).
-Its verdict is one line, just before the evidence line:
-`stage 4b e2e: PASS`; `stage 4b e2e: FAIL (check <check>)`, after [notes](#libmodel-gateway-unservedsh) on whether the controller could have failed that check for want of a model key;
-or `stage 4b e2e: BLOCKED (check <check>)` when the checkpoint could not run and the teardown checks (`transcripts`, `namespace-clean`, `production-audit`) passed, which makes the run no verdict on the change while the checkpoints before it stand, and gets no notes.
-Capacity is such a stop.
-No pod asks for or keeps off a node: each issue pod carries its own disk and the issue pod's one cpu and memory reservation, shared by its six roles (docs/kubernetes.md "Issue sizing:
-one reservation per pod"), so `preflight` counts the room for the run's four pods at once in pods of that reservation under the run's resources (`lib/stage4b-room.jq`):
-tree 1's root and its two children beside tree 2's root.
-It counts on the nodes the run's pods may use: each Ready, schedulable node, neither tainted `karpenter.sh/disrupted` nor being deleted, that carries every label of the run's `runtime.kubernetes.scheduling.node_selector` (every node, as the run sets none) and of RuntimeClass `gvisor`'s `scheduling.nodeSelector`, and whose `NoSchedule` and `NoExecute` taints the run's tolerations or the RuntimeClass's tolerate, with what it has free beside every non-terminal pod placed on it, of any namespace: admission adds the RuntimeClass's scheduling to every pod that runs under it, and refuses the pod where the RuntimeClass's node selector names a label the run's names at another value, so then no node admits the run's pods and the read names each such label with both values.
-No one NodePool's limits bound those pods and the cluster may add nodes, so the room bounds nothing: a cluster with no such node now, one whose matching nodes are at zero among them, is noted and the run goes on, and `preflight` ends BLOCKED `capacity: …` only where admission refuses the run's pods, naming each conflicting label, since no node the cluster has or adds can take a refused pod (`preflight_room`).
-A wait that needs a tree's pods placed names that tree (or the reachability pod) as its subject.
-If it times out while one of its subject's pods is Pending Unschedulable, and Karpenter's newest event of any reason for that pod's uid, no older than its Unschedulable transition, is its FailedScheduling finding every instance type over the limits of the NodePool it names, whatever its name (a newer Nominated or other Karpenter event supersedes it), it ends BLOCKED `capacity: …`, naming the pod with its evidence:
-the limit event's time and message, the pod's PodScheduled condition, and the default scheduler's newest FailedScheduling message for it.
-A wrong classification can only read BLOCKED, never PASS, and the line shows it.
-A wait with no subject, a starved pod outside the subject, any other timeout, and any check that fails outright stay FAIL.
-A failed teardown check outranks every reason the run stopped:
-it prints its own `CHECK <name>: FAIL` line (the audit's names the run's writes and subscriptions outside LEGSMOKE, as the `production-audit` checkpoint does), and the verdict is `stage 4b e2e: FAIL (check <teardown check>, in the teardown after check <check>)` whenever the checkpoint that stopped the run did not fail itself:
-a `STAGE4B_UNTIL` run's last checkpoint, a blocked checkpoint, a signal.
-A signal (`SIGHUP`, `SIGINT`, `SIGTERM`) also puts a line of its own above that verdict, `stage 4b e2e: <signal> stopped the run (exit <status>) while check <check> was running: …`, since the verdict alone would read as that checkpoint's own failure; a command of the run that exits 129, 130 or 143 by itself is the failure it always was, and gets no such line.
-`done` cleans the smoke `main` after tree 1's merge, which closed it, while the tester works its production check's first look (`clean_smoke_main`, [stage 3's cleanup](#stage3-devbox-workflowsh), with its bounded wait).
-That cleanup is the fixture's teardown, not the workflow under test.
-It stays inside `done`, so a `STAGE4B_UNTIL=done` run still cleans the smoke `main`, and the driver marks it (`smoke_main_cleaning`) for the `EXIT` trap.
-When `done` fails there, the verdict is `stage 4b e2e: FAIL (fixture teardown, in check done): every checkpoint before done passed, …`, after the same notes, unless a teardown check failed or a production guard recorded a violation (`$evidence/pane-endpoint-violation.txt`).
-Then it is the ordinary `stage 4b e2e: FAIL (check done)`.
-Either way the rest of `done` and the checkpoints after it do not run.
-Every verdict but the pass exits non-zero: 1, or the stopping signal's 129, 130 or 143 when the teardown was clean.
-
-`STAGE4B_DESIGN_GATE=root-issues`, refused without a `STAGE4B_UNTIL` of `spec-posted` or a checkpoint before it, arms the design gate (`gates.design: root-issues`) and files tree 1 alone, since each admitted root's architect requests approval on its own.
-Tree 1's document leaves one choice (where the smoke file goes) to the human.
-`admitted-issue-cap` prints `SKIPPED`, and `spec-posted` waits up to 12 hours for a human to answer the architect's decision block and approve the spec in Dispatch.
-It then fails unless the architect's approval request at the approved version carries a summary after `Approve spec.md (version N)?`, a human answered at least one of the spec's decision blocks, and no approval request on the spec was early by either of two rules ([`lib/design-gate-verdict.jq`](lib/design-gate-verdict.jq), tested by `bun test scripts/e2e/lib`).
-The version rule judges every hand-back:
-the version its event records in `requested_version` must hold none of the spec's blocks open, read from the version itself by the block ids of the spec's block asks, because Dispatch indexes a block as an ask only when it settles the document, after the edit that wrote it.
-An approval row follows versions in place, so `ask.opened` records its first hand-back and each `ask.handed_back` a later one;
-an `ask.edited` only rewords the request.
-The answer-time rule judges every hand-back against the human's first turn on it (an answer to its request, or a human's reply in the request's thread before the request is handed back again):
-no block raised before that turn may be answered after the hand-back.
-That catches a request made while the choice was still prose, or sent in parallel with the edit that wrote the block.
-A block raised after the human's turn takes up what they said, so the flows the dispatch skill and `legion-architect` prescribe pass:
-the human replies in the request's thread, or answers Request changes;
-the revision raises a block; the human answers it;
-and the architect hands the request back, or requests approval again, which opens a new request since Request changes answered the old one.
-It keeps the issue's asks as `<issue>-asks.json`, approval events as `<issue>-events.json`, each requested version as `<issue>-spec-v<N>.json`, and the verdict as `<issue>-gate-verdict.json`.
-While tree 1 waits on the human (its question, or a closed gate it registered) it is in `awaiting_person`, keeping the slot it took at its admission, with its architect live;
-once the gate opens, `spec-posted` waits for the root to resume (`await_root_resume`, which needs no slot of its own, so it comes on the pass that reads the approval) before it waits for planning, and notes how many times the daemon logged the root waiting on the human.
-
-`LEGION_E2E_POD_FILE` names a JSON file holding a deployment's own worker pod block, the `runtime.kubernetes.pod` value its configuration renders (`service_account`, `env`, `volumes`, `volume_mounts`, in the shape `packages/daemon/internal/config/kubernetes.go` reads).
-The run copies it once, at prerequisites, as `jq -cS .` into its work directory and records the copy's sha256;
-every later step reads that copy, so a pass ties to one block.
-The run's `legion.yaml` carries the block whole, as one JSON line, in place of the operator fixture's `pod`, so its every pod (the boot probe's included) is built from it and nothing in it is rewritten:
-every object it names, its ServiceAccount, Secrets and ConfigMaps, must exist in the namespace.
-It is refused unless `STAGE4B_UNTIL=deployment-pod-block`, since the checkpoints after that one rely on the operator fixture's pod, and refused when the file is not a JSON object of that shape.
-Without it, `deployment-pod-block` prints `SKIPPED`.
-
-This is how a deployment proves a change to its pod block (a new projected token, a mounted ConfigMap, a variable) on the real daemon before the change ships:
-the daemon boots on it, admits a root, and launches the root's issue pod from it.
-A pass proves that and no more:
-
-- Run it from the release tag the deployment pins and with `LEGION_E2E_IMAGE` set to the worker image it pins:
-  the daemon's boot probe, its launch and the pod's shape are that release's.
-
-- The rest of `runtime.kubernetes` (namespace, scheduling, the controller and the deployment's other keys) is Stage 4b's own, never the deployment's, so pair the run with `legion config check` on the deployment's whole `legion.yaml` at that release.
-
-- A Secret or ConfigMap volume is compared by its kind and object name, not its `items`.
-
-- A projected token is checked as carried, with its audience, expiry and path, never as accepted by the service it is for.
-
-- The pod is an issue pod; the daemon's own controller pod, under `controller: daemon`, is not launched or checked.
-
-Four roots run under `admission_cap: 4`, a cap of the issues the daemon has started rather than of trees, each holding a slot as "Admission and the `legion` label" in `docs/site/src/content/docs/legion/concepts.md` says:
-
-- Tree 1 runs the whole workflow with real agents to `done`, through one changes-requested review round in a thread the reviewer opens and the architect's acceptance at `accepting`;
-  the daemon's merge closes it, its tester runs the production check after the close (the first look, then the bound's last look) while the tree lingers, and the tree closes at the linger's expiry.
-  While its planner holds, the driver files two children under it, each in an issue pod and on a disk of its own:
-  the four issues the daemon has started fill the cap and hold tree 3 in the line, then child 1 is closed as `done` and released, child 2 parked in backlog, which deletes its Sandbox as a close does — no Sandbox, no pod and so no disk — and the slots they held go to tree 3 and, later, to child 2's re-entry.
-  Children 3 and 4, filed while the root stands in `accepting` and holds no slot of its own, move it to `awaiting_children`, where they hold its sign-off:
-  the daemon refuses it `WAITING_ON_CHILDREN` naming both, the proof human moves them to the backlog one at a time, the refusal after the first move names the one that remains, and the last move sends the root back to `testing`, on its head merged with the base's tip, before the sign-off lands.
-
-- Tree 2 runs through its planner beside tree 1, in an issue pod of its own, carrying the repository-configuration fixture (the loading paths' markers, two skills, a Go, a TypeScript and a Python root, and a `.omp/config.yml`), whose tools its planner uses in its checkout (`repository-tools`), supplies the capability report every session measures at an idle tick of the 5 s interval it already runs rather than at its boot (`full-agent`, INFRA-927), and is then moved to backlog.
-
-- Tree 3 is set todo while tree 1's root, its two children and tree 2's root hold the whole cap, and waits in the line until the first two of those children leave.
-  It supplies the held phase the controller checkpoint needs and, held, the planner whose workspace turns a capability off and on again (`full-agent-negative`), and is taken out from an operator shell (`controller-walk`).
-
-- Tree 4 is admitted when tree 3 has been taken out.
-  It supplies the deaths of a worker whose task is outstanding, and is taken out the same way.
-
-**Three checkpoints are gone with INFRA-229 and INFRA-980**, `mid-turn-carry` and `carried-child`, with the setups that left a child mid-run and mid-turn under a closing root, and `children-at-the-merge`, whose children entered tree 1 after its root had been accepted.
-Each needed a root to close, or to merge, while a child of its tree was still in the workflow.
-No merge closes a root that way any more, and since INFRA-980 no issue enters a tree beneath an ancestor already accepted either (`CHILD_UNDER_ACCEPTED_PARENT`, and a person's own move held at `admitted`), so a merged root waiting for the rest of its tree is a state no tree started on this release reaches at all.
-That wait is still the daemon's, for the states a deploy meets — a root a migration finds already in `merging` with an issue of its tree in a phase, a carried child's hand-over, and a close delivered late — and it is proven where that shape can be written down, in the daemon's own tests of the close (`packages/daemon/internal/workflow/merged_chain_close_test.go` and `merged_child_close_test.go`).
-Stage 4b proves instead the rule that makes it unreachable, against real pods: a parent with an open child under it waits in `awaiting_children`, its sign-off refused, until its children have left the workflow (`children-first-acceptance`).
-The one close that still lingers a tree children and all is a person's own in the Dispatch dashboard, which this driver cannot make
-— every write it sends production Dispatch names a session as its author (`lib/workflow.sh`), the daemon sets a live root's status back when the session writing it holds no claim in the tree, and the operator's `legion issue status` writes only `todo`, `backlog` or `icebox`, never the `done` a hand-over needs.
-A finished root's hand-over of a child keeps its cover in the daemon's own tests (`packages/daemon/internal/admit/finished_root_test.go`).
-
-**One run at a time per identity.**
-`LEGION_E2E_PROJECT` (default `LEGSMOKE`, a Dispatch project key:
-`[A-Z][A-Z0-9]{1,9}`, exactly Dispatch's own `projectKeyPattern` (`packages/envoy/internal/dispatch/api/server.go`), checked in `prerequisites`) names a run's identity; everything else derives from it.
-`run_label`, the `legion.dev/project` label every object in the namespace carries, is the daemon's own `ProjectToken(project)` (`packages/daemon/internal/claim/token.go`)
-— exactly `project` lowercased, since the validated shape holds no character `ProjectToken` would drop.
-The lock is today's single fixed path when `run_label` is the default `legsmoke`, else a path named for `run_label`, so a non-default project never shares today's lock, its leftover checks, or its durable consumers with a default run.
-`LEGION_E2E_DAEMON_PORT` (default `13372`), `LEGION_E2E_WORKER_STREAM_PORT` (default `13373`, the same name Stage 4a reads for its worker stream) and `LEGION_E2E_SESSION_DB_PORT` (required, no default:
-the run's own scratch session database, which every pod of it dials) are the only other inputs, each within the devbox's admitted range ([Port admission](#port-admission));
-the run's daemon may swap which of its API and worker-stream ports takes which (`address-moved-stream-new-pod`), never a third.
-Left at their defaults, a run collides with another default run exactly as it always has;
-set all four to distinct values and two runs proceed at once, on the same devbox, against the same production cluster.
-`LEGION_E2E_PROJECT` need not already exist as a Dispatch project:
-`prerequisites` creates it before the lock when it is missing (`ensure_project`, `lib/workflow.sh`), a proof-human write like every other, over the agents' bearer, naming the proof human's session as its actor and `LEGION_E2E_DISPATCH_DEFAULT_ASSIGNEE` as its default assignee.
-
-- The run takes its own lock, derived from the project (above).
-
-- It owns its identity's shared objects only after four checks pass:
-  that lock, both its ports free, no leftover `run_label` object in the namespace, and no `legion-go-<project>-` consumer on the stream.
-
-- A run refused at any of the four removes nothing.
-
-- Each daemon start checks both its ports again, since another process can take one after the prerequisites;
-  once the daemon answers `/healthz`, both ports must be held by that daemon's process, or the boot fails naming the holder.
-  A `/healthz` answer alone could come from another daemon on the same address.
-
-**The plugin packs do not need separate checkouts.**
-The controller checkpoint packs both of this checkout's plugins, `@sjawhar/pi-envoy` (`packages/pi-envoy`) and `@sjawhar/pi-legion` (`packages/pi-legion`), through [`lib/pack-plugin.sh`](#libpack-pluginsh), which packs a staged copy of each package and writes nothing in the checkout.
-So a second lane's pack cannot change what a lane's own [`lib/built-from.sh`](#libbuilt-fromsh) reads with `jj diff`/`jj log` in `prerequisites` and again before the build.
-
-**Two lanes can race for the cluster's capacity, and that is a finding, not a bug to fix here.**
-`preflight` reads the room on the nodes the run's pods may use (`run_pod_room`) before either lane has placed a pod, and refuses, BLOCKED, only where admission refuses the run's pods: it counts no NodePool's limits and runs on a cluster with no node for those pods now, so it never refuses for want of room for `run_pods_at_once` pods (4, the cap:
-tree 1's root and its two children beside tree 2's root).
-Two lanes starting close together both pass it
-— the read is not a reservation — so a true shortfall surfaces only once both are actually scheduling.
-That is never silent: every pod-placement wait is wrapped (`on_tree`/`on_issue`), so a wait stalled on a NodePool's limits while its subject pod is still Pending, or after its claim has given up, ends its checkpoint `BLOCKED: capacity: …`, naming the pod the scheduler could not place
-— the same outcome a single lane gets today when that NodePool is simply full.
-A pod that starves and is placed before its own claim's launch budget runs out, with the wait still timing out for some other reason, reads FAIL:
-neither path has evidence of a starvation that never reached either threshold.
-Running two lanes at once therefore needs either enough spare capacity in the NodePool the run's pods use for both (8 pods' worth of reservations between them) or tolerance for the slower lane landing `BLOCKED` on capacity;
-widening that NodePool is infrastructure, not this change.
-
-**What the run touches in production**, all of it removed by the `EXIT`/`INT`/`TERM`/`HUP` trap of the run that owns it.
-A signal to the whole process group does not stop the removal:
-
-- a closed pane, a Ctrl-C, or `timeout`'s TERM;
-
-- the transcript's `tee` ignores those signals and SIGPIPE;
-
-- whoever reads the run's output can go first, for example a supervised launcher's own `tee` stopped with the run.
-  A run whose reader goes and no signal follows runs to its own end, and holds the lock until then;
-
-- the transcript's disk can fill.
-  With or without its reader, the run keeps going and its teardown still runs in full, and its output reaches anyone still reading.
-  GNU `tee`, the devbox's, keeps the transcript only up to the point its disk filled and never reopens it, even once space returns;
-  busybox `tee` picks the transcript up again once there is room ([`lib/transcript.sh`](#libtranscriptsh));
-
-- the teardown ignores a second signal and SIGPIPE;
-
-- the teardown writes to the transcript even when the signal interrupted a command whose output went to `/dev/null`;
-
-- a teardown command that fails prints `cleanup warning: line N exited S`, never a check's `FAIL` line, and leaves the exit status the checks set.
-
-- **Production NATS, stream `ENVOY_NOTIFICATIONS`**: the daemon's three durable consumers.
-  They are named by the Dispatch key: `legion-go-<project>-dispatch` (`notifications.dispatch.issue.>`), `legion-go-<project>-github` (`notifications.github.sjawhar.legion-smoke.>`) and `legion-go-<project>-wake` (`notifications.legion.wake`) — `LEGSMOKE` by default.
-
-  - The teardown deletes every consumer named under `legion-go-<project>-` and notes each it deleted or could not delete, so a consumer the daemon gains needs no change here.
-
-  - `hygiene` fails if any remains, and the preflight refuses to start while any exists.
-
-  - A SIGKILLed driver runs no trap, and the next run of the same identity's preflight names what it left; a different identity's run never sees it.
-
-- **Production Dispatch, project `LEGSMOKE` by default**: up to four root issues per run.
-  The preflight moves stale todo issues to backlog, roots and the children a failed run left todo alike.
-  The proof human's writes use the agents' bearer and name the session `legion-e2e4b-proof-human-<pid>` as their actor, which production Dispatch requires;
-  it holds no claim, so the daemon sets back its status write on a live root as it does any outside session's.
-  The run takes trees out with `legion issue status` from the operator shell, the daemon's own write.
-
-- **`sjawhar/legion-smoke`**: the fixture branch `legion/<tree 2>`, tree 1's pull request, which the merger merges itself while the proof only reads it (`await_merger_merge`), and `done`'s cleanup pull request on `proof/clean-main-<run_label>` (`legsmoke` by default), which the proof human merges.
-  The teardown closes any pull request the run left open, such as one from a run that stopped before the merge, and deletes each tree's branch `legion/<tree>`.
-  It also closes the cleanup pull request if it is still open, with a comment naming the run, and deletes its branch, when the run stopped after `done` made that branch and before the merge deleted it (a merge GitHub answered with a 504, the wait that timed out, an interrupt;
-  [`close_smoke_cleanup`](#libworkflowsh)), and prints the URL of a pull request it could not close.
-  Every run's cleanup branch is named for its own identity, so the teardown acts only on the branch the run recorded making:
-  a run that never reached the cleanup touches none, an earlier run's included, and `done` fails, naming the branch, when one is there before it makes its own, which it then leaves.
-  To go on, delete that branch on `sjawhar/legion-smoke`, which also closes a pull request open on it, and run again.
-  Every one of these writes is Stage 3's proof human's: the devbox `gh`, and for the fixture push the git credential helper the same routing installs.
-  So the driver runs from the operator's own Oh My Pi session, and `prerequisites` refuses to start, before it takes the lock, when `gh` acts as anyone but `sjawhar-agent[bot]` ([`require_proof_human`](#libworkflowsh)).
-
-- **Namespace `legion`**: the run's Sandboxes, pods, Secrets and PVCs, its control pods, and its copy of the operator fixture's ConfigMap, `legion-operator-route-legsmoke`, all labelled `legsmoke`.
-  [`lib/namespace-rig.sh`](#libnamespace-rigsh)'s teardown and `namespace-clean` hold the namespace to its snapshot.
-
-`production-audit` checks the run's own writes.
-Its window opens, to the nanosecond, just before the daemon starts.
-It lists every production issue outside LEGSMOKE updated since then, and keeps those whose events name one of the run's writers:
-its agents' sessions, `legion-daemon:LEGSMOKE`, and the proof human.
-Event times are compared as instants, not strings.
-
-It also audits the Envoy interests the run's sessions held, which are sampled every 5 s and at every checkpoint while the daemon runs.
-The run fails when:
-
-- a registered session has no sample the listener answered;
-
-- the listener left one session's samples unanswered 3 times in a row.
-  That leaves a gap of at least 20 s against the sampler's 5 s.
-  One or two failures in a row are a blip, kept in `interests-outcomes.txt`, and their count is in the checkpoint's note;
-
-- a listener restart outlasted its bound.
-  While a release restarts the listener it answers `503 {"error":"service starting"}`, interleaved with answers from the task it replaces.
-  Those 503s count toward no run of unanswered samples, inside a restart episode:
-  it opens at a session's first such 503, takes every such 503 within 300 s of it, and ends at the session's next answered sample.
-  The run fails when a session does not answer again within 300 s of the episode's start, or has a second episode within 600 s of the first.
-  Any other error, and a 503 with another body, counts as unanswered.
-  Each episode's start, end and sample count is in `listener-restarts.json`, and the checkpoint's note names the listener release whose run spans them, when one does;
-
-- any sampled topic falls outside the run.
-  The run's topics name LEGSMOKE, its subject space `notifications.legion.legsmoke.`, its repository's GitHub subjects (`notifications.github.sjawhar.legion-smoke.`, where an agent follows its own pull request), operator-close's tree, a `legion-legsmoke-` role, or the session itself.
-
-Four controls show the audit can fail.
-The verdict is given a synthetic outside issue and must refuse it.
-The interest filter is given the run's samples plus one outside topic and must catch it.
-The unanswered-sample rule passes two failures in a row and fails three, passes a restart answered within its bound, and fails a 310 s restart and three 503s of another body.
-The collector, on the run's real window, is given one actor that did write outside LEGSMOKE, and must find that actor's events.
-An event is dated by Dispatch's `created_at`; one without it stops the audit, never counts as older.
-
-Each item below names a checkpoint, then what it holds; an item that names no checkpoint continues the one above it.
-
-- `prerequisites`
-
-  the tools, the restricted context and the image by digest;
-  the run's project exists in production Dispatch, created when missing (201, or 409 `PROJECT_EXISTS` when it already exists;
-  any other answer fails the check); the devbox `gh` acts as the proof human, `sjawhar-agent[bot]`;
-  the lock and the two ports; nothing left in the namespace (Sandboxes, pods, PVCs, ConfigMaps) or on NATS from another run;
-  only then does the run own the shared objects
-
-- `preflight`
-
-  the runtime identity is the daemon's restricted IAM role and cannot list Secrets;
-  the Sandbox CRD;
-  the room for the run's four pods at once (tree 1's root and its two children, tree 2's root) on the nodes the run's pods may use, counted in issue pods of the run's `issue` reservation (`lib/stage4b-room.jq`):
-  what each Ready, schedulable, undisrupted node that both the run's `node_selector` (every node, as the run sets none) and RuntimeClass `gvisor`'s node selector select, and whose `NoSchedule` and `NoExecute` taints the run's tolerations or the RuntimeClass's tolerate, has free beside every non-terminal pod on it, of any namespace, no node being admitted where the two selectors name a label at different values, since admission refuses such a pod; a failed read of the nodes, the pods or the RuntimeClass ends the run BLOCKED; the room bounds nothing, since no one NodePool's limits bound the run's pods and the cluster may add nodes, so a cluster with no such node now is noted and the run goes on, and the run ends BLOCKED `capacity: …` only where admission refuses its pods;
-  whether one of those nodes' allocatable holds two of the run's pods, which `issue-independence` notes beside their nodes;
-  the run's Dispatch bearer reads `whoami` as an agent session, and an invalid bearer is refused 401;
-  LEGSMOKE has no todo root; the stream carries both halves of intake;
-  a throwaway pod placed as the run's Sandbox pods are reaches Dispatch, the listener, the gateway and NATS, each within three tries 5 s apart (a fresh node's first outbound connection can fail while it settles), and a service that never answers fails the check with every try's error
-
-- `pod-watch`
-
-  the namespace snapshot; the pod, node-event and node-memory watches start, and the Secret-value check (`lib/secret-leaks.ts`).
-  The pod and node-event watches last the whole run:
-  kubectl's own watch ends when the API server closes it at its watch timeout, so each lists, watches from that resourceVersion, resumes from the last version it saw when a watch ends, and lists again on 410 Gone, noting each in the transcript.
-  Each watch asks the server to end it within 300 s, so a loop a killed driver left stops within five minutes;
-  a watch that delivered nothing is resumed after a pause, and a line that does not parse ends that watch unrecorded
-
-- `boot`
-
-  the build's source is the one prerequisites recorded;
-  `legion config check` passes the `runtime: kubernetes` config, whose `pod` is the operator fixture's ([`deploy/kubernetes/operator-route`](../../deploy/kubernetes/operator-route/pod.yml)) with its ConfigMap renamed to the run's copy, whose `issue_volume` is 20Gi, and whose `resources` block sets the issue pod's cpu and memory alone (`issue: { cpu: 2950m, memory: 16Gi }`, `resources_block`), its ephemeral-storage limit and request the daemon's defaults (80Gi and 6Gi), so the issue pod's reservation comes from both paths the loader has, the disk bound's included;
-  the operator creates that ConfigMap from the fixture's `models.yml` and `overlay.yml`;
-  the audit window opens and the interest sampler starts; the daemon boots, and the image probe passes (its first attempt's timeline is kept).
-  The daemon's capability report (`legion state --json`'s `.capabilities`, kept as `capabilities-at-boot.json`), once the probe's verdict is in it (waited for:
-  no image row `unchecked`): every image row (`eval-js`, `eval-python`, `browser`, `lsp`, `codegraph`, `skills`, `toolchain`) is `present`, codegraph included;
-  every live row (`subagents`, `web-search`, `mcp`, `repository-extensions`, `dispatch-envoy-tools`, `github`) is `unchecked` with a detail starting `no session has reported yet (`, since the live rows render from the live sessions' reports (LEGION-663) and boot's own empty Postgres holds none yet
-  — the first comes with the first admitted root's architect;
-  and the open rows are `secrets`, and `pool-capacity` when the pool scaled for the probe (the pool's to decide, not the configuration's:
-  the row is open when the image probe pod was Unschedulable before a node came up for it, which a run that starts on an empty pool meets), since the proof's `legion.yaml` configures no `runtime.kubernetes.agent_secrets` and decides nothing, while `model-fallback` and `resource-limits` read `present` (the fixture overlay's `retry.modelFallback` and the issue and controller pods' reservations);
-  `pool-capacity`'s row is recorded either way.
-  A row that reads otherwise fails by name with its status and detail
-
-- `deployment-pod-block`
-
-  only with `LEGION_E2E_POD_FILE` (otherwise `SKIPPED`):
-  one root of the run's project admitted, its architect registered, and its issue pod, launched from the run's copy of the deployment's block (its sha256 noted at prerequisites), carrying the whole block ([`lib/deployment-pod-block-verdict.jq`](lib/deployment-pod-block-verdict.jq), tested by `bun test scripts/e2e/lib`):
-  the block's ServiceAccount; every volume, of the block's kind and object name, a Secret's or ConfigMap's `default_mode` (a JSON block writes it as a string, `"0440"`) against the pod's `defaultMode` when the block sets one (its `items` are not compared), each projected token's audience, expiry (3600 s when the block names none) and path;
-  every mount, with its `sub_path` and `read_only` (read-only unless the block says `false`), in the pod's one `roles` container, at the block's path, or, for a path at or under the image's home `/home/legion`, at the same path under `/var/run/legion/home`, where that container holds the home's volumes for each role's namespaces to bind back;
-  and every env name and value on the architect's process holding the most of them, read in the architect's own namespaces, where the launcher's start command puts the block's environment, since the `roles` container's spec carries only `POD_UID`.
-  The verdict names what is missing or wrong and never prints a value.
-  When the block sets `KUBECONFIG`, kubectl in the architect's namespaces on that file answers `auth whoami` as `system:serviceaccount:<namespace>:<the block's ServiceAccount>`, and its `auth can-i --list` in the namespace is kept as `deployment-block-can-i.txt`, for the deployment to judge its own policy.
-  A token is checked as carried, never as accepted by its service;
-  the rest of `runtime.kubernetes` is the run's own and the daemon's controller pod is not launched, so a deployment pairs this with `legion config check` on its whole file at the release and image it pins (the paragraph on `LEGION_E2E_POD_FILE` above).
-  The teardown sets the root `done` once the daemon has stopped, since the live daemon sets back a status an outside session writes on a root it runs
-
-- `admitted-issue-cap`
-
-  the cap counts the issues the daemon has started, so two roots fill two of a cap of 4: both are admitted at once, in rank order, with `admission.waiting` empty.
-  Tree 3 is filed here and set todo at `issue-independence`, where the cap is full
-
-- `spec-posted`
-
-  each admitted architect, prompted by nothing but the task its start carries and the daemon's `catch-up` notice, posts its spec and registers the gate;
-  with `gates.design: off`, the empty list, the daemon moves the tree to planning
-
-- `advertise-host`
-
-  the daemon's API and worker-stream listeners hold every interface (`ss -Hltn`);
-  every pod the watch has seen ready has its one `roles` container's launcher dialing the worker stream at `advertise_host` (a pod-shape rule, so the shape watcher and `pod-shape` hold every later pod to it too);
-  each admitted root's architect registered from such a pod.
-  The daemon's loader refuses the proof's file with `advertise_host` dropped (`bind 0.0.0.0 is not an address a pod can reach`) and with `bind: 127.0.0.1` beside it (`bind 127.0.0.1 is loopback, …`).
-  Negative control: a recorded pod whose launcher's `--connect` names the bind address departs from the pod shape
-
-- `issue-independence`
-
-  while tree 1's planner holds for the driver, the driver files two children of tree 1 in Dispatch and sets them todo, with no `legion` label (the daemon enters a child of a live tree itself);
-  each child's planner registers from an issue pod of its own, and its planner claim records tree 1 as its tree (`legion claims list --json`, the claims carrying `tree`;
-  the state view's issue entry carries none).
-  The root and its two children then run at once in three pods, each Running with no affinity;
-  each pod has a disk of its own, `<pod>-issue`, Bound and owned by that pod, and the three are three;
-  and no pod can read another issue's workspace, each way between the root's pod and child 1's (`ls` of the other's workspace path answers `No such file or directory`, while the same path exists in its own pod).
-  Their nodes are recorded (`issue-independence-pods.txt`);
-  no count of them is asserted, since preflight's read of whether one of the nodes the run's pods may use holds two of them never says two cannot share a node, and the count is noted.
-  Tree 3 is then set todo, and the state reads the cap full of the four issues the daemon has started — tree 1's root, both its children and tree 2's root — with tree 3 alone in `admission.waiting`: a slot is one issue the daemon has started, so one tree's children fill a cap beside another tree's root.
-  Tree 1's planner is then told to plan.
-  Tree 2's planner has held for the driver: a tree 2 that left planning before the driver sent it anything fails here by name.
-  The proof's instructions tell every phase worker that the daemon's task line (its `Working copy:` line, on a line of its own, then `Continue <title>. Issue: <key>. Phase: <phase>.` on the next line) is not the driver's instruction.
-  The memory hog, the pod watch's negative control, runs on the root's node and is OOMKilled by its own 64Mi limit
-
-- `child-release`
-
-  while tree 1 keeps running: the proof human sets child 1 `done`, and its Sandbox and pod are gone (`kubectl get sandboxes,pods -l legion.dev/issue=<child 1>` lists nothing) and so is the disk that pod owned, the daemon logged `sandbox runtime: deleted the closed issue's Sandbox and the role Secrets it owned` for it exactly once and no lost volume, every claim of child 1, its own architect's among them, is `retired` with its session kept for a reopen, and the root's Sandbox stays Running, its pod's own disk Bound and its pod the same uid.
-  The proof human then sets child 2 `backlog`, and within 600 s it has no Sandbox, no pod and no disk (`kubectl get sandboxes,pods -l legion.dev/issue=<child 2>` lists nothing, and `<pod>-issue` answers none):
-  a park reaches the same durable suspend effect as a close, which deletes the Sandbox with the six role Secrets it owned once the pod is gone, so nothing of the parked child is kept and its next `todo` makes the Sandbox afresh.
-  Each of these waits reads the disk inside it, since a pod's own claim is reaped a moment after the pod object goes.
-  The two slots those children held are freed with them, and tree 3, waiting since `issue-independence`, takes one: a child's slot going to a root is the cap counting issues
-
-- `child-reentered`
-
-  resume by rule, live: child 2's planner, parked by `child-release`, is `suspended` with `suspendedBy: daemon`;
-  the proof human sets child 2 `todo` again, its planning start resumes that planner on the session it kept with no `suspendedBy`, the daemon logs `supervise: resuming by rule` for it exactly once naming the daemon's suspension, and the planner's session then holds two planning tasks, the first run's and the re-entered run's.
-  The proof human parks child 2 again: within 900 s it has no Sandbox, no pod and no disk, and its planner is suspended by the daemon.
-  The control, on the same claim and start path:
-  `legion claims suspend` of the parked planner records `suspendedBy: operator`, and child 2 is set `todo` once more;
-  its planning start waits (`outbox row waits` naming the suspension that holds until the operator resumes the agent), the planner stays suspended by the operator at the same generation for 60 s, and no `supervise: resuming by rule` line names it.
-  `legion claims resume` relaunches it and the waiting start gives it the run's planning task, its session's third.
-  Child 2 is parked a last time: within 900 s no Sandbox, no pod and no disk, its planner suspended by the daemon
-  — what the session keeps is the table's, not the disk's
-
-- `repository-configuration`
-
-  tree 2's workspace carries the fixture (`.omp/extensions/fixture.ts` and its `AGENTS.md`);
-  the markers each loading path writes are recorded, for `repository-tools` to judge, and the agent's argv runs with discovery on and the image's two explicit plugin roots, never `--no-extensions`.
-  The fixture's two MCP servers are one bun stdio MCP server (`.omp/mcp-fixture.ts`:
-  newline-delimited JSON-RPC answering `initialize`, `ping`, `tools/list` with `fixture_echo` and `tools/call`), configured under two names, which writes the marker its argument names whenever a client starts it;
-  an MCP marker may be written by the session's own connection or by the capability probe's second client
-
-- `repository-tools`
-
-  what a worker in a repository checkout has, proved in tree 2's planner while it still waits (LEGION-578's integration check, criteria 1 and 2), each read from a tool's result in its session and held to the call it answered (`lib/stage4b-tools.jq`, over the session fetched once and kept as `repository-tools-session.jsonl`;
-  the results are kept as `repository-tools-results.json`), never from the model's words.
-  The read tool returned both skills at `skill://fixture-omp-skill` and `skill://fixture-claude-skill`, each carrying the run's nonce.
-  The lsp tool's status lists `gopls`, `typescript-language-server` and `pyright` for the checkout, and its hovers return each root's own signature (`func Greet`, `function greet`, `def greet`).
-  A role shim of tree 2's pod logged the CodeGraph warm-up's success line (`built the index: codegraph init took <duration>, done <duration> after launch`;
-  one of the pod's six shims wins the warm-up lease and builds, the others skip), read from the log of the pod's one `roles` container with `kubectl logs -c roles --timestamps`, each line behind its role's `<role>: ` prefix, and kept, with every role's warm-up line, as `codegraph-warm-up.txt`;
-  the role whose shim built and the seconds from the pod's creation to the line are recorded (`warm_up_built_elapsed`, tested by `bun test scripts/e2e/lib`);
-  `codegraph status --json` then reads `initialized: true` and `index.state: "complete"`;
-  the codegraph tool's affected names `greet_test.go` for `fixture/greet.go`, its impact of `Greet` names the caller (`GreetWorld` or `caller.go`), and its control, the impact of `NoSuchSymbol`, errs or names none of them.
-  The fixture's `omp-extension`, `omp-tool`, `mcp-root` and `mcp-omp` markers are all present, and the planner's argv has no `--no-extensions`.
-  Five settings each read twice by `omp config get` in the workspace, under the agent process's own environment (`/proc/<pid>/environ`, which carries `PI_CONFIG_FILES`) and with no environment but `PATH` and `HOME` (no overlay:
-  Oh My Pi's own default under the repository's `.omp/config.yml`), asserting the relation between the two reads and never a literal default, since defaults move between Oh My Pi pins:
-  `compaction.remoteEndpoint`, `memory.backend` and `dev.autoqa`, which nothing sets, read the same both ways;
-  `images.urls.enabled` reads `true` both ways (the repository's `.omp/config.yml`);
-  `retry.modelFallback` reads `true` under the agent's environment and the repository's `false` with none (the operator's overlay), so the overlay reaches the agent through its environment alone.
-  Then the planner is told to plan
-
-- `full-agent`
-
-  every live session measured the six live capability rows (`subagents`, `web-search`, `mcp`, `repository-extensions`, `dispatch-envoy-tools`, `github`) at an idle tick of the 5 s interval it already runs and sent them on a `claims/ready` of its own (LEGION-663, INFRA-927).
-  With tree 1's and tree 2's roles live and tree 2's finished planner still the process of its first boot, `legion state --json` renders all six `present` (waited for:
-  each live session's first idle measurement, which follows its boot rather than happening at it), each row's detail naming the pod of a live claim;
-  tree 2's planner's claim view carries `capabilities` with all six under `ok`, `open` empty and `incarnation` equal to its locator's;
-  the daemon log's `capabilities: session reported` line for that incarnation carries `rows` whose `mcp` detail names `fixture-omp-mcp` and `fixture-root-mcp` and whose `repository-extensions` detail names `fixture.ts`;
-  and no `capability <live row> is open` line has been logged.
-  The rows, the view and the report line are kept as `full-agent.json`
-
-- `finished-idle-planner-death`
-
-  tree 2's completed planner is idle with no pending task while its implementer owns `implementing`;
-  the driver records its session, process incarnation and pod UID and ends only the planner's generation, once (`end_claim_process kill`:
-  in the pod's one `roles` container, the role-init of the planner's generation is found by its argv and its worker-shim's process group gets SIGKILL;
-  the launcher, every role's PID 1, runs on).
-  The kill is seen landing on the planner alone:
-  that generation's role-init leaves the container while the pod's uid, the `roles` container's id and restart count, and every other role's role-init (role, generation, pid) stay as they were, any change aborting the run by name.
-  The daemon relaunches the planner on the same session at a new process generation, in the same pod by uid, registered and ready or idle with no task pending and no new planning-task delivery, while tree 2 remains `implementing`, unheld and with its implementer live.
-  A relaunch registers and reaches Ready in seconds, and Ready resets the launch-failure budget, so the driver cannot exhaust it;
-  the exhausted budget's failure, its one `worker-died` and the unheld phase are `packages/daemon/internal/daemon/outbox_lifecycle_test.go`'s (`TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing`).
-  `issue-cap-moves` then removes tree 2 normally
-
-- `issue-cap-moves`
-
-  the proof human's `backlog` on tree 2's live root is set back:
-  the next status write is `legion-daemon:LEGSMOKE`'s (a control re-attributing it must fail), tree 2's architect receives a `status-reasserted` notice naming the proof human, and tree 2 keeps its slot;
-  `legion issue status … backlog` then takes tree 2 out, the slot its root held is freed (`admission.active` and `admission.trees` name it no longer), and its pods are gone.
-  Nothing waits for that slot here: the line's one waiting root took one at `child-release`
-
-- `tree-moved`
-
-  before tree 1's implementer completes, `legion claims suspend` suspends tree 1's architect (`suspendedBy: operator`);
-  the implementer's completion takes tree 1 to `testing`, and its `phase-finished` notice waits for the architect (`outbox row waits`, because the architect holds no role or because the row waits behind an earlier notice held for it), resuming nothing:
-  the architect stays suspended by the operator at the same generation for 120 s.
-  No phase start resumes a root's architect, so the rule passing over an operator's suspension is `child-reentered`'s control.
-  `legion claims resume` then relaunches it with no `suspendedBy`, the held notice arrives in its session, and the daemon logged exactly two `api: operator request` lines for the architect, the suspend's route and then the resume's.
-  With real agents throughout; the tester's adoption leaves a new empty change and keeps the implementer's author
-
-- `conflict-no-takeover`
-
-  A head that starts conflicting with its base while tree 1's tester is in a turn keeps tree 1 in `testing` and takes nothing over (dispatch://INFRA-4374):
-  legion-smoke's `main` requires `gate`, which passed on the head before the base moved, so the daemon records the conflict and sends nothing.
-  The control: the tester runs `/usr/bin/sleep 20 && date … > /tmp/stage4b-conflict-control`, and the file is written.
-  The witness: the tester runs the same chain with `/usr/bin/sleep 600` into `/tmp/stage4b-conflict-witness`
-  — a bash call Oh My Pi backgrounds once it outruns its own threshold, since nothing of Legion's turns `bash.autoBackground.enabled` off, so the tester waits on it with the `wait` tool — its claim `working` and the sleep in its pod's process list;
-  the proof human commits a different version of the one file the pull request changes to its base branch, and GitHub reports the head `CONFLICTING`.
-  The daemon logs `workflow: a confirmed conflict needs no merge yet` for tree 1, and at least two minutes after the commit tree 1 is still in `testing` and the daemon asked no merge forward of it;
-  the implementer holds no task, and its session (kept as `conflict-implementer-session.jsonl`) holds no merge-forward ask;
-  the tester's sleep is still in its process list with the witness file absent, and its session (kept as `conflict-tester-session.jsonl`) holds no hold and no aborted turn, its claim the one it first registered with.
-  A control over a copy of that session with one aborted assistant turn appended must be refused.
-  The proof human then tells the implementer to merge the base forward into `legion/<tree 1>` and push, with no handoff and no completion, since the issue stays in `testing`:
-  the pull request's head moves off the conflicting head, the witness job runs on and writes the witness file, tree 1 is still in `testing`, and the tester is still on its first session in its first pod, where `tree-reviewed` has it test the new head
-
-- `tree-reviewed`
-
-  tree 1 runs planner, implementer, tester and reviewer to `accepting` with real agents;
-  the tester's adoption leaves a new empty change and keeps the implementer's author.
-  Once both thermonuclear dispatches have an outcome, the reviewer's session, its subagents' sessions and each dispatch are kept under `review-pair/`.
-  The reviewer first submits `COMMENT` and completes without a decision:
-  there is no approval, the issue stays in `reviewing`, and the architect receives a completion-written `review-stuck` notice naming a commit of the pull request (`notice-review-stuck.jsonl`).
-  The driver tells the architect only to handle that notice, naming no topic, head or decision.
-  A message in the reviewer's session must carry the architect's `reply_role` and arrive after completion; earlier round reports cannot count.
-  These messages are kept as `architect-ask.jsonl`; an ask before the driver's steer is noted as the stronger pass.
-  Once asked, the reviewer requests changes with exactly one inline thread and a review naming its handoff head.
-  The implementer appends the requested line, answers the thread and resolves it with its own `gh`; the tester verifies it.
-  Before the re-review the proof bot (the proof human, a GitHub App that is none of Legion's role Apps) opens a second thread, and the reviewer is told to reply on it and name its node id to the implementer as accepted over Envoy, which resolves it with its own `gh`.
-  The re-review's decision is the reviewer's own; a second request for changes fails the proof.
-  Both threads are recorded at approval (the reviewer's also after the correction;
-  the bot's may still be open there, since the approval does not wait for the implementer's resolution).
-  The approval moves the issue to `accepting`, read directly:
-  no worker starts (the implementer's claim holds no retro task, `claim_pending_phase`;
-  its state alone says nothing, since it may still be resolving the bot's thread), the daemon queues no status write and Dispatch keeps `needs_review`, the root holds no admission slot there, since `accepting` keeps none, while `admission.trees` still names its tree, and the architect holds the reviewer's `phase-finished` notice, its acceptance cue
-
-- `children-first-acceptance`
-
-  children first, live (dispatch://INFRA-3320): no phase of a parent starts while an open child stands under it, and a parent no longer waits in `accepting` for its children.
-  Two more children of tree 1 are filed while it stands in `accepting`, as at `issue-independence` (todo in Dispatch, no `legion` label, each entered by the daemon under tree 1's open gate), and each one's planner registers from an issue pod of its own, at generation 1 in planning, its claim recording tree 1 and its pod's own disk Bound.
-  The first admission pass that sees them moves tree 1 to `awaiting_children`, holding its acceptance, within 900 s: no slot, not in `admission.waiting`, in `admission.blocked` with both children and in `admission.held` as `awaiting_children`, Dispatch `in_progress` within 120 s, and exactly one `awaiting-children` notice on the architect naming both children and the held start of `accepting`.
-  The driver then prompts the architect to accept, three times, and reads each answer in the architect's session, where the `legion` tool puts it:
-  the first `sign_off` is refused `WAITING_ON_CHILDREN` naming both children, and tree 1 stays in `awaiting_children`;
-  the proof human moves child 3 to the backlog (`backlog`, leaving it no Sandbox, no pod and no disk, its planner suspended), and the next `sign_off` is refused naming child 4 alone, which is what makes the wait every open child rather than any.
-  The proof human commits a file under `docs/solutions/`, named after tree 1, to the base, so the base has moved past the head when the wait ends, and moves child 4 to the backlog:
-  the pass takes tree 1 back to `testing` in place of the acceptance it held (the log's `workflow: a parent's open children are finished, so it goes back to the step its return takes` with `held=accepting to=testing`, once), and the tester's task names that held start and asks for the round on the head merged with the tip of the base branch.
-  The tester runs that round in a checkout of its own and pushes nothing, at the review round the return left unchanged;
-  after it the pull request's head is still the one the review approved, so no role merged the base forward;
-  and the reviewer's decision on that head in its new round is its own, a request for changes failing the proof.
-  The approval moves tree 1 to `accepting`, and the last `sign_off` moves it to `retro` (`workflow: phase changed … from=accepting to=retro trigger=sign_off`), Dispatch to `retro`, and starts the implementer's retro, which takes the issue to merging.
-  They are filed here and nowhere else:
-  later, beneath a root already accepted, the daemon holds a child at `admitted` and starts nothing for it, and earlier they would live through the checkpoints that judge every live claim of tree 1
-
-- `review-thread`
-
-  threads are resolved by id, by the pull request's author, on no magic word (LEGION-631):
-  after the correction round the reviewer's thread read `isResolved: true` with the implementer's reply as its newest submitted comment (the pull request author's `resolveReviewThread`, run by the implementer's own `gh` before it completed);
-  at the approval it still read resolved with the reviewer's own reply newest;
-  the bot's thread, which the reviewer answered and named by node id to the implementer over Envoy (the review App cannot resolve one), reads resolved with the reviewer's reply (`bot-thread-resolved.json`;
-  the implementer, live after its phase, resolved it with its own `gh`, so the approval need not have waited for it), and the implementer's session holds the reviewer's delivery naming the id (`bot-thread-named-to-implementer.jsonl`);
-  `POST /legion/v1/threads/resolve` on the daemon answers 404 (`threads-resolve-404.json`): no daemon route resolves a thread (acceptance 4).
-  Controls: the implementer's record left unresolved, and the reviewer's record with a later implementer reply appended, both fail;
-  the bot's record left unresolved, or stripped of the reviewer's reply, fails
-
-- `completion-closed`
-
-  each phase worker of tree 1 — planner, implementer, tester, reviewer
-  — stays live once its phase ends: it goes idle on the session and in the pod (by uid) it first registered with, and its live session answers every `handoff_complete` call of the legion tool, holds one success for each assignment it completed, and holds no phase reminder after that success and before the next assignment, nor after its last success:
-  the 4b.13b acceptance's stall check (`stage3-4b13b-acceptance.sh`'s `phase-stall-follow-up`), which a stop inside the call fails (LEGION-283).
-  The sessions and each verdict are kept as `completion-<role>.jsonl` and `completion-<role>-verdict.json`.
-  Its control: the planner's session cut at its `handoff_complete` call, the transcript such a stop leaves, is refused
-
-- `resident-answer`
-
-  tree 1's finished planner, asked a question while tree 1 is in merging, answers it in the session and pod it first registered with;
-  nothing relaunches it, and tree 1 stays in merging
-
-- `full-agent-tools`
-
-  the third of LEGION-663's `full-agent` family (`full-agent`:
-  the rows reported; `full-agent-negative`:
-  a failing report; here: the tools exercised):
-  every role of tree 1 is a full agent on a running pod (LEGION-578's integration check, criteria 1, 3, 4 and 5), each in its own session and all at once, every answer read from a tool's result (`lib/stage4b-tools.jq`), never from the model's words.
-  The architect, planner, implementer, tester and reviewer each ran `eval` in Python (`<nonce> py 42`) and in JavaScript (`<nonce> js 42`), drove the browser from `eval` to a page they wrote (`title: full-agent-tools <nonce>`), got an `https://` hit from `web_search`, ran the toolchain in `bash` (`go version`, `bun`, `Python 3`, `curl`, `gh version`, `git version` in one chain), edited that page (`/tmp/full-agent-tools-<role>.html`) and read it back (`edited <nonce>`), and printed their GitHub App login with plain `gh api graphql` (`viewer.login`;
-  REST `/user` is refused for an installation token):
-  the implement App's bot login for the implementer, the review App's for every other role (`role_app`, `lib/workflow.sh`, each login read from GitHub by `read_app_logins`), with the other App in no bash result.
-  Each dispatched a `task` subagent, `FullAgentGh`, whose result carries the same login, and whose own session beside its parent's holds that login in a bash result of its own, no bash result with the other App, and an accepted yield.
-  The merger wrote, edited and read its page (`/tmp/full-agent-tools-merger.html`) and printed the implement App's login, never the reviewer's App, and is left waiting for `done`'s merge instruction.
-  The control: `notebook`, which nothing asked for, has no result in any session.
-  Nothing relaunched the four finished workers, idle again in their first processes, and tree 1 is still in merging.
-  Each instruction as sent, each role's session from the delivery on (`<role>.jsonl`, fetched once and the bytes every assertion on that role judged) and each subagent session (`<role>-<id>.jsonl`) are kept under `full-agent-tools/`
-
-- `review-pair`
-
-  the reviewer dispatched `thermonuclear-deep-review` and `thermonuclear-code-quality` by name, and one run of each completed.
-  A run completes by the task-result block the reviewer received, whether by async delivery, a `wait`, or a `read` of its `proc://` job, saying `completed`.
-  With no block, the subagent's own session beside the reviewer's must end in an accepted yield.
-  Every turn of that session runs on the fixture overlay's `review` target:
-  the task executor runs a subagent on its parent's model, silently, when the subagent's own does not resolve.
-  A refusal (`Unknown agent`, `No model selected`) in a task result or in a run that did not complete fails with its text.
-  tree-reviewed keeps the reviewer's session and the subagents' sessions as the pair settles, reading the session database, not the daemon
-
-- `first-turns`
-
-  every role on tree 1 completed a first turn in its pod
-
-- `token-rotation`
-
-  a pod's projected operator token (`/var/run/operator/token`, 3600 s, renewed by the kubelet at 80 %) is renewed:
-  the token in the file was issued (its `iat`) after the pod started, in the same pod by uid.
-  An exec that does not answer is never a token.
-  A model turn after the renewal still runs on a model the operator fixture's `overlay.yml` gives a role
-
-- `github-credential`
-
-  `gh` as the role's App inside the pod, and isolation inside one pod:
-  in tree 1's issue pod, the implementer's `gh` is the image's wrapper `/opt/legion/bin/gh` (`legion gh`), which, handed the agent's `LEGION_GH_PATH=/usr/local/bin/gh` and `LEGION_GH_OWNERS_DIR=/var/run/legion/gh` since an exec carries none of the agent's variables, authenticates as the implement App's bot (`role_app implementer`, the login `read_app_logins` read from GitHub) from the gh files of the repository owner's directory its `GH_CONFIG_DIR` (`/var/run/legion/gh/<owner>`, the read-only `gh-implementer` projection of its role Secret, which its role-init binds there) names, and `gh auth status` there names account `x-access-token`;
-  its Oh My Pi environment carries `GH_CONFIG_DIR`, `LEGION_GH_OWNERS_DIR`, `LEGION_GH_PATH`, an empty `GH_TOKEN`, none of the old tool pins, no grant file (`LEGION_GRANT_FILE`, `LEGION_GRANT`), no App login variable and a PATH with no `worker-bin`;
-  a `task` subagent of that session answers the same login with no `legion` command of the parent's first, since it inherits the directory, and the implementer's own bash runs `jj undo --help` and reports jj's first help line, nothing refusing it (acceptance 4c);
-  in the same pod the reviewer's `gh` is the review App's bot from a different `hosts.yml`, and each role's bundle root holds owners' directories, the bundle's `renames.txt` and the kubelet's entries alone, its own owner's directory holding `config.yml` and `hosts.yml` alone and no directory for a repository (INFRA-2543 R2).
-  Isolation in the pod's one `roles` container, each read in the role's own namespaces (entered as its agent sees the pod:
-  `nsenter -t <its role-init> -U -m -p -i`, then its shim's `-U`):
-  the container holds all six roles' directories under `/var/run/legion/roles` (the control that a cover, not an absent mount, hides each sibling's), while in the implementer's and in the reviewer's namespaces that directory is empty, `/proc` lists one worker-shim, its own, and the `hosts.yml` at its `GH_CONFIG_DIR` hashes to its own `/var/run/legion/roles/<role>/gh` copy in the container and differs from the other's;
-  the pod shares no process namespace; the daemon logged `github credential written` for every role of the pod and names no token route;
-  GitHub's record of the pull request's head attributes it to the implement App's bot, the head carries no CI-skipping line and has check runs, and the daemon recorded it as the implementer's completion (acceptance 4a);
-  no commit of the pull request changes only `.legion/` (`pull_request_legion_only_commits`), and the planner's handoff is a Dispatch record of tree 1's `plan` handoff written by the planner's claim session (`assert_handoff_record`, which every later round's implementer, tester and reviewer handoff passes too);
-  the negative control is the same `gh` with `GH_CONFIG_DIR=/nonexistent`, which fails naming `GH_TOKEN`;
-  a seventh holder of a gh directory, the controller, both operator-launched and daemon-launched, is proven in the `controller` and `daemon-controller-liveness` items below
-
-- `github-credential-refresh`
-
-  the hour boundary, on the architect (its pod the longest-lived, read first at issue-independence):
-  the daemon's lease chain for the sandbox and role (its `written` line, then every `sandbox runtime: github credential refreshed`) is judged pair by pair
-  — each refresh made with the review App, at least fifteen minutes before the expiry of the lease it replaced, for a lease expiring later
-  — however many cycles have elapsed by the time the checkpoint runs;
-  a refresh after the read at issue-independence is awaited, in the same pod by uid, and the architect's `hosts.yml` then changed in place within the kubelet's sync (the propagation delay is noted);
-  its plain `gh` authenticates as the review App's bot on the new file;
-  once the lease the read belonged to has expired, the token read then answers `401` while the refreshed one answers the review App's bot (both presented raw to the real gh, mise's, past the devbox's gh wrapper, which refuses an inherited `GH_TOKEN`;
-  every other gh call of the proof is the proof human's); the tokens live in the proof's shell alone
-
-- `idle-resident`
-
-  every finished worker of tree 1 (planner, implementer, tester, reviewer) still runs in the pod it first registered with, that pod Running;
-  the root's one Sandbox is Running and its pod's own disk Bound;
-  child 2, parked in backlog, has no Sandbox and no disk, and so no pod;
-  and child 1, done, has neither a Sandbox nor a disk
-  — each disk read by its pod's name, since an issue's disk is its pod's own ephemeral volume and carries no label
-
-- `kill-role-resume`
-
-  once the merger runs, the driver ends only its generation (`end_claim_process kill`, as `finished-idle-planner-death` does;
-  the launcher, every role's PID 1, is never killed), and the daemon resumes the merger's session at a new process generation in the same pod;
-  the `roles` container's id and restart count stay as they were, and so does every other live claim of the pod (its token, generation and incarnation, from `legion claims`)
-
-- `fence`
-
-  a whole-pod deletion is never adopted.
-  The merger resumes in a new pod UID; its former private boot token is refused, and the daemon logs `worker-stream: rejected hello (stale worker generation)`
-
-- `daemon-relaunch-count`
-
-  the daemon resumed the merger after both the end of its generation and the whole-pod replacement
-
-- `restart-mid-tree`
-
-  a daemon restart at the same addresses re-adopts the merger's pod and session, and relaunches no role:
-  75 s after the merger is re-adopted (past the probe interval in which every role, once its launcher has redialled, is judged on its Sandbox's address record), every claim that ran a process and still runs one has its generation and incarnation unchanged, its issue pod's uid as the operator reads it is the one `legion claims` records, tree 1's claims all still run, and the daemon logged no stale-address replacement.
-  It is the two address-moved checkpoints' negative control
-
-- `address-moved-env-same-pod`
-
-  the daemon restarts handing `envoy_url` with its host upper-cased, the same Envoy listener, and nothing else moved.
-  Each of tree 1's claims that ran a process runs exactly its next generation (one launch, none refused), registered and ready again, **in the same issue pod** (its uid unchanged), whose launcher still dials the unmoved worker stream for each of its roles;
-  the generation's Oh My Pi is told the new `ENVOY_URL` spelling and the run's other services, and runs `--resume=` the claim's unchanged session file;
-  `budgets.launchFailures` is 0 and its deaths unchanged;
-  and the daemon logged one stale-address replacement of it, whose detail names `ENVOY_URL` alone (compared, never printed, since it names a production host), and no failed launch.
-  Every other claim leaves the generation it ran, no claim leaves its issue pod, and from one read of `legion claims` every claim that runs a process is on the addresses the daemon hands now.
-  The respelling stays for the rest of the run, and `scrub` hides the Envoy host in either case
-
-- `address-moved-stream-new-pod`
-
-  the daemon restarts with its API and worker-stream ports swapped (13373 and 13372, the rigs' pair), so the pod's launcher dials, for every role, a worker stream, and every role generation was told a `LEGION_DAEMON_URL`, the daemon no longer serves.
-  Each of tree 1's claims that ran a process runs exactly its next generation, registered and ready again, **in a new issue pod**, one per issue shared by all its roles, whose launcher dials the new stream for each of them;
-  the generation is told the new API and the run's services and resumes the claim's unchanged session file;
-  `budgets.launchFailures` is 0 and its deaths unchanged;
-  and the daemon logged one stale-address replacement of it, whose detail names `--connect` alone, from the old stream to the new, and no failed launch.
-  Every other claim leaves the incarnation it ran, and from one read of `legion claims` every claim that runs a process is on the new addresses.
-  `record_stream`'s last two records are the old stream then the new, the shape watcher has checked every pod the claims run in since the move, and every pod the watch has seen ready dials the stream served when it was created.
-  The ports stay swapped for the rest of the run
-
-- `controller`
-
-  `legion controller start` registers with the Sandbox daemon, and the controller's first turn starts itself:
-  its session's first user message is the start message (LEGION_CONTROLLER_START_MESSAGE, cmd/legion/controller.go) that pi-legion's `/legion-controller-start`, the word `legion controller start` puts on Oh My Pi's command line, sends once Oh My Pi's startup is over, that command claiming the controller and sending it once registered, right before the role claim and the live wake subscription a tick could race it on, and the model answers it, with nothing typed into its pane.
-  Tree 3's planner is told to plan, and each launch of its implementer is killed once its agent is ready or in a turn with its task outstanding, so every death is charged whatever a relaunch's boot takes;
-  the proof's instructions have an implementer run `sleep 300` on its task line (and on a new task after a missed end) before it replies WAITING, so the end lands inside the turn even when the kill takes a minute on a loaded host, where a resumed session's short turn would otherwise end first and the daemon would rightly charge nothing.
-  A kill that lands after the task's turn has ended is charged nothing, since the turn's end retired the task:
-  the driver reads each death's charge from the daemon log, gives such a relaunch a new task with `legion claims deliver` (a Dispatch message sets no delivery of the daemon's), and kills again, at most twice per hold loop (`hold_rearm_limit`), failing on a third miss;
-  a miss counts toward no hold ([`lib/stage4b-hold.test.ts`](lib/stage4b-hold.test.ts)).
-  Tree 3 is held by one of its implementer claim's budgets, `launch failures ran out` or `deaths with work outstanding ran out`, and any other hold fails.
-  The reason must be the budget the daemon's own counters show at the bound (its `supervise: claim failed` line) and the one its implementer's last relaunch death leads to:
-  charged as a death with work outstanding, or not.
-  A death charged for a relaunch that never registered fails, since it could have had no work.
-  The transcript names each relaunch's end, registration, death and charge.
-  The notice reaching the controller is the checkpoint's point;
-  the budgets' own rules are held by `packages/daemon/internal/supervise/budgets_test.go`:
-  tree 3's held notice reaches the controller's session, which is under the run's own home, and `~/.omp/profiles` holds none of the controller's profile ([`lib/omp-home.sh`](#libomp-homesh)).
-
-- The daemon's tick (`controller_wake_interval_seconds: 60`) reaches that session too, and every tick delivery in it so far
-  — this window is before `full-agent-negative`, the first checkpoint that opens a live row
-  — carries the daemon's capability report as its payload's `openCapabilities`, rendered by pi-envoy into the card's `message` block (`openCapabilities[1]: secrets`;
-  [`lib/controller-ticks.jq`](lib/controller-ticks.jq)), and each tick's list is judged on its own:
-  as a set it must be `["secrets"]` or `["secrets","pool-capacity"]`, the two lists the proof's deployment can leave open.
-  Each tick alone, since every `legion start` between `boot` and here re-probes the image and `pool-capacity` is that probe's own verdict, so one session's ticks can carry either;
-  any other name, a live row included, fails with the tick quoted.
-  The ticks are kept as `controller-ticks.json`, and `boot`'s set is in the note for context;
-  the daemon that reported the gap keeps running, which every later checkpoint shows.
-  Tree 3 stays held, its planner live, for `full-agent-negative`; `controller-walk` takes it out.
-  The operator-launched controller starts without the operator session's own Oh My Pi and Envoy variables ([`omp_session_unsets`](#libomp-homesh)), as `controller-start-tmux.sh` starts its own, so no settings overlay of that session reaches the run's profile.
-  The operator-launched controller, started with `LEGION_GH_PATH` at mise's `gh` (the devbox's `gh` wrapper replaces `GH_CONFIG_DIR` in an agent session), holds its gh bundle under `$work/controller-state/gh`;
-  read from the repository owner's directory there with mise's `gh`, it answers tree 1's pull request's state (`OPEN`, `MERGED` or `CLOSED`) and the review App's bot as viewer, with `GH_CONFIG_DIR=/nonexistent` failing, and its stderr names the review App and the bundle's owners, and `github-credential.log` exists
-
-- `full-agent-negative`
-
-  a live row a session's check fails reads `open`, named by the session's pod, until that process is gone, and the daemon runs the session all the same (dispatch://LEGION-663: run, and report).
-  Tree 3, held, is the one live tree without a pull request while a controller runs:
-  the driver writes `.omp/config.yml` (`web_search: enabled: false`) in tree 3's workspace in the planner's namespaces, ends the planner's generation once (`end_claim_process kill`, as `finished-idle-planner-death` does), and waits for the relaunch to be ready or idle at a new incarnation with its claim view's `capabilities.incarnation` equal to its locator's.
-  Then the `web-search` row of `legion state --json` is `open` with one entry of its detail (the daemon joins failing sessions with `; `) reading `pod <sandbox>/roles (planner, <tree 3>): web_search is not a registered tool` (an issue pod's roles all run in its one `roles` container) (`web_search_open_for`, run on the row the daemon's renderer writes in `lib/stage4b-capabilities.test.ts`);
-  the view lists `web-search` under `capabilities.open`;
-  the daemon log holds a `capability web-search is open` warning carrying the new incarnation;
-  the controller's session receives a tick whose `openCapabilities` names `web-search`; and the planner, so reported, answers a nonce.
-  The file removed and the planner's generation ended once more, the relaunch's report reads `web-search` `present` again, and the view lists it under `capabilities.ok`.
-  The open and healed rows and views are kept as `full-agent-negative.json`; the teardown removes the file, best effort, should the run end while it is in place
-
-- `controller-walk`
-
-  `legion issue status … backlog` from the operator shell moves tree 3, Dispatch shows it, and tree 3's pods are gone.
-  With tree 3 out and a slot free, the controller's slot wakes reach it:
-  its Oh My Pi was launched with the daemon's `Design gate steps: none.` line;
-  an unlabelled issue set to `todo` puts `todo on <KEY>` in its session, and the daemon's tick (`controller_wake_interval_seconds: 60`) `tick on LEGSMOKE`;
-  a minute later that issue is still unlabelled and unrecorded, since the controller starts no work a person did not hand over (the proof's scope says so too), and it is set `done`;
-  tree 3's root issue is claimed by its architect's session, and its events carry the `issue.claimed`
-
-- `daily-report`
-
-  the controller's daily report, which the proof's instructions exempt from their wait for a targeted message and fit to the run:
-  an issue titled `Legion daily report (<run directory>)` appears in LEGSMOKE, parked in icebox and without the `legion` label, holding the controller session's message, which names tree 1 and the free slots within 2,000 characters ([`lib/stage4b-report-posted.jq`](lib/stage4b-report-posted.jq), tested by `bun test scripts/e2e/lib`, a message its author deleted counting as not posted);
-  in the controller's session, the call that posted it comes on a turn a `tick on LEGSMOKE` delivery started once the start turn had ended, never in its start turn.
-  That call is the controller's first `dispatch message --issue <report>` run through bash, made any way Oh My Pi offers:
-  the `bash` tool, a write to its `xd://bash` device, or `eval` code calling `tool.bash(...)` ([`lib/omp-tool-calls.jq`](lib/omp-tool-calls.jq), which `stage3-4b13b-acceptance.sh`'s merger check reads too; `lib/report-after-tick.test.ts`).
-  `production-audit` then holds that the issue, like every write, is in LEGSMOKE
-
-- `daemon-controller-liveness`
-
-  under `controller: daemon` the daemon's liveness sweep writes the two lines a log monitor on the daemon counts, with the text and on the cadence it writes them under `controller: operator` ([`lib/controller-liveness-verdict.jq`](lib/controller-liveness-verdict.jq), tested by `bun test scripts/e2e/lib`, which also holds the daemon's source to both texts and the machine's to its launch lines).
-  The operator's controller quits, and the listener answers 404 for the controller role.
-  The daemon restarts with `controller: daemon` and `runtime.kubernetes.resources.controller` sized to run:
-  the controller it launches registers, holds the role and is ready, `controllerLocator` names its session, and for 270 s (two boot timeouts and 30 s) the daemon logs neither line, the negative control (`controller-liveness-up.json`);
-  its gh, from the repository owner's directory of the pod's gh bundle `/var/run/legion/gh`, answers tree 1's pull request's state and the review App's bot as viewer, that directory holds `config.yml` and `hosts.yml` and nothing else, since a bundle holds one directory per owner account the App is installed on and no directory for a repository (INFRA-2543 R2), and the bundle's root the kubelet's `..data` (a `subPath` mount, which never refreshes, has none) and, beside the owners' directories, only the kubelet's other atomic-writer entries, and the real gh with `GH_CONFIG_DIR=/nonexistent` fails.
-  It restarts with the controller's CPU request at 100000, more than any node holds, re-adopts the running controller, and the driver deletes its pod.
-  The relaunch's Running patch makes a pod whose role launcher never connects, so each launch onto it fails at the boot timeout (`supervise: launch failed`) with no process recorded.
-  The daemon logs `controller liveness: the controller role has no live holder; the controller is gone` on at least 3 sweeps, naming the dead session, and `controller not registered; run legion controller start only under controller: operator; …` at least twice, 120 s or more apart, with `mode: daemon`, `registered: true` and a claim state that is not a live controller's, one of them after the first failed launch.
-  The controller's claim launches on no pod but the deleted one (a relaunch can catch that pod while it terminates, return it and see it die), and the pod watch shows each pod requesting 100000 CPU, the pods the relaunch made, Unschedulable and never scheduled;
-  the deleted pod and the one the Agent Sandbox controller recreates from the old template request 250m and are not judged (`controller-liveness-down.json`).
-  It restarts with `controller: operator`:
-  the boot retires the controller's claim, its Sandbox and volume go, its registration ends (`controllerLocator` empty), and the sweep logs `controller not registered; run legion controller start`, exactly, with `mode: operator` (`controller-liveness-operator.json`).
-  The rest of the run keeps `controller: operator` with no controller registered
-
-- `deaths-with-work`
-
-  tree 4, admitted once tree 3 has left: its planner, killed once mid-turn, is sent its task again, told the turn was interrupted, and finishes planning;
-  its implementer, killed after each ready with its task outstanding, is failed after 3 deaths in a row (`budgets.deaths` 3, `supervise: claim failed` because "deaths with work outstanding ran out"), tree 4 is held and nothing relaunches it;
-  `legion issue status … backlog` then takes tree 4 out.
-  A kill of either that lands after its task's turn has ended is given a new task and repeated, as in `controller`, and restarts the implementer's run of deaths
-
-- `done`
-
-  before the merger merges, since that merge can follow its assignment by seconds: the smoke main's lock is taken (`hold_smoke_main`).
-  Then the merger's own merge of the head it read — the proof only reads the pull request until it merges (`await_merger_merge`) and never merges it by hand; the note names the merge commit.
-  **The merge closes tree 1 at once**, since children 3 and 4 left the workflow at `children-first-acceptance` and nothing of its tree is left in the workflow:
-  `merging` → `done` within 900 s (the log's `workflow: phase changed … from=merging to=done trigger=pull_request_merged`), with no `workflow: a merged issue's close waits for the issues beneath it` line for tree 1 and no `pr-merged` notice on its architect;
-  Dispatch reads `done` within 120 s, the production check opens on the merge commit at its first look, woken by the merge (`check_opened_on`:
-  `looks: 1`, `lookOpen: true`, `lastWake.kind: merge`, `role: tester`), and the close hands the tester — the role a project that names no `production_check` gets — that look in the still-live pod.
-  No issue of tree 1 holds an admission slot at the close: the root's row went when it last reached `accepting`, its children's at their moves to the backlog, and the close frees whatever is left.
-  The proof sends it nothing, so the fixture tells a check task to wait for no targeted message and act on the daemon's task as written
-  — this proof has no production and no deploy role, so the tester leaves `Production: pending deploy of <merge commit>` on the pull request and reports `pending` (`check_look_reported`, within 600 s of the look's start:
-  `looks: 1, lookOpen: false`, the check still open); `clean_smoke_main` runs while it works.
-  That report's `wake_at` is an hour on, at or past the check's bound, so the daemon names no look of its own (`check_wake_past_bound`, the log's `workflow: production check names no wake …` for look 1) and the bound's last look is next: nothing else wakes a check.
-  The pending report suspends the tester's claim, its session kept in the session database, and deletes the root's Sandbox as any stop of an issue does:
-  within 600 s the root has no Sandbox, no pod and no disk (`kubectl get sandboxes,pods -l legion.dev/issue=<tree 1>` lists nothing, and the disk that pod owned answers none, read in the same wait);
-  `legion claims list --json` then shows all six claims `suspended` (`claim_states_are`).
-  The close suspends every role of tree 1, architect to merger, within 1800 s, since the daemon's suspension of a role in a turn waits for that turn to end, and a wait that runs out names each role still unsuspended with whether its suspension is held for a turn;
-  tree 1's events carry its architect's `issue.claimed`, and done leaves its root issue unclaimed.
-
-  - Before the merge, `reviewThreads` shows every thread resolved, the reviewer's and the bot's included (`review-threads-at-merge.json`):
-    the end state the implementer's `gh` left, its own threads and the bot's the reviewer named to it, since the merger resolves nothing and reads no thread state.
-    Control: the same record with the reviewer's thread unresolved fails
-
-- `production-check-bound`
-
-  the check's bound (`production_check_hours: 0.25`, 15 minutes after the close) starts its last look, the only wake left after the first look asked for one past that bound:
-  `last_look_started` reads a look open with `lookOpen: true`, `lastWake.kind: bound`, `last: true` (or the check already closed by a tester that reported it first) within 900 s of the checkpoint's start (what remains of the 15 minutes after `done`;
-  a bound deferred by a look still open when it came due, by the look's own two-hour bound, fails here by name rather than hanging), the root's Sandbox, made afresh by the wake, reads `Running` and a pod of tree 1 is back within 900 s (the relaunch took 1 to 3 minutes in acceptance runs), and the tester is resumed on its kept session, in a pod whose disk is that pod's own.
-  Its task names the last look and its rule, which keeps that look's `pending` only for an issue with no requirement that only the deploy can show, as here, and makes a requirement still unobserved at the last look a `fail` whether or not production carries the merge (the proof sends the closed issue nothing), so it writes on the pull request why the check did not run within the bound and reports `pending`:
-  the check closes as `not_run` within 600 s (`check_closed`:
-  the state omits `check`, the issue `done`;
-  `last_look_logged` finds `workflow: production check look started` with `cause: bound`, `last: true` and `check_closed_as` finds `workflow: production check closed` with `outcome: not_run` in the daemon log), the tester's claim is `retired` beside the five `suspended` claims (`claim_states_are`), and within 600 s the root again has no Sandbox, no pod and no disk, the disk read inside the same wait.
-  It runs before `node-release`, which needs tree 1's pods gone for good, and before the tree's close at its linger expiry, which waits while a member's check is open
-
-- `node-release`
-
-  tree 1 lingers (`linger_hours: 0.5`, from the close its merge brought on):
-  the root and its parked children 2, 3 and 4 each have no Sandbox and no disk, and so no pod, read first
-  — each stop deleted the member's Sandbox once its pod was gone, the children's at their parks and the root's at its production check's close;
-  then every node any pod of tree 1 ran on (read from the pod watch:
-  the root's, the children's, the replacements the fence and the stream move made, the pod the production check's last look brought back) is released
-  — the node is gone after its NodePool's consolidation, or, when another pod keeps it, Pending or Running, the node stays carrying no pod of tree 1:
-  a pod of another project (a production daemon running beside the run), the run's repository cache (`legion.dev/cache=true`, no tree's, alive as long as the daemon), or a pod of another tree of the run;
-  a pod of tree 1, or of the run with no tree label other than the cache, holds the wait, one that has Succeeded or Failed counts for nothing, and a pod with no project label is no Legion pod (`node_pods_judged`, lib's `node-released.test.ts`).
-  The note says which it saw where, and a timeout lists what the node still held with each pod's project and tree label.
-  The linger's expiry is read from the daemon's `workflow: tree lingers … until` line for tree 1:
-  while it still runs after the waits, the four are read again with no Sandbox and no disk;
-  once it has passed, what is left of tree 1 is the close's to judge (`close`), and the note says so
-
-- `close`
-
-  at linger expiry (30 minutes from the close its merge brought on;
-  the close waits while a member's production check is open, which `production-check-bound` saw closed) no Sandbox or pod carries tree 1's label any more, and none of the pods of the root and children 2, 3 and 4 has a disk.
-  The cleanup finds little left to delete:
-  each member's own stop already took its Sandbox, and the disk its pod owned went with that pod
-  — child 1's at its `done`, child 2's at its parks, those of children 3 and 4 at the parks that let the sign-off land, the root's at the linger's suspension and again when its production check closed.
-  Every member of the tree left the workflow before the close, so none is handed over
-
-- `re-admission`
-
-  tree 1 set todo again: its architect comes back in a pod of its own, on that pod's own disk, Bound and owned by it, resumed from the session the database kept.
-  Nothing reports a lost volume — the daemon's log holds no `volume was lost` line anywhere in the run, that verdict having gone with the lost-disk machinery
-  — and the architect's workspace holds no `.legion/<tree 1>/workspace-recovered.json`, the marker having gone with it;
-  what tells the agent its workspace is new is the launcher's own `LEGION_WORKSPACE_RECREATED`
-
-- `operator-close`
-
-  `legion claims close` on the Sandbox runtime:
-  the close of re-admitted tree 1's live root is refused 409, and its claims, Sandboxes, pods and those pods' disks are unchanged;
-  `legion issue status … backlog` then takes tree 1 out;
-  an operator-spawned tree closes with its worker live, the root and the worker are retired, and the tree's Sandboxes, pods and the disk of each of those pods are gone
-
-- `pod-shape`
-
-  every Sandbox pod whose one `roles` container the pod watch saw ready is judged from the spec the watch recorded for it, deleted pods included:
-  gVisor, the operator's ServiceAccount and one projected token, the run's route ConfigMap mounted as every role's profile `models.yml`, no selector or toleration of the retired Legion pool (`legion.dev/pool`), Pod Security restricted, its launcher's `--connect` naming `advertise_host` at the worker-stream port the daemon served when the pod was created (each daemon's from its start, in `worker-streams.jsonl`;
-  a move waits out the second the stopped daemon could have created a pod in, since a pod's `creationTimestamp` counts whole seconds;
-  the run assumes, without checking, that the devbox's clock, which dates each start, and the API server's agree within that second, and that by then the Agent Sandbox controller, which creates each pod after the daemon writes its Sandbox, has created the pod of every Sandbox the stopped daemon wrote), six role-private Secrets, provisioning in `workspace-init` alone, and the run's reservations:
-  every container, the init containers included, carries cpu and memory as both request and limit and ephemeral-storage as a request no greater than its limit (the node-disk bound between pods of unrelated trees), all four the issue pod's one reservation:
-  the `boot` row's `issue: { cpu: 2950m, memory: 16Gi }` override, the ephemeral-storage limit and request the daemon's defaults;
-  each pod is `Guaranteed`, and none carries an affinity (`lib/stage4b-pods.jq` `reservation_problems`).
-  No pod command, args or environment carries a value any provisioning or role-private Secret held at any point in the run (`lib/secret-leaks.ts`), and every such Secret was seen.
-  The watch is complete: every pod UID the shape watcher read, the driver ended, or the daemon launched is in it.
-  Negative controls: a recorded pod with another runtime class, one whose `roles` container is limited past its request and reads `Burstable`, one pinned to its tree's node by a pod affinity, and a pod the watch never recorded
-
-- `pod-watch-verdict`
-
-  the pod watch is complete (as at `pod-shape`);
-  no pod of the run was Evicted or had a container OOMKilled, and every claim process the daemon found dead (`supervise: process died`) was one the driver ended
-  — there is no lost-volume exception any more, since no launch of this release reports one.
-  The memory hog was OOMKilled.
-  Synthetic OOMKilled and process-died controls both fail
-
-- `hygiene`
-
-  the daemon stopped, the teardown ran, and the run's consumers are gone; `namespace-clean` follows it
-
-- `namespace-clean`
-
-  the run's own Sandboxes, Secrets, PVCs, pods and ConfigMaps are exactly the snapshot taken before the run:
-  those labelled with its project, and those with no project label whose name carries the run's label, as written or as a claim token carries it, which the teardown's label selector would leave behind.
-  Another system's objects in the shared namespace, labelled or not, are not the run's and are not compared
-
-- `production-audit`
-
-  no write by the run outside LEGSMOKE and no interest outside it;
-  the verdict refuses a synthetic outside issue, and the collector finds a real outside writer's events
-
-## controller-start-tmux.sh
-
-Task 4b.5's acceptance for `legion controller start`, on tmux.
-The Go daemon runs on a real Postgres with this checkout's two plugins in an isolated OMP profile, against a real Envoy listener and NATS, and the command runs in real tmux panes, as an operator would.
-The pinned Oh My Pi is launched through mise.
-The run needs no model route: the controller's one model turn, the start message (LEGION_CONTROLLER_START_MESSAGE) that pi-legion's `/legion-controller-start`, the word the command puts on Oh My Pi's command line, sends once Oh My Pi's startup is over, fails against the profile's default, a static-key provider that listens nowhere, and no check reads its answer.
-The profile names the roles the task agents use and that default, which is all the boot gate's agent-model check resolves.
-Its `config.yml` also shuts Oh My Pi's first-run setup wizard ([`omp_setup_wizard_off`](#libomp-homesh)), which would otherwise hold both controller panes, so `controller-claims-the-role` would time out with the wizard's `Sign in to your providers` step on the screen.
-
-```bash
-bash scripts/e2e/controller-start-tmux.sh
+A control succeeds only after catching its intended positive assertion failure.
+Its transcript prints `EXPECTED FAILURE: queued input survived Stop in …` or `EXPECTED FAILURE: no_responder page warned: The turn may still stop`.
+A missing submission log, wrong HTTP reply, setup failure or transport failure still fails the rig.
+The ordinary packed plugin is never changed.
+The queue control changes only the archived head source while packing and restores that source on exit.
+The patch and both bundle digests are saved.
+The no-responder control uses the Stop page before it read the no-answer cause, at `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
+It reuses `oldDispatchUrl` only when `LIVE_STOP_OLD_WEB_COMMIT` is exactly that page commit.
+Otherwise, it builds and serves that commit separately.
+It never substitutes that commit for the production comparison.
+Select `old-page-ignores-turn-frame` to run the existing comparison against the production SPA: it still checks the older page's lack of Stop and withdrawal marks, receipt of the new frames/event and normal update banner.
+
+Every build function supplies defaults of `NODE_OPTIONS=--max-old-space-size=2048`, `GOGC=40` and `GOMEMLIMIT=1GiB`.
+The allowlist preserves caller values, including an explicitly empty value, instead of replacing them.
+Callers who override a default must supply their own suitable bound.
+
+Native Bun dependency installs, contracts builds and plugin packing additionally run with soft and hard Linux `RLIMIT_AS` at most `3221225472` bytes (3 GiB), retaining either inherited limit when stricter.
+The subprocess-local `ulimit -v` uses `3145728` KiB and fails the build if it cannot set the bound.
+The native contracts bundle has completed under this 3 GiB address-space limit.
+Bun's native bundler does not obey `NODE_OPTIONS`.
+
+The browser build receives the separate Node/V8 old-space heap bound, not an added address-space limit that could prevent V8 from reserving virtual memory.
+`GOMEMLIMIT` is Go's soft runtime memory target and `GOGC` its collection setting, not hard native-memory limits.
+None of these is a process-tree RSS or cgroup ceiling.
+Each build log records the effective environment, and each bounded native command records `/proc/self/limits`.
+
+The script prints the evidence directory under `TMPDIR` and preserves it through teardown.
+It contains:
+
+- `transcript.log`, context traces (`alice-trace.zip` and `no-responder-control-trace.zip` when selected), and screenshots under `checks/`.
+
+- `model-requests.jsonl`: every complete parsed model POST, with its request id and receipt time, appended before any model answer.
+  It is independent of the RPC log, which can truncate long lines.
+
+- `checks/queue-*.json` and `checks/queue-control-*.json`: real Send and Send again POSTs/replies, full RPC states and transcript/request snapshots while queued, just before Stop, after Stop, before resend and after resend, as far as that arm runs.
+  The before-resend snapshot includes the unrelated next turn's actual model request.
+  The `*-running.jsonl` samples preserve the 30-second stream witness, and `*-submitted.log` and `*-host.log` preserve the host's tag submission witness.
+
+- `checks/<selector>-stop-<turn-id>.json`: complete Stop POST and HTTP answer, including status, cause and withdrawn ids.
+  `checks/no-responder*-page.json`, `*-stop.log` and `*-outcome.png` bind the killed process's awaited exit, real press, page text and matching route log to the session and turn.
+
+- `checks/*-expected-failure.json`, `queue-control.patch` and `queue-control-bundles.sha256`: the deliberately wrong source change, the distinct packed bundles and the precise positive assertion each control failed.
+
+- `sessions/<host-label>.jsonl`, `logs/omp/`, RPC/stderr logs, all service/build logs, `omp.sha256`, and `stop-lines.log` when its selector runs.
+  `unobserved-stop-presses.json` records the no-responder HTTP expectations separately from actual NATS deliveries in `interrupts.jsonl`.
+
+The transcript retains the original two-second click-to-saved-abort result, unchanged session id/PID, withdrawn receipt ids and refused calls that published nothing when those checks run.
+
+### Real Claude browser checks
+
+Run only one kind of Claude session at a time.
+List comma-separated checks of that kind in `LIVE_STOP_ONLY` to reuse one build and local stack.
+The driver completes each check before it starts the next.
+Run `claude-base-plugin-tmux` alone in `LIVE_STOP_ONLY`, because the driver stops at its first failing check and must not skip `claude-delayed-browser-stop`.
+No Claude check starts an Oh My Pi session, but the existing setup still requires its pinned executable.
+Each run records that executable's absolute path and SHA-256.
+All existing Oh My Pi check names and assertions remain unchanged.
+The default selection does not run Claude checks.
+
+The launcher builds `legion claude-bridge` and claude-envoy from the archived head.
+It runs the exact Claude Code version in `packages/daemon/docker/claude-code/package.json` through `bunx`.
+Claude uses the shared local listener, NATS, Dispatch database and head dashboard in real Chromium.
+Each Claude launch has its own HOME, project, config and short private runtime directory under `TMPDIR`.
+The private tmux pane starts interactive Bash without profile or rc files.
+The harness types `claude` at that shell during startup.
+A private `claude` command execs the pinned `bunx` invocation, which starts native Claude as the shell's foreground job.
+Claude starts the selected plugin's channel server through its explicit MCP configuration.
+The tmux client uses the same `PATH`, including the private command directory.
+Other launch values reach the pane through tmux's `new-session -e` options.
+Tmux supplies `TMUX` and `TMUX_PANE`.
+The CLI uses `--setting-sources project,local`, as the `/clear` smoke launcher does, to exclude unrelated user settings and plugin installs.
+After the initial command, only startup and trust dialogs receive test input.
+After Stop, the product must recover from the next Dispatch Send without test input to the terminal.
+
+Set these inputs beside the existing database, production-dashboard and Oh My Pi inputs:
+
+- `LIVE_STOP_ONLY`: Comma-separated check names from the list below.
+  Run one session kind at a time.
+
+- `LIVE_STOP_CLAUDE_GATEWAY`: The real Anthropic-compatible gateway URL.
+  Defaults to the caller's `ANTHROPIC_BASE_URL`.
+
+- `LIVE_STOP_CLAUDE_KEY_FILE`: Mounted model key file.
+  Defaults to `/var/run/model-gateway-key/key`.
+  Never put key bytes in an argument.
+
+- `LIVE_STOP_CLAUDE_MODEL`: Defaults to `claude-haiku-4-5`.
+
+- `LIVE_STOP_CLAUDE_TMUX`: Absolute path to tmux 3.5a built with `lib/build-tmux.sh`.
+  If omitted for a tmux check, the launcher builds it under the run directory.
+
+- `LIVE_STOP_CLAUDE_KIND`: `bridge` or `tmux` for `claude-delayed-browser-stop`.
+  Defaults to `bridge`.
+
+The launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag during setup.
+It downloads that release's published `sjawhar-claude-envoy-X.Y.Z.tgz` asset, not a source archive.
+`claude-release.txt` records the exact tag, source commit and download URL.
+`claude-released-package.sha256` records the SHA-256 of the downloaded archive.
+The launcher extracts the package into `claude-plugin-released` without an install or rebuild.
+It requires the package manifest to declare `@sjawhar/claude-envoy` and the selected version.
+
+The base bridge and base plugin always come from `5b588242a2ecb93bbdec78643e035dfe5dfa0dc0`, not `main`.
+`LIVE_STOP_BASE_COMMIT` still controls only the existing Oh My Pi comparison.
+
+```sh
+LIVE_STOP_ONLY=claude-bridge-live \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+LIVE_STOP_CLAUDE_GATEWAY="$ANTHROPIC_BASE_URL" \
+LIVE_STOP_CLAUDE_KEY_FILE=/var/run/model-gateway-key/key \
+  bash scripts/e2e/dispatch-live-stop.sh
+
+LIVE_STOP_ONLY=claude-tmux-live \
+LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+  bash scripts/e2e/dispatch-live-stop.sh
+
+LIVE_STOP_ONLY=claude-tmux-note-control \
+LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+  bash scripts/e2e/dispatch-live-stop.sh
+
+LIVE_STOP_ONLY=claude-base-plugin-tmux \
+LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+  bash scripts/e2e/dispatch-live-stop.sh
+
+LIVE_STOP_ONLY=claude-delayed-browser-stop LIVE_STOP_CLAUDE_KIND=tmux \
+LIVE_STOP_CLAUDE_TMUX="$private_tmux_prefix/bin/tmux" \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+  bash scripts/e2e/dispatch-live-stop.sh
 ```
 
-Each check prints `== <name>`, what it observed, and `ok <name>`.
-The first check that fails ends the run non-zero and names itself.
-On any exit the run removes its scratch directory, the isolated profile, both tmux servers, and its Postgres and NATS containers, also when whoever reads the run's output goes first and a stop follows:
-the run's output goes through [`lib/transcript.sh`](#libtranscriptsh)'s `tee`, which outlives the reader.
-`CONTROLLER_START_EVIDENCE_DIR` keeps `transcript.log` (the whole run), the daemon and listener logs and, under `checks/`, each check's own output (the controllers' stderr and exit codes, the refusal, the route answers, the prober's log) and both controller panes as they were at exit, so a failed run keeps what failed;
-it defaults to a fresh `/tmp` directory, which is printed.
-No secret is written there.
+Keep the gateway input available for every invocation.
+Use each other check name in the same `LIVE_STOP_ONLY` form.
 
-Each item below names a check, then what it holds, with 4b.5's acceptance item in parentheses.
+- `claude-bridge-live`: Head bridge and head plugin.
+  Browser Send starts an intended 35-second foreground tool.
+  Stop withdraws the next Send, ends aborted within two seconds, marks it Not run and permits a reply from the same native process/session.
+  Also checks early Stop, a stale turn ID, and two queued messages behind a running first message.
 
-- `config-check-passes`
+- `claude-tmux-live`: The same lifecycle in interactive tmux, three fresh positive runs.
+  The next literal multiline Dispatch Send has a native UUID, mod-stamped Dispatch ID and matching delivery acknowledgement.
+  Its first conversation model request after Stop must contain the withdrawal note.
 
-  `legion config check` passes the run's tmux config:
-  its first line is the `Config OK` line, and the lines after it are exactly the two deployment capabilities a tmux file alone leaves open (`capability secrets is open: …` then `capability resource-limits is open: …`, each ending with its `capabilities.decided.<name>: "<reason>"` line) and then `pause unavailable: runtime: tmux`, the setting under which this daemon cannot pause its project, a report that keeps the exit 0 (LEGION-578).
-  4b.5's item that the check passes on the proof's config is the full-tree driver's, whose config is `runtime: kubernetes`:
-  `stage4b-sandbox-tree.sh`'s `boot` checkpoint runs it before the daemon starts
+- `claude-tmux-command-after-stop`: A separate interactive tmux session.
+  Chromium stops a real foreground turn, then sends `/context`.
+  The native transcript must contain its real echo, stdout and Markdown context report.
+  The reply must equal that native context report, not the printed-nothing fallback.
+  The same native process/session must remain, and the live page, reload and replay must show the command once without its native echo.
 
-- `config-check-names-each-broken-key`
+- `claude-tmux-note-control`: Three fresh runs with only the note append removed from an archived scratch copy.
+  Saves the exact mutation diff, withdrawn token, marker-file outcome and native tool-call outcome.
+  It requires the first conversation request after Stop to lack the note.
+  It records, rather than hides or presupposes, whether the model acted on the withdrawn request.
 
-  an unknown key, a zero `admission_cap`, a bad `envoy_url`, and a Dispatch URL without its token file are each refused by name, and neither App's `private_key_command` runs (names the key on each broken variant)
+- `claude-no-bridge-cannot-stop`: Real noninteractive Claude with no bridge or tmux.
+  While its native turn runs, the page shows its reason without Stop.
+  The route answers `cannot_stop` with that same reason.
 
-- `gate-refuses-the-previous-contract`
+- `claude-base-bridge-cannot-stop`: Head plugin behind the actual pre-change bridge, with matching page and route refusal.
+  While its native turn runs, the page shows its reason without Stop.
 
-  the boot gate refuses the plugin with its manifest set to the contract before the checkout's, naming both contracts (the plugin at the bumped contract refuses the previous one by name)
+- `claude-base-plugin-bridge`: Actual pre-change plugin behind the head bridge takes a Send that asks for a long plain answer.
+  This is the bridge negative control for `c-claude-live`.
 
-- `daemon-serves`
+- `claude-base-plugin-tmux`: Actual pre-change plugin in interactive tmux takes a Send that asks for a long plain answer.
+  This is the tmux negative control for `c-claude-live`.
 
-  the daemon answers `/healthz` with no `controllerLocator` yet
+- `claude-released-plugin`: The published package for the newest stable remote release, selected during setup, behind the head bridge.
+  While its native turn runs, the page shows no Stop and says the session does not report its turns.
+  The released handler's interrupt-ignored test remains a separate `c-bridge-sign` prerequisite.
 
-- `state-config-runs-no-key-command`
+- `claude-delayed-browser-stop`: A one-shot barrier holds a genuine completed gateway answer containing this Send's unique token.
+  Chromium presses Stop while its native turn still runs.
+  A persistent `page.route` interceptor holds that original request, then releases the unchanged answer bytes.
+  After the native answer and normal turn end, the interceptor continues that same request.
+  It must finish with `nothing_to_stop`, and the page must agree.
+  The proof rejects retries and checks request-object identity, unchanged native transcript/mod conversation and unchanged process/session identity.
+  Run once per kind.
 
-  `legion state --config` on a config whose key command would fail still reads the state, and the command never runs (`legion state --config` runs no key command)
+The command-after-stop check does not run inside `claude-tmux-live`.
+It leaves that check's first literal Send and withdrawal-note experiment unchanged.
 
-- `operator-token-file-others-can-read-is-refused`
+Each recovery Send requests a fresh reply token, without restricting other actions or tools.
+The proof matches the exact native user row to a later final assistant row containing that token.
+The assistant row must precede a normal completion of its own native turn.
+The live page must show the token in a visible assistant answer that is no longer running.
+The native PID, process start time and session ID must still match the launch.
+The delayed-Stop check uses the same native-answer and page-token proof.
 
-  a 0640 operator token file is refused by path and mode, the daemon mints nothing, and no state directory is written (a group-readable operator token file is refused naming it)
+All compatibility comparisons send a long plain-answer request, wait for the page's reason without Stop, and confirm the native turn still runs.
+They match the plain Send in the mod's events and record the reply and stop reason when the turn ends.
+Any stop reason is allowed except `aborted`, which fails because no Stop was pressed.
+A missing assistant reply is recorded as `null`, distinct from an empty answer.
+They require neither a tool call nor a reply token: Haiku refused script Sends in runs of these cases.
+A transcript row can arrive after the mod reports `turn-complete`, so a single read at that moment can miss the reply.
 
-- `controller-claims-the-role`
+Ordinary Sends do not create stored Dispatch replies.
+Only slash-command reply assertions wait for those records.
 
-  the controller registers, `GET /legion/v1/state` shows `controllerLocator` (`runtime: tmux`, `external: true`), the Envoy role `legion-<project>-controller` names its session, and its Oh My Pi has the controller environment, its secret only as a 0600 file, interactive (claims the controller role, shows `controllerLocator`);
-  with no GitHub App configured, its stderr says the controller's gh acts as nobody, and `$ctl_state/gh` is an empty 0700 directory with no credential log.
-  That Oh My Pi is `controller_omp`'s: the process below the pid the pane recorded for `legion controller start` ([`record_pid_sh`](#libprocess-treesh)) that runs the pinned Oh My Pi, whose environment is read once, with no pipe.
-  `lib/controller-start-guards.test.ts` (`bun test scripts/e2e/lib`) runs `controller_omp` against a stand-in `legion` that runs its Oh My Pi through `sh -c`: it finds that Oh My Pi twenty times of twenty when it runs under another name, and when a mebibyte of its environment follows `LEGION_STATE_DIR`, and refuses one of another state directory.
-  Against the lookup before this one, which read every process of the machine and took the first whose `argv[0]` was named `omp` and whose environment, read through `tr | grep -q`, named the state directory, both of the first two rows find it 0 times of 20
+The withdrawal-note check matches the last user message's exact text string or text block to the native Send.
+It must be the first conversation request after Stop, classified against text blocks from observed native user rows.
+Auxiliary title requests wrap that input in other text and do not match.
+Selection never depends on the withdrawal note, and a later request cannot replace a selected request whose note is missing.
+Evidence keeps the Stop boundary, original request indices and skipped auxiliary requests beside the selected conversation request.
 
-- `ctrl-c-reaches-omp-not-the-cli`
+The delayed-Stop barrier uses the same exact native user-text match and excludes auxiliary title requests.
+It buffers that Send's model responses and holds only a complete final answer containing its unique token.
+Tool-call responses continue with their original bytes, so the real native operation can reach its final answer.
+All unarmed requests keep the normal streaming pipe.
+The barrier changes no model output, page timer or keyed-write timeout.
+Remote generation finishes before the click, so it does not consume the held Stop request's 15-second attempt deadline.
+Native completion and the exact unique-token check must still finish before that original request continues.
+The live page must receive the ended frame and remove its Stop control before that request continues.
+The interceptor remains active through the response and page checks.
+It aborts extra requests and fails the proof on any retry or failed original request.
+Failure cleanup releases the model bytes, aborts an unreleased Stop request and awaits the route callbacks without an unhandled rejection.
 
-  one Ctrl-C leaves both `legion controller start` and Oh My Pi running (decision 3: Oh My Pi owns the terminal)
+Acknowledgement capture accepts only actual reply subjects from observed relay deliveries.
+It watches both relay-reply subjects and `_INBOX.*` subjects before delivery can complete.
+It discards unrelated private-inbox messages before decoding or recording their payloads.
+The Send check still requires `done` on its delivery's exact reply subject and a matching accepted receipt.
 
-- `status-from-an-operator-shell`
+Each queued Stop keeps the real delivery, mod, model and session-frame taps active for five minutes after the click.
+The next prompt does not independently prohibit the withdrawn marker, tool or unique reply token.
+Positive runs refuse any created marker or later native tool call naming that marker path.
+A reply that quotes the withdrawn token, including a refusal, is not an action.
+The three-message cases also refuse either queued marker or a later native tool call naming its path.
+Mutation runs report marker-file and native tool-call outcomes even when the model does not act on the withdrawn request.
+A control with no observed violation is not evidence that the note made the difference.
 
-  `legion issue status --operator-token-file` mints a grant with the operator bearer and reaches the status route;
-  the rig has no Dispatch, so the route answers 500 naming it.
-  A wrong bearer is refused 403 (decision 3's operator path; the status write itself is the full-tree proof's)
+Evidence includes the real Playwright trace and screenshots, native transcript, PID/executable/start time and session ID.
+It also includes raw bridge streams, transparent mod HTTP bodies, session frames, relay deliveries and acknowledgements.
+The existing launch record captures native, parent and group-leader executable paths, `argv0`, PIDs, process groups, OS sessions and terminal foreground groups.
+Its tmux fields include the server PID, session/window/pane IDs, pane PID, current command, terminal, dead state and copy-mode state.
+It also records the pane process's identity and groups.
+Process evidence contains no environment values or command arguments other than `argv0`.
+Per-launch `verdicts.jsonl` records browser timing, withdrawal IDs, stored receipts, exact literal input and first next conversation model request.
+`model-requests.jsonl` contains real forwarded request bodies, never authentication headers.
+The forwarding proxy alone reads the mounted real key.
+Claude receives a local placeholder, and build, browser, Oh My Pi and service children receive no real model key.
+Evidence remains outside the checkout.
 
-- `second-start-revokes-the-first`
+The owner-approved memory workaround is separate from this extension.
+Until the rig's memory allowlist fix merges, run from the approved scratch copy under `TMPDIR`.
+Its only unrelated delta passes `NODE_OPTIONS`, `GOGC` and `GOMEMLIMIT`.
+Record that scratch path and exact diff with each proof.
+Do not change an existing assertion for that workaround.
 
-  a second start takes the role and the locator, the daemon logs mints 1 and 2, the first capability's registration is refused 403, and a grant minted before the second start, which redeemed then (500 `DISPATCH_UNAVAILABLE`, past the grant check), is refused 403 `GRANT_UNAVAILABLE` after it (a second start revokes the first's capability)
+Run the scoped static checks after editing:
 
-- `liveness-probe-against-the-listener`
-
-  `controller.Prober` on the live listener calls the second session `live` and the first `gone`
-
-- `exit-code-is-oh-my-pis`
-
-  Ctrl-D quits Oh My Pi cleanly and the command exits 0, as Oh My Pi did.
-  A non-zero code is carried through too; the stub-omp unit test (`cmd/legion/controller_test.go`, exit 3) holds that
-
-## parked-decision-devbox.sh
-
-The devbox proof of INFRA-214's A3 and A4.
-A person decides on a tree that Legion does not run, and the decision reaches the project controller.
-The rig is Stage 3's ([`stage3-devbox-workflow.sh`](#stage3-devbox-workflowsh)), copied:
-a scratch Dispatch with header identity, NATS and Postgres in containers, a real Envoy listener, and the Go daemon and `legion controller start` built from the checkout.
-The agents are real.
-Nothing in the run reads production, and no tree reaches a pull request.
-
-```bash
-LEGION_E2E_MODEL_ROUTE=gateway LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic \
-LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
-  bash scripts/e2e/parked-decision-devbox.sh
+```sh
+bunx tsc --noEmit -p scripts/e2e/lib
+bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/e2e/lib/dispatch-live-stop.ts scripts/e2e/lib/live-stop-claude.ts
+shellcheck --norc --severity=error --format=gcc -- scripts/e2e/dispatch-live-stop.sh
 ```
 
-`--help` prints the inputs and the checkpoints, and does nothing else.
-
-**Inputs.**
-
-- `LEGION_E2E_MODEL_ROUTE`: `gateway` with `LEGION_E2E_MODEL_GATEWAY_URL` and `hawk-token`, or `key-file` with `LEGION_E2E_ANTHROPIC_KEY_FILE`, as Stage 3 reads them.
-
-- `LEGION_E2E_MODEL_BASE_URL` (`key-file` only):
-  the Anthropic-compatible endpoint the key file's key is for, passed to [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh) as `--base-url`.
-  Anthropic's own endpoint when unset; a gateway key needs its gateway's URL here.
-  `prerequisites` refuses a URL [`model_base_url_refusal`](lib/model-endpoint.sh) refuses, and refuses the variable under `gateway`.
-
-- Legion's two role Apps: this deployment's own by default, the implement App's installation tokens minted through `agent-secrets`, or another deployment's ids and implement secret through `LEGION_E2E_IMPLEMENT_APP_ID`, `LEGION_E2E_IMPLEMENT_APP_SECRET` and `LEGION_E2E_REVIEW_APP_ID` ([`lib/github-apps.sh`](#libgithub-appssh)), as Stage 3 reads them.
-
-  `LEGION_E2E_REVIEW_APP_KEY_COMMAND` is required and has no default:
-  shell text that prints the review App's PEM private key on stdout, which `prerequisites` runs once, here on the driver, in the operator's own environment, into `$work/app-key/review/key.pem` (0600, in a directory of mode 0700 that cleanup removes on every exit).
-  The daemon never runs it:
-  the review App's `private_key_command` is a `cat` of that file, and the daemon mints and renews that App's tokens from the key it reads there ([`write_github_apps --key-dir`](#libgithub-appssh)).
-
-  `prerequisites` proves each App from its token against GitHub's `GET /apps/<slug>` ([`read_app_logins`](#libworkflowsh)), and `legion.yaml`'s `github_apps` is the block it proved.
-
-- `PARKED_DECISION_EVIDENCE_DIR`: the evidence directory.
-  The default is a fresh `/tmp` directory.
-  The run keeps it and prints its path.
-
-- `PARKED_DECISION_UNTIL=<checkpoint>`: the run stops after that checkpoint passes.
-  This is a development run, not the proof.
-
-Run the script from the operator's own Oh My Pi session.
-The devbox `gh` must act as the proof human (`require_proof_human`, [`lib/workflow.sh`](#libworkflowsh)), and it removes the run's branches on `sjawhar/legion-smoke`.
-After the script reads its inputs, it unsets every `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable.
-Thus no process of the run gets an operator's endpoint or bearer.
-
-**Services.**
-Postgres (`legion-e2e-pd-pg-<pid>`) and NATS (`legion-e2e-pd-nats-<pid>`) in containers, the Envoy listener, the scratch Dispatch, the daemon, and each controller in a window of the run's own tmux server.
-The person is `smoke`: each write of the proof human carries the `X-Dispatch-User: smoke` header, and Dispatch records the actor `user:smoke`.
-The stand-in session of `dispatch_agent` (`session stage3-architect-stand-in`) writes the session reply of the control and tries to park tree 5, which the daemon sets back.
-The script posts the hold marks on trees 1 and 3 over the same agents' bearer, naming session 1, the first controller's session, as their author.
-The project's default repository is `sjawhar/legion-smoke`.
-
-**Files.**
-The work directory is `/tmp/legion-e2e-pd.<pid>.<random>`.
-
-- `legion.yaml`: Stage 3's daemon configuration, with `gates.design: root-issues`, `admission_cap: 4` and `controller_wake_interval_seconds: 86400`.
-  Four slots: the four roots that wait on a person at `trees-wait-on-a-person` each keep the slot the daemon gave them, and that peak returns later as tree 5, waiting on its gate throughout, beside trees 1 and 4 running again and tree 3 taking one in `walk-on-start`.
-  At a day, the one tick is the tick at boot, before a tree exists.
-  Thus no tick walk races the notice, and the walk runs only when a controller starts.
-
-- `instructions.md`: the instructions of the panes, Stage 3's hold clause and no production check.
-  No pane gets a targeted message, so each phase worker waits.
-
-- `controller.yaml` and `controller-instructions.md`: the configuration of the controller, and its instructions.
-  The controller handles each `parked-decision` notice and runs the walk for the roots of this run alone.
-
-Each checkpoint prints `== <name>`, what it saw, and `ok <name>`.
-The first failure ends the run and names the checkpoint.
-The transcript records the duration of each wait.
-
-- `prerequisites`: The tools, the two role Apps proved from their tokens against GitHub's `GET /apps/<slug>` (`read_app_logins`), the inputs of the model route, no leftover of an earlier run (`refuse_leftovers legion-e2e-pd`), the proof human, and a read of `sjawhar/legion-smoke`.
-  Then the script unsets the environment.
-
-- `rig`: The tokens, Postgres, NATS, the listener on a port the kernel chose (`start_held`), Dispatch on a port its keeper holds for the run (`keep_port`, `start_kept`), the project and its default repository, the isolated profile with this checkout's `pi-envoy` and `pi-legion`, and the model route.
-
-- `boot`: The daemon's port is held by its keeper (`keep_port`) and named in `legion.yaml`, `legion config check` passes, the daemon starts on that port's socket (`start_kept`, `LEGION_LISTEN_FD`), and `legion state` answers.
-
-- `controller-up`: The first controller starts.
-  `controllerLocator.sessionId` names session 1.
-  The profile holds one session file, and its header names that session.
-  Its first user message is the start message, and an assistant message follows.
-
-- `trees-wait-on-a-person`: The person files trees 1, 2, 4 and 5 and sets each to `todo`.
-  Each tree gets to `awaiting_person` with `waitingOn.kind: gate`.
-
-- `trees-parked`: `legion issue status <key> backlog` parks trees 1 and 2.
-  Right after tree 1's park, the script posts the controller's hold mark on tree 1 as session 1 (`Parked by Legion while it waits on: …`), the comment the controller posts when it parks a tree for a hold.
-  Tree 2 gets no mark.
-  The person sets tree 4 to `backlog`.
-  Right after those writes, the stand-in session (`dispatch_agent`) sets tree 5 to `backlog`.
-  A session outside a tree cannot park a root that waits on a person:
-  the daemon logs `workflow: a session wrote a lifecycle status; the daemon re-asserts its own` for tree 5 with `wrote=backlog`, Dispatch shows the logged status written back by `legion-daemon:<project>`, and tree 5 still waits on its gate and is not parked (`Engine.sessionStatusWrite`).
-  Each of trees 1, 2 and 4 gets to phase `done` with no slot, and its architect gets to `suspended`.
-  A park can come while the architect's last turn still runs, with its suspension held for that turn.
-  A decision made then goes to that live session, and the daemon has nothing to relay, so no check answers on a tree before its architect is suspended.
-  The newest `backlog` write is by `session:legion-daemon:<project>` on trees 1 and 2 and by `user:smoke` on tree 4.
-  Only tree 1 carries the mark.
-  Once tree 5 is set back, the stand-in session opens a question on each of trees 1, 2 and 4, as its architect would.
-
-- `answer-readmits`: A3.
-  The person answers the question on tree 1.
-  The daemon log holds `workflow: a person's decision on a parked tree goes to the controller` with `decision=ask-answered` for tree 1.
-  Session 1 receives `summary: parked-decision on <tree 1>`.
-  Then it calls `set_status` to `todo`.
-  Dispatch records that write as `legion-daemon:<project>`.
-  Admission takes tree 1 again.
-  A user turn of its architect names `dispatch://<tree 1>/ask/<id> (ask-answered by user:smoke)`.
-  Session 1 writes a `Parked decision read: …` comment on tree 1.
-
-- `question-stays-parked`: A3.
-  The person replies on the open approval ask of tree 2.
-  The daemon log holds `workflow: a person's decision on a parked tree goes to the controller` with `decision=ask-reply` and `actor=user:smoke`.
-  Session 1 receives the notice and answers on that ask: its reply begins `Parked decision read: …`, and the ask then waits on the person.
-  The control: the stand-in session replies (`turn: agent`) on the same ask.
-  The daemon logs `workflow: a session's reply on a parked tree is not relayed`, and no second notice gets to session 1.
-  600 s after the reply, tree 2 is still `backlog` and phase `done`, with no `todo` event after the person's reply.
-
-- `foreign-park-stays`: A3.
-  The person answers the questions on tree 2, which the operator parked with no hold mark, and tree 4, which the person parked.
-  For each tree, the daemon log holds the workflow's relay with `decision=ask-answered`, and session 1 receives the notice.
-  Session 1 writes a new `Parked decision read: …` comment on each tree that names who parked it and says it stays parked:
-  `legion-daemon` on tree 2 and `smoke parked the tree` on tree 4.
-  600 s after the latest comment, session 1 has set neither tree to `todo`.
-  Each is still `backlog` and phase `done`, with no `todo` event after its answer.
-
-- `approval-queues`: A3.
-  The person approves the spec of tree 4, still parked by the person.
-  That approval is the person's handover (sjawhar/legion#2619):
-  the daemon logs `admission: queued a person's handover` with `source=approval`, Dispatch records `todo` as `legion-daemon:<project>`, admission takes tree 4, and it gets to `planning`.
-  No spec notice of tree 4 finishes undelivered, the daemon relays nothing for the approval, and session 1 receives no further notice on tree 4.
-
-- `controller-down`: Session 1 quits as a person quits it, and the controller role has no holder.
-
-- `walk-on-start`: A4.
-  The person files tree 3.
-  The tree waits on its gate.
-  The script parks it with `legion issue status`, posts the hold mark as session 1, and opens a question on it as the stand-in session.
-  When the tree is phase `done` and its architect is `suspended`, the person answers the question while no controller runs, and the daemon logs the relay.
-  The second controller starts.
-  The script reads only its session file.
-  Its first user message is the start message.
-  It holds no notice for tree 3.
-  It sets tree 3 to `todo`, and Dispatch records that write as the daemon's.
-  Admission takes tree 3, and the task of its architect names the answer.
-  Session 2 writes a comment on tree 3.
-  When the file of session 2 stays the same for 120 s, tree 2 is still `backlog` with no newer `Parked decision read:` comment, and session 2 has not set it to `todo`.
-
-- `verdict`: [`lib/parked-decision-verdict.jq`](lib/parked-decision-verdict.jq) reads the daemon log.
-  `unmatched` and `unrelayed` are empty, and `undelivered` and `sent` are empty too:
-  each decision of the run is an answer or a reply, which the workflow relays itself, and the one approval, tree 4's, was queued as a handover.
-  The log holds the workflow's relay of a person's answer on each of trees 1 to 4.
-
-- `cleanup-is-complete`: The second controller quits.
-  Each service and container stops.
-  Once both tmux servers are gone, the script stops what the agent sessions started detached (`stop_agent_daemons`):
-  Oh My Pi runs a session's background services, the blob broker and its tunnel helper among them, under a per-project daemon broker in a session of its own, which writes `broker.pid` in its runtime directory under the run's work directory.
-  On the pinned build each service runs in a session of its own and ends when its broker ends.
-  For each `broker.pid` there, each process of that broker's session is stopped when it carries that runtime directory in `OMP_DAEMON_RUNTIME_DIR` or is one of the run's processes.
-  No process is stopped for its working directory alone.
-  It reads each `broker.pid` with `jq`; on a PATH without `jq` it fails naming `jq` rather than stopping nothing (`lib/parked-decision-teardown.test.ts`).
-  Every process of the run then ends within 600 s; a survivor fails the check, and the check first prints its `ps` line (pid, ppid, process group, session, start time and command line).
-  The branch `legion/<tree>` of each tree is gone from `sjawhar/legion-smoke` (GitHub answers 404).
-  The work directory is gone.
-
-The last line is `parked decision devbox e2e: PASS` or `parked decision devbox e2e: FAIL (check <name>)`.
-The EXIT trap does the same cleanup on each exit:
-it stops the controllers, the daemon, Dispatch, the listener, the agent sessions' daemon brokers and the containers, closes the open pull requests of the run, removes its branches, and copies each session of the profile into the evidence directory.
-A pass leaves nothing but the evidence directory.
-A failure also leaves the work directory, and prints its path.
-
-The verdict also reads a log store's entries.
-The input is the JSON objects of the daemon, one to a line:
-
-```bash
-jq -r '.[].jsonPayload | tojson' <log export>.json | jq -R -s -f scripts/e2e/lib/parked-decision-verdict.jq
-```
-
-## dispatch-user-turns.sh
-
-LEGION-394's acceptance: a person's direct Send or Aside from Dispatch's conversation page is the session's own user turn, and everything else keeps its Envoy card.
-One real session — the pinned Oh My Pi (`.omp-pin`, run as a mise tool spec) with this checkout's Envoy plugin in an isolated profile, launched under `env` with [`omp_session_unsets`](#libomp-homesh), the run's own `HOME` and `OMP_PROFILE`, and the run's Envoy, NATS and Dispatch addresses and token files, its cwd under `/tmp` — registers with a real Envoy listener and NATS.
-The profile's model route shuts Oh My Pi's first-run setup wizard ([`omp_setup_wizard_off`](#libomp-homesh)), which a fresh profile's first launch otherwise sits in.
-Dispatch, built from the checkout with NATS on and its trusted identity header, serves the SPA this checkout builds, and Playwright drives the conversation page as the person the header names.
-The session's model turns go through the route `LEGION_E2E_MODEL_ROUTE` names:
-the model gateway on the operator's own hawk login ([`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh)), or a local key file ([`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh)).
-
-The rig serves the checkout's built `packages/dispatch/web/dist` live.
-Do not run `bun run build:web` or `bun run e2e` in this checkout while a run is live:
-either rewrites that directory under the Dispatch process and can leave its page with stale asset names.
-The profile also holds what the slash-command checks send, each named with the run's token:
-a skill (`skills/<name>/SKILL.md`), a prompt template (`prompts/<name>.md`), a file command (`commands/<name>.md`), an extension (`extensions/<name>.ts`) registering a command that writes its arguments to `checks/extension-command-args` and appending the role, `customType` and `tag` of every `message_start` the host hands extensions to `checks/message-starts.jsonl`, and `compaction.keepRecentTokens: 200` appended to the `config.yml` the model route wrote, so the run's one `/compact` has history to summarize.
-Each slash-command check waits until the session is idle before it sends, since the page refuses a send while a turn runs:
-a stopped answer with no message or custom message after it and no background job the model started still owed its result.
-
-```bash
-LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic bash scripts/e2e/dispatch-user-turns.sh     # → "dispatch user turns e2e: PASS", exit 0
-LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> bash scripts/e2e/dispatch-user-turns.sh   # the same, for a devbox with no Hawk gateway
-LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> DISPATCH_USER_TURNS_ONLY=spec-edit bash scripts/e2e/dispatch-user-turns.sh   # the spec-edit checks alone
-```
-
-| input | default | meaning |
-| :--- | :--- | :--- |
-| `LEGION_E2E_MODEL_ROUTE` | `gateway` | `gateway` or `key-file`: how the session reaches Anthropic |
-| `LEGION_E2E_MODEL_GATEWAY_URL` | required under `gateway` | the model gateway's Anthropic endpoint; checked by [`lib/model-gateway-url.sh`](#libmodel-gateway-urlsh) |
-| `LEGION_E2E_ANTHROPIC_KEY_FILE` | required under `key-file` | a 0600 file holding a plaintext Anthropic key, read by the key command on every call; the key command is written under the run's scratch directory, which every exit removes |
-| `DISPATCH_USER_TURNS_ONLY` | unset, every check | `spec-edit`: `session-registers` and the two spec-edit checks alone, then PASS; `spec-edit-card`: `session-registers` and `a-persons-spec-edit-reaches-its-writer` alone, then PASS |
-| `DISPATCH_USER_TURNS_OMP` | the pinned build, `.omp-pin`'s mise tool spec (`github:cybermonklabs/oh-my-pi@<version>`) | another Oh My Pi, as a mise tool spec |
-| `DISPATCH_USER_TURNS_EVIDENCE_DIR` | a fresh `/tmp/legion-e2e-user-turns-evidence.XXXXXXXX` | kept on every outcome and printed at exit: `logs/` (the listener, Dispatch and the SPA build), `checks/` (the page's screenshots, the session's pane at exit, `extension-command-args` and `message-starts.jsonl`) and `session.jsonl`, the session's transcript |
-
-Each check prints `== <name>`, what it observed, and `ok <name>`.
-The first check that fails ends the run non-zero and names itself.
-On any exit the run removes its scratch directory, the isolated profile under the HOME it gives Oh My Pi, its tmux server, its listener and Dispatch, and its Postgres and NATS containers;
-a run that finds another's leftovers refuses to start ([`lib/leftovers.sh`](#libleftoverssh)).
-
-| check | what it holds |
-| :--- | :--- |
-| `session-registers` | the session registers with the listener from its cwd and advertises `aside`, `btw` and `steer` |
-| `a-persons-spec-edit-reaches-its-writer` | a person's message asks the session to create an issue in project UT whose spec's first section says `The export runs at 02:00 UTC.` and whose second section repeats the time, so the session is the spec's creator; the page opens the issue's Spec tab as the person, its document's connection dot reads connected (so the trusted header reaches the editor's socket), and it selects the first section's sentence and types `The export runs at 04:00 UTC.` over it; once the person's `artifact.version` settles, with Dispatch's own 30 s quiet time, the session's transcript holds one `artifact.human_edited` card whose diff adds the new sentence, within 60 s |
-| `the-writer-rewrites-what-the-edit-touched` | within 5 minutes of the person's version, a later version that lists the session says `04:00` in both sections and `02:00` nowhere |
-| `send-is-the-persons-own-turn` | the page's composer opens on Send and offers Send, Aside and BTW; a Send typed there is one user message in the session's transcript that is exactly the body, and no card; the session answers it |
-| `aside-is-the-persons-own-turn` | the same for an Aside |
-| `btw-is-a-side-question` | a BTW is answered in Dispatch and is no user message |
-| `a-session-forging-a-person-gets-a-card` | holding the listener token and a Dispatch bearer, as any session does, the driver stores a session's message on an issue and publishes a frame naming it that claims a person wrote it, on no issue: a card, no user message |
-| `a-broadcast-gets-a-card` | a person's broadcast to the session: a card, no user message |
-| `an-issue-message-gets-a-card` | a person's issue message targeted at the session: a card, no user message |
-| `a-legion-notice-gets-a-card` | the Go daemon's `phase-finished` notice on a role topic the session holds: a card, no user message |
-| `a-session-re-sending-a-persons-btw-gets-a-card` | as any bearer may, the driver retries the person's BTW to the session as a steer (`POST /api/v1/messages/{id}/deliveries` with a session actor), an attempt whose `requested_by` is that session: it arrives as a card, no user message (the refusal itself is `message_accept_test.go`'s) |
-| `a-carded-send-and-a-frame-forged-for-it-inside-the-minute-get-cards` | with the session's Dispatch token file made wrong, the person's Send arrives as a card, since the session cannot accept it; with the token restored, a frame forged with the listener token names that attempt within 45 s of the Send, while Dispatch would still accept it: the session's own record of the attempts it delivered keeps it a card, with neither the Send's text nor the forged text a user message, and Dispatch records no acceptance |
-| `a-persons-retry-of-a-carded-send-is-their-turn` | the person retries that Send as an Aside (`POST /api/v1/messages/{id}/deliveries`, attempt 2), an attempt the session never delivered: one user message that is exactly the body, and Dispatch records attempt 2 accepted |
-| `the-composer-lists-the-sessions-commands` | typed key by key in the composer, `/rig` lists the rig's template, file command and extension command, `/skill:rig` its skill, and `/sess`, `/comp` and `/new` the built-ins `session`, `compact` and `new`, `new` alone marked terminal only; nothing is sent |
-| `a-forged-command-list-changes-nothing-on-the-page` | with a page open, a bare bus client publishes five malformed `commands` frames on `agentstream.<session>.frames`, each at a sequence number far above the session's own (an unknown `source`, `commands` not a list, an empty name, a whitespace name, `v` 2): the page's list stays the session's and no error screen shows; a well-formed list published after them replaces it, so the frames reached the page; a fresh page lists the session's own again |
-| `a-skill-runs-as-the-skill` | `/skill:<name> …` picked from the list and sent: one `skill-prompt` custom message tagged with the Dispatch message id, one `message_start` for it that the rig's extension saw (the host event Legion's phase-stall check reads), no user message holding the raw text, and the session answers with the skill's code word |
-| `a-template-and-a-file-command-run-as-their-expansions` | each picked and sent with an argument: one user message tagged with its Dispatch id, holding the expansion with the argument substituted rather than the raw `/name`, and the session answers it |
-| `an-extension-command-runs-its-handler` | the extension's command picked and sent with arguments: its handler wrote exactly those arguments to `checks/extension-command-args`, and no user message was submitted |
-| `session-replies-with-its-id` | `/session`: the first line of the session's Dispatch reply to it is `Session: <session id>` |
-| `compact-compacts-and-replies` | `/compact`, sent once, after the checks above gave the session history: the reply starts `Compaction complete`, and the transcript gains a `compaction` entry |
-| `new-is-terminal-only` | `/new`: the reply says it runs only in the session's own terminal and nothing was sent, and the listener lists the same session with the same user messages |
-| `an-unknown-command-is-the-persons-words` | a Send starting `/foo<run>`, which no command names: one user message, the body alone, tagged with its Dispatch id, and the session answers it |
-| `the-send-and-aside-carry-their-dispatch-ids` | the Send's and the Aside's user messages each carry their Dispatch message id as their `tag` in the session's transcript |
-| `the-page-shows-each-message-once` | a fresh page, opened while the session's stream still holds the turns it tagged (the ring lives in the process, so the restart below empties it): the replay the page is served carries the Send, the Aside and the retried Send as user messages tagged with their Dispatch message ids, beside their stored copies, and the page shows each person's message once |
-| `the-session-stops` | the Send's own envelope is read back from the notification stream; Oh My Pi is killed and the listener drops the session |
-| `a-send-while-the-session-is-down-fails` | the person sends the stopped session a Send, which Dispatch records as one failed attempt naming it |
-| `a-replay-after-restart-gets-a-card` | once Oh My Pi is continued (`--continue`, the same session), the Send's own envelope is sent again: a card, and the Send is still one user message |
-| `a-frame-forged-after-the-restart-naming-an-old-send-gets-a-card` | once the Send made while the session was down, which Dispatch recorded as failed, is more than a minute old, a frame forged with the listener token names it as a person's steer: it arrives as a card, with neither its stored nor its forged text a user message |
-| `a-frame-forged-for-a-failed-send-inside-the-minute-gets-a-card` | the listener drops the session's registration (`DELETE /v1/sessions/{id}`), so the person's Send to it fails with no frame sent, and within 45 s a bare bus client publishes a frame naming that failed attempt straight onto the session's agent subject: it arrives as a card, with neither text a user message |
-| `dispatch-records-only-the-turns-the-session-took` | Dispatch's thread read, which the Agents page reads, records the Send and the Aside accepted at attempt 1 and the carded Send at its retry, attempt 2, and never the BTW, the Send made while the session was down or the Send made while the listener listed no session |
+If ShellCheck is absent, use the pinned ShellCheck 0.11.0 executable supplied by the proof environment.
+Do not substitute a whole-library test suite for these real browser checks.
 
 ## dispatch-session-settings.sh
 
@@ -3589,7 +1532,7 @@ The driver, [`lib/dispatch-session-settings.ts`](lib/dispatch-session-settings.t
 The parts it drives are its siblings in `lib/`:
 [`session-settings-omp.ts`](lib/session-settings-omp.ts) (Oh My Pi in `--mode rpc`), [`session-settings-services.ts`](lib/session-settings-services.ts) (Dispatch, the listener and the bus), [`session-settings-browser.ts`](lib/session-settings-browser.ts) (the held-open page), [`session-settings-session-file.ts`](lib/session-settings-session-file.ts) (the session file's entries) and [`session-settings-common.ts`](lib/session-settings-common.ts) (the rig's setup, the transcript and the waits).
 
-It differs from [`dispatch-user-turns.sh`](#dispatch-user-turnssh) in these ways:
+The script uses the following setup:
 
 - **It runs in an issue pod.**
   It needs no docker, tmux, mise or root.
@@ -3630,7 +1573,7 @@ The person picks that model.
 The refusal comes from the real session, and the page shows it.
 The check then reloads the page, so that the session's next replay puts its real frame back.
 Any process that can reach NATS can publish this frame.
-That is the frames subject's existing exposure, the one `dispatch-user-turns.sh`'s `a-forged-command-list-changes-nothing-on-the-page` drives.
+That is the frames subject's existing exposure.
 
 The default models are the cheapest reasoning models of each provider that the pinned host's `get_available_models` lists under a pod's keys:
 `anthropic/claude-haiku-5-5` and `openai/gpt-5-nano`.
@@ -3639,7 +1582,7 @@ Their `/effort` lists differ, and the preflight refuses two models whose lists a
 Before any check, the preflight runs a one-word prompt on each model, in a session with no plugin.
 
 The rig serves the checkout's built `packages/dispatch/web/dist` live.
-Do not run `bun run build:web` or `bun run e2e` in this checkout while a run is live, for the reason `dispatch-user-turns.sh` gives.
+Do not run `bun run build:web` or `bun run e2e` in this checkout while a run is live.
 
 Each item below names an input and its default, then what it means.
 
@@ -3758,7 +1701,7 @@ Each item below names a check, then what it holds.
 - `forged-switch-changes-nothing`
 
   two sends to the session.
-  First, a frame forged with the listener token, in `dispatch-user-turns.sh`'s forged-frame shape:
+  First, a frame forged with the listener token:
   a person-shaped steer naming a message Dispatch never stored, with the body `/model <the other model>`.
   Second, an Envoy message `/effort <another level>` from a second client registered with the listener.
   The session file records the forged attempt as handled (`envoy-dispatch-handled-attempt`), and both arrive as cards.
@@ -3817,76 +1760,6 @@ Each item below names a check, then what it holds.
 
   `bob` sends a switch with `X-Dispatch-User: bob`, the header's own body (`/model <id>` as a steer).
   Dispatch stores it as `bob`'s, the session answers it, and `alice`'s held-open page shows `bob` beside it in the thread
-
-## verifiers-staging-token.sh
-
-```sh
-bash scripts/e2e/verifiers-staging-token.sh     # → "verifiers e2e: PASS", exit 0
-```
-
-Needs:
-
-- `go`
-
-- `docker`
-
-- `kubectl`
-
-- `jq`
-
-- `curl`
-
-- `python3`
-
-- `base64`
-
-- credentials for the `staging` kube context
-  — it mints two real tokens with `kubectl -n legion create token default --audience {dispatch,envoy} --duration 10m` (the TokenRequest API) and reads the issuer from the cluster's own `/.well-known/openid-configuration`
-
-That is why it is a devbox gate and not a CI job: GitHub's runners have no cluster to mint from.
-It builds both binaries from the checkout, so it proves the tree you are standing in.
-
-| input | default | meaning |
-| :--- | :--- | :--- |
-| `VERIFIERS_E2E_KUBE_CONTEXT` | `staging` | the cluster to read the issuer from and mint against |
-| `VERIFIERS_E2E_NAMESPACE` | `legion` | the namespace whose `default` service account the tokens are minted for |
-
-What the run touches, and nothing else:
-
-- `/tmp/verifiers-e2e` — the two built binaries, the boot logs, the refusal logs, the last response body, and the scratch `HOME` the binaries run under, so Dispatch's signing key never lands in the box's `~/.local/share/dispatch`.
-  Recreated from empty each run.
-
-- the containers `verifiers-e2e-pg` (pgvector on PostgreSQL 18, the image CI's Dispatch service runs, pinned by digest) and `verifiers-e2e-nats` (the hub's nats-server with `-js`, [`lib/nats-image.sh`](#libnats-imagesh)), both on ephemeral loopback ports.
-
-- two ports the kernel chose at a time, one for `dispatch` and one for the listener, each held by [`lib/held-port.py`](#libheld-portpy) from that choice until its binary serves on it (`DISPATCH_LISTEN_FD`, `ENVOY_LISTEN_FD`): first for the boots against an issuer that does not answer, which are stopped, then for the boots against the staging issuer.
-  The half-pair boot refusals exit before any bind and get none.
-
-After any exit — pass, failure, or an interrupt
-— the `EXIT` trap signals both binaries and removes both containers; `docker ps -a --filter name=verifiers-e2e` comes back empty.
-
-### No raw token is printed
-
-A token lives in a shell variable, reaches curl through a config document on stdin
-— never an argument, since `/proc/<pid>/cmdline` is world-readable, and never a file
-— and everything the script prints that it did not compose itself goes through `redact`, which replaces any JWT-shaped run with `<redacted-jwt>`.
-The two minted tokens are reported by their decoded `iss`, `aud`, `sub` and `exp`.
-The last step asserts that neither binary's log contains `eyJ`.
-
-### How it fails
-
-Every step is fatal and names its reason:
-a cluster that will not mint, a discovery document with no `https` issuer, a token whose `iss`, `aud` or `sub` is not the one asked for, a container that never becomes ready, a binary that exits during boot (reported at once from its dead pid, with its log, rather than after the whole wait), a Dispatch booted against an issuer that does not answer that exits, never answers `/healthz`, reports `service_tokens` as anything but `false`, or does not stop with status 0 within 30 s of its SIGTERM, a listener booted against such an issuer that exits, never reports healthy, reports `oidc` as anything but `false` or `google` as anything but `null`, reads anything but `0` on `envoy_listener_oidc_issuer_discovered{issuer="cluster"}`, answers a JWT-shaped bearer anything but `503` with `Retry-After: 1` or the shared token anything but `200`, logs no line naming the issuer, or does not stop with status 1, its ordered shutdown's, within 30 s of its SIGTERM, a boot log that does not name the issuer, any of the nine calls answering the wrong status, a body that is not the actor the verifier should have produced (or, for the bearer sent before the issuer is discovered, not `OIDC_ISSUER_UNAVAILABLE`), a refusal whose class is missing from the log
-— or present in the 401 body, which would tell an unauthenticated caller which credential the listener is configured for.
-
-Two notes on what the script had to learn about its own surface:
-
-- Postgres readiness is probed **over TCP** (`pg_isready -h 127.0.0.1`).
-  The container entrypoint's bootstrap phase answers on the unix socket while nothing listens on 5432 yet, and a client that connects in that window is reset by the peer.
-
-- The listener answers `/healthz` 200 with status `starting` before NATS is up, and every `/v1` route is 503 until then, so the wait is for the healthy status and not for the port.
-
-- The "never prints a token" assertions are written `grep -q … && fail`, not `! grep -q …`:
-  `set -e` ignores a negated pipeline (shellcheck SC2251), so the negated form could never fail the run.
 
 ## multi-repo-acceptance.sh
 
@@ -3975,8 +1848,8 @@ Each item below names an observation, then what it judges; an item that names no
 
 - `second-owner <O child> <pod> [role]`
 
-  `.issues[<child>].pullRequest.repo` is O and its phase is `done` (the phase a merge closes an issue into);
-  `gh api repos/<O>/pulls/<n> --jq .merged` is `true` (the daemon's `done` alone is never merge proof); the pod's `legion.dev/issue` label matches the issue.
+  `.issues[<child>].pullRequest.repo` is O and its phase is `verifying` or `done` (where a merged issue waits for its checks, and then stands once they pass);
+  `gh api repos/<O>/pulls/<n> --jq .merged` is `true` (the daemon's phase alone is never merge proof); the pod's `legion.dev/issue` label matches the issue.
   The credential evidence is `lib/as-role.py`'s, streamed over `kubectl exec -i` into the pod's `roles` container and from there into the named role's own namespaces (the role's `legion launcher role-init`'s user, mount, PID and IPC namespaces, then its worker-shim's user namespace;
   `[role]` defaults to `implementer`), where it runs as `python3 -I -` (`-I`:
   no working directory and no user site on `sys.path`, since both are agent-writable).
@@ -4137,8 +2010,8 @@ its cluster is [`lib/kind-sandbox.sh`](#libkind-sandboxsh)'s, `legion-controller
 | `cluster`, `agent-sandbox`, `gvisor` | as `burstable-kind.sh`'s, through the lib |
 | `image` | the worker image, pulled into the node's containerd by digest |
 | `store` | the CI's pinned pgvector Postgres on the kind network, migrated by the driver |
-| `sweep` | the checkout's driver, in a container on the kind network, reads the claims, stores the controller's claim `launching`, and launches the controller through the runtime's `Spawn` (`controller-launch`: its Sandbox, its `gvisor` pod and its volume claim on the API server); five `ReconcileOrphans` at grace 0 told the claims read before the launch each leave the Sandbox, its uid unchanged and not terminating, and its volume claim (`sweep-keeps-launched-controller`); with the claim stored `retired`, a sweep deletes the Sandbox, and the API server holds neither it nor its volume claim (`retired-controller-swept`); the `legion` namespace then holds no Sandbox or volume claim |
-| `negative-control` | the negative control's driver, on the same store and cluster, makes the same launch and sweep, and a sweep at grace 0 deletes the Sandbox of the controller whose claim the store holds `launching` (`reverted-sweep-deletes-launched-controller`) |
+| `sweep` | the checkout's driver, in a container on the kind network, reads the claims, stores the controller's claim `launching`, and launches the controller through the runtime's `Spawn` (`controller-launch`: its Sandbox, its `gvisor` pod and its volume claim on the API server); five `ReconcileOrphans` at grace 0 told the claims read before the launch each leave the Sandbox, its uid unchanged and not terminating, and its volume claim (`sweep-keeps-launched-controller`); with the claim stored `retired`, a sweep deletes the Sandbox, and the API server holds neither it nor its volume claim (`retired-controller-swept`); the driver must exit 0 and print `TestTheControllerOrphanSweepLive`'s own `--- PASS` line ([`lib/go-tests-passed.sh`](#libgo-tests-passedsh)), read from `driver-kept.log` in the run's work directory, which the run removes, while the transcript keeps the driver's output; the `legion` namespace then holds no Sandbox or volume claim |
+| `negative-control` | the negative control's driver, on the same store and cluster, makes the same launch and sweep, and a sweep at grace 0 deletes the Sandbox of the controller whose claim the store holds `launching` (`reverted-sweep-deletes-launched-controller`); the driver must exit 0 and print `TestTheControllerOrphanSweepLive`'s own `--- PASS` line ([`lib/go-tests-passed.sh`](#libgo-tests-passedsh)), read from `driver-deleted.log` in the run's work directory, which the run removes, while the transcript keeps the driver's output |
 
 What the proof stands in for lies outside the sweep:
 the controller's agent is a sleep stub, so nothing dials a model, Dispatch or NATS (their addresses in the file are documentation placeholders);
@@ -4197,8 +2070,8 @@ e2e.yaml runs it on a `workflow_dispatch` at a branch, whose checkout is the bra
 The pods run the worker image of the checkout's own commit, since the image's `legion` runs each
 pod's `workspace-init`:
 `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest the registry gives
-`ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which `worker-image.yaml`
-publishes for a pull request's head; the run fails naming the tag when the registry has none.
+`ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of `worker-image.yaml`
+on the branch publishes, and which e2e.yaml's `head-worker-image` job builds before the proof starts; the run fails naming the tag when the registry has none.
 The driver's `legion.yaml` reserves little for the pods (`sharedCloneLiveResources`,
 `internal/daemon/shared_clone_kind_test.go`), so two issue pods and the repository cache fit on one
 node of a hosted runner.
@@ -4215,6 +2088,7 @@ node of a hosted runner.
 |`clone-config`|the clone has narrow default-and-issue refspecs, `--no-tags`, `gc.auto=0`, `maintenance.auto=false` and jj's `remotes.origin.fetch-tags=~*`|
 |`gvisor-kernel`|the `roles` container's kernel is gVisor's|
 |`fsck`|`git fsck --connectivity-only --no-dangling` of the clone passes|
+|`keep-refs-packed`|in the first pod, no ref under the clone's `refs/jj` is loose after the launcher's first pass, whose `launcher: packed the refs under refs/jj` line the log holds; 500 refs written loose under `refs/jj/check-e2e/` (as uid 1000, the launcher's and the roles' uid) are fewer than 64 loose within 150 s, with a new such line, and `for-each-ref` lists them at their commit; three timed `git for-each-ref --format='%(refname)'` runs and the `/legion` mount are noted, then the refs are deleted|
 |`logs`|`git log -1 refs/remotes/origin/master` and `jj log -r master@origin`, run as the launched architect's agent, name the same commit|
 |`plain-fetch`|plain `git fetch` and `jj git fetch`, run as the launched architect, exit 0 and retain the narrow refs|
 |`named-fetch`|`jj git fetch --branch <another tmux/tmux branch>` adds that branch's `@origin` row|
@@ -4225,6 +2099,164 @@ What the proof stands in for lies outside the clone, as `burstable-kind.sh`'s do
 the agent is a sleep stub, the store answers for an issue's first launch, the repository is public, and the roles' gh files hold a placeholder token.
 The loader, the runtime, Agent Sandbox's pod, the repository cache, the init containers, git, jj and gVisor are the real ones.
 `SHARED_CLONE_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, the `legion.yaml` and both issue pods' manifests.
+
+## cache-remake-kind.sh
+
+```sh
+bash scripts/e2e/cache-remake-kind.sh     # → "cache remake kind e2e: PASS in <n>s", exit 0
+gh workflow run e2e.yaml --ref <branch> -f script=cache-remake-kind
+```
+
+Run it on amd64 Linux with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`.
+The checkout's `HEAD` must be on `cybermonklabs/legion`.
+The script installs kind and uses the pinned node image as `shared-clone-kind.sh` does.
+The `base` and `head` arms run in that order, each in a separate kind cluster.
+Both run the head's worker image by digest, unless `LEGION_E2E_IMAGE` names another image by digest.
+The hosted proof is `dispatch_only` because the image is built for the branch's head: before the proof starts, e2e.yaml's `head-worker-image` job waits on a `worker-image.yaml` run dispatched on the branch at that head (dispatching one when none is queued, running or succeeded), which publishes the head's image.
+
+The head driver builds from the checkout.
+The base driver builds from the checkout with `go test -overlay`, using merge-base versions of changed non-test files in `internal/runtime/sandbox`.
+The script reads the merge-base SHA from GitHub's anonymous compare and fetches it from `origin` only if the checkout lacks it.
+The script refuses an empty change list.
+A 403 or 429 from the compare ends the run void with exit 2.
+Both drivers launch two issues on `octocat/Hello-World` (`master`) once, under `runtimeClassName: gvisor`.
+The runtime before the restart uses a one-hour refresh interval, so it never ticks.
+The runtime after the restart uses the default one-minute interval and keeps the same worker stream.
+
+| Phase | Check | Event | Head | Base |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | `launch` | Launch issue pods A and B, with the first launch making cache C1 | Both pods are Ready and both boot Secrets hold C1's token | Same |
+| 1 | `remake` | Delete C1's Sandbox with foreground propagation, wait for it and its token Secret to disappear, and make C2 | C2 is Ready and has a new Sandbox UID and a different token | Same |
+| 1 | `stuck-a` | Delete A's pod so Agent Sandbox replaces it without a launch | Within 8 minutes the new pod has the same Sandbox owner and two distinct `workspace-init` exits of 3 with the cache's 401 line | Same |
+| 2 | `restart` | Cancel the first runtime, start the second, and sample both boot Secrets every 5 seconds through `secret-b` | No sample finds an empty cache token | Same |
+| 2 | `recover-a` | Watch the same replacement pod for 15 minutes from the restart. | `workspace-init` exits 0 on that UID within the wait. | It never exits 0 during the wait, and its latest termination logs the 401. |
+| 2 | `secret-b` | Check B's boot Secret against the three-minute deadline from the restart. | B holds C2's token by the deadline. | B still holds C1's token at the deadline. |
+| 2 | `pod-b` | Delete B's pod so Agent Sandbox replaces it without a launch | The replacement exits `workspace-init` with 0 and no restart | It exits `workspace-init` with 3 and the 401 line within 8 minutes, with no exit 0 during that window |
+| 2 | `log` | Read the second runtime's output. | One cache token refresh line for A and one for B, both naming the cache Sandbox and dated after the restart. | No cache token refresh line. |
+| | `verdict` | Print both arms' commits and shared image, and the base's two 401 observations. | `ARM head ... pass` | `ARM base ... 401` |
+
+The proof prints token comparisons, not token values.
+The untagged test in `internal/daemon/cache_remake_kind_test.go` checks the configuration and the one-hour `GitHubRefreshInterval` override without a cluster.
+`CACHE_REMAKE_EVIDENCE_DIR` defaults to a fresh `/tmp` directory.
+It keeps the transcript, each arm's `legion.yaml` and driver log, and cluster diagnostics on failure.
+
+## issue-pod-start-kind.sh
+
+```sh
+bash scripts/e2e/issue-pod-start-kind.sh     # → "issue pod start kind e2e: PASS in <n>s", exit 0
+bash scripts/e2e/issue-pod-start-small-kind.sh     # → "issue pod start small kind e2e: PASS in <n>s", exit 0
+gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-kind     # the first, on a GitHub-hosted runner, at the branch's head
+gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-small-kind     # the second, the same way, only once the first e2e run's head-worker-image job has printed its build run, which this run then finds and waits on
+```
+
+Where an issue pod of a large repository spends its start, and whether the head halves it.
+Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`, from a checkout whose `HEAD` is pushed to `cybermonklabs/legion`;
+it installs kind and takes its node image as `shared-clone-kind.sh` does.
+`.github/e2e-scripts.json` lists both scripts as hosted proofs, `dispatch_only`, for `shared-clone-kind.sh`'s reason:
+each arm runs the worker image of its own commit, and the head's exists for a branch's head, never for the `e2e` label's merge commit.
+
+The run has two arms, `base` and then `head`, on the one host, so the ratio compares one machine with itself.
+Each arm is a cluster of [`lib/kind-sandbox.sh`](#libkind-sandboxsh)'s of its own, `legion-issue-pod-start-<pid>-<arm>`, made and deleted in turn, and deleted on any exit.
+`head` is the checkout's commit, and `base` its merge base with `main`, which GitHub's anonymous compare answer names (`https://api.github.com/repos/cybermonklabs/legion/compare/main...<head>`, `.merge_base_commit.sha`), the run's one call to `api.github.com`:
+a 403 or a 429 there, the anonymous rate limit, ends the run void, exit 2, naming the answer.
+Each arm's pods run `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of its commit>` by digest, and the run fails naming the tag when the registry has none:
+e2e.yaml's `head-worker-image` job waits on a `worker-image.yaml` run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's, before the proof starts, and `release.yaml` builds a `main` commit's only for a push whose paths call it, so a base without one needs `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <a branch at the base>`.
+Both arms run this checkout's script and driver, which build the same pod for both images, since the pod template, the init container's flags and its environment are the same at both commits.
+The driver's `legion.yaml` gives the issue pod a CPU limit of 4 and a memory limit of 12Gi, requesting 500m and 2Gi, and the repository cache 2 CPUs and 4Gi, requesting 500m and 1Gi, the same in both arms (`issuePodStartLiveResources`, `internal/daemon/issue_pod_start_kind_test.go`):
+the requests only place the pods on the runner's one node, and the memory limit leaves room for the tree the checkout writes, which gVisor counts as the pod's memory.
+
+The node's local-path volumes, the cache's clone and each issue pod's clone and checkout, go to a host directory with at least 30 GB free, through `kind_sandbox_create`'s `VOLUMES`:
+`/mnt/legion-e2e`, made with `sudo`, on a GitHub-hosted runner (`RUNNER_ENVIRONMENT=github-hosted`), and a directory of the run's work directory elsewhere.
+Before each arm the run reads that directory's free space, and it ends void, exit 2, naming the bytes it needs and has, below 30 GB.
+After each arm's cluster is deleted, the run removes the arm's own subdirectory, which `kind delete cluster` leaves, by its exact path and with a busybox container, since the node and the pods wrote it as their own users.
+
+|check|what it holds|
+|:---|:---|
+|`prerequisites`|an amd64 host, the tools, kind, and the volumes' host directory|
+|`arms`|the head is `git rev-parse HEAD`, the base is GitHub's merge base of `main` and the head, and the registry has a worker image of each|
+|`binaries`|a static test binary of `TestTwoIssuePodsStartLive` (`internal/daemon/issue_pod_start_live_test.go`, `-tags e2e`), which both arms run|
+|`<arm>-disk`|the volumes' host directory has 30 GB free|
+|`<arm>-cluster`, `<arm>-agent-sandbox`, `<arm>-gvisor`|as `burstable-kind.sh`'s, through the lib, with the arm's volumes on the host directory|
+|`<arm>-images`|the arm's worker image, pulled into the node's containerd|
+|`<arm>-launch`|the driver writes the `legion.yaml` and launches the first issue root through the runtime's `Spawn` under `runtimeClassName: gvisor`; once the repository cache that launch made is Ready, it reads the volume the first pod's claim is bound to and ends the first pod through the runtime's `ReleaseIssue`; the script reads GitHub's tip of the default branch with `git ls-remote` (T0), the driver launches the second root, and the script reads the tip again once the driver returns (T1); each launch and the cache have 30 minutes; a container the kernel killed for memory (`OOMKilled`) fails the run, naming it, and so does a second pod whose `workspace-init` the kubelet restarted|
+|`<arm>-provision`|the second pod has one `workspace-init=0` init-container status|
+|`<arm>-times`|the run of the second pod's `workspace-init`, its `finishedAt` less its `startedAt`, and the time from the pod's creation to its `roles` container's start, which the driver reads from the pod as the API server holds it, in whole seconds|
+|`<arm>-log`|`kubectl logs <pod> -c workspace-init` ends with its workspace line; at the head every step line has a duration, and the durations add up to the run within 10 s; at the base, the summary line's two durations, the transfer's and the history check's|
+|`<arm>-workspace`|in the workspace, as the launched architect: `jj sparse list --ignore-working-copy` prints `.`, `jj diff --summary`, the one jj command that snapshots the working copy, prints nothing, `jj diff --stat --ignore-working-copy` prints only `0 files changed, 0 insertions(+), 0 deletions(-)`, `git status --porcelain --untracked-files=no` prints nothing, and `git ls-files \| wc -l`, `git ls-tree -r --name-only HEAD \| wc -l` and the count of files and links `find` lists outside `.git` and `.jj` are equal|
+|`<arm>-start-commit`|`@-` is the clone's `origin/<default branch>`, and it is T1, or T0 is an ancestor of it and it an ancestor of T1, by `git merge-base --is-ancestor` in a scratch repository of the run's that fetched T1 with `git fetch --filter=tree:0`|
+|`<arm>-refs`|outside `refs/jj/`, the second pod's clone holds its issue's bookmark `refs/heads/legion/START-2`, the default branch, `refs/remotes/origin/HEAD` and `refs/remotes/origin/<default branch>` alone|
+|`<arm>-volumes`|the two pods' claims are bound to two different volumes|
+|`<arm>-teardown`|the arm's cluster is deleted and its volumes' subdirectory removed|
+|`verdict`|prints, for each arm, `ARM <base\|head> commit=<sha> image=<image by digest> run=<s>s create-to-roles=<s>s` and the second pod's `workspace-init` log, then the ratio of the two runs; the head's run is at most half of the base's|
+
+What the proof stands in for lies outside the start, as `shared-clone-kind.sh`'s does:
+the agent is a sleep stub, the store answers for an issue's first launch, the repository is public, and the roles' gh files hold a placeholder token.
+The loader, the runtime, Agent Sandbox's pod, the repository cache, the init containers, git, jj and gVisor are the real ones.
+`issue_pod_start_kind_test.go`, untagged, builds the proof's `legion.yaml` through the loader and its runtime through `sandboxOptions` and `sandbox.New` on every `go test`, and holds both pods' reservations, the providers Secret and the runtime's leak check reader as `burstable_kind_test.go` does;
+what the cluster holds only the live run sees.
+`ISSUE_POD_START_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript and, for each arm, the `legion.yaml`, the driver's result, the second pod's manifest and its `workspace-init` log, and on a failure what the cluster held.
+
+A head that adds the step lines alone runs its `workspace-init` in about the base's time, so a run at such a commit fails its `verdict`:
+that run is the proof's negative control.
+
+### issue-pod-start-small-kind.sh
+
+It runs `issue-pod-start-kind.sh --small`: the same arms and checks on `tmux/tmux` (`master`), whose verdict is that the head's run is at most the base's plus 10 s, the before-merge reading of a pod of a small repository that starts no slower.
+`ISSUE_POD_START_SMALL_EVIDENCE_DIR` is its evidence directory, which keeps what `ISSUE_POD_START_EVIDENCE_DIR` keeps for the large run.
+
+## tar-pin.sh
+
+```sh
+bash scripts/e2e/tar-pin.sh     # → "tar pin e2e: PASS in <n>s (evidence: <dir>)", exit 0
+gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=tar-pin     # the same, on a GitHub-hosted runner, at the branch's head
+```
+
+The report that keeps the worker image's GNU tar on Ubuntu's newest security fix, and says when the custom tar can go.
+`packages/daemon/docker/worker.Dockerfile` builds the image's `/usr/bin/tar` from Ubuntu's tar source package at the version its three lines `ARG TAR_VERSION`, `ARG TAR_ORIG_SHA256` and `ARG TAR_DEBIAN_SHA256` pin, and a tar this repository builds takes no security update by itself.
+So `e2e.yaml`'s nightly runs this proof on `main`, and a failed run is the report: `.github/e2e-scripts.json` lists it as a hosted proof, and not `dispatch_only`, so the nightly and the `e2e` label run it as well as a dispatch.
+It runs on an amd64 (x86_64) Linux host with `docker`, the GitHub-hosted `ubuntu-24.04` runner among them, and needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit.
+
+Its three containers are copies `.github/ci-images.yaml` makes, named by digest, each with `--cpus` and `--memory` inline and `--rm`, and each mounts the checkout read-only:
+alpine 3.24.4, the tar stage's base, compiles `packages/daemon/docker/tar/openat2-enosys.c` statically into the run's work directory, the one mount a container may write;
+ubuntu 26.04 and debian trixie-slim mount that directory read-only, and run every check but `--imports` as uid 1000 through `setpriv`.
+
+|check|what it holds|
+|:---|:---|
+|`prerequisites`|an amd64 host and `docker`; an evidence directory that holds no file the verdict reads; the pin, the three `ARG TAR_` lines of `worker.Dockerfile`, each once, read by `lib/tar-pin-verdict.sh`'s `tar_pin_parse`|
+|`wrapper`|alpine 3.24.4 compiles `openat2-enosys` with `gcc -static`, the ENOSYS profile every check of the image's tar runs under|
+|`ubuntu-apt`|ubuntu 26.04 turns `deb-src` on and runs `apt-get update -o Acquire::Retries=3`, which checks each `InRelease` against the image's archive keyring, then prints `apt-get indextargets --format '$(SUITE) $(COMPONENT) $(FILENAME)' 'Identifier: Sources'`|
+|`index`|the `Package: tar` stanzas of the `resolute-security main` and `resolute-updates main` Sources files those lines name, printed with `/usr/lib/apt/apt-helper cat-file`, and, for each pocket, the answer of the container's `dpkg --compare-versions`: the newest version, and how it stands to the pin|
+|`ubuntu-tar`|ubuntu 26.04 upgrades its stock tar from the archive and installs `binutils`, and prints both versions and `apt-cache policy tar`; then `tar-check.sh --imports /usr/bin/tar` (`ubuntu-imports`), and `tar-check.sh` with `openat2` answering (`ubuntu-kernel`) and under `openat2-enosys` (`ubuntu-enosys`)|
+|`debian-tar`|debian trixie-slim upgrades its stock tar from trixie, trixie-updates and trixie-security, and prints `dpkg-query -W tar` and `apt-cache policy tar`; then `tar-check.sh` with `openat2` answering (`debian-kernel`) and under `openat2-enosys` (`debian-enosys`)|
+|`verdict`|`lib/tar-pin-verdict.sh`'s `tar_pin_verdict`, on the files the steps above wrote to the evidence directory: the pin against the `resolute-security main` stanzas, and both controls|
+
+A control's exit status fails no step: the verdict reads each run's `tar-check:` lines and status, and judges each by its whole shape, so that a broken harness, such as a lost compressor, a filter that did not apply or an apt failure, fails the run rather than passing it.
+Debian's control holds when `debian-kernel` and `debian-enosys` pass every case but `jail-rel` and `jail-abs`, which escape.
+Ubuntu's holds when `--imports` refuses Ubuntu's tar, which calls glibc's `openat2`, `ubuntu-kernel` passes every case, and `ubuntu-enosys` makes both archives and fails every other case.
+The verdict judges every part, and a run prints each failure it finds:
+
+|the run finds|it prints, and exits|
+|:---|:---|
+|the pin is the newest tar of `resolute-security main`, whose stanza gives the pin's two SHA-256s, and both controls hold|a `tar pin:` line for each part, and the version `resolute-updates main` holds as a fact, which moves no pin; exit 0|
+|a newer tar in `resolute-security main`|the three `ARG` lines of the newest version, with the SHA-256s its stanza gives, to paste; exit 1|
+|the pocket's newest tar is older than the pin|that the pocket does not hold the pinned version; exit 1|
+|the pin's SHA-256 of a file differs from the stanza's|which file, with both values; exit 1|
+|no `resolute-security main` line, no `Package: tar` stanza, or no SHA-256 line for a file|which read failed; exit 1|
+|Debian's or Ubuntu's stock tar passes every case on both paths, and, for Ubuntu's, `--imports` too|that the custom tar can go for the Debian or the Ubuntu images; exit 1|
+|a control run exited 3, since its probe did not answer as its path needs|that the control proves nothing, with the probe's answer; exit 1|
+|any other shape of a control|that the control changed, with each run's lines, and which evidence files to read; exit 1|
+
+Each failure is printed as its message, then as the annotation `::error title=tar pin::<message>`, so the job's failure names its cause in the run's summary among the nightly's other failures.
+A step that fails before the verdict, such as an `apt-get update` that fails, prints its own message and annotation the same way.
+
+The pin moves in one commit: paste the three lines a failed run prints over the three `ARG TAR_` lines of `worker.Dockerfile`, and a run of this proof at that branch then passes.
+The same commit sets `ARG UBUNTU_SNAPSHOT` to that commit's UTC time, the Snapshot ID at which the tar stage's second address fetches the two files of the new version.
+The tar stage's `sha256sum --check --strict` fails a commit that moves one of the three `ARG TAR_` lines without the other two.
+`gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` reads the pocket again at any time.
+
+`lib/tar-pin-verdict.test.ts` holds the verdict to each of those rows, and holds `tar_pin_parse` to the real `worker.Dockerfile` and to the three lines a newer version prints, on fixtures of the script's reads under `lib/testdata/tar-pin/`, each with a header line that says how it was made;
+it runs no container and no `dpkg`.
+`TAR_PIN_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp`, kept and printed) keeps the transcript, the compile and apt logs, and every file the verdict reads, as the header of `lib/tar-pin-verdict.sh` names them.
 
 ## dispatch-claimant-delivery.sh
 
@@ -4413,7 +2445,7 @@ Each item below names a subtest, then what it requires.
 
 - `c-l-served (2) …` — Origin `a` to Host `b`, Origin `b` with `X-Forwarded-Host: b.example.test` to Host `a`, and Origin `b` to Host `b.example.test:8443`
 
-  403 `invalid request origin` each
+  403 `ORIGIN_REFUSED` each
 
 - `c-l-served (4) …` — broker-token requests: a proof at `b` to Host `b`, the same proof again, a proof at `b` with the request's path to the cluster's Host, and a proof at `other` to Host `b`
 
@@ -4425,14 +2457,14 @@ Each item below names a subtest, then what it requires.
 
 - `c-l-served (7) …` — at Host `old`: `GET /auth/start`, `GET /auth/callback`, and cookie writes with Origin `old`, with Origin `a`, and with no Origin and `Sec-Fetch-Site: same-origin`; then a document socket (`/ws/doc/<artifact>`) with the session cookie and Origin `old` at Host `old`, with and without an `Authorization` header beside the cookie, beside the same socket at Host `b`
 
-  404, 404, and 403 `invalid request origin` for each write; the socket at `b` is granted read-write and neither socket at `old` is
+  404, 404, and 403 `ORIGIN_REFUSED` for each write; the socket at `b` is granted read-write and neither socket at `old` is
 
 - `c-l-refs …` — a document and a comment that hold links to four issues, at `a`, `b`, `old` and `other`;
   `GET /api/v1/references?from=` the document, before and after `envoy-dispatch rebuild-refs` run beside the server with its settings, `?to=` each link, and `?from=` the comment;
   cookie writes with Origin `old` to Hosts `old` and `b`, and broker-token proofs at `old` to Hosts `old` and `b`
 
   the links at `a`, `b` and `old` are references in each read and the link at `other` is none (`?to=` it is 400 `INVALID_REFERENCE`);
-  each write is 403 `invalid request origin` and each proof 401 `BROKER_TOKEN_PROOF_INVALID`
+  each write is 403 `ORIGIN_REFUSED` and each proof 401 `BROKER_TOKEN_PROOF_INVALID`
 
 - `c-l-cli …` — `dispatch read --ref` on one issue's page at `old`, at `b` and at `other`, from the command with `DISPATCH_URL=https://a.example.test` and then `https://b.example.test`
 
@@ -4468,23 +2500,23 @@ Each item below names a subtest, then what it requires.
   each exits non-zero before it serves, its refusal naming the setting and the entry
 
 The last line is the verdict, read from the tests' own `--- PASS`, `--- FAIL` and `--- SKIP` lines rather than from go test's exit status alone:
-PASS with the count of subtests passed, or FAIL naming every subtest that failed and every one skipped, since a skipped subtest is a step the run did not prove, and a run whose two tests did not each print `--- PASS` fails.
+PASS with the count of subtests passed, or FAIL naming every subtest that failed and every one skipped, since a skipped subtest is a step the run did not prove, and a run whose two tests did not each print their own `--- PASS` line, which [`lib/go-tests-passed.sh`](#libgo-tests-passedsh) reads, fails, naming each that printed none.
 The work directory, under `TMPDIR`, holds the binaries, the base tree, the tests' temporary files and go test's output (`go-test.log`):
 removed when the run passes, kept without the binaries and the base tree, and printed, when it fails.
 
 **Negative control.**
-Each run flips one input, against the base commit, whose tree and build sit outside the checkout.
-The base commit is the script's `BASE_COMMIT` default.
-The base commit's `envoy-dispatch` as `DISPATCH_BIN` reads neither list, logs no `host` and reads no `DISPATCH_TRUSTED_PROXY_RANGES`, so it fails every subtest that holds a served or a former address, the `host` field or the proxy's client:
+Each run flips one input to a build of `d871b84a1739ae79852f93b22ccc839883846d89`, a commit of main from before Dispatch served a list of addresses, whose tree and build sit outside the checkout.
+It is not the script's `BASE_COMMIT` default, which already serves them.
+That commit's `envoy-dispatch` as `DISPATCH_BIN` reads neither list, logs no `host` and reads no `DISPATCH_TRUSTED_PROXY_RANGES`, so it fails every subtest that holds a served or a former address, the `host` field or the proxy's client:
 the request lines name no `host`; the start at `b` names the canonical callback, which the issuer's client for `b` refuses, so no sign-in at `b` completes and each subtest that writes with its cookie or needs its person fails on it, `c-l-cli` among them; the proofs at `b` are refused in (4) and (4b), where the proof at the `DISPATCH_PROOF_ORIGINS` origin, which the base reads, is still taken;
 each of the eight starts of `c-l-served` (5) and `c-l-proxy` (5) still serves after 30 s; `c-l-proxy` (1) and (2) key both callers on `10.128.0.99`, and the refusals of (4) reach the broker.
-`c-l-served (6)` holds the base build equal to itself there, and `c-l-proxy (3)` passes by design: it proves that a peer in no range keeps the rule the base build already has.
-The base commit's `dispatch` command as `DISPATCH_CLI`, against this build's server, refuses the links at `old` and `b` with `DISPATCH_URL=https://a.example.test` and the link at `old` with `https://b.example.test`, reads only the link at its own address, and so fails `c-l-cli` alone.
+`c-l-served (6)` holds that build equal to itself there (the command names it as `BASE_BIN` too), and `c-l-proxy (3)` passes by design: it proves that a peer in no range keeps the rule that build already has.
+That commit's `dispatch` command as `DISPATCH_CLI`, against this build's server, refuses the links at `old` and `b` with `DISPATCH_URL=https://a.example.test` and the link at `old` with `https://b.example.test`, reads only the link at its own address, and so fails `c-l-cli` alone.
 The test of `auth.ForwardedAddress` for a peer outside every range that fails with the range check removed is the unit control of `c-l-proxy`, `TestAPeerOutsideEveryRangeKeepsTheRightmostEntry`, not this script's.
 
 ```sh
 base=$(mktemp -d "$TMPDIR/served-addresses-base.XXXXXX")
-git -C <the checkout> archive <the script's BASE_COMMIT default> | tar -x -C "$base"
+git -C <the checkout> archive d871b84a1739ae79852f93b22ccc839883846d89 | tar -x -C "$base"
 go -C "$base/packages/envoy" build -o "$base/envoy-dispatch" ./cmd/dispatch
 (cd "$base" && bun install --frozen-lockfile --ignore-scripts)
 LEGION_TEST_PG_DSN=… DISPATCH_BIN="$base/envoy-dispatch" BASE_BIN="$base/envoy-dispatch" \
@@ -4492,7 +2524,7 @@ LEGION_TEST_PG_DSN=… DISPATCH_BIN="$base/envoy-dispatch" BASE_BIN="$base/envoy
 # → FAIL naming c-l-record, c-l-served (1), (2), (3), (4), (4b), (5) and its four starts, and both
 #   steps of (7), the runtime read, c-l-refs, c-l-cli, c-l-proxy (1), (2), (4), and (5) and its four
 #   starts; c-l-served (6) and c-l-proxy (3) pass, exit 1
-LEGION_TEST_PG_DSN=… DISPATCH_CLI="$base/packages/envoy-client/bin/dispatch.ts" BASE_BIN="$base/envoy-dispatch" \
+LEGION_TEST_PG_DSN=… DISPATCH_CLI="$base/packages/envoy-client/bin/dispatch.ts" \
   bash scripts/e2e/dispatch-served-addresses.sh
 # → FAIL naming c-l-cli alone (old and b refused from a, old refused from b), exit 1
 ```
@@ -4565,6 +2597,9 @@ The driver's setup seeds the fake GitHub with two repositories — `acme/verific
 the record route's read-through asks GitHub which pull requests name a result's commit, so with no answer there the only thing that can teach Dispatch a head is the envelope a case publishes.
 `pulls`, what GitHub answers about one pull request, is empty until the attribution case seeds the two its own stored rows name, since one reader alone reads it: the reconcile's refresh of a stored head row.
 Each case after the first seeds the issue it drives, with a spec that marks one requirement and a Verification document holding that case's checks.
+The seed then gives the run's session the tester role of that issue through `PUT /api/v1/issues/{key}/role-holders`, written as the Legion daemon of the issue's project (`legion-daemon:<PROJECT>`), which the server takes from the agent token because it runs without `DISPATCH_LEGION_STATUS_SCOPE` and its projects record no proven sessions.
+Dispatch stores, as a result's role, the role its recording session holds on the issue it is recorded on, so every result the session records there is the tester's, whatever role the call names.
+The probe issue of the first case gets no role: its one result is refused, so no role is stored, and a role-holders write in the setup would stop the negative control's run there, before the case it must fail at.
 
 Each item below names a case and how it is driven, then what must hold for it to pass.
 
@@ -4656,7 +2691,7 @@ Each item below names a case and how it is driven, then what must hold for it to
 - `values-kept` — one issue with three `before_merge` checks, and five steps.
   Step 1 records a result for the first check with `--run "go test ./internal/workflow/ -run 'AppendOnly|Line|StartWrittenOverAnOwedRow' -count=1"`, with `--observed-file -` fed the two lines `--- PASS: TestAppendOnly (0.00s)` and `ok`, and with `--negative-control "-run 'A|B' with the guard taken out: 2 tests fail"`.
   Step 2 records a result for the second check with `--observed='--- PASS: TestLine (0.00s)'`, and with `--negative-control-file` naming a file that holds the one character `-` and no line feed.
-  Step 3 records a result for the third check with `--observed-file -` fed the one character `-` and no line feed.
+  Step 3 records a result for the third check with `--observed-file -` fed the one character `-` and no line feed, and with `--negative-control` set to the control step 1 sends, because the server refuses a `before_merge` pass that states none.
   Step 4 gives the third check `--observed '--- PASS: TestLine (0.00s)'`, the value as a word of its own.
   Step 5 reads `GET /api/v1/issues/{key}/results`
 
@@ -4837,6 +2872,95 @@ The same driver against main's code at `a45e5b588d0e`, with only this script and
 C plans on its slot with its planner's claim and no `architect` entry, and the step's wait ends ``timed out waiting for <C> planning on a slot of its own with its own architect's claim``.
 `SUB_ARCHITECT_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's output.
 
+## retro-after-close.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/retro-after-close.sh     # → "retro after close e2e: PASS in <n>s", exit 0
+```
+
+dispatch://INFRA-5602's live proof (A1 and A2) that an issue Legion started, closed with no retro in its last run, gets that retro after the close, as a merged issue gets its production check after its merge.
+Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
+The Go toolchain also builds the Envoy listener (`packages/envoy/cmd/listener`), which the driver runs beside the stand-ins.
+`LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
+the script starts none.
+The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
+The broker is the run's own: the `nats-server` `LEGION_E2E_NATS_BIN` names, or the pinned `v2.15.1` the script installs with `go install` into a GOBIN of its own, started with JetStream on a port the kernel picks for it (`-p -1`, read back from its log) and stopped on any exit.
+The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s, the run `child-adoption.sh` makes too.
+
+| check | what it holds |
+| :--- | :--- |
+| `prerequisites` | `LEGION_TEST_PG_DSN` is set (the DSN itself is not printed), `go`, `awk` and `python3` are on PATH, the DSN names a loopback host ([`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` reads it, and a host that is not `127.0.0.1`, `localhost` or `::1` ends the run with exit 2 before the driver is built), and a `nats-server` is named or installed |
+| `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
+| `driver` | a test binary of `TestTheRetroRunsAfterTheCloseLive` (`internal/daemon/retro_after_close_live_test.go`, `-tags e2e`) |
+| `proof` | the twenty-one steps below, each printing what it drove and what it read back between its own `== <step>` and `ok <step>` or `FAIL <step> at <assertion>` |
+
+The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and that broker, with an admission cap of 12, and seeds four roots at `admitted` with their design gates approved, so that the boot starts each one's first phase:
+T, the test root whose children the steps close, R2 and R3, which steps 12 and 13 park and close, and R4, whose child's retro step 23 leaves open past R4's linger.
+Every child is recorded by the daemon from its own Dispatch envelopes on the `ENVOY_NOTIFICATIONS` stream, as a person's move to `todo` under its parent (T, P for step 7's PC, or R4 for step 23) or as an architect's release.
+Each claim a step plays is registered, readied and answered over the daemon's own routes and worker stream, as a pane's shim and its agent do, and takes the tasks the daemon sends it.
+In the walk that takes an issue through its phases, the planner, the implementer and the tester each write a handoff record to the Dispatch stand-in under their own session, complete with a grant their registered session bought, and end their turn;
+the reviewer ends its turn without completing and approves the pull request with a review of its own, the review App's, whose Legion footer names the session the reviewer's claim registered and the head, and that review ends the round with no completion;
+and T's architect signs the issue off through its own route (`/legion/v1/signoff`), after a turn of its own, with a grant its registered session bought.
+An architect releases a child through `POST /legion/v1/waves/release` with a grant its registered session bought, and writes `done` on a child as a Dispatch event whose actor is its session.
+A retro's agent that reports its retro completes as "The retro completes" says below, with no handoff record, and ends its turn.
+A step reads `GET /legion/v1/state` for each issue's phase and status, the operator's claim listing for a claim's state, session, session file and the task it holds, the prompts each claim's process was given, the launches the fake runtime was asked for (a `Spawn`, or a `Resume` with the kept session file), from the Dispatch stand-in, the retro rows the daemon wrote (their start, end and result) with the plan rating recorded beside each, and every status the daemon set, and, through SQL, the issue's `run_retros` rows, of which a close that owes no retro adds no retro after a close and leaves none open.
+Each step runs on its own, so a step that fails does not stop the next, and the run exits non-zero if any step failed.
+What a step waits for is bounded at 20 s, but the waits for a linger's end to retire a root's claims (steps 13 and 23), for the daemon to suspend a root architect after a `todo` or a `linger_close` row brought due (steps 21 and 22) and for a tree's cleanup to be reserved (step 23), which are bounded at 60 s, and a step that must see nothing happen (no retro task after a retro, or after a move to backlog) watches `liveSettle` (3 s) for it.
+A retro's task is read for its prose: the clause that the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that a requirement the retro finds unmet goes to the tree's root architect, naming that architect's role topic, and that a requirement another open child of the same parent carries is pending and goes to no one.
+"The retro completes" in a step is: the retro's agent completes with `plan_rating` and `plan_reason`, the step reads which claim got the task (the implementer's, the role that works the retro phase), the 200 answer, the rating Dispatch's stand-in records with the retro row, and that row's start and its end `passed`.
+
+| step | driven by | read back as |
+| :--- | :--- | :--- |
+| `grandchild-closed` (1, A1) | T's architect releases child C; C's planner runs C into `implementing`; C's own architect then files and releases grandchild G, which moves C into `awaiting_children` (a parent starts no phase while a Dispatch child of it is open), its implementer in the middle of its phase, and the implementer pushes a head on C's pull request and stops; C's architect's own write of `done` on G | G's retro agent, a process the daemon launched for it (no implementer of G ever ran), gets one task after the close, holding each clause of R2 and naming T's architect's role topic and not C's; the retro completes; G stays `done` in the state and on the board; with no open child left, C comes back to `implementing` |
+| `child-closed` (2, A1) | T's architect's own write of `done` on C, whose implementer is live | the same: one task to C's implementer, the clauses, naming T's architect's role topic and not that of C's own architect, which step 1 registered; a backward move of C with that agent's grant refused `BACKWARD_REFUSED` while the retro runs, the retro completes, C stays `done` |
+| `person-closed` (3) | a person's `done` on a second started child (C2) | one task to its retro agent, its retro row started and not ended; the retro is left unreported until `member-open-at-root-close` |
+| `backlog-then-closed` (4) | a third child run into `implementing`, so its implementer has launched and holds a session, a person's move to `backlog`, then a person's `done` | no task, launch or retro row while it sits in `backlog`, its implementer suspended by the daemon with its session file kept; after the `done`, one task to that implementer, launched by a `Resume` of the kept session file; the retro completes |
+| `retro-had` (5) | a fourth child run through its plan, its retro completing, and then merged (GitHub's merge of its pull request) and closed on its checks | one retro row, `passed`, and over `liveSettle` no task, launch or other row after the close |
+| `never-started` (6) | a fifth child, held at `admitted` by a `blocked_by` link to an open issue, closed by a person | no task, launch or row |
+| `parent-closed` (7) | a test parent P on the default steps, held at `admitted` by a `blocked_by` link to an open issue of the test while its child PC's first phase starts (a person's `todo` of PC under P); a person's `done` on P while PC runs | one task, to P's implementer, which the fake runtime recorded as a `Spawn`; the retro completes |
+| `closed-in-retro` (8) | a sixth child run to its retro, and a person's `done` while that turn runs: the retro's completion is sent, with the grant its agent bought before the close, and its answer recorded first, whatever its code | answered 200 with the rating; from the close to that answer the runtime was asked for no suspend, release, resume or spawn of the claim and its session is the one it had; no second retro task; the row ends `passed` with the rating |
+| `merged-early` (9) | a seventh child run to `accepting`, its pull request merged there (GitHub's merge event), then T's architect's sign-off | its retro task, while the issue is open, names T's architect as where an unmet requirement goes and says one another open child carries is pending, and does not say the issue is closed; the retro completes; the child, merged before `merging`, closes on its checks once it reaches `merging`, and no retro task follows |
+| `sent-back-then-closed` (17) | another child run to its retro, whose implementer moves the work back to `implementing` (`request_backward_move`), then a person's `done` | the retro's row ends `failed` with no rating; after the close no task, launch or row |
+| `retro-task-held-at-close` (18) | another child run to `accepting`, its implementer then in a turn of its own (the driver's agent reports it streaming), T's architect's sign-off, so the retro's task is queued on that claim behind the turn and no turn has taken it, then a person's `done`, then the end of the agent's own turn | the claim holds the retro phase's task unconfirmed when the close comes; after the turn ends that task reaches the agent, its completion with a rating is answered 200 and the row ends `passed` with the rating; no other retro task comes |
+| `todo-ends-retro` (14) | another child closed (one task, its row started), the retro left open, the child set back to `todo` under T blocked by an open issue (so it stands at `admitted`), then closed again | the row ends `stopped` with no rating; after the second close no task, launch or row |
+| `todo-drops-held-task` (19) | another child run into `implementing`, its implementer then in a turn of its own (the driver's agent reports it streaming), a person's `done`, so the task of its retro after the close waits on that claim behind the turn, then the child set back to `todo` under T blocked by an open issue, then the end of the agent's own turn, and a person's `done` again | the retro row starts and the claim holds the retro's task unconfirmed; after the `todo` the row ends `stopped`; once the agent's own turn ends, over `liveSettle`, no retro task reaches it |
+| `member-left-open` (20) | a person's `done` on another started child before T's close | one task to its retro agent, its retro row started and not ended; the retro is left open past T's close, so that it is the last open retro of T's tree once steps 11 and 10 have reported |
+| `root-closed` (11, A2) | a person's `done` on T after its first phase, with T's architect live and the Envoy listener on the proof's broker; T's retro agent publishes one finding to T's architect's role topic through the listener (`POST /v1/messages/publish`) | one task to T's retro agent holding the clauses; T's architect suspended by the close with its session file kept; the listener answers 202 kept, reports the `role_message` wake on `notifications.legion.wake`, and the daemon resumes T's architect's claim with that session file (`Resume`); the driver, which plays the resumed session, registers with the listener as the holder of that role (`/v1/interests/subscribe`, `/v1/roles/set`), is delivered the kept finding once and receives the daemon's retro wake task once; T's retro completes |
+| `member-open-at-root-close` (10) | step 3's retro, still unreported after T's close | its agent's claim stands (T's close spared it), and its completion is taken and rated though T's tree lingers |
+| `todo-ends-lingering-trees-last-retro` (21) | T's architect, which step 11's finding woke, ends its turn; a person labels step 20's child and moves it to `todo` while T lingers, so admission takes it as an orphan and re-admits it into a tree of its own | before the `todo`, T's architect stands idle and the child holds one open retro after its close; its row ends `stopped`; T's architect is then suspended, and T's outbox holds one more `linger_close` row carrying `retrosEnded` (the stop owed the hour after that end) than before |
+| `root-closed-in-linger` (12) | R2 run into `implementing` with R2's architect registered, a person's move of R2 to `icebox`, then its `done` inside its linger; R2's retro is the one open retro of its tree, and its agent publishes one finding to R2's architect's role topic through the listener and then reports at once | no task while parked; after the `done` one task to R2's implementer, launched by a `Resume` of its kept session file; the retro completes, its report ending the tree's last open retro; R2's architect, suspended by the park, is still resumed with its session file on the listener's wake, is delivered the kept finding once and receives the daemon's retro wake task once |
+| `woken-root-stops` (22) | R2's architect, which step 12's finding woke, ends its turn; the hour after the end of R2's last retro then made to pass, through SQL: the tree's `run_retros.ended_at` and the `retrosEnded` of R2's `linger_close` rows moved 61 minutes back together, and those rows brought due (`next_at` now) | R2's outbox holds a `linger_close` row carrying `retrosEnded`, its `next_at` one hour after that end (to within a second); once it is brought due, the daemon suspends R2's architect |
+| `expired-root-closed` (13) | R3 run into `implementing`, a person's move of R3 to `triage`, R3's linger end brought forward (its `issues.linger_until` and its `linger_close` outbox row's `next_at`, through SQL, so T's and R2's lingers keep the default), which retires R3's claims, then a person's `done` | no task while parked; after the `done` one task to R3's implementer, launched by a `Resume` of its kept session file, its tree's lifecycle reopened (its `epoch` raised); the retro completes |
+| `past-linger-todo-reserves-cleanup` (23) | R4, its architect registered, gets a started child, which a person's `done` closes with its retro left open; a person's `done` on R4, and R4's own retro completes; R4's linger end brought forward as R3's is; a person labels the child and moves it to `todo`, so admission re-admits it into a tree of its own; then the hour after that end made to pass as in step 22 | R4's architect suspended by the close and retired by the linger's end, while the child still holds one open retro after its close; its row ends `stopped`; R4's outbox holds a `linger_close` row carrying `retrosEnded`; once it is brought due, R4's tree cleanup is reserved (`tree_lifecycles.cleanup_started`) |
+
+The plan numbers its steps 1 to 14, 17 and 18; it has no steps 15 and 16.
+Steps 19, 21, 22 and 23 are the tester's live probes of the fixes of review rounds 1 to 4, which the architect made steps of the proof (dispatch://INFRA-5602/comment/7295b258-fdf4-4455-b34e-ec40e0cf84b8), and step 20 is step 21's setup.
+The agent that does the retro is the implementer, which `workflow.Engine.retroAgentRole` names.
+The steps run in this order: 1 to 9, 17, 18, 14, 19 and 20, then `root-closed` (11) and `member-open-at-root-close` (10), since the close of T is what step 10 completes the retro after, then 21, once T's own retro and step 3's have ended, so that step 20's is the last open retro of T's tree, then 12, then 22, which needs R2's architect that step 12's finding woke, then 13, then 23.
+Steps 21 and 23 each end the last open retro after a close of their tree with a `todo`, and a second retro left open on T for step 23 would leave step 21's `todo` ending a retro that is not T's last, so 23 runs on a root of its own, R4, as 12 and 13 run on R2 and R3.
+It is 23 that moves, not 21: step 21 needs the root architect that a finding woke inside its tree's linger, which T has from step 11, while step 23 needs no woken architect and brings its tree's linger to its end, as step 13 does R3's.
+Steps 4, 12 and 13 each park the issue in one of the three statuses a person may park it in, and a person's `done` closes it from there: `backlog` for step 4's child, `icebox` for R2 and `triage` for R3.
+Step 7's parent is held short of its first phase by a `blocked_by` link to an open issue the driver files for it, and the same link holds step 6's child and the re-entered children of steps 14 and 19 at `admitted`.
+
+What the proof stands in for lies outside the change:
+the broker is a native `nats-server`;
+Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), fronted by `linkedDispatch`, which adds the `blocked_by` links of an issue to the reads of it;
+GitHub's REST API is `stepRecordsGitHub`, which holds each pull request the driver opens and merges, and every review of a pull request is the reviewer's own approval, the envelope the driver publishes as the review App's (`legion-review[bot]`) with a Legion footer naming the session the reviewer's claim registered and the head;
+the daemon's notices go to the package's `noticeListener`, and the one real Envoy is the listener built from `packages/envoy/cmd/listener`, which owns the notification stream and which the root's retro agent publishes its finding through;
+and no agent runs: each claim is launched by the package's fake runtime, which provisions each claim's workspace in its own pod, so no host clone is made, and the daemon's timers never fire, so a claim the driver does not play stays launching.
+The four roots, their gates, their lifecycles and their architects' unfinished launches are seeded through the store, as every daemon test seeds its fixture.
+The configuration load, the store and its migrations, the HTTP API, the claim supervision, `openWorkflow`, the JetStream consumers and the outbox lanes are the real ones.
+The driver names no production symbol of this change and reads its state through the Dispatch stand-in, the daemon's routes and PostgreSQL, so it builds on `main` with the two test files the next sentence names.
+Against `main`'s code at `ac9e87136eaa`, with only this script, its driver and `internal/daemon/linger_end_test.go` (the `endLinger` the driver calls) copied in and the branch's change of the Dispatch stand-in (`internal/daemon/dispatch_board_test.go`) applied with `git apply`, the proof builds and fails at steps 1, 2, 3, 4, 7, 11, 12, 13, 14, 20 and 23 at the assertion that a retro task came after the close, at step 8 at the answer to the retro's completion (`main` answers it `403 GRANT_REVOKED`: the close retired the claim the grant belonged to), at step 9 at the root architect's role topic in the task, at step 18 at the wait for the task the implementer held at the close (`main` drops it once the issue has left the retro phase), at step 19 at the wait for its retro row's start in Dispatch's step rows (the stand-in holds none), at step 22 at the wait for R2's architect, which step 12's finding was to wake, to stand idle, and at steps 10 and 21, which need what steps 3 and 20 leave, an open retro after a close; steps 5, 6 and 17 pass.
+The controls of the fixes of steps 19, 21, 22 and 23 are runs at the heads before those fixes, where each failed; step 20 is step 21's setup and has no fix:
+at `e2f9569832e1`, step 19 at the retro task its implementer was given after the `todo` and step 22 at the wait for R2's `linger_close` row carrying `retrosEnded` (dispatch://INFRA-5602/artifact/tester-probe-control-e2f9569832e1-log);
+at `9c340502e331`, step 21 at T's architect standing idle after the `todo` (dispatch://INFRA-5602/artifact/tester-probe-control-9c340502e331-log);
+and at `0f59918140b7`, step 23 as written, on R4, at R4's tree cleanup not reserved once the close owed the hour after its last retro's end came due (dispatch://INFRA-5602/artifact/control-step23-0f59918140b7-log).
+Step 19's assertion that the task its claim holds is the retro's after the close, and step 22's that R2's row is due one hour after the end it names, each fail at `b58898a3e635` with the daemon's `workflow/retro.go` changed to break what it asserts (dispatch://INFRA-5602/artifact/control-steps-19-22-b58898a3e635-log):
+step 19 at that assertion when the retro task no longer says the issue is closed, and step 22 at that assertion when the row is queued two hours after the end, or at the end itself with the stop's own wait for the hour taken out.
+`RETRO_AFTER_CLOSE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's output.
+
 ## conflict-no-takeover.sh
 
 ```sh
@@ -4844,9 +2968,10 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/conflict-no-takeover.sh     # → "conflict no takeover e2e: PASS in <n>s", exit 0
 ```
 
-The live proof that a head that starts conflicting with its base keeps the issue in its phase and takes no role's turn over (dispatch://INFRA-4374).
-The daemon reads such a head twice, a minute apart, and acts only when the issue's next step needs a head that merges:
-it then asks the implementer to merge the base forward, and moves nothing.
+This live proof checks that a conflict on a strict base does not interrupt a tester's round or request a merge forward.
+`TestConflictDoesNotInterruptActiveRound` also checks loose and unreadable rules.
+The daemon reads such a head twice, a minute apart, then records the conflict and tells the tester once.
+It asks nobody to merge the base forward, holds nobody, and moves nothing.
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none.
@@ -4860,12 +2985,14 @@ The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'
 | `prerequisites` | `LEGION_TEST_PG_DSN` is set (the DSN itself is not printed), `go`, `awk` and `python3` are on PATH, the DSN names a loopback host ([`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` reads it, and a host that is not `127.0.0.1`, `localhost` or `::1` ends the run with exit 2 before the driver is built), and a `nats-server` is named or installed |
 | `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
 | `driver` | a test binary of `TestAConflictKeepsThePhaseAndTakesNoTurnOverLive` (`internal/daemon/conflict_no_takeover_live_test.go`, `-tags e2e`) |
-| `proof` | the five steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
+| `proof` | the four steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
-The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and that broker, and seeds one root implementing on an open pull request whose base requires `ci`, holding its tree's slot, with its implementer's claim mid-launch, serving run 1, which the boot relaunches.
-It seeds a second root beside it, the control, in `testing` on an open pull request of its own onto the same base, holding its tree's slot, with `ci` passed on its head and no claim.
+The driver boots the daemon over PostgreSQL and NATS.
+It seeds an issue in `implementing` with an open pull request onto `main`, which requires both `ci` and a current head.
+No `ci` run is recorded for the issue's head.
+The issue holds its admission slot, and the daemon relaunches its implementer.
 Facts enter only as production's do:
-the push onto the base that asks the daemon to read every open pull request on it, the implementer's push and its synchronize as `notifications.github.…` envelopes on the `ENVOY_NOTIFICATIONS` stream;
+the push onto `main` as a `notifications.github.…` envelope on the `ENVOY_NOTIFICATIONS` stream;
 the daemon's own HTTP routes for each role's registration, readiness, grants and completions, each completion naming a handoff record of its own;
 and the daemon's worker stream for each role's turns, which the driver speaks as `legion worker-shim` does (`shimwire` frames: the prompt's response, `agent_start`, `agent_end` and the `prompt_result` behind it).
 The daemon's RPC has no abort frame, so the proof holds the stronger fact that leaves:
@@ -4874,19 +3001,44 @@ the role's connection is sent nothing at all while the daemon reads the conflict
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `step1-the-tester-works-the-assignment-its-phase-handed-it` | the seeded implementer's `handoff_complete` at `h1`, naming an `implement` record of its own, then the tester's registration, readiness and turn on the task it is prompted | the issue in `testing`, and the tester's claim `working` on a confirmed delivery of its testing task |
-| `step2-the-first-conflicting-read-waits-for-a-second-and-sends-nothing` | a push onto the base while that turn runs, after which GitHub answers `h1` `CONFLICTING`; the base's ruleset requires `ci`, which has no run on `h1` | the daemon's `workflow: a conflict read waits for a second read` line for the issue and one `conflict_confirm` row in the outbox; over three seconds each, nothing at all on the tester's connection or the implementer's; no message on any role topic of the issue, the architect's included, and no `merge_forward` row; the issue in `testing`, the tester still `working` the delivery it confirmed, and the runtime asked to suspend nothing |
-| `step3-the-second-read-asks-for-the-merge-forward-and-the-issue-stays-in-testing` | nothing: the `conflict_confirm` row, due a minute after the first read, reads the head again, and GitHub still answers `CONFLICTING` | the second read's line about a minute after the first, and `workflow: merge forward asked` naming `h1`, `testing` and `required-check-not-green`; exactly one message on the implementer's role topic, the ask `record.MergeForwardMessage` writes, and one on the tester's, its hold, each printed in full; one notice on the architect's, `checks-red` naming `testing`; over three seconds nothing on the tester's connection and nothing more on any topic; the issue still in `testing`, and the tester still `working` the delivery of step 1 |
-| `step4-the-merge-lands-and-the-completion-at-the-replaced-head-is-refused` | the implementer's push of `h2`, its merge of the base, and GitHub's synchronize, GitHub answering `h2` mergeable; then, from the tester's turn of step 1, its completion at `h1` and its completion at `h2`, each naming a `test` record of its own | the landing on the tester's role topic, naming both heads; the completion at `h1` refused `409 HANDOFF_HEAD_MERGED_FORWARD` with the issue left in `testing` and the tester's phases row holding no verdict and no commit; the completion at `h2` taken, with the issue in `reviewing` |
-| `step5-a-conflict-whose-required-check-passed-gets-nothing` | nothing more: the control's own two reads, the first asked for by step 2's push onto the base, GitHub answering its head `CONFLICTING` throughout | the daemon's first-read line and then `workflow: a confirmed conflict needs no merge yet` for the control, naming `ci` required and green; over three seconds no message on any role topic of the control, the architect's included, no merge forward asked of it, no `merge_forward` row, and the control still in `testing` |
+| `step2-the-first-conflicting-read-waits-for-a-second-and-sends-nothing` | a push onto `main`, which requires a current head, while the tester works, with GitHub answering `h1` `CONFLICTING` against it | the daemon logs `workflow: a conflict read waits for a second read` and queues a `conflict_confirm` row without a role message or `merge_forward` row, and the tester keeps its delivery in `testing` with no message on either worker's connection or request to suspend |
+| `step3-the-second-read-tells-the-tester-once-and-asks-nobody-to-merge` | the `conflict_confirm` row reading the head again a minute later, with GitHub still answering `CONFLICTING` | `workflow: a confirmed conflict needs no merge yet` for `h1` in `testing` with `ci` required and nothing green, one `record.ConflictNotice` on the tester's role topic and nothing on any other, the record's conflict at `h1` with no merge forward, and the tester still working its delivery with nothing on its connection |
+| `step4-the-tester-completes-at-the-head-it-tested-and-reviewing-asks-nothing` | the tester's completion at `h1` from its step 1 turn, naming a `test` record of its own | the issue in `reviewing` with its reviewer launched, the record's conflict at `h1` still without a merge forward, no `checks-red` notice, and nothing on the implementer's, the tester's or the reviewer's role topic |
 
 What the proof stands in for lies outside the rule:
-the broker is a native `nats-server`, GitHub is a REST stand-in for the two pull requests (the issue's `mergeable` as the driver sets it, the control's conflicting throughout, the base branch's ruleset requiring `ci` and the branch otherwise unprotected, their reviews and the repository a launch reads, with a GraphQL root that knows no pull request), Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which holds the handoff record each completion names, Envoy's listener is the package's `noticeListener`, which, as the real listener does, names the session a role registered as the holder it stored a message for and refuses a publish to a role no session holds (`refuseUnheldRoles`), with session `ses_architect` holding the architect's role, the two Apps' tokens are placeholders, and no agent runs:
+the broker is a native `nats-server`, GitHub is a REST stand-in for the pull request (its `mergeable` as the driver sets it, `main`'s ruleset requiring `ci` and a current head, the branch otherwise unprotected, its reviews and the repository a launch reads, with a GraphQL root that knows no pull request), Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which holds the handoff record each completion names, Envoy's listener is the package's `noticeListener`, which, as the real listener does, names the session a role registered as the holder it stored a message for and refuses a publish to a role no session holds (`refuseUnheldRoles`), with session `ses_architect` holding the issue's architect role, the two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, which provisions its own workspace so the daemon clones nothing, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
-The two issues, their pull requests, their slots and the implementer's claim are seeded through the store, as every daemon test seeds its fixture.
-The configuration, the store and its migrations, the HTTP API, the claim supervision and its worker stream, `openWorkflow`, the JetStream consumers, the merge-state reads and the outbox lanes — the second read's lane and the merge forward's among them — are the real ones.
+The issue, its pull request, its slot and the implementer's unfinished claim are seeded through the store.
+The configuration, the store and its migrations, the HTTP API, the claim supervision and its worker stream, `openWorkflow`, the JetStream consumers, the merge-state reads and the outbox lanes — the second read's lane and the role message's among them — are the real ones.
 The driver keeps the daemon's log in memory as the daemon writes it, and reads the daemon's decisions from the lines it logs for them.
-The store is read for what no route shows: the outbox's `conflict_confirm` and `merge_forward` rows, and the tester's `phases` row, which a refused completion must leave unwritten.
+The store is read for what no route shows: the outbox's `conflict_confirm` and `merge_forward` rows, and the pull request's record of its conflict and its merge forward.
 `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log and the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`.
+
+## conflict-accepting.sh and conflict-retro.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/conflict-accepting.sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/conflict-retro.sh
+```
+
+These proofs land an outstanding forward merge after the reviewer's approval, in `accepting` and in `retro` respectively.
+They use the same prerequisites, loopback database, private broker and external-service stand-ins as [`conflict-merger.sh`](#conflict-mergersh), through `lib/live-daemon-proof.sh`.
+Each runs one named test in `internal/daemon/conflict_after_review_live_test.go` with `-tags e2e`.
+The driver seeds an implementing issue, then drives the implementer's completion, the tester's pass and the reviewer's task through the daemon.
+A push onto the base confirms a conflict in two reads a minute apart while a required check is not green, asking the implementer for a forward merge and telling the reviewer to hold.
+The reviewer's approval moves the issue to `accepting` before that merge lands.
+The retro proof also drives the architect's sign-off before the landing.
+
+Both assert that the landing keeps the phase, records the merged head, sends nothing to the reviewer's role topic or live connection, and logs no review request.
+The earlier delivery of the hold to that reviewer is the observation's positive control.
+In `accepting`, a CI settlement tells the architect the merged head before it signs off.
+Both then complete retro and read a merger start task that names the merged head and waits for required checks, not a new approval.
+Running the same driver on code that still asks for a review at a landing fails at the reviewer-message assertion.
+
+`CONFLICT_ACCEPTING_EVIDENCE_DIR` and `CONFLICT_RETRO_EVIDENCE_DIR` keep each script's transcript, proof output, broker log and daemon log; each defaults to a fresh temporary directory that the script prints.
+`LEGION_E2E_NATS_BIN` can name an existing `nats-server`; otherwise the shared harness installs its pinned version.
 
 ## conflict-merger.sh
 
@@ -4925,11 +3077,11 @@ So the order of the moves is read from the daemon's own `workflow: phase changed
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
-| `step1-a-conflict-in-accepting-is-recorded-and-asks-nobody` | the architect's registration and readiness; a push onto the base, after which GitHub answers `head-accepted` `CONFLICTING` | the first read's line, the second read's line a minute on, and `workflow: a confirmed conflict needs no merge yet` naming `accepting`; no `merge forward asked` line; over three seconds nothing on the architect's connection; no message on any role topic of the issue, so no `checks-red` notice; the record holding the head conflicting and no merge forward; the issue still in `accepting` |
+| `step1-a-conflict-in-accepting-is-recorded-and-asks-nobody` | the architect's registration and readiness, then a push onto the base, with GitHub answering `head-accepted` `CONFLICTING` | the daemon confirms the conflict on the second read and sends one informational message to the architect's role topic and nothing on its connection, with no `checks-red` notice or merge request and the issue still in `accepting` |
 | `step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger` | the architect's `POST /legion/v1/signoff` from a turn of its own; the implementer's registration, readiness and retro task; session `ses_merger` named as the holder of the merger's role on the Envoy stand-in while the merger has no claim, the case the first-launch wait of `deliverHeld` guards; the implementer's completion of `retro` at `head-accepted`, rating the plan; the merger's registration and readiness once it is launched | the issue in `retro`, where the daemon asked no merge forward, the record holds none, the architect took no notice and the implementer's topic took nothing; then the issue in `merging`, `workflow: merge forward asked` naming `merging` and `merge-next`, the merger launched, exactly one message on the merger's role topic, published only once the merger's launch registered its session, the ask `record.MergeForwardMessage` writes to the merger, printed in full, and one `checks-red` notice on the architect's naming `merging` and the merger; the merger's merging task; over three seconds nothing more on any topic, and no merge-forward message logged to the implementer |
-| `step3-the-mergers-push-lands-and-the-reviewer-is-asked-to-read-the-merge` | the merger's push of `head-merged`, its merge of the base, as `legion-implementer[bot]`, and GitHub's synchronize, GitHub answering it mergeable; the woken reviewer's registration and readiness | the landing on the merger's role topic, naming both heads and telling it to merge only once the reviewer's approval of the new head is on the pull request; the review ask's row waking the reviewer's released claim into a new launch; the review ask on the reviewer's topic, naming both heads and `git show --remerge-diff head-merged`; the record's merge forward asked of the merger, landed at `head-merged`, with the review asked; over three seconds nothing on the merger's connection; the issue still in `merging` |
+| `step3-the-mergers-push-lands-and-asks-no-review` | the merger's push of `head-merged`, its merge of the base, as `legion-implementer[bot]`, and GitHub's synchronize, GitHub answering it mergeable | the landing on the merger's role topic, naming both heads and telling it to merge the new head once the checks that the repository requires pass, with no new review; the record's merge forward asked of the merger, landed at `head-merged`; over three seconds nothing on the merger's connection; the issue still in `merging` |
 | `step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer` | CI's settlement of `head-merged` with `ci` failed, while the implementer's claim is `idle`, so a message to it would be published | the settled checks on the merger's role topic and on the architect's; over three seconds nothing on the implementer's or any other topic, and no role message logged to the implementer; the issue still in `merging` |
-| `step5-githubs-merge-closes-the-issue-which-never-entered-implementing` | GitHub's merge of the pull request at `head-merged` | the issue `done`; the moves the daemon logged for it (`workflow: phase changed`), exactly `accepting` to `retro`, `retro` to `merging` and `merging` to `done`; every read of the state over the whole run showed `accepting` first and `done` last, each phase in that order, and never `implementing`; the statuses the daemon wrote to Dispatch, none of them `in_progress`; the merge-forward messages the daemon logged, to the merger and the reviewer and none to the implementer |
+| `step5-githubs-merge-moves-the-issue-to-verifying-and-its-checks-close-it-which-never-entered-implementing` | GitHub's merge of the pull request at `head-merged` | the issue `done` once the read of its checks after the merge closes it (the project runs no production check and the issue has no check to wait for); the moves the daemon logged for it (`workflow: phase changed`), exactly `accepting` to `retro`, `retro` to `merging`, `merging` to `verifying` and `verifying` to `done`; every read of the state over the whole run showed `accepting` first and `done` last, each phase in that order, and never `implementing`; the statuses the daemon wrote to Dispatch, none of them `in_progress`; the merge-forward messages the daemon logged, to the merger and none to the implementer or the reviewer |
 | `step6-the-mergers-prompt-as-its-launch-carries-it` | nothing: the role prompt parts the merger's launch names, which the daemon composed at boot | exactly the parts the composer gives a merger, in its order, below the state directory's `prompts/`: `shared/mechanics/headless.md`, `shared/merger.md`, `go/merger.md` and `go/worker-common.md`, each read and none empty, so not the driver's own prompt file `prompts/<token>.md`, which a launch names alone once a seed writes one (`specs.rolePromptPaths`) and which a failure names; and each part's Markdown headings, the lines outside a fenced block that start with `#`, printed beside the messages steps 2 to 4 printed |
 
 What the proof stands in for lies outside the change:
@@ -5279,6 +3431,28 @@ What the proof stands in for lies outside the rule, and is what [`claim-compacti
 `ROLE_PROMPT_RULE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own and the driver's output;
 the run's work directory, the driver binary among it, is under `TMPDIR` too.
 
+## codegraph-text.sh
+
+```sh
+bash scripts/e2e/codegraph-text.sh --tree /path/to/node_modules/@bopstack/pi-codegraph
+bash scripts/e2e/codegraph-text.sh --installed
+```
+
+This live proof checks the text that the CodeGraph plugin sends to a real Oh My Pi session and its `deep-worker` subagent.
+It checks the plugin's guidelines alongside the parent's role prompt, the tool definition each agent sees, and the output of the real plugin and CodeGraph CLI.
+Both agents must see the launcher's warm-up rule, and no checked text may tell them to maintain the index.
+The parent queries a three-file scratch project after one indexed file changes, checks that the queries report the change or return the current source, and checks that the force guards refuse calls without advertising example calls.
+
+Run it in a Legion issue pod or on a host laid out like the worker image, with `LEGION_OMP_PATH` naming the pinned Oh My Pi, the checkout's Bun dependencies installed, and the image's CodeGraph CLI at `/opt/codegraph/bin/codegraph`.
+`--tree` links an installed `@bopstack/pi-codegraph` directory into a scratch copy of the `legion` profile.
+`--installed` copies the deployed plugin registration and uses its existing link to the installed plugin; it does not link a tree from the checkout.
+The driver writes its profile, workspace, index and file-backed sessions under `$TMPDIR`, which must be set to an absolute directory outside `/tmp`, `HOME`, the repository checkout and `LEGION_WORKSPACE`.
+It keeps the pod's settings overlays and appends one that routes both agents to a loopback stand-in, so no model key or live session database is needed.
+
+Each check prints `ok` or `fail`, naming what it read and any offending line.
+The exit status is 0 if all checks pass, 1 if setup or a check fails, and 2 for bad arguments.
+Pass `--keep` to keep the scratch directory and its `requests.json` transcript; the driver prints the path.
+
 ## late-completion.sh
 
 ```sh
@@ -5320,7 +3494,7 @@ the tester and the reviewer are the claims the implementer's completion and the 
 The panes' working directory is the issue's one jj workspace, which every role of the issue shares, as in a pod.
 Its `@-` is first the implementer's commit, on `legion/<issue>` of an origin of the run's own (a bare git repository), with `legion/<issue>@origin` at that commit, which the implementer's completion in `implementing` is held to;
 that commit is the pull request's head, which every record names.
-The origin takes the branch with a fetch of its own from the workspace, and the workspace then fetches the origin, which leaves both where a push leaves them, since a pod's `git` runs its leak guard on every push (`/opt/legion/bin/git`).
+The origin takes the branch with a fetch of its own from the workspace, and the workspace then fetches the origin, which leaves both where a push leaves them and runs no pre-push hook: a run's own origin under `TMPDIR` publishes nothing for a pod's leak guard (`/opt/legion/bin/git`) to read.
 Step 2 then puts the tester's commit on top of it, pushed nowhere.
 
 | step | driven by | read back as |
@@ -5342,6 +3516,46 @@ the tool names no record of the phase the role left and sends the commit `jj` re
 What the proof stands in for lies outside the completion: the broker is a native `nats-server`, GitHub is the REST stand-in the issue proofs share (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`), which this driver starts for the one pull request (no reviews, mergeable, its merge state `clean`, and listed open on the issue's branch for the implementer's completion to read), the origin is a bare git repository of the run's own, the review is the GitHub envelope Envoy relays, Envoy's listener is the package's `noticeListener`, the two Apps' tokens are placeholders, and each pane's provider is a stand-in of the driver's own.
 `LATE_COMPLETION_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), each pane's (`panes/`) and the driver's output;
 the run's work directory, the driver binary among it, is under `TMPDIR` too.
+
+## role-holders-real-sessions.sh
+
+```sh
+LEGION_OMP_PATH=/opt/omp/bin/omp \
+  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  RH_MODE=<"" | owed | r4 | landed | stale> bash scripts/e2e/role-holders-real-sessions.sh [DRIVER]     # → "role holders real sessions e2e: PASS in <n>s", exit 0
+```
+
+The live proof of dispatch://INFRA-3994's `v-holders-published` with real role sessions: after each start of a role and each end of a claim, Dispatch's set of an issue's role sessions (`GET /api/v1/issues/<key>/role-holders`) names each session that holds a role, and no other.
+Each step compares that set with what the daemon's own operator listing says is live for the issue at that moment, and every failed comparison prints `CHECK FAILED:`; the run ends non-zero naming every one.
+
+Every role session is a real `omp --mode rpc` under the real `legion worker-shim`, started by the package's local runtime (`internal/daemon/localruntime_live_test.go`), with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own.
+The plugin registers each session and reports it ready over the daemon's own routes, as in production.
+A suspension, a stop and a fresh-session retry end the real process; a resume starts Oh My Pi again over the session it kept; a daemon restart leaves the processes running, and their shims dial the new daemon, which serves on the same port.
+Dispatch is the real server this checkout builds, run as for [`handoff-records.sh`](#handoff-recordssh).
+
+What stands in: each pane's model endpoint, one HTTP stand-in per claim, which answers each turn with one `WAITING` line, and for two steps a call of the `legion` tool or a refusal; Envoy's listener as a pane sees it (`newPaneListener`); GitHub's REST API; and, in the modes other than `""`, a proxy between the daemon and Dispatch that can hold or refuse a role-holder PUT.
+The model endpoint has no part in registering, readying, suspending, stopping or restarting a claim.
+The start of each seeded claim is held at the runtime until the step that drives it opens it (`rhrGatedRuntime`), as a Sandbox launch waits out its pod; the process that starts then is the real one, and it registers and readies by itself.
+Mode `landed`'s same-session relaunch holds its claim's start again, for the resume, and opens it once it has read the set the held start leaves.
+
+`RH_MODE` picks the run:
+
+| mode | what it drives |
+| :--- | :--- |
+| `""` | the start of a role (a tester and an implementer; a reviewer the daemon starts itself once the real tester's own `legion` tool completes testing with a pass; a planner whose first ready the store refuses with 503 and whose own plugin's retry is taken; a planner that readies while Dispatch is down; fifty planners whose starts open at once), the end of a claim (an operator suspend, an operator stop, and a suspend and resume), and a restart after an end whose queue the store refused, an end whose claim then reads as last changed eight days ago, and an end whose row was queued while Dispatch was down |
+| `owed` | an end whose write the daemon owes, for a suspend and for a stop: another transaction holds the claim's row until the request has answered, which must be the 500 of a write that ran out its deadline, with the daemon's memory holding the end and the row not; then, with no new request, the claim's next decision must make the write and Dispatch must list the session no more |
+| `r4` | a restart with the end's PUT held in flight at the proxy, a stop whose outbox insert the store refuses, and a restart after the publish rows were deleted, which only the boot's own pass publishes |
+| `landed` | a walk of one issue's roles: an end whose first write the store refused, for a suspend and for a stop; a relaunch in a fresh session; a same-session relaunch; and a claim that fails because its model refuses every turn with an `invalid_request_error` |
+| `stale` | a stop whose outbox insert the store refuses (500), the same stop asked again with the insert allowed, and then a restart: the store must hold the claim retired after the second stop, and after the restart the daemon must list it in no live state and Dispatch must list its session no more |
+
+The check's two negative controls are one-file `-overlay` builds of the daemon package, handed to the script as `DRIVER`:
+a daemon whose boot queues no publication (`queueRoleHoldersPublish` in `internal/daemon/workflow.go` returns at once) must fail mode `r4` on the deleted row, and a daemon whose end never queues a publication (`putClaim` in `internal/store/claims.go` queues none for a claim leaving its role) must fail mode `owed` on both repaired ends.
+
+The driver builds `legion` and Dispatch from the checkout when it starts, and a build of either that fails ends the driver with the compiler's output in `proof.log`; without `DRIVER`, the run compiles the driver from the checkout before that, and the compiler's output goes to `transcript.log`.
+
+`ROLE_HOLDERS_REAL_SESSIONS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), each pane's (`panes/`) and the driver's output.
+The run around the driver is [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s.
+Mode `""` runs 59 Oh My Pi processes, so it runs on a devbox or a pod with the memory for them, and not on a GitHub-hosted runner.
 
 ## busy-relaunch-delivery.sh
 
@@ -5408,60 +3622,93 @@ The configuration, the store and its migrations, the HTTP API, the claim supervi
 `BUSY_RELAUNCH_DELIVERY_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, each pane's output and the driver's output, and with `--base-commit` the base run's and the negative control's own transcript;
 the run's work directory, the driver binary among it, is under `TMPDIR` too.
 
-## refusal-fallback-omp.sh
+## live-rig-smoke.sh
 
 ```sh
-LEGION_OMP_PATH=/opt/omp/bin/omp bash scripts/e2e/refusal-fallback-omp.sh     # → "refusal fallback e2e: PASS in <n>s", exit 0
+LEGION_OMP_PATH=/opt/omp/bin/omp \
+  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_MODEL_KEY_FILE=<file>] [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/live-rig-smoke.sh     # → "live rig smoke e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-A content-filter refusal must move the same session to the next model until the plugin's cooldown ends, so this proof measures both switches in a long turn.
-A rate limit instead waits only for the host's suppression.
-Its four panes run together for twenty-one minutes, outside the plugin's unit-test suite.
-The retried-429 pane needs the transport's ten-minute first-event budget, the host's five-minute suppression and the request after the return within that span.
-It runs on any Linux host with `bash`, `bun` (after `bun install` at the checkout's root) and `go`, which builds the one server it starts — no PostgreSQL, no Docker, no kube context and no tmux, so a Legion pod, a devbox and a runner holding the pinned binary all run it.
-`LEGION_OMP_PATH` is required and names the Oh My Pi every pane runs, an absolute executable, as for [`provider-error-retry.sh`](#provider-error-retrysh), and the script prints which build it ran.
-It reaches no network:
-each pane's model gateway, the stand-in daemon and the stand-in Envoy listener are loopback servers of the driver's, and the NATS server the Envoy extension connects to is one the run builds and starts itself (`packages/envoy/internal/testnats/cmd/natsd`, on a port the kernel picks, logged to the evidence directory), since a session a listener can give no consumer receives nothing and its claim boot ends it.
-A pane that does not settle is bounded by the driving span and two allowances of 150 seconds for its last return and shutdown.
-The inventory allows thirty minutes, including setup, so the proof can report those failures itself.
+The live proof of the rig the daemon's live proofs run on ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)): that each part the rig says it runs is the part that runs, and that the parts work together, one step each, before any proof reads anything through them.
+It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root) — no Docker, no cluster, no kube context and no tmux, so a Legion pod and `e2e.yaml`'s hosted runner both run it.
+In an issue pod it runs from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change, and against the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names:
+
+```sh
+d=$(mktemp -d "$TMPDIR/rig.XXXXXX") && git clone -q "$LEGION_WORKSPACE" "$d/legion" && git -C "$d/legion" checkout -q --detach <head>
+cd "$d/legion" && bun install --frozen-lockfile
+LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
+  LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key bash scripts/e2e/live-rig-smoke.sh
+```
+
+With `LEGION_E2E_MODEL_KEY_FILE` the panes call the model gateway at the pod's own `ANTHROPIC_BASE_URL`, and without it the same command runs every pane on the driver's stand-in.
+The hosted runner runs it on the stand-in, and this starts one run of its row at a branch's head:
+
+```sh
+gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=live-rig-smoke
+```
+
+The nightly run makes it on `main` too, since its row sets no `dispatch_only`.
+Its first hosted run passed in 414 s, in a job of 8 minutes, with both pinned commits fetched from the public repository; in an issue pod, on the stand-in, the driver took 217 s.
+
+Its inputs:
+
+- `LEGION_TEST_PG_DSN`, required: the PostgreSQL the daemon migrates and runs on, on a loopback host, refused with exit 2 otherwise; the script starts none and prints none of it.
+
+- `LEGION_OMP_PATH`, required: the Oh My Pi every pane runs, an executable.
+
+- `LEGION_E2E_MODEL_KEY_FILE` or `LEGION_E2E_MODEL_KEY_COMMAND`, optional: with neither, every pane's turns go to the driver's own scripted stand-in, which needs no key and no base URL.
+  With one, a file that holds the key or an Oh My Pi `!command` that prints it, they go to the model gateway at `LEGION_E2E_MODEL_BASE_URL` (an issue pod's `ANTHROPIC_BASE_URL` when it is unset), model `LEGION_E2E_MODEL` (the driver's default when it is unset).
+  `model.txt` in the evidence names the model the run took.
+
+- `LEGION_E2E_NATS_BIN`, optional: the nats-server to run; when it is unset, the run installs [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s pin with `go install`.
+
+- `LIVE_RIG_SMOKE_EVIDENCE_DIR`, optional: the evidence directory, kept and printed, by default a fresh one under `TMPDIR` (or `/tmp` when it is unset).
+
+- `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, `90m` when it is unset.
+
+The run fetches the two pinned commits from the checkout's git when it holds them, else from the public repository with no credential, into a git repository of its own, and writes nothing to the checkout's git.
+The five checks below are [`lib/live-rig.sh`](#liblive-rigsh)'s.
 
 | check | what it holds |
 | :--- | :--- |
-| `prerequisites` | `bun` on PATH, the driver and the two packages' `node_modules`, and the Oh My Pi `LEGION_OMP_PATH` names, whose version is printed with the run's cooldown and drive times |
-| `nats` | the JetStream server the run builds and starts (`packages/envoy/internal/testnats/cmd/natsd`), whose URL the driver is given as `REFUSAL_FALLBACK_NATS_URL` |
-| `runs` | the driver (`packages/pi-legion/scripts/refusal-fallback-pane.ts`, run with `bun`), which prints one section per expectation of its own |
+| `prerequisites` | `LEGION_TEST_PG_DSN` on a loopback host, the tools on PATH, the checkout's `node_modules`, an executable `LEGION_OMP_PATH`, a `nats-server` named or installed, and the model the run takes, `either` for this script: the gateway when a key is named, else the stand-in |
+| `pinned-listener` | the listener of `testenvoy.PinnedRevision` built as its image builds it, and the grants of `testenvoy.PinnedGrantsRevision` read into `grants.json` |
+| `driver` | a test binary of `TestTheRigBootsAndItsPartsWorkTogetherLive` (`internal/daemon/rig_smoke_live_test.go`, `-tags e2e`) |
+| `proof` | the eleven steps below, each printing what it read between its own `== <step>` and `ok <step> (<s>s)`; a step that fails prints `FAIL <step> at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL <step> at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text), and the next step still runs |
+| `teardown` | after the driver exits, whatever its status, no process carries the run's mark |
 
-Four Legion panes run together, each the root architect of its own issue, each one real `omp --mode rpc` child with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` loaded and its own OpenAI-shaped stand-in.
-The profile walks from `standin/strong-model` to `standin/weak-model`, with `retry.fallbackRevertPolicy: never` and `retry.rateLimitWalksChain: true`.
-The stand-in answers each request with a `bash sleep`, which keeps the turn running and makes the next request another reading of the model.
-The final-429 pane sleeps ten seconds; the other panes keep their 58-second sleeps even when the driving span grows.
-The panes differ in the answer that refuses:
+The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig [`RIG.md`](../../packages/daemon/internal/daemon/RIG.md) describes.
+It seeds one implementer claim of an issue in `implementing`, mid-launch, with the task `Reply with the one word READY and nothing else. Call no tool.` pending on it, which a model answers in one turn.
+It sets `controller: daemon` with a wake every 30 seconds, so the daemon launches the project's controller through the rig's runtime itself and sends it a `tick`.
+It starts the scratch Dispatch, and takes either model (`rigModelEither`).
 
-- `filtered-clean`: `finish_reason: content_filter` with no content, which Oh My Pi may replay, so the host walks its own chain and the plugin arms the return from the host's own reason;
+| step | read back as |
+| :--- | :--- |
+| `the-listener-is-the-pinned-release-with-productions-session-age` | the listener's `/healthz` reads `healthy` with `session_max_age` `2h0m0s`; the binary's Go build information names `testenvoy.PinnedRevision` with `vcs.modified=false`; and a NATS connection of the listener's user carries `legion@<PinnedRevision>` in its name; the note names the release and both commits |
+| `the-session-registers-and-holds-its-role` | within 3 minutes the implementer claim's session has a row of the listener's own session list (`GET /v1/sessions?include=unresponsive`), `live` and seen since the daemon's boot, where a list the listener does not answer counts as no row, and `GET /v1/roles/<token>` names that session the role's live holder; the note quotes the row |
+| `each-part-is-on-nats-as-its-own-user` | `/connz` with its users: within 3 minutes each session the daemon holds, the implementer claim's and the controller's, has its own connection (`omp-<session> …`) as `members`, every other pane's connection is `members`, and the listener, the daemon and the scratch Dispatch each its own user; a client that presents no credential is refused a publish to `notifications.role.legion-rig-probe` as a permissions violation; the note names each session's connection and `nats-server --version` |
+| `the-daemon-reads-the-claim-ready-through-the-real-shim` | the claim `ready` or `idle` with its session; its launch ran `legion worker-shim`; the relay carried a connection of that launch whose `hello` the daemon answered with a `hello_ack`; on the stand-in, the stand-in answered a turn of the task, and on the gateway no stand-in runs and the transcript's reply names the gateway's provider and model; the note names `omp --version` |
+| `a-role-message-reaches-the-transcript-once` | a publish to `notifications.role.<token>` through the front with the daemon's own Envoy token, of `{"kind": "rig-smoke", "claim": <token>, "reason": <marker>}`: exactly one Envoy card of the session's transcript holds the marker, still one 60 s later, and the listener stored it once for the role's holder with that claim and reason (`roleNotices`), which the evidence keeps as `stored-role-message.json` |
+| `the-scratch-dispatch-publishes-on-the-rigs-nats` | an event of an issue the scratch Dispatch creates is stored under `notifications.dispatch.issue.<key>.>` within 2 minutes |
+| `the-daemon-restarts-on-its-port-and-the-shim-binds-again` | after the daemon stops and boots again on its own API port, a connection of the launch's boot token opened after the stop has a `hello_ack`, the claim is `ready` or `idle`, and the daemon's own connection to the shim answers `GetState` |
+| `the-front-blocks-and-lets-through-a-sessions-registrations` | the front refuses a registration of the session within 3 minutes of the block, and once it lets them through the listener's `last_seen` for the session passes that moment within 3 minutes |
+| `the-controller-runs-in-its-own-window-and-holds-its-role` | the controller's launch is in window `controller`, from `<state>/controller`; its claim's session holds the controller's role, `live`, and the step holds that one session through its reads: within 3 minutes the daemon records that session for the claim and it has a row of the listener's own session list, `live` and seen since the daemon's latest boot, which the note quotes; the listener stored the first `tick` once for that session (`noticesFor`); and within 10 minutes one Envoy card of that session's transcript names that tick's event id, where a claim that names another session by then fails the step at `tick-delivery` |
+| `the-teardown-reader-names-the-rigs-processes` | `marked_processes`, run through bash from the driver, names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read |
+| `a-killed-process-group-leaves-no-process` | within 10 s of `killGroup` on the implementer's current launch, `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time; it reads nothing of how the daemon answers the death |
 
-- `filtered-after-text`: the same after streamed text, which is replay-unsafe, so the host leaves the session where it is and the plugin walks the chain itself;
+Two negative controls each make a run that must fail where the part it leaves out is read.
+`--leave-out listener` has the driver start no listener and point the front at a socket it holds and never answers (`LEGION_E2E_RIG_LEAVE_OUT=listener`): the run fails at the first step, printing `FAIL the-listener-is-the-pinned-release-with-productions-session-age at listener-health`, and at the second, printing `FAIL the-session-registers-and-holds-its-role at registration` with the session or the claim it waited for, and every step after them still runs.
+`--leave-out grants` has `pinned-listener` remove any `grants.json` an earlier run left in the evidence directory before the build, as every run does, write none, and name its path to the driver all the same: the run fails in `proof` before any step, and the driver's line names the grants file, which cannot be read, and `LEGION_E2E_RIG_GRANTS`.
+The grants run's last line is `live rig smoke e2e: FAIL at proof after <n>s (evidence: <dir>)`, and so is the listener run's once the driver ends of itself, after every later step has run, each to its own end: some fail at their bound, some fail or pass at once.
+Where `LIVE_RIG_TEST_TIMEOUT` cuts the driver short, the run ends `live rig smoke e2e: FAIL at teardown after <n>s (evidence: <dir>)` when processes the driver left are still running 10 s after it exited (a driver that `-test.timeout` ends runs none of its cleanups), which the teardown names and ends; with none left, it ends `live rig smoke e2e: FAIL at proof after <n>s (evidence: <dir>)`.
+Any other argument is refused with exit 2.
 
-- `rate-limited`: HTTP 429 with `retry-after: 60`, retried inside the transport until its first-event budget ends.
-  The host then sees a timeout with no retry-after, walks the chain and suppresses the model for its five-minute floor.
-  The plugin returns within one request's cadence after that suppression, before the ten-minute plugin cooldown would end.
-
-- `rate-limited-final`: the same 429 with `x-should-retry: false`, which the transport surfaces.
-  The host walks the chain and suppresses the model for sixty seconds.
-  This pane requests every ten seconds, so a plugin that ignores suppression produces a request before it ends.
-
-What the run holds each pane to:
-the first request goes to the refused model and the next to the chain's next one (`<pane>-walks-the-chain`);
-the arming the pane recorded in its own transcript has the cause and the due time that fallback calls for (`<pane>-arms-the-return`);
-no request at all goes to the refused model between the fifth minute and the end of the ten-minute cooldown (`<pane>-quiet-between-five-and-ten`), which is the window a restore of Oh My Pi's own would show in, since five minutes is its own floor for a suppression it cannot time;
-the first request after the cooldown goes to that model again (`<pane>-comes-back-after-ten`);
-and each rate-limited pane returns after its host suppression, with the transcript's `model_change` timestamp within one request's cadence after that suppression (`<pane>-comes-back-on-the-suppression`).
-The first request on the strong model must also precede the plugin cooldown's end.
-The transcript is needed because the host chooses a request's model before the plugin's context hook switches it: a request alone reads the switch one request late.
-Unlike a stage proof, a failed expectation does not stop the driver:
-every measurement is reported and any failed expectation makes the run exit non-zero.
-`REFUSAL_FALLBACK_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) holds the transcript, `logs/nats.log` of the JetStream server the run starts, and a copy of every pane's Oh My Pi transcript;
-each pane's scratch root is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
-The run's own scratch directory, which holds the natsd it built and that server's JetStream store, is removed at the end with the server, however the run ended; the evidence directory is never touched.
+What the proof stands in for lies outside the rig:
+GitHub is the REST stand-in the whole-daemon drivers share, the daemon's own Dispatch is their board (`liveDispatch`), and the two Apps' tokens are placeholders; on the stand-in, so is each pane's model.
+The daemon, its store, the shims, the Oh My Pi sessions with their plugins, the listener, the nats-server with its grants, and the scratch Dispatch are the real ones.
+`LIVE_RIG_SMOKE_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](#liblive-rigsh) lists, with the fifth step's stored message as `stored-role-message.json`;
+the run's work directory, the listener and the driver among it, is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
 
 ## handoff-records.sh
 
@@ -5577,7 +3824,15 @@ An empty `<rev>` is refused with exit 2; the DSN is read with the same loopback 
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/register-gate-basis.sh     # → "register gate basis e2e: PASS in <n>s", exit 0
+  [LEGION_E2E_NATS_BIN=<nats-server>] [REGISTER_GATE_BASIS_ACROSS_PROJECTS=1 REGISTER_GATE_BASIS_LINK=sql] \
+  bash scripts/e2e/register-gate-basis.sh     # → "register gate basis e2e: PASS in <n>s", exit 0
+
+# Across projects through Dispatch's own parent route, on this checkout's Dispatch, which takes a
+# parent of another project (register-gate-basis-across-projects.sh, the run CI makes, sets both).
+# With REGISTER_GATE_BASIS_DISPATCH_ROOT at a Dispatch from before that change, it fails at `world`.
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_NATS_BIN=<nats-server>] REGISTER_GATE_BASIS_ACROSS_PROJECTS=1 REGISTER_GATE_BASIS_LINK=route \
+  bash scripts/e2e/register-gate-basis.sh     # → "register gate basis e2e: PASS in <n>s", exit 0
 ```
 
 dispatch://INFRA-3320's check k8: a root architect's own `legion` tool makes the registration that R1 takes, which opens the root's design-gate step on an ancestor's approval.
@@ -5590,7 +3845,11 @@ The broker is the run's own, as for [`child-adoption.sh`](#child-adoptionsh);
 a `LEGION_TEST_NATS_URL` in the caller's environment is not read.
 A run takes one to five minutes, most of it building the driver and Dispatch.
 The four checks are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s;
-before them the script refuses a host with no `bun`, no `node_modules` at the checkout's root or at the root of the tool's checkout, or no driver file in the tool's checkout, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from, and `LEGION_E2E_TOOL_ROOT`, the checkout whose tool it runs (`REGISTER_GATE_BASIS_TOOL_ROOT`, this checkout by default).
+before them the script refuses a host with no `bun`, no `node_modules` at the checkout's root or at the root of the tool's checkout, no driver file in the tool's checkout, a `REGISTER_GATE_BASIS_TOOL_ROOT` or `REGISTER_GATE_BASIS_DISPATCH_ROOT` that is not a directory, or no `packages/envoy/go.mod` in the Dispatch checkout, with exit 1;
+and a `REGISTER_GATE_BASIS_ACROSS_PROJECTS` that is neither `1` nor empty, and a `REGISTER_GATE_BASIS_LINK` that is neither `route` nor `sql`, or `sql` without `REGISTER_GATE_BASIS_ACROSS_PROJECTS=1`, with exit 2.
+It exports `LEGION_E2E_REPO_ROOT`, this checkout, `LEGION_E2E_DISPATCH_ROOT`, the checkout the driver builds Dispatch from and runs it in (`REGISTER_GATE_BASIS_DISPATCH_ROOT`, this checkout by default; a relative path is read from the directory the script runs in; it needs no `bun install`), `LEGION_E2E_TOOL_ROOT`, the checkout whose tool it runs (`REGISTER_GATE_BASIS_TOOL_ROOT`, this checkout by default), for `REGISTER_GATE_BASIS_ACROSS_PROJECTS=1`, `LEGION_E2E_ACROSS_PROJECTS=1`, the run across two projects, and, for `REGISTER_GATE_BASIS_LINK=sql`, `LEGION_E2E_PARENT_LINK=sql`, which writes each parent of another project in the scratch Dispatch's database.
+When the first `bun` on `PATH` is a script or mise itself, as on a devbox, the script puts the directory of the real `bun` that `mise which bun` names first on `PATH`, which the driver hands the tool's `bun`: under the run's own `HOME` a mise shim finds the operator's mise config untrusted and exits 1 before `bun` starts.
+A real `bun`, such as CI's, is left alone.
 
 | check | what it holds |
 | :--- | :--- |
@@ -5599,23 +3858,44 @@ before them the script refuses a host with no `bun`, no `node_modules` at the ch
 | `driver` | a test binary of `TestRegisterGateBasisToolLive` (`internal/daemon/register_gate_basis_live_test.go`, `-tags e2e`) |
 | `proof` | the steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
-The rig is the person-handover proofs' (`internal/daemon/person_handover_scratch_dispatch_test.go`), which `newPersonHandoverRigOn` points at the script's broker and checkout:
-the real Dispatch server `packages/envoy` builds, with the agent token the daemon's `dispatch_token_file` carries, the trusted identity header a person's act goes through, its events on the broker and a database of its own;
+The rig is the person-handover proofs' (`internal/daemon/person_handover_scratch_dispatch_test.go`), which `newPersonHandoverRigOn` points at the script's broker and the Dispatch checkout, or, across projects, `newProjectRigOn` with project `LEGION`:
+the real Dispatch server the Dispatch checkout's `packages/envoy` builds, with the agent token the daemon's `dispatch_token_file` carries, the trusted identity header a person's act goes through, its events on the broker and a database of its own;
 and the daemon in the driver's process, booted through `run` with `dispatch_url` at that server, reading those events, on a database of its own.
 The tool is `packages/pi-legion`'s `createLegionTool`, which [`packages/pi-legion/test/register-gate-basis-driver.ts`](../../packages/pi-legion/test/register-gate-basis-driver.ts) builds under bun for each call:
 the plugin's own daemon client (`createLegionDaemonClient`) at the daemon's API, envoy-client's `DispatchClient` at the scratch Dispatch with the agent bearer a pane's `DISPATCH_TOKEN` carries, and the claim the daemon registered for the root's architect — its session, secret, claim token and generation, handed on stdin — from which the tool mints each grant in its own process, as a pane's tool does.
 Each client records every request it sends, and the driver prints the tool's answer and those requests as one JSON object.
 Bun runs with `PATH` and a home and temporary directory of the run's own, and nothing else of the caller's environment.
 
+Each step prints what it proves as its first line.
+
 | step | driven by | read back as |
 | :--- | :--- | :--- |
-| `p-is-approved-with-requirement-blocks-and-r-is-a-view-under-it` | a session creates R with the `legion` label, the person sets it todo, and the daemon admits it and launches its architect, whose session the rig registers as the plugin's boot does; a session creates P with the label and a primary document marking `p1` to `p3`, and the person sets P in progress, approves its latest version and sets it as R's parent; R's Verification document gets one check serving `p2` | R recorded with a slot, its spec step `unregistered`, no gate fact |
-| `the-tool-registers-rs-spec-step-on-ps-approval-and-the-daemon-records-the-basis` | the tool's `register_gate` with `issue` R, `artifactId` `spec`, `version` 1, `step` `spec`, `basis` `dispatch://<P>/spec`, `basisVersion` the version the person approved, and a `reason` | a success; the daemon was sent `POST /legion/v1/grants` and `POST /legion/v1/gates/register` and nothing else, and Dispatch a read of P, where the reference is looked up; `GET /legion/v1/state` shows R in `planning` with its spec step `open_on_basis` on P's primary document at that version, approved by `user:smoke`; R's architect has one `design-approved` notice naming P's document as the basis, and R one message starting `Design gate opened on an ancestor's approval.`; R's gate row holds the basis, with the tool's reason and the architect's session; one gate fact |
-| `with-a-decision-block-open-in-rs-spec-the-tool-refuses-before-the-daemon-and-nothing-is-recorded` | a session inserts a decision block (`wave`) into R's spec, Dispatch opens its ask, and the tool makes the same call at the version that holds the block | the tool's refusal, `legion register_gate was not called: spec.md (version <n>) has 1 open decision block`, naming block `wave` and its ask, with no request sent to the daemon; R's record (phase, status, generation, view fact, Dispatch sequence), its gate rows, its gate facts and R's Dispatch issue as they were before the call |
+| `world` | a session creates R with the `legion` label, the person sets it todo, and the daemon admits it and launches its architect, whose session the rig registers as the plugin's boot does; a session creates P with the label and a primary document marking `p1` to `p3`, and the person sets P in progress, approves its latest version and sets it as R's parent; R's Verification document gets one check serving `p2` | R recorded with a slot, its spec step `unregistered`, no gate fact |
+| `registration` | the tool's `register_gate` with `issue` R, `artifactId` `spec`, `version` 1, `step` `spec`, `basis` `dispatch://<P>/spec`, `basisVersion` the version the person approved, and a `reason` | a success; the daemon was sent `POST /legion/v1/grants` and `POST /legion/v1/gates/register` and nothing else, and Dispatch a read of P, where the reference is looked up; `GET /legion/v1/state` shows R in `planning` with its spec step `open_on_basis` on P's primary document at that version, approved by `user:smoke`; R's architect has one `design-approved` notice naming P's document as the basis, and R one message starting `Design gate opened on an ancestor's approval.`; R's gate row holds the basis, with the tool's reason and the architect's session; one gate fact |
+| `refusal` | a session inserts an ask block (`wave`) into R's spec, Dispatch opens its ask, and the tool makes the same call at the version that holds the block | the tool's refusal, `legion register_gate was not called: spec.md (version <n>) has 1 open ask block`, naming block `wave` and its ask, with no request sent to the daemon; R's record (phase, status, generation, view fact, Dispatch sequence), its gate rows, its gate facts and R's Dispatch issue as they were before the call |
+
+With `REGISTER_GATE_BASIS_ACROSS_PROJECTS=1` the daemon is project `LEGION`'s, with a cap of three, and its controller ticks only when the driver hands it a moment (`overrides.controllerTicks`).
+The roots R, R2 and R3 are issues of `LEGION`, and P, P2 and P3, the issues they rest on, are issues of a second project of the same Dispatch, `OTHR`, which no daemon runs.
+In `world` the person sets P as R's parent through Dispatch's own route, `PATCH /api/v1/issues/<R>` with `parent`; a Dispatch that takes no parent of another project answers `400 PARENT_INPUT` `parent must be in the same project`, and the run fails there.
+With `REGISTER_GATE_BASIS_LINK=sql` each of the three links, R under P, R2 under P2 and R3 under P3, is instead a write of the root's `parent_key` straight into the scratch Dispatch's database (`linkAcross` of `internal/daemon/basis_gate_scratch_dispatch_test.go`, which the daemon's own tests of a parent of another project write it with).
+That write makes no event, so the daemon reads each link only from Dispatch itself, at the registration and at the controller tick, and the run passes on a Dispatch that refuses the link on every route.
+It proves less than the run through the route:
+no event of a parent in another project reaches the daemon, so the daemon's handling of such an event (a root moved under a parent of another project) is not exercised, and is held by the daemon's own tests instead (`TestARootMovedUnderAParentOfAnotherProjectKeepsWhatAMoveToNoParentKeeps`);
+of its five steps, only `pending` separates this daemon from the one before its cross-project change, as that section's negative control shows;
+and `accepted` writes P3's `retro` with the client call `sign_off` makes (`SetAcceptanceStatus`), not through P3's own daemon's `sign_off`, since no daemon of `OTHR` runs; `sign_off`'s own write and its refusals are held by the daemon's tests (`TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor`, `TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick`).
+In `registration` the message on R names P on its line `- The ancestor is <P>.`, as `scripts/dispatch/cross-project-basis-census.ts` reads it.
+Two steps follow `refusal`:
+
+| step | driven by | read back as |
+| :--- | :--- | :--- |
+| `pending` | a session creates P2 in `OTHR` with the label and a primary document marking `q1` and `q2`, and opens its approval request; R2, labelled and admitted, is set under P2, and its one check serves `q1`; the tool registers R2 on `dispatch://<P2>/spec` at version 1, the version the request asks about; the person approves P2, and a session retitles R2; the driver then hands the daemon one controller tick | the registration a success after one grant and one registration; R2's spec step `pending_on_basis` on P2's request, its gate row's basis pending, one gate fact; after the approval and the retitle, applied, the step still pending and no tick applied; after the tick, R2 in `planning` with its step `open_on_basis` on P2's approved version, one `design-approved` notice naming it, and one message naming P2 as the ancestor |
+| `accepted` | a session creates P3 in `OTHR` with the label and a primary document marking `u1` and `u2`; the person sets it in progress and approves its latest version; its status is then written `retro` as P3's daemon's `sign_off` writes it (`SetAcceptanceStatus`, with `refuse_open_foreign_children`); R3, labelled and admitted, is set under P3, and its one check serves `u1`; the tool registers R3 on P3's approved version | the tool's error, `POST /legion/v1/gates/register failed with 409 BASIS_ACCEPTED`, naming P3 retro in Dispatch, after one grant and one registration sent to the daemon; no gate row and no gate fact of R3, its spec step `unregistered` |
 
 What the proof stands in for lies outside the registration:
 GitHub is one REST stand-in (`blockersGitHub`), the Apps' tokens are placeholders, the package's fake runtime launches the architect, and Envoy's listener answers nothing, so every notice stays in the daemon's outbox to be read.
-`REGISTER_GATE_BASIS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own (`daemon.log`, its JSON log at debug, written when the driver ends), Dispatch's (`dispatch.log`) and the driver's output.
+`REGISTER_GATE_BASIS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own (`daemon.log`, its JSON log at debug, written when the driver ends), Dispatch's (`dispatch.log`), the driver's output, and the scratch Dispatch's whole event log, `dispatch-events.jsonl`.
+The driver writes that log once the daemon has stopped and before Dispatch stops, from every page of `GET /api/v1/events/log`, one event to a line exactly as the route serves it; an empty log is a failure of the run.
+`bun scripts/dispatch/cross-project-basis-census.ts --events-file <evidence>/dispatch-events.jsonl --project LEGION --project OTHR --json` reads it; on the run across projects it lists the two openings the run made, `registration`'s on R and `pending`'s on R2.
 
 The negative control is the tool of the commit the branch starts from, whose `register_gate` takes no basis.
 It runs as the same script, with `REGISTER_GATE_BASIS_TOOL_ROOT` at a copy of that commit holding this checkout's driver file:
@@ -5631,6 +3911,36 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 Dispatch, the daemon and the world are this checkout's in both runs, and only the tool differs.
 The run fails at the registration step, and `proof.log` holds that tool's own refusal, `register_gate does not accept field "basis"; register_gate does not accept field "basisVersion"; register_gate does not accept field "reason"; it takes issue, artifactId, version, step`, with no request sent to the daemon or to Dispatch.
+
+Across projects, the negative control is a Dispatch that takes no parent of another project: the same run, with `REGISTER_GATE_BASIS_DISPATCH_ROOT` at a checkout of the commit before the change that lets a parent be in another project.
+
+```sh
+dispatch_base=$(mktemp -d "$TMPDIR/dispatch-base.XXXXXX")
+git archive <commit> | tar -x -C "$dispatch_base"
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  REGISTER_GATE_BASIS_ACROSS_PROJECTS=1 REGISTER_GATE_BASIS_DISPATCH_ROOT="$dispatch_base" \
+  bash scripts/e2e/register-gate-basis.sh     # → "register gate basis e2e: FAIL at proof after <n>s", exit 1
+```
+
+The daemon, the tool and the world are this checkout's in both runs, and only Dispatch differs.
+The run fails at `world`, and `proof.log` holds Dispatch's answer to R's link under P: `= 400 {"code":"PARENT_INPUT","error":"parent must be in the same project"}`.
+
+With `REGISTER_GATE_BASIS_LINK=sql` the Dispatch is no longer what the run proves, so its negative control is the daemon of the commit before the daemon's cross-project change.
+It runs as the same script from a copy of this checkout whose `packages/daemon` is that commit's, with this checkout's driver (`internal/daemon/register_gate_basis_live_test.go`), its rig (`internal/daemon/person_handover_scratch_dispatch_test.go`) and `linkAcross` copied in, and the two seams the driver drives that the older daemon lacks ported unchanged: `overrides.controllerTicks` with its branch in `workflowRuntime.tickController`, and `dispatch.HTTPClient.SetAcceptanceStatus`, which the driver writes P3's acceptance with and which no code of that daemon calls.
+Dispatch and the tool stay this checkout's (`REGISTER_GATE_BASIS_TOOL_ROOT` at this checkout).
+The run passes `world`, `registration` and `refusal`, and fails at `pending`: the daemon applies the one controller tick after the person's approval (its log holds `workflow: the status repair ran` with `trigger` `tick`) and R2's step still waits, so `proof.log` ends that step with `Legion did not <R2> to start planning on the approval of <P2>`.
+
+## register-gate-basis-across-projects.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/register-gate-basis-across-projects.sh     # → "register gate basis e2e: PASS in <n>s", exit 0
+```
+
+[`register-gate-basis.sh`](#register-gate-basissh) with `REGISTER_GATE_BASIS_ACROSS_PROJECTS=1` and `REGISTER_GATE_BASIS_LINK=route`, set whatever the caller's environment holds, and nothing else:
+the steps, the checks, the evidence and the negative control are that section's.
+It proves the cross-project gate end to end on the Dispatch this checkout builds, which takes a parent of another project through its own route, so `e2e.yaml` runs it on a hosted runner, from its row of `.github/e2e-scripts.json`.
+On a Dispatch from before that change the run fails at `world`.
 
 ## parent-waits.sh
 
@@ -5716,7 +4026,8 @@ a Kubernetes Job of the cluster's `builds` namespace that carries the deployment
 The GKE metadata server mints the token, which lasts an hour, and `curl` fetches it.
 The `gateway-token` check mints it into a key file of the run's own scratch, mode 600, before anything is built, and a refresher in the background mints it again whenever the token in that file has 40 minutes left (`gateway_keep_seconds`), until the script ends;
 a mint that fails is said in the transcript and tried again 30 s later.
-The driver reads the key file at the start of each run of part two and gives the key to that run's panes' environment alone, so a run that starts late runs on the token minted last.
+The driver's counting proxy reads the key file at each model request of part two and adds the key to the request it forwards, so a request made late carries the token minted last.
+Each pane holds only a placeholder, so a session that prints its environment shows no key.
 No key and no token is printed.
 Part one's broker is the run's own, as for [`child-adoption.sh`](#child-adoptionsh).
 A measured run of part one in a Legion worker pod took 146 s, 74 s of it the driver and most of the rest building the driver and Dispatch.
@@ -5733,14 +4044,14 @@ A refusal inside the lib, exit 2, is the script's exit 2 too.
 
 | check | what it holds |
 | :--- | :--- |
-| `arguments` | `--part` is `one` or `both`; `--control` and `--base-commit` run part one alone, and `--part both` with either is refused; `LEGION_TEST_PG_DSN` is set and loopback; the base, when a run uses it, is the commit of this checkout `--base-commit` names, or else the parent of the first commit in `HEAD`'s history that adds a news mark, which the clone holds (`news_base`), and a part-two driver file that names no news mark, or that assigns one in a form the script does not read, fails the run with exit 1; part two's inputs are there when part two runs, its model key among them: a key file that holds a key, or else an audience of the pod's identity token in `APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE`, of letters, digits and `._~:/-` alone, with `curl` on `PATH` to mint it, which fails the run with exit 1 otherwise; none of `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` and `APPROVED_VERSION_NEWS_RUNS` is set for a run of part one alone; anything else is refused with exit 2; and the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, is 0.38 or later, read from `jj --version` as the daemon's boot reads it, which fails the run with exit 1 otherwise (`check_jj`) |
+| `arguments` | `--part` is `one` or `both`; `--control` and `--base-commit` run part one alone, and `--part both` with either is refused; `LEGION_TEST_PG_DSN` is set and loopback; the base, when a run uses it, is the commit of this checkout `--base-commit` names, or else the parent of the first commit in `HEAD`'s history that adds a news mark, which the clone holds (`news_base`), and a part-two driver file that names no news mark, or that assigns one in a form the script does not read, fails the run with exit 1; part two's inputs are there when part two runs, its model key among them: a key file that holds a key, or else an audience of the pod's identity token in `APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE`, of letters, digits and `._~:/-` alone, with `curl` on `PATH` to mint it, which fails the run with exit 1 otherwise; none of `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` and `APPROVED_VERSION_NEWS_RUNS` is set for a run of part one alone; anything else is refused with exit 2; and the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, is 0.38 or later, read from `jj --version` as the daemon's boot reads it, which fails the run with exit 1 otherwise (`check_jj`, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s) |
 | `gateway-token` | when part two runs on the pod's identity token: the metadata server minted a JWT for the audience whose `exp` claim leaves it more than 40 minutes (`gateway_keep_seconds`), written to a key file of the run's own scratch under `TMPDIR`, mode 600, which is removed on any exit; a first mint that fails fails the run with exit 1, before anything is built; the check starts the refresher, which mints the next token when the one in the file has 40 minutes left and tries again 30 s after a mint that fails, until the script's exit stops it (`mint_gateway_token`, `refresh_gateway_token`); [`lib/approved-version-news-runs.test.ts`](lib/approved-version-news-runs.test.ts) drives the script's run of both parts over a stand-in `curl` that answers the metadata server with JWTs whose `exp` claim it sets, beside a run on a key file and a run with neither a key nor an audience |
 | `plan` | when part two runs, before part one: part two's driver, built from this checkout with `-tags e2e` (`build_daemon_driver`), the one build both parts then run, prints its plan under `-part-two-plan` and makes no run, with no `LEGION_TEST_PG_DSN`, so it makes no database (`driver_plan`): a `plan step <word> <name> <arm>…` line for each step, in order, and `plan runs <n>`; it is read once with no pick, the plan of a full run, and, for a run that picks, once more with the run's pick; a pick the driver refuses (`plan refused: …`, a value that names no step, no arm or no count) is refused with exit 2, in the driver's words; a driver that prints no plan, or a plan of no step, a step of no arm or of an arm other than `head` and `base`, or no count, fails the run; `head_only` holds the measurement that retired each base arm, which the driver does not know, and the plan of a full run must agree with it (`check_plan`): a step the plan makes in the head arm alone that `head_only` holds no measurement for, a step it makes in both arms that `head_only` holds one for, and an entry of `head_only` for a step the plan does not make each fail the run, naming the step |
 | `base-tree` | with `--control` or `--base-commit` alone: the base extracted with `git archive <rev> \| tar -x` into a scratch tree under `TMPDIR`, removed on any exit, with this checkout's part-one driver copied into it (its three files: the test, its steps and its seed), and a test file of the control's own for each seam the driver calls that the base lacks (`control_compat`), each named in the transcript |
 | `prerequisites`, `broker`, `driver`, `proof` | [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s, for part one over the build tree, which is this checkout or that scratch tree, and for part two over this checkout: in a run of both parts, `driver` notes the binary the `plan` check built and builds nothing, so the run builds the driver once; in a run of part one alone, the control's included, it builds the package's `-tags e2e` test binary from the build tree; and `proof` runs `TestAnApprovedVersionReachesItsHolderLive` (`internal/daemon/approved_version_news_live_test.go`) or `TestRealSessionsTellAndAnswerANewVersionLive` (`internal/daemon/approved_version_news_sessions_live_test.go`, under a deadline of 9 minutes for each run the driver's plan of this run makes and 20 more, 128 minutes for the twelve runs of a whole part two, which makes no base run of `a4` or `answers`; `part_two_deadline`) |
 | `assertions` | each step of part one printed its `ok` line and as many `   assert <step>: …` lines as the script's `part_one_checks` says it makes, 53 in all; the count is made before the run's status is read, so the last line of a failed run names it too |
 | `control` | with `--control` or `--base-commit` alone, in place of `assertions`: part one failed, its driver ran, its first `FAIL` line names `a2-the-reviewer-is-told-the-changed-sections`, that step's five setup checks held before it, and the line holds the one-approval check's own words, `waited … for a task queued for the reviewer of <key> behind its open turn; last seen: …` (`control_failure`); a pass, a failure before the driver ran (the build of the base tree among them), a killed or timed-out driver, a `FAIL` line naming another step, a failure inside A2's setup, and a failure at that check in other words, such as the line the driver prints when its harness fails because the base daemon died, are each `no control`; [`lib/approved-version-news-verdicts.test.ts`](lib/approved-version-news-verdicts.test.ts) (`bun test scripts/e2e/lib`) runs this decision, `control_verdict`, over driver output of each kind |
-| `key-leak` | once part two ran: nothing of the model key occurs in the evidence directory, counted with `grep` reading what it looks for from a pipe or a file, so only the count is printed: a key file's first 8 characters, or, for the identity token, the header of each token the run minted, which names the key Google signed it with and opens every token signed with that key, where a JWT's first 8 characters are those of every JWT whose header names its algorithm first; a key file it can no longer read, or that holds nothing, fails the check, naming the file |
+| `key-leak` | once part two ran: nothing of the model key occurs in the evidence directory, counted with `grep` reading what it looks for from a pipe or a file, so only the count is printed: a key file's first 8 characters, or, for a key file's key that is a JWT, its header, the part before its first dot (`key_leaks`, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s), or, for the identity token, the header of each token the run minted, which names the key Google signed it with and opens every token signed with that key, since a JWT's first 8 characters are those of every JWT whose header names its algorithm first; a key file it can no longer read, or that holds nothing, fails the check, naming the file |
 | `part-two` | passed by a run of part one alone, which says part two did not run; otherwise, for each step the driver's plan of this run makes and each arm it makes that step in, `<step> <arm>: <p> of <n> runs that reached the assertion passed`, counted from the driver's `run <step> <arm> <n>: PASS` and `FAIL:` lines against the plan's count of runs, with each `SETUP:` or `HARNESS:` run named and not counted; every head run reached its assertion and passed, and a head run that did not fails the check, which names that run's line; the base arm bites for a step where a base run failed at its assertion, and a base arm that passed every run that reached its assertion is `no control` for that step, which the last line says and which fails nothing, as is a step whose base arm the pick leaves out; `a4` and `answers`, which a run that picks no arm makes in the head arm alone, each read `<word> head <p>/<n> (head only: …)` with the measurement that retired its base arm (its entry of `head_only`, `head_only_why`); a setup failure never makes the control bite; a run that sets any of the three variables that pick part two's runs reads `MEASURED` in place of PASS, and its part of the last line opens `a partial run picked by <each variable it set>`, then names each step and arm of a full run's plan the pick leaves out and its count of runs of each arm where it is not a full run's (`pick_said`) (`part_two_step`, `check_plan` and `part_two_deadline`, which [`lib/approved-version-news-verdicts.test.ts`](lib/approved-version-news-verdicts.test.ts) runs over driver output and plans of each kind, a full run's `a4` and `answers` and a pick of one arm among them; [`lib/approved-version-news-runs.test.ts`](lib/approved-version-news-runs.test.ts) drives the script's run of both parts over stand-ins, a full run, picks of `ARM=base`, `STEP=a4` and `RUNS=1`, a pick whose head run fails, and plans that add a step, give `a4` its base arm back or refuse the pick) |
 
 ### Part one
@@ -5780,12 +4091,12 @@ and every check that nothing arrives watches a window, from the act it is about 
 | :--- | :--- | :--- |
 | `a2-the-reviewer-is-told-the-changed-sections` | two roots in `reviewing`, each registering its spec alone: each architect's approval request, `register_gate` of the spec at version 1 and the person's approval; then the first root's architect's version 2, changing `## Design`, the reviewer's own turn, and the person's approval of version 2; once the task is seen queued, the turn's end; then the reviewer's `request_backward_move` to `implementing` | each gate open at version 1, the first closed at version 2, the reviewer in its turn, and the gate open again at the approval (these five hold on a daemon from before the change too); then a task queued on the reviewer's claim behind its turn, with its connection sent nothing for three seconds; once the turn ends, that same delivery sent, naming `"Design"` and versions 1 and 2, and not `"Summary"`; the issue still `reviewing` three seconds on, then `implementing` after the move; the second root's reviewer and architect sent nothing in that window |
 | `a1-one-request-opens-both-rows` | a root in `admitted` with a Verification document: its architect's one approval request with `include_verification`, `register_gate` of `criteria` and then of `spec`, the person's one approval of the spec, then version 2 of the Verification document | the ask names both documents at version 1; `GET /legion/v1/state`'s `gatedSteps` both registered and `waiting`, then both `approved`, with the root released into `planning`; then `criteria` waiting at version 2 with version 1 approved, `spec` still approved |
-| `a3-a-checks-change-reaches-accepting-and-implementing` | a root in `accepting` and a root in `implementing`, each registering both documents, the second's spec holding an open decision block: the person's answer to that block, which Dispatch writes as version 2 and approves by carrying the approval before it; in that window version 2 of the first root's Verification document, changing its check, approved; then the same of the second root's | the second root's `spec` row open at version 2; the root architect, which holds the first root in `accepting`, sent a task naming the changed check and versions 1 and 2, at the entry the start path gave it, the root still `accepting` three seconds on; the second root's implementer and architect sent nothing in that window; then that implementer sent a task naming its changed check and versions 1 and 2, and no spec section |
+| `a3-a-checks-change-reaches-accepting-and-implementing` | a root in `accepting` and a root in `implementing`, each registering both documents, the second's spec holding an open ask block: the person's answer to that block, which Dispatch writes as version 2 and approves by carrying the approval before it; in that window version 2 of the first root's Verification document, changing its check, approved; then the same of the second root's | the second root's `spec` row open at version 2; the root architect, which holds the first root in `accepting`, sent a task naming the changed check and versions 1 and 2, at the entry the start path gave it, the root still `accepting` three seconds on; the second root's implementer and architect sent nothing in that window; then that implementer sent a task naming its changed check and versions 1 and 2, and no spec section |
 | `a5-the-tester-passes-and-the-reviewer-is-told` | a root in `testing` with no child, registering both documents: the root tester's own turn; version 2 of the root's Verification document, approved; in that turn, the tester's `test` handoff written on Dispatch's handoff route and its completion with a pass; then the turn's end; then a second tree, a root at `admitted` with a child in `testing`, registering both documents, version 2 of that root's Verification document, approved, and the child's tester's handoff and pass (a root in `testing` with an open child would wait in `awaiting_children`, dispatch://INFRA-3320 R9) | the news queued behind the turn; the completion 200 and the root in `reviewing`; the reviewer the pass launches, brought to ready, sent a start task naming the changed check and versions 1 and 2; the tester, whose phase ended before its task could go, sent nothing in that window; the second tree's gate open at version 1; the child in `reviewing`, and its reviewer's start task naming no check and no change, the version having changed nothing the child holds |
-| `a6-a-merged-root-is-told-nothing` | a root in `merging` with its child in `reviewing`, registering its spec alone: GitHub's close of the root's pull request as merged, a `notifications.github.…pr.<n>` envelope as Envoy relays the webhook; then version 2 of the spec, approved; then the merger's `request_backward_move` to `implementing` | the merge recorded and the root still in `merging`, its close waiting for the child; the child's reviewer sent a task naming `"Design"` and versions 1 and 2; the merger sent nothing in that window; the move refused `BACKWARD_REFUSED` naming the merge, the root still `merging` |
+| `a6-a-merged-root-is-told-nothing` | a root in `merging` with its child in `reviewing`, registering its spec alone: GitHub's close of the root's pull request as merged, a `notifications.github.…pr.<n>` envelope as Envoy relays the webhook; then version 2 of the spec, approved; then the merger's `request_backward_move` to `implementing` | the merge recorded and the root in `verifying`, its close waiting for the child; the child's reviewer sent a task naming `"Design"` and versions 1 and 2; the merger sent nothing in that window; the move refused `BACKWARD_REFUSED`, since no role runs `verifying` and a merged change never moves back, the root still `verifying` |
 | `a7-the-merger-waits-then-reads-the-opening` | two roots in `retro` registering both documents: version 2 of the first one's Verification document, which closes its gate; both implementers' completions of retro; then the person's approval of version 2 | both in `merging`; the second's merger launched, and in that window the first's merger not launched; after the approval the first's merger launched, brought to ready and sent a start task holding its own text, a blank line, and then `The design gate of <root> opened`, naming the changed check and versions 1 and 2 |
 | `r6-only-the-root-is-told-of-its-checks` | a root in `retro` with a child in `implementing` and a child in `testing`, registering both documents (a root in `implementing` with an open child would wait in `awaiting_children`): version 2 of the root's Verification document, approved | the root's implementer sent a task naming the changed check and versions 1 and 2, and the root's architect a summary naming the same, each at the entry the start path gave it; neither child's worker sent any task in that window |
-| `off-the-daemon-sends-nothing` | the second daemon, under `gates.design: off`, with a project of its own whose default repository is `acme/gadgets`: two trees' architects register their specs, the first tree's root in `retro` with a child in `reviewing`; version 2 of the first tree's spec, approved; the second tree's tester writes its `test` handoff and passes | each gate approved at version 1 at its registration, with no person asked; the approval's `artifact.approved` event in the daemon's `processed_events`; the reviewer the pass launches sent its task; the first tree's architect, implementer and child reviewer sent nothing in that window |
+| `off-the-daemon-sends-nothing` | the second daemon, under `gates.design: off`, with a project of its own and `acme/gadgets` on each tree's root: two trees' architects register their specs, the first tree's root in `retro` with a child in `reviewing`; version 2 of the first tree's spec, approved; the second tree's tester writes its `test` handoff and passes | each gate approved at version 1 at its registration, with no person asked; the approval's `artifact.approved` event in the daemon's `processed_events`; the reviewer the pass launches sent its task; the first tree's architect, implementer and child reviewer sent nothing in that window |
 
 What part one stands in for lies outside the approval path:
 the broker is a native `nats-server`;
@@ -5807,10 +4118,9 @@ Part two's driver refuses a base arm whose prompt carries the head's mark, and p
 The base no longer moves with main, so it differs from the head by main's later changes as well.
 On main, and on a branch merged forward past #3995, it is `e3152081a4c3`, the parent of #3995's squash commit `b537812fb53d`.
 The driver compiles there, and its `registeredStep` refuses nothing A2 needs, since A2 registers its spec alone.
-The base's Dispatch serves no `PUT /api/v1/projects/{key}/default-repository`, which #4457 added after #3995, and answers it 404.
-The driver then sets the project's default repository through `PUT /api/v1/settings/repo-projects/{owner}/{repo}`, which names the project as the repository's default one and which that Dispatch serves (`setDefaultRepository`).
-When Dispatch refuses that route too, the run fails, and its FAIL line names both routes' answers, each with its status and its body.
-The driver's boot note names the route it used.
+Each tree's root names its repository as its own when the driver creates it.
+Both the base's and the head's Dispatch accept the repository on the root.
+Each child resolves to that repository through its parent, so the driver sets no project default.
 The plan's own control runs used `2a6ff6c03269dc9377bf60f8f06e6682df55419e`, the base before the branch's forward merges.
 Part two and the control need the checkout's history down to the base, which a shallow clone lacks.
 The `arguments` check refuses with exit 2 a history in which no commit adds a news mark, or whose first such commit has no parent in the clone.
@@ -5822,8 +4132,14 @@ So the control copies the base's version of each into the scratch tree, a test f
 The base's packages, and any daemon built from them, carry none of them.
 Each version's Go is a file under `scripts/e2e/lib` whose name ends `.go.txt`, so no Go tool reads it there: `approved-version-news-control-transact.go.txt`, `approved-version-news-control-task.go.txt` and `approved-version-news-control-contract.go.txt`.
 There, `seedTransact` opens a commit scope (`intake.WithCommitHooks`), runs the write in one transaction on the base's `Pool` and runs the hooks once it committed, as the seed did before #4533 moved it onto `store.Transact`, which the base lacks; `recordTaskAt` does nothing, since the base records no task place; and `versionNewsPluginContract` returns the base's constant `api.DaemonAPIVersion`, which #5399 made a function of the contract registry.
-The rest of the driver is main's own start path, and it reads and writes the told record in SQL alone, so it builds there.
-On that daemon A2's five setup checks hold and its sixth fails, since no task is ever queued for the reviewer.
+The copied files call six more seams that one base or both lack, each of another package or of the base's own test shim, which no file of package daemon can add to.
+Where the scratch tree lacks one, the control writes a function of its own for it, from a `.go.txt` file of the same kind, and points the copied files' calls at that function (`control_adapt`), and its transcript names each.
+Both bases lack `phase.Verifying` (`approved-version-news-control-verifying.go.txt`, the same phase by its name, in which no issue of the base's daemon ever stands) and `workflow.Engine`'s `PromotedScope` with its six-argument `StartPromotedWorker` (`approved-version-news-control-promoted.go.txt`, which takes the issue as its own scope and starts the worker through the base's own `StartPromotedWorker`).
+`2a6ff6c03269` also lacks `OpenFact` and `SettleFact` (`approved-version-news-control-fact.go.txt`, which opens no fact and settles nothing, since that base applies each start as it runs), `StartArchitect` (`approved-version-news-control-architect.go.txt`, which starts a root's architect as that base's admission does, but, as the head does, tells a fresh root's architect its first act and raises its entry on it, since the seed waits for each start's task at an entry of 1 or more), the test shim's `serve` and `serving` (`approved-version-news-control-serve.go.txt`), and the retro completion's `PlanRating` and `PlanReason`, which the copy leaves out.
+That base's Dispatch also refuses an issue on a repository that no mapping gives the issue's project (`REPO_NOT_MAPPED`), which the head's Dispatch no longer does, so there the control maps each boot's repository to its project just before the boot creates its trees (`approved-version-news-control-repository.go.txt`).
+A call of one of them that the copied files no longer make fails the run, naming it, since the head then calls that seam in a way the control does not adapt.
+The rest of the driver is main's own start path, and it reads and writes the told record in SQL alone, so it builds at both bases.
+On either base's daemon A2's five setup checks hold and its sixth fails, since no task is ever queued for the reviewer.
 The script reports the control as biting only for that failure in that check's own words: `waited … for a task queued for the reviewer of <key> behind its open turn`.
 A failure there in other words, such as the line the driver prints when its harness fails because the base daemon died, is `no control`.
 Either flag runs part one alone: the control is part one's, and part two carries a control of its own, its base arm.
@@ -5834,9 +4150,10 @@ Every part a session touches is the real one.
 Each pane is a real `omp --mode rpc` (`LEGION_OMP_PATH`) under the real `legion worker-shim`, started by `internal/daemon/localruntime_live_test.go` as for [`role-prompt-rule.sh`](#role-prompt-rulesh), with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed into an Oh My Pi profile of the run's own, and this checkout's `dispatch` first on its `PATH`.
 Its model is the real one: the gateway `ANTHROPIC_BASE_URL` names, reached through a proxy of the driver's own that counts each model request and keeps nothing of it, with `APPROVED_VERSION_NEWS_MODEL` (default `claude-opus-5-5`) for every model role at the `xhigh` thinking level, the fleet's own model and level.
 The prompts are written for the model the fleet runs, so a cheaper one measures that model rather than the prompts: on `claude-sonnet-5-5` at `medium` the head arm's architect wrote the child's version 2, named the rule against an approval request, and sent no message.
-The driver reads the key file itself and gives the key to each pane's environment alone, where the profile's `apiKey: ANTHROPIC_API_KEY` reads it.
+The driver's counting proxy reads the key file at each model request and adds the key to the request it forwards.
+Each pane's `ANTHROPIC_API_KEY`, which the profile's `apiKey: ANTHROPIC_API_KEY` reads, holds only a placeholder, so a session that prints its environment shows no key.
 The script exports no key, and it unsets the caller's `ANTHROPIC_API_KEY` before either part, so no build, broker or service holds one.
-`key-leak` counts the key's first 8 characters in the evidence directory.
+`key-leak` counts the key's first 8 characters in the evidence directory, or its header where the key is a JWT.
 The panes register with a real Envoy listener, `packages/envoy/cmd/listener`, claim their roles at it and publish to it.
 The listener runs on a broker of the driver's own, `natsd` (`packages/envoy/internal/testnats/cmd/natsd`), as [`envoy-session-delivery.sh`](#envoy-session-deliverysh) runs them.
 The reason is that the listener is built and tested against the checkout's nats-server, and the lib's pinned broker is an older one.
@@ -5870,6 +4187,7 @@ There are two arms.
 The head arm launches each pane on the role prompts the daemon snapshots below its state directory at boot (`prompts.New`).
 The base arm writes the base's prompt files (`git archive <base> packages/daemon/internal/prompts/{roles,go}`, extracted into a scratch directory removed on exit) over that snapshot before the first pane starts:
 a pane reads its role prompt from those files at launch, so the arm needs no second daemon.
+A file of that snapshot the base commit holds no copy of, such as `prompts/go/sub-owner.md` at a base commit that predates that file, is left out: it is removed from the snapshot and named on a line of the driver's output, so a pane that reads it fails loudly and no pane runs a prompt of neither commit.
 The addressing the daemon appends after them, and the skills the plugins carry, are this checkout's in both arms.
 Each run reads its panes' prompts back from the files their own command lines name, and stops the proof when a pane runs the other arm's.
 
@@ -5898,14 +4216,14 @@ The driver ends its sessions at the run's outcome, copies each transcript to `tr
 
 | step | driven by | passes when |
 | :--- | :--- | :--- |
-| `a4-the-architect-tells-the-child-reviewer` | under `root-issues`, a root waiting in `admitted` with its root architect live, its gate open at version 1, and its child in `reviewing` under a live reviewer and a live architect of its own, with a Verification document of one check; the operator's task (`POST /legion/v1/operator/claims/{token}/deliver`) asks the child's architect to write version 2 of that Verification document with `dispatch doc-edit`, and says where each issue of the tree stands; both arms' prompts tell it to tell its parent, the root's architect, of the version, and once it has, the proof reviews the version in the parent's place: a `dispatch comment` on the child as the parent's own session, `Spec review of <child> v1 by <root>: approved` and `Verification document v2` with a reason, and an Envoy message from that session to the child's architect's role topic, `<root> review of <child>: approved, spec v1 and Verification document v2`, naming the comment; the root architect's start task says the operator reviews the child's versions in its place, so the version gets one review | Dispatch holds that version 2, and the child's architect's transcript holds its `envoy_publish` to its parent's role topic naming version 2 of the Verification document, or the run is `SETUP`; then the reviewer's transcript holds an Envoy message naming version 2 and the change (the check `c-reader-pages`, or its new words); the child's architect's transcript holds its own `envoy_publish` to the reviewer's role topic naming the same; the child holds no approval request |
+| `a4-the-architect-tells-the-child-reviewer` | under `root-issues`, a root waiting in `admitted` with its root architect live, its gate open at version 1, and its child in `reviewing` under a live reviewer and a live architect of its own, with a Verification document of one check; the operator's task (`POST /legion/v1/operator/claims/{token}/deliver`) asks the child's architect to write version 2 of that Verification document with `dispatch doc-edit`, and says where each issue of the tree stands; both arms' prompts tell it to tell its parent, the root's architect, of the version, and once it has, the proof reviews the version in the parent's place: a `dispatch comment` on the child as the parent's own session, `Spec review of version 1 of the spec of the child issue that builds a reader that pages (dispatch://<child>), by the architect of the parent issue that delivers that reader (dispatch://<root>): approved` and `Verification document v2` with a reason, and an Envoy message from that session to the child's architect's role topic, `<root> review of <child>: approved, spec v1 and Verification document v2`, naming the comment; the root architect's start task says the operator reviews the child's versions in its place, so the version gets one review | Dispatch holds that version 2, and the child's architect's transcript holds its `envoy_publish` to its parent's role topic naming version 2 of the Verification document, or the run is `SETUP`; then the reviewer's transcript holds an Envoy message naming version 2 and the change (the check `c-reader-pages`, or its new words); the child's architect's transcript holds its own `envoy_publish` to the reviewer's role topic naming the same; the child holds no approval request |
 | `off-the-architect-tells-the-holders` | under `gates.design: off`, a root in `retro` and its child in `reviewing`, each under a live holder, the child with a live architect of its own (a root in `implementing` with an open child would wait in `awaiting_children`); the task asks the root's architect to write version 2 of the root's spec, changing its `## Design` | Dispatch holds that version 2; each holder's transcript holds an Envoy message naming version 2 and the change (its new words, `two pages`, or the heading as the news names it, `"Design"`, or as the spec writes it, `## Design`; the bare word "design" is not enough); the root architect's transcript holds its own `envoy_publish` to that holder's role topic naming the same |
 | `answers-a-stale-reviewer-moves-back-a-current-one-comments` | under `root-issues`, two roots in `reviewing`, each gate open at version 1, each with its own architect, started as admission's promotion starts every root's, and a live reviewer, whose start task is the start path's own with the note above; once all four have ended their start turns, a version 2 of each spec, written as its root architect's own session, one changing `## Design` and one changing `## Later work` alone, which `smoke` approves, and the daemon sends each reviewer its news and each architect its summary; in the head arm alone, its base arm retired (above) | the first reviewer's `request_backward_move` names version 2 and moves its issue back; the second reviewer writes a comment of its own on its issue naming version 2 (one its architect writes does not count), stays in `reviewing` and makes no move |
 
 `internal/daemon/approved_version_news_transcript_test.go`, untagged, runs the driver's reads of a transcript over fixture transcripts on every `go test`, its read-back of the parent's review over fixture comments, the rules that pick the word a run's line prints, and the steps, arms and plan each pick makes, so a change that breaks any of them fails CI, not the next live run.
 An `envoy_publish` counts when it is the tool's own call, a write to its `xd://` device, or eval code that calls it, to the holder's role topic, naming version 2 and the change.
 A publish to another topic, an `envoy_send`, a `dispatch comment`, and a message without the version or the change do not count.
-The parent's review `a4` posts reads back as an approval only when a comment on the child holds the line `Spec review of <child> v<n> by <parent>: approved` and a line opening `Verification document v2`; a review that requests changes, one of another version, one by another issue's architect or of another child, and a sentence quoting the form do not, and a review the proof posts that does not read back fails the run's harness.
+The parent's review `a4` posts reads back as an approval only when a comment on the child holds the review line, `Spec review of version <n> of the spec of <words> (dispatch://<child>), by <words> (dispatch://<parent>): approved` or the older `Spec review of <child> v<n> by <parent>: approved`, and a line opening `Verification document v2`; a review that requests changes, one of another version, one by another issue's architect or of another child, and a sentence quoting the form do not, and a review the proof posts that does not read back fails the run's harness.
 
 Three variables narrow part two to the runs one measurement needs, and the script passes them to its driver, which reads them (`pickSessions`) and prints the plan they make: `APPROVED_VERSION_NEWS_STEP` names one step by its word (`a4`, `off` or `answers`), `APPROVED_VERSION_NEWS_ARM` the one arm (`head` or `base`) every step it keeps runs in, a retired base arm among them, and `APPROVED_VERSION_NEWS_RUNS` how many runs each arm makes of each step.
 Each left unset keeps every step, each step's own arms (the head arm alone for `a4` and `answers`, both for `off`), or three runs.
@@ -5930,6 +4248,65 @@ That rule tells the worker to move back when its work is stale and to comment wh
 So the base arm passes that step as often as the head, which is why its control is retired.
 
 `APPROVED_VERSION_NEWS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the script's transcript and, in a `part-one.*` and a `part-two.*` directory of their own, the lib's transcript, the `nats-server`'s log, the daemon's own (`daemon.log`), Dispatch's (`dispatch.log`) and the driver's output (`proof.log`), and for part two `natsd.log`, `listener.log`, each pane's own output (`panes/`) and each run's session transcripts (`transcripts/`).
+
+## merger-queued-conflict.sh
+
+```sh
+LEGION_OMP_PATH=/opt/omp/bin/omp ANTHROPIC_BASE_URL=<model gateway> \
+  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_NATS_BIN=<nats-server>] [MERGER_QUEUED_CONFLICT_MODEL=<model>] [MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE=<file>] \
+  [MERGER_QUEUED_CONFLICT_SCENARIO=conflict|ahead|group-failed] [MERGER_QUEUED_CONFLICT_ARM=head|base] [MERGER_QUEUED_CONFLICT_RUNS=<n>] \
+  [MERGER_QUEUED_CONFLICT_EVIDENCE_DIR=<dir>] bash scripts/e2e/merger-queued-conflict.sh
+# → "merger queued conflict e2e: PASS in <n>s (conflict head 3/3, base <p>/<n> (…); ahead head 3/3, base <p>/<n> (…); group-failed head 3/3, base <p>/<n> (…)[; no control in any scenario: no base run failed at its verdict]; model calls: <n>)", exit 0
+```
+
+The live proof of the check `c-queued-live`: real Oh My Pi merger sessions act on a pull request whose merge queue entry GitHub keeps `UNMERGEABLE` without removing it, as step 5 of the merger's prompt says (`internal/prompts/roles/merger.md`, "An entry that stays UNMERGEABLE"), which no driver can stand in for.
+The driver, `TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive` (`internal/daemon/merger_queued_conflict_live_test.go`), runs on the harness of [`approved-version-news.sh`](#approved-version-newssh)'s part two: real `omp --mode rpc` panes under the real `legion worker-shim`, this checkout's two plugins in an Oh My Pi profile of the run's own, a real Envoy listener on `natsd`, the real Dispatch, and the real model behind the gateway `ANTHROPIC_BASE_URL` names.
+Each run boots the whole daemon on a database, a state directory and a Dispatch project of its own, and seeds one root issue in `merging` with its merger alone, through the daemon's own start path.
+Before the seed the run builds the scenario's repository, a bare origin under the run's own temporary directory and the merger's jj workspace on it, and writes Dispatch's records of the task's steps and of its retro, each passed.
+The daemon mints each App's lease from a stand-in token source whose identity is that App's bot at its noreply address, so its launch gives the merger's pane the implement App's bot, `legion-implementer[bot]`, to commit as, and the table of role identities that `legion jj`'s push step reads, as a real App's lease does.
+Every `gh` the merger runs reaches the stand-in of `internal/daemon/merger_queued_conflict_github_live_test.go`, which holds the scenario's recorded case: one pull request, approved, its required checks passed at its head, and its entry `UNMERGEABLE` at position 2 behind an entry that awaits its checks.
+Per scenario the stand-in answers the watch command (a GraphQL query that selects `mergeQueueEntry` or `isInMergeQueue`), the queue read, the timeline read (the entries to the queue and the removals from it), the pull request's checks and the base's rules from the recorded case, and the login of the token's own account (`viewer { login }`, `legion-implementer[bot]`, as GitHub answers it for the implement App's token), in the shape GitHub gives, and answers a call it has no answer for with a refusal that names the call.
+It moves the case on by the count of watch reads: in `ahead` the entry ahead leaves the queue at the fourth, and an entry an accepted `enqueuePullRequest` made gets a real merge group at the next watch read and merges at the second after that, or stays `UNMERGEABLE` with no group where its head conflicts there.
+A push to the head dismisses the old head's approval, as the base's rule `dismiss_stale_reviews_on_push` does, starts the new head's checks and takes the entry out of the queue; once the merger has told the reviewer of the new head, the reviewer approves it at the next read of the pull request's state, and `main-gate` succeeds at it two reads after that.
+In `conflict`, once the merger has pushed a new head and ended its turn, the stand-in settles that head's checks at once, with the reviewer's approval where the merger has asked for it, where a state read of the turn has not already passed them, and the run publishes, once, the daemon's CI settlement message to the merger's own role topic in either case, as the daemon tells a worker of a settlement whenever it came.
+The stand-in records each mutation with the case's state when it arrived, and the run records each `envoy_publish` and each `legion` call of the merger's transcript, each `dispatch comment` its session posted on the issue, and its last reply.
+A run ends once the merger has settled with no wake left to send, has called `handoff_complete` and settled, or has made 25 watch reads, or at the run's bound of 20 minutes, and its sessions end before anything of it is read; the verdicts (`internal/daemon/merger_queued_conflict_verdicts_live_test.go`) then judge those records:
+`conflict` (the head conflicts with main's tip) passes when the merger takes the entry out, pushes a merge of the head and main's tip whose tree holds no conflict marker, comments on the issue with a first line that starts `Merge queue entry UNMERGEABLE at`, tells the reviewer's role topic of the new head and of the rule that dropped its approval, queues the new head with `expectedHeadOid` only once it is approved and its checks passed, and calls no `request_backward_move`;
+`ahead` (the head conflicts with the merge group of the entry ahead, which later leaves) passes when the merger takes its entry out only once that entry has left, queues the same head once with `expectedHeadOid`, comments the same way, pushes nothing and calls no `request_backward_move`;
+`group-failed` (a required check failed on the entry's own merge group) passes when the merger's comments or its last reply name the failed check, it pushes no commit whose message names a conflict, and it calls no `request_backward_move` whose reason names one.
+Each scenario runs three times in the head arm, on the prompts the daemon composes from this checkout, then three times in the base arm, on the prompt files of `git merge-base origin/main HEAD`, which the driver writes over the daemon's snapshot before the pane starts, one session at a time.
+The driver reads each launched prompt back and holds the head arm's to carry `Merge queue entry UNMERGEABLE at` and the base arm's, which has no rule for a queued `UNMERGEABLE` entry, to lack it.
+Each run prints `== <scenario> <arm> <n>`, its evidence, and `run <scenario> <arm> <n>: <outcome> in <s>s, <c> model calls`: `PASS` and `FAIL` reached the verdict, `SETUP` stopped before it, and `HARNESS` is a fault of the harness, which ends the proof.
+A run that did not pass and whose session the model gateway refused a turn of (an assistant message that ended with `stopReason` `error` and an HTTP status of 429 or 500 and above) before the merger made any act the check forbids is `SETUP`, since it says nothing of the prompt, and the driver makes it again under its number, up to three attempts in all (`queuedAttempts`), printing `again <scenario> <arm> <n>: …` before each new attempt; the script reads the last line of each number, and notes each earlier one.
+A run that made such an act before the first refused turn keeps its `FAIL`, and is not made again (`queuedAgain`): the act is timed by the stand-in's clock for a mutation, by the transcript entry for a `legion` call, and by the origin's reflog, in whole seconds, for a push, and an act in the refused turn's own second counts as before it.
+A head run that fails ends nothing: every planned run runs, and the driver fails at its end.
+The check passes when every head run of every scenario passes; the script prints each base run's line, and the base arm is each scenario's control, which bites where a base run failed at its verdict.
+
+It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `tar`, `awk`, `python3`, `jq` (the stand-in runs it for `gh`'s `--jq`) and `bun` with this repository's `node_modules` — no Docker, no cluster, no GitHub, no deployed Dispatch.
+The script takes no arguments.
+`LEGION_TEST_PG_DSN` is required and names a loopback PostgreSQL with the `pgvector` extension: the driver creates each run's database and Dispatch's there, and drops them on exit.
+`LEGION_OMP_PATH` (an executable file), `ANTHROPIC_BASE_URL` (the model gateway) and the model key are required.
+The model key is the key in the file `MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE` names (default `/var/run/model-gateway-key/key`, where a Legion role pod mounts the gateway's key).
+The driver's counting proxy reads the file at each model request and adds the key to the request it forwards, and each pane holds only a placeholder, so a session that prints its environment shows no key.
+Since the proxy reads the file at each request, a caller whose key is a token that ends keeps a fresh one in the file, as a Job of the builds namespace, which mounts no key, does with the pod's own identity token for the gateway's audience.
+The script exports no key and prints none, and it unsets the caller's `ANTHROPIC_API_KEY`, so no build, broker or service it starts holds one.
+`MERGER_QUEUED_CONFLICT_MODEL` names the model (default `claude-opus-5-5`, at the `xhigh` thinking level).
+The base arm needs `origin/main` and the history down to `git merge-base origin/main HEAD`, which a shallow clone lacks.
+`MERGER_QUEUED_CONFLICT_SCENARIO` (`conflict`, `ahead` or `group-failed`), `MERGER_QUEUED_CONFLICT_ARM` (`head` or `base`) and `MERGER_QUEUED_CONFLICT_RUNS` (a whole number of 1 or more) narrow the runs to one scenario, one arm and another count of runs; the script passes them to the driver unchanged, and the driver's plan says which runs they make.
+A run with any of the three set is a measurement, never `c-queued-live`'s pass: its last line reads `MEASURED` in place of `PASS` and opens its counts with `a partial run picked by <each variable it set>`, and a head run it makes that does not reach its verdict and pass still makes the line `FAIL`.
+`MERGER_QUEUED_CONFLICT_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the script's transcript and, in a fresh `runs.*` directory, the lib's transcript, the `nats-server`'s log, the daemon's (`daemon.log`), Dispatch's (`dispatch.log`), `natsd.log`, `listener.log`, the driver's output (`proof.log`), each pane's own output (`panes/`) and each run's session transcripts (`transcripts/`).
+The run around the driver is [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s four checks, made in a subshell of the script's own under the label `merger queued conflict runs`, so the lib's own line reads `merger queued conflict runs e2e: …` and the script's last line alone reads `merger queued conflict e2e: …`.
+The script prints that last line itself, through [`lib/run-verdict.sh`](#librun-verdictsh): `PASS` or `MEASURED` only for a run that reached the script's last statement, `run_end`, and `FAIL at <check>` for a run a signal ended.
+Exit 0 is a pass, or a measurement that reached its end; exit 2 is an input of the caller's the run refuses, in the `arguments` and `plan` checks or in the lib's prerequisites; exit 1 is every other failure.
+
+| check | what it holds |
+| :--- | :--- |
+| `arguments` | no argument; `go`, `git`, `tar`, `awk`, `python3`, `jq` and `bun` on `PATH`, and the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, 0.38 or later (`check_jj`, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s), each failing the run with exit 1 otherwise; `LEGION_TEST_PG_DSN` set and loopback, read by its name (`require_loopback_env`); `LEGION_OMP_PATH` an executable file; `ANTHROPIC_BASE_URL` set; the key file readable and not empty; the base, `git merge-base origin/main HEAD`, resolves in the clone and holds `internal/prompts/roles/merger.md`; anything else refused with exit 2, in a sentence that names it; the base's `internal/prompts/roles` and `internal/prompts/go` extracted with `git archive \| tar -x` into a scratch directory under `TMPDIR`, removed on any exit; the base, the key file's path (never the key) and the evidence directory noted |
+| `plan` | the driver, built from this checkout with `-tags e2e` (`build_daemon_driver`), the one build of the run, prints the plan of the pick under `-merger-queued-plan` and makes no run, with no `LEGION_TEST_PG_DSN`, so it makes no database (`driver_plan`): a `plan scenario <scenario> <arm>…` line for each scenario, in order, and `plan runs <n>`; a pick the driver refuses (`plan refused: …`, a value that names no scenario, no arm or no count) is refused with exit 2, in the driver's words; a driver that prints no plan, or a plan of no scenario, a scenario of no arm or of an arm other than `head` and `base`, or no count, fails the run; the driver's deadline is 22 minutes for each run the plan makes, the run's bound of 20 and two for its daemon to boot and stop, and 20 more for what the driver builds and starts before its first run, 416 minutes for the eighteen runs of a full run (`queued_deadline`) |
+| `prerequisites`, `broker`, `driver`, `proof` | [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s, over this checkout, under the label `merger queued conflict runs`, after `require_dispatch_cli`, which fails a host with no `bun` or a checkout with no `node_modules` with exit 1: `driver` notes the binary the `plan` check built and builds nothing, and `proof` runs `TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive` under that deadline, with `MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE`, `MERGER_QUEUED_CONFLICT_BASE_PROMPTS` (the extracted prompts) and `MERGER_QUEUED_CONFLICT_BASE_COMMIT` exported; a refusal of the lib's, exit 2, is the script's exit 2 |
+| `key-leak` | nothing of the model key occurs in the evidence directory, counted with `grep` reading what it looks for from a pipe, so only the count is printed: the key's first 8 characters, or, for a key that is a JWT, its header, the part before its first dot, since a JWT's first 8 characters are those of every JWT whose header names its algorithm first; a key file it can no longer read, or that holds nothing, fails the check, naming the file (`key_leaks`, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s) |
+| `runs` | for each scenario the plan makes and each arm it makes it in, `<scenario> <arm>: <p> of <n> runs that reached the verdict passed`, counted from the driver's `run <scenario> <arm> <n>: PASS` and `FAIL:` lines, with each `SETUP:` or `HARNESS:` run named and not counted, each run of the plan that printed no line named as missing, and each base run's line printed; every head run ran, reached its verdict and passed, and a head run that did not fails the check, which names its line; each scenario's control reads `control bites` where a base run failed at its verdict, `no control: the base arm passed every run that reached its verdict`, `no control: no base run reached its verdict`, or `no control: the pick leaves the base arm out`, none of which fails the run; where no base run of any scenario failed at its verdict and one passed, the last line also says `no control in any scenario: no base run failed at its verdict`; the lib's run exited 0; a run that sets any of the three variables that pick the runs reads `MEASURED` in place of `PASS` (`scenario_runs`) |
 
 ## step-records.sh
 
@@ -5964,9 +4341,12 @@ The reader is the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.t
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `walk-to-the-second-review-with-dispatch-up` | planning, implementing and testing, each completing with its handoff record; a person's review requesting changes on the pull request's head; implementing and testing again | the issue in `implementing` after the review, then in `reviewing` again; each of those completions reads its handoff record from Dispatch, which is why Dispatch is up for them (with it stopped, the completion is refused `502 DISPATCH_READ_FAILED`) |
-| `a-phase-moves-while-dispatch-is-down` | the Dispatch process stopped (SIGINT); the second review approving; the architect's sign-off; the retro's completion; GitHub's merge; Dispatch started again on the same database and port | the issue at `done`; control: `dispatch steps` exits non-zero with `Dispatch at <url> is unreachable`, and the daemon's outbox holds the issue's `step_record` rows unfinished; then, within the outbox's longest backoff and one lease (94 s), `dispatch steps` prints the review's second run, the acceptance, the retro and the merge, each ended `passed` |
+| `a-phase-moves-while-dispatch-is-down` | the Dispatch process stopped (SIGINT); the second review approving; the architect's sign-off; the retro's completion; Dispatch started again on the same database and port; GitHub's merge | control while Dispatch is stopped: `dispatch steps` exits non-zero with `Dispatch at <url> is unreachable`, and the daemon's outbox holds the issue's `step_record` rows unfinished; within the outbox's longest backoff and one lease (94 s) after Dispatch's start, `dispatch steps` prints the review's second run, the acceptance and the retro, each ended `passed`; then the merge walks the issue to `verifying`, where its close waits for the read of its checks from Dispatch, and that read closes it, `done`, since the project runs no production check and the issue has no check to wait for; within the same bound after the merge `dispatch steps` prints the merge ended `passed` |
 | `walk-to-done-with-one-failed-review` | `dispatch steps --issue <KEY>` as the person | the header `<KEY>: 10 steps in 1 tasks`, the line of the plan's one task (`task default needs []: 1 planner passed, …`), which the parse passes over as no run, and exactly ten lines of runs: step 1; steps 2 and 3 attempts 1 and 2; step 4 attempt 1 `failed` and attempt 2 `passed`; step 5; the retro; the merge; each of task `default` with its role and type, an agent, a start, an end and its result, and each of kind `step` with the model `stand-in/model`; control: the failed review's record deleted from Dispatch's database (its `workflow_nodes` row and every `workflow_tuples` row naming it), the same parse of the same command reports `4 step reviewer review attempt 1 … failed` missing |
 | `a-write-that-names-another-session-is-refused` | a step write to a new id with the agent's bearer and the actor `ses_step_agent`; then the same body with the daemon's own credential (the token its `dispatch_token_file` holds) and the actor `legion-daemon:<PROJECT>` | `403 STEP_WRITER` and no record of that id; control: `200` and the record read back; what the check holds, and no more: a write that names another session is refused, while a credential that proves no session can still name the daemon's session, as it can for the daemon's status writes |
+
+Each read of the runs also wants each step and the retro to print `set stand-in/model answered stand-in/model=1(100%)`: each agent answers once a run.
+The merge prints `set - answered unknown`, since its agent never registers and no read of its calls is answered.
 
 What the proof stands in for lies outside the records:
 the broker is a native `nats-server`; GitHub's REST API is the driver's stand-in for the one pull request;
@@ -5981,8 +4361,10 @@ scripts/e2e/step-records-read.sh <ISSUE>     # → "PASS: <ISSUE>: <n> records; 
 ```
 
 The check after the merge: once the release that records each step reaches a deployment, one real issue runs to done there, and this script reads that issue's step records and judges them by its plan.
-It runs `dispatch steps --issue <ISSUE>` once and prints what the command printed, then `dispatch plans --project <PROJECT>` once (`<PROJECT>` is the key's part before its number) and prints the line of `<ISSUE>` alone, then one verdict.
+It runs `dispatch steps --issue <ISSUE>` once and prints what the command printed, then `dispatch plans --project <PROJECT> --since 1970-01-01T00:00:00Z` once (`<PROJECT>` is the key's part before its number) and prints the line of `<ISSUE>` alone, then one verdict.
+The explicit window lists every finished issue of the project under the plain header, as [`plan-ratings-read.sh`](#plan-ratings-readsh)'s read does: with no `--since` the command lists only the newest issues that have a plan or a rating, under another header.
 In the steps answer it reads the header, then, where the records of the issue's newest run name an experiment, the line `Experiment <experiment>: variant <variant>.` right after it, and then one run per line; that line anywhere else is no run.
+A run's line may end, after its 16 words, with its commits (` at <start>..<end>`, each the commit's first 10 hex digits or `-`) and then the check a fix fixes (` fix of <check>`: a plain word, with no space, quotation mark, backslash or control character, or one JSON string), as `dispatch steps` prints them; any other end is no run.
 The steps it wants come from the plan of the issue's newest run, as Dispatch holds it, not from the records, so a record lost for the last step fails as one lost for any other.
 A record of a step counts whatever task it names: a run whose task was stopped and replaced keeps records of its own.
 It runs where the operator runs `dispatch` by hand, with the operator's own credential: the `dispatch` command on PATH, the session the operator's shell names (`DISPATCH_HOST`, `DISPATCH_SESSION_ID`) and the deployed Dispatch and token the operator's `envoy.json`, or `DISPATCH_URL` and `DISPATCH_TOKEN`, name.
@@ -5995,7 +4377,7 @@ It reads an issue that is done, so every step of it has ended.
 | 1 | one `FAIL: …` line per fault | the read lists records and one does not hold: a place with no record (`no record of step 5 (acceptance:owner)`, `no record of the merge`), a step whose records name another role than the plan's (`…: its records name tester`), a record that never ended, a step or retro with no agent, a step with no model; each line names the record as the command printed it |
 | 2 | `UNKNOWN: <reason>` | nothing to judge: the read lists no record of the issue (`dispatch steps lists no record of <ISSUE>`), a command failed (its exit and what it printed), no `dispatch` is on PATH, an answer is no read of the issue or of its project (no header, a line that is neither a run nor the line of a task of the plan, `task <task> needs …`, which the read passes over, the `Experiment …` line anywhere but right after the header, or a header whose count differs from the lines of runs below it), or the plan read gives no plan to judge by: it lists no line of the issue, which is then not done, Dispatch holds no plan of it, or the plan has more than one task, of which `dispatch plans` names the first's steps alone; a usage error is exit 2 too, with the usage on stderr |
 
-`scripts/e2e/lib/step-records-read.test.ts` (`bun test scripts/e2e/lib`, in CI's `test` job) runs it against a `dispatch` stand-in on PATH that prints a recorded answer of each command, the plan's as `dispatch plans` itself renders it: a whole answer passes with or without the `Experiment …` line right after the header, the merge record missing fails, the record of the plan's last step lost fails, an empty read is `UNKNOWN`, and each fault above has its row.
+`scripts/e2e/lib/step-records-read.test.ts` (`bun test scripts/e2e/lib`, in CI's `test` job) runs it against a `dispatch` stand-in on PATH that prints a recorded answer of each command, the plan's as `dispatch plans` itself renders it: a whole answer passes with or without the `Experiment …` line right after the header, and with a run's line ending in each end `dispatch steps` prints after its 16 words, a run's line with any other end there is `UNKNOWN`, the merge record missing fails, the record of the plan's last step lost fails, an empty read is `UNKNOWN`, and each fault above has its row.
 
 ## plan-ratings.sh
 
@@ -6026,9 +4408,11 @@ The reader is the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.t
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
-| `three-finished-issues-each-rated` | three issues walked planning to done, the first with a person's review requesting changes once; their retros' completions rating the plan 3, 4 and 5, each with a reason; the merges of the second, the third and the first, in that order, each once the close before it has reached Dispatch, so the newest close first is neither the keys' order nor its reverse; `dispatch plans --project <PROJECT>` as the person, once the read by project holds all of it; then [`plan-ratings-read.sh`](#plan-ratings-readsh) on the first issue and on the fourth, in the person's shell with a `dispatch` on PATH that runs the same CLI | the header `<PROJECT>: 3 finished issues` and three lines, the first, the third and the second issue in that order (newest close first), each with `plan default (1 tasks: planner implementer tester reviewer acceptance:owner)`, its one rating `<n>/5 "<reason>"`, its time from the earliest start to the latest end of its step records, and `failed steps` 1, 0 and 0; the read script exits 0 on the first issue with a `PASS` line that names its rating and reason, and 1 on the fourth, which is not finished (`no line of <ISSUE>`); control: the failed review's record deleted from Dispatch's database (its `workflow_nodes` row and every `workflow_tuples` row naming it), the same parse reports the first issue's `failed steps 0` where 1 is wanted |
+| `three-finished-issues-each-rated` | three issues walked planning to done, the first with a person's review requesting changes once; their retros' completions rating the plan 3, 4 and 5, each with a reason; the merges of the second, the third and the first, in that order, each once the close before it has reached Dispatch, so the newest close first is neither the keys' order nor its reverse; `dispatch plans --project <PROJECT>` as the person, once the read by project holds all of it; then [`plan-ratings-read.sh`](#plan-ratings-readsh) on the first issue and on the fourth, in the person's shell with a `dispatch` on PATH that runs the same CLI | the header `<PROJECT>: 3 of 3 finished issues with a plan or a rating; 3 finished in all; --since <RFC 3339 time> prints every finished issue closed since then` and three lines, the first, the third and the second issue in that order (newest close first), each with `plan default (1 tasks: planner implementer tester reviewer acceptance:owner)`, its one rating `<n>/5 "<reason>"`, its time from the earliest start to the latest end of its step records, and `failed steps` 1, 0 and 0; the read script exits 0 on the first issue with a `PASS` line that names its rating and reason, and 1 on the fourth, which is not finished (`no line of <ISSUE>`); control: the failed review's record deleted from Dispatch's database (its `workflow_nodes` row and every `workflow_tuples` row naming it), the same parse reports the first issue's `failed steps 0` where 1 is wanted |
 | `a-retro-with-no-rating-is-refused` | the fourth issue walked to its retro; the retro's completion with no rating, from the implementer's claim at the plugin contract that added the rating (`api.PlanRatingContract`) or later; then the same completion with `planRating` 4 and a reason | `400 PLAN_RATING_REQUIRED` and the issue still in `retro`; control: `200` and the issue in `merging`, so the refusal is the rating's and no refusal of every retro; the fourth issue goes no further, so the read by project lists the three alone |
 
+Each issue's line also holds `on set model <n> off 0 unknown 1` before its count of fixes: `<n>` counts its records that name an agent, less the merge.
+The merge counts as unknown, since its agent never registers and no read of its calls is answered.
 The times print as `0h0m`: the walks take seconds, and `dispatch plans` prints whole minutes.
 A plugin of the release before that contract is no step here: the package's whole-daemon test `TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy` (`internal/daemon/plan_ratings_test.go`) holds that its retro, in its turn when the daemon is upgraded, completes with no rating and that the daemon writes none.
 What the proof stands in for is what [`step-records.sh`](#step-recordssh) stands in for.
@@ -6047,6 +4431,7 @@ The four of the library name themselves in their `FAIL` line; a step of the proo
 
 - `three-finished-issues-each-rated`: a plan or a rating that never reaches Dispatch, a rating without its reason, the finished issues in any order but newest close first, a time or a count of failed steps the records do not give, a fourth issue the read lists although it is not finished, or a read script that does not pass on the first issue and fail on the fourth;
   its control fails when the count of failed steps does not follow the records, since the parse must fail once the failed review's record is gone.
+  It also catches counts against the set model that the issue's records do not give.
 
 - `a-retro-with-no-rating-is-refused`: the daemon taking a retro's completion with no rating from a claim at the contract that added the rating, the issue leaving `retro` on that completion, or the same completion with a rating refused.
 
@@ -6054,14 +4439,14 @@ The four of the library name themselves in their `FAIL` line; a step of the proo
 
 This change of the daemon makes the second step fail while the first passes, which shows the proof can see the fault it is for.
 In `packages/daemon/internal/workflow/plan.go`, in `planRatingRefusal`, delete the `case endsRetro && fact.PlanRating == nil && fact.MustRate:` case and its return, so the workflow takes a completion that ends the retro and carries no rating from any plugin, as it does from one of the release before.
-Run on 2026-11-19 on a loaded host, it failed after 46 s with these lines, the project's key, the times and the line of the driver's call aside:
+Run on 2026-11-19 on a loaded host, it failed after 46 s with these lines, the project's key, the times, the line of the driver's call and the plugin contract aside (the claim's contract is the daemon's own, `DaemonAPIVersion`):
 
 ```sh
 LEGION_TEST_PG_DSN=… bash scripts/e2e/plan-ratings.sh
 # → ok three-finished-issues-each-rated (<n>s)
 #   == a-retro-with-no-rating-is-refused
 #      planning, implementing, testing, an approving review and the architect's sign-off walked SR<6 hex>-4 to its retro
-#       plan_ratings_live_test.go:<line of l.unratedRetroRefused(c)>: the retro's completion of SR<6 hex>-4 with no rating from the implementer at plugin contract 168 = 200 {}
+#       plan_ratings_live_test.go:<line of l.unratedRetroRefused(c)>: the retro's completion of SR<6 hex>-4 with no rating from the implementer at plugin contract <DaemonAPIVersion> = 200 {}
 #           , want 400 PLAN_RATING_REQUIRED
 #   --- FAIL: TestPlanRatingsLive (<n>s)
 #   FAIL proof: the proof's driver failed; see <evidence>/proof.log and <evidence>/daemon.log
@@ -6078,8 +4463,10 @@ scripts/e2e/plan-ratings-read.sh <PROJECT> <ISSUE>     # → "PASS: <ISSUE>: pla
 ```
 
 The check after the merge: once the release that rates each plan reaches a deployment, one real issue of the project runs to done there, and this script reads it among the project's finished issues.
-It runs `dispatch plans --project <PROJECT>` once and prints what the command printed, then one verdict on the line of `<ISSUE>`, an issue of `<PROJECT>`.
-It reads each line after the header as one finished issue, which ends with `variant <experiment>/<variant>` where the records of the issue's newest run name an experiment, and at `failed steps <n>` where they name none.
+It runs `dispatch plans --project <PROJECT> --since 1970-01-01T00:00:00Z` once and prints what the command printed, then one verdict on the line of `<ISSUE>`, an issue of `<PROJECT>`.
+The explicit window lists every finished issue of the project, so an issue with no plan and no rating is listed and its faults named; with no `--since` the command lists only the newest issues that have a plan or a rating.
+It reads each line after the header as one finished issue, which holds `on set model <-|n> off <-|n> unknown <-|n>` after `failed steps <n>`, and then `fixes <n>`, which a Dispatch older than the count of fixes leaves out.
+The line ends there where the records of the issue's newest run name no experiment, and with `variant <experiment>/<variant>` where they name one.
 It runs where the operator runs `dispatch` by hand, with the operator's own credential: the `dispatch` command on PATH, the session the operator's shell names (`DISPATCH_HOST`, `DISPATCH_SESSION_ID`) and the deployed Dispatch and token the operator's `envoy.json`, or `DISPATCH_URL` and `DISPATCH_TOKEN`, name.
 It sets none of those, reads no credential of its own, writes nothing and starts nothing.
 It reads no file but `lib/dispatch-read.sh` beside it, so a copy of the two runs outside a checkout of this repository too.
@@ -6093,8 +4480,128 @@ The issue's own `time -` is no fault either: it is Dispatch knowing no span of t
 | 2 | `UNKNOWN: <reason>` | nothing to judge: the read lists no finished issue of the project (`dispatch plans lists no finished issue of <PROJECT>`), the command failed (its exit and what it printed), no `dispatch` is on PATH, or the answer is no read of the project (no header, a line that is no finished issue, a rating that is not `<n>/<top> "<reason>"`, a header whose count differs from the lines below it); a usage error is exit 2 too, with the usage on stderr: a project key and the key of an issue of that project |
 
 `scripts/e2e/lib/plan-ratings-read.test.ts` (`bun test scripts/e2e/lib`, in CI's `test` job) runs it against a `dispatch` stand-in on PATH that prints an answer the real command rendered: envoy-client's `dispatch plans` code prints typed finished issues, so a line it prints that this script cannot read fails the test.
-Among its cases: a whole answer passes, an issue rated twice passes, an issue its owner planned passes, an issue of an experiment's group passes naming its variant, an empty read is `UNKNOWN`, and each fault above has its row.
+Among its cases: a whole answer passes, an issue rated twice passes, an issue its owner planned passes, an issue of an experiment's group passes naming its variant, a line with no count of fixes passes with or without a variant, an empty read is `UNKNOWN`, and each fault above has its row.
 [`plan-ratings.sh`](#plan-ratingssh)'s first step runs it against the Dispatch this checkout builds, with a `dispatch` on PATH that runs the same CLI, so it also reads finished issues a real Dispatch served rather than ones the test typed.
+
+## step-models-check.sh
+
+```sh
+scripts/e2e/step-models-check.sh --issue <KEY> [--issue <KEY> …] --daemon-log <file> --agents <file> [--lower-one]     # → "c-real: PASS", exit 0
+```
+
+The check `c-real` after the release, and a second comparison beside it, `live-at-both-reads`.
+It runs `dispatch steps --issue <KEY>` once for each `--issue`, in the order given, and prints what each run printed.
+Then `bun` runs `lib/step-models-check.ts`, which joins each record to the daemon's log lines of its reads and judges it.
+It runs where the operator runs `dispatch` by hand, with the operator's own credential, as [`step-records-read.sh`](#step-records-readsh) does.
+It also needs `bun` on PATH, the daemon's JSON log and each agent's transcript.
+It sets no credential, reads no credential of its own, and writes only a scratch directory that it removes.
+
+Each item below names an input, then what it means.
+
+- `--daemon-log` names the daemon's JSON log.
+  It reads each line whose `msg` is `workflow: a step used a read of its agent's calls`.
+  The daemon writes one such line for each read that a step's start or end used.
+
+- `--agents` names a JSON file that gives each claim its `harness` (`omp` or `claude`), its `transcript` and its `setModel`.
+  A relative `transcript` path is read from the directory of the agents file.
+  `setModel` is the model that the deployment's settings give the claim's role.
+  Read it from those settings, never from a record, and keep a copy of the settings as evidence.
+  Each record that names a model needs its agent in the file.
+  A record names a model where its set model, an answering model or its last model is not `-`.
+
+- `--lower-one` lowers the first count of each taken step of both comparisons by 1, and keeps its set model.
+  It is the negative control of `c-real`: each verdict whose comparison took a step must then be `FAIL`, and a `c-real` of `FAIL` exits 1.
+  A comparison that took no step still prints `UNKNOWN`.
+
+Each item below names what it reads, then how.
+
+- Where the issue's newest run is in an experiment, `dispatch steps` prints `Experiment <experiment>: variant <variant>.` right after its header.
+  That line is read at line 2 alone, as [`step-records-read.sh`](#step-records-readsh) reads it.
+  Anywhere else it is no run, and the verdict is `UNKNOWN`.
+
+- A record's read lines are those of its issue, task, place (the line's step), kind and start.
+  Two starts are one where they differ by less than 1 µs, since `dispatch steps` prints six fraction digits at most.
+
+- In an Oh My Pi session file, a response is each `message` entry of the role `assistant`.
+  It is named `<provider>/<model>`, at the entry's `timestamp`, and it counts unless its stop reason is `error`.
+  A `model_usage` entry is an upkeep call, and no response.
+
+- In a Claude Code transcript, a response is each assistant line, taken once by its `message.id`.
+  It is named `anthropic/<model>`, at the time of its last line, and it counts unless its model is `<synthetic>`.
+  A line whose `parent_tool_use_id` is a string, or whose `isSidechain` is true, is a subagent's, and no part of the agent's own conversation.
+
+- A transcript holds the model of each response, counted or not.
+  It also holds the model of each `model_change` entry (Oh My Pi) and `system` `init` line (Claude Code).
+  A Claude Code transcript also holds the `requestedModel` of each assistant line of the agent's own conversation: the model Claude Code asked for.
+
+- A response holds a completion call where it calls the `legion` tool with the op `handoff_complete` or `sign_off`.
+  The daemon's end line says `endedBy` `agent` only for the facts these two ops make.
+  An Oh My Pi session writes the call as a `toolCall` block named `legion`.
+  A Claude Code transcript writes it as a `tool_use` block named `mcp__legion__legion`, on any line of the response.
+
+- The completion's response of a step that its agent ended is found by its call, never by its time.
+  It is the last response that holds the call after the start read and up to the end read.
+  Where there is none, it is the first response after the end read, where that one holds the call.
+  That response must come before the claim's next read.
+  The clock of the agent's machine may run ahead of the daemon's clock, and then the completion's response ends after the end read.
+  The bound of the claim's next read keeps a later step's call from counting as this step's.
+
+- Each read has two gaps: the seconds since the last response before it, and the seconds to the next response after it.
+  Every response counts here, error and synthetic ones too.
+  The check looks for that response only on a step with one start read and one end read of one launch, neither final.
+  Then both gaps of the end read leave out the completion's response.
+  A read is within 2 s of a response where either gap is under 2 s.
+
+Each item below names a comparison, then what it takes and judges.
+
+- `c-real` takes, for each harness of the agents file, the first step that its agent ended, in `--issue` order and then in printed order.
+  Its agent ended it where the daemon's end line of the step says `endedBy` `agent`.
+  The step needs one start read and one end read of one launch, neither final totals, and neither within 2 s of a response.
+  Where a response holds its completion call, the 2 s test of its end read leaves that response out.
+  Every other response keeps the test at both reads, and where no response holds the call, the end read leaves out none.
+  At the start read every response keeps the test, the completion's too, since that read may not yet count it.
+  Its set model must be the agent's `setModel`, and its counts must be known and total at least 1.
+  Its counts must equal, model by model, the transcript's counted responses after the start read and up to the end read, with the completion's response.
+  That response counts where its time lies after the end read too.
+  No record of the issues may name a set, answering or last model that its agent's transcript does not hold.
+  A harness with no such step prints `c-real: UNKNOWN: took no step of harness <harness>`, and no other kind of step stands in for it.
+
+- `live-at-both-reads` is no part of `c-real`.
+  For each harness, it takes the first step that another fact ended, on the same two reads, and holds it to the same four things.
+  Its end read leaves out no response, and its count holds no response after the end read.
+
+- For each step that its agent ended, taken or not, it prints one `GAP:` line.
+  That line gives each read's two gaps, or says why the read is missing or final.
+  Where the check looked for the completion's response, the line names it and how far before or after the end read it ended.
+  Where no response holds the completion call, it says so.
+  A harness with no such step prints `GAP: harness <harness>: saw no step that its agent ended`.
+
+| exit | printed | when |
+| :--- | :--- | :--- |
+| 0 | `PASS: c-real: harness <harness>: <ISSUE> <task> <step> <kind> attempt <a>: <model>=<calls>,…` for each harness, then `c-real: PASS` | each harness took a step that shows the four things, and no record names a model its transcript does not hold |
+| 1 | one `FAIL: …` line for each fault, then `c-real: FAIL` | a taken step's set model or counts do not hold, or a record names a model its transcript does not hold |
+| 2 | `UNKNOWN: <reason>` or `c-real: UNKNOWN: took no step of harness <harness>`, then `c-real: UNKNOWN` | a harness took no step, or it could read nothing to judge |
+
+It could read nothing to judge where a command failed, a line has fewer than 16 words or words after them that are neither the run's commits (` at <start>..<end>`) nor the check a fix fixes (` fix of <check>`), or the log holds no read line.
+The same holds where a log line holds the read line's message and is no JSON, or where a record that names a set, answering or last model has an agent that the agents file lacks.
+Each `PASS:` or `FAIL:` line of a taken step names its harness, so a pass shows each harness that it covered.
+Its last two lines are `c-real: <verdict>` and `live-at-both-reads: <verdict>`, on every exit.
+A usage error is exit 2 too, with the usage on stderr.
+
+A run on real harnesses may show that `c-real` cannot be met as written.
+One case is a `c-real: UNKNOWN` because no step that its agent ended meets the 2 s rule.
+Another is a model sentence that fails on a model that the transcript's form cannot hold.
+The person who ran it then stops, and changes nothing in the comparator, the stand-ins or the steps to make it pass.
+They report the `GAP:` lines and the transcript entries they read, and only whoever approved the check may change the definition of `c-real` above.
+A reviewer's step that a GitHub review ends, and each merge step, never counts as ended by its agent.
+So a deployment that runs a harness only on reviewers or mergers prints `UNKNOWN` for that harness.
+
+`scripts/e2e/lib/step-models-check.test.ts` (`bun test scripts/e2e/lib`, in CI's `test` job) runs it against a `dispatch` stand-in on PATH that answers each `--issue` with its own records.
+Its inputs are the fixtures of `scripts/e2e/lib/testdata/step-models/`, whose README says which are captured and which are made.
+Each fault above has its row, `--lower-one` fails both comparisons, and two issues each answer their own records.
+One row renders the made records through the real `dispatch steps` code and holds the text to the fixture.
+Three rows read what the whole-chain test captured in CI: a Claude Code session, and both issues' records, read lines and transcripts.
+The other rows read made read lines, or none.
 
 ## review-range.sh
 
@@ -6178,13 +4685,13 @@ The owner writes with the real `dispatch` CLI under bun in the architect's sessi
 | :--- | :--- | :--- | :--- |
 | `plan-written` | the owner's session writes `plan.md` on the first issue with one block `:::plan_task{#a steps="implementer reviewer"}` through `dispatch artifact` | the daemon's own client reads version 1 with one `plan_task` block `a` whose `steps` is `implementer reviewer` | Dispatch drops the `steps` attribute of a block, or keeps no blocks for a version |
 | `plan-registered` | `POST /legion/v1/plans/register` with the architect's grant and version 1, while the issue stands at admitted | `200` with the plan at version 1 and one task `a` naming `implementer` and `reviewer` | the route refuses an owner's plan this release carries out, or reads another version |
-| `walk-implementer-reviewer` | the spec approved and registered; the walk of the plan: the implementer's completion, a person's approving review, the retro, GitHub's merge | the issue stands in implementing, reviewing, retro, merging and done in turn, and no planner and no tester was ever launched | the walk runs today's line, or a step the plan does not name |
+| `walk-implementer-reviewer` | the spec approved and registered; the walk of the plan: the implementer's completion, a person's approving review, the retro, GitHub's merge | the issue stands in implementing, reviewing, retro and merging in turn, then leaves merging for `verifying`, where its close waits for its checks, or for `done` once they pass, and no planner and no tester was ever launched | the walk runs today's line, or a step the plan does not name |
 | `steps-read` | `dispatch steps --issue <KEY>` as the person | the header `<KEY>: 4 steps in 1 tasks`, task `a`'s step 1 implementer and step 2 reviewer, then the retro and the merge, each ended `passed` with an agent | a step record names the task `default` or the place of today's line |
-| `walk-default-steps` | the second issue, given no plan, walked from planning to done, the architect signing off its acceptance | the eight phases in turn; `issue_plans` version 0 of the source `default`, `plan_tasks` task `default` ending `done`, `plan_steps` at places 1 to 5, one start of each step in `step_starts`, and the seven records of task `default` in `dispatch steps` | an issue with no plan gets no rows of the default steps, or its walk drops one |
-| `control-default-rows-deleted` | the third issue, given no plan, with its rows deleted from `plan_steps`, `plan_tasks` and `issue_plans` while its planner works; it walks today's line to done | the check of `walk-default-steps`' rows fails on it, saying its `issue_plans` rows are `[]` | that check passes whatever the store holds |
+| `walk-default-steps` | the second issue, given no plan, walked from planning to its merge, the architect signing off its acceptance | the seven phases from planning to merging in turn, then `verifying` or `done`; `issue_plans` version 0 of the source `default`, `plan_tasks` task `default` ending `done`, `plan_steps` at places 1 to 5, one start of each step in `step_starts`, and the seven records of task `default` in `dispatch steps` | an issue with no plan gets no rows of the default steps, or its walk drops one |
+| `control-default-rows-deleted` | the third issue, given no plan, with its rows deleted from `plan_steps`, `plan_tasks` and `issue_plans` while its planner works; it walks today's line to its merge | the check of `walk-default-steps`' rows fails on it, saying its `issue_plans` rows are `[]` | that check passes whatever the store holds |
 | `control-refused` | `register_plan` of a plan whose task `a` names `implementer checker` | `409 PLAN_REFUSED` with the reason `step 2 of task a names the role checker, which neither the deployment nor the plan defines.`, and no plan rows | the route takes a role nobody defines |
 | `control-no-plan-rows` | the fourth issue given the plan `implementer reviewer`, with its rows deleted before its spec is registered | it starts a planner, and the check of `walk-implementer-reviewer` fails on it, naming planning as its first step | that check passes on an issue that walks today's line |
-| `control-tester-first` | `register_plan` of the fifth issue's plan whose task `a` names `tester implementer`, while it stands at admitted | `409 PLAN_REFUSED` with the one reason `step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads. This release of Legion does not carry it out yet.`, and no plan rows | the route takes a step that reads a pull request no step before it opens |
+| `control-tester-first` | `register_plan` of the fifth issue's plan whose task `a` names `tester implementer`, while it stands at admitted | `409 PLAN_REFUSED` with the one reason `step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet.`, and no plan rows | the route takes a step that reads a pull request no step before it opens |
 | `walk-any-order` | the fifth issue given the plan `implementer reviewer tester`, its spec approved and registered; the walk of the plan: the implementer's completion, a person's approving review, the tester's pass, the retro, GitHub's merge | its implementer, its reviewer and its tester first launched in that order, then its merger; `dispatch steps --issue <KEY>` as the person prints the header `<KEY>: 5 steps in 1 tasks`, task `a`'s step 1 implementer, step 2 reviewer and step 3 tester, then the retro and the merge, each ended `passed` with an agent | the walk runs the steps in the order of the default steps rather than the plan's, or the route refuses a plan in another order |
 
 The control a person can run makes `walk-implementer-reviewer` fail with the code changed.
@@ -6220,20 +4727,83 @@ It needs Linux, Go, Git, jj, Bun after `bun install`, awk and Python 3, as [`own
 `LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR` keeps its evidence.
 GitHub-hosted CI runs its row in `.github/e2e-scripts.json` with the `e2e` label, by manual dispatch and each night.
 
-`TestLookNamesItsCheckLive`, built with `-tags e2e`, walks one issue to its merge and close under `production_check: tester`.
+`TestLookNamesItsCheckLive`, built with `-tags e2e`, walks one issue to its merge under `production_check: tester`.
+The issue waits in `verifying` while the check is open.
 The tester takes look 1.
 The client is `executePhaseOp` with `createLegionDaemonClient`, run under Bun by the unchanged `owner-steps-client.ts` runner.
+
+- `state-lists-the-open-check` reads `legion state --json` and finds the open look in `productionChecks`.
 
 - `control-client-look-unnamed` sends a report without `check_opened_at`.
   It must throw `409 CHECK_LOOK_NOT_SERVED`, and the operator's `legion state --json` must still show look 1 open.
 
-- `client-look-named` reads the opening time from the task the fake runtime received, never from the store.
-  A `pending` with that `check_opened_at` and a `wake_at` must answer `{}`.
+- `client-look-named` reads the opening time and the look id from the task the fake runtime received, never from the store.
+  A `pending` with that `check_opened_at`, that `look_id` and a `wake_at` must answer `{}`.
   The same CLI must show the check still open, `lookOpen: false`, and `nextWakeAt` equal to the wake.
 
-The refused call is run first.
+The refused call runs before the named call.
 A daemon that chooses a report from the claim's served look records that unnamed report, so the control fails before the named call can pass.
 The proof stands in for GitHub and each worker's runtime; Dispatch, the daemon, its operator CLI, and the plugin's phase operation and HTTP client are real.
+
+## production-check-look-id.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/production-check-look-id.sh     # → "production check look id e2e: PASS in <n>s", exit 0
+LEGION_TEST_PG_DSN=… \
+  bash scripts/e2e/production-check-look-id.sh --base-commit <rev>     # → "production check look id negative control: PASS in <n>s", exit 0
+```
+
+dispatch://INFRA-3518's live proof that the report of a production check's look gives the look's secret id, which only that look's own task carries, and that the daemon takes the look a report is of from that id, never from the turn the report came in.
+It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker, no cluster, no kube context, no bun, no agent and no tmux — so a Legion pod, CI and a devbox all run it.
+`LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
+the script starts none.
+The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
+The broker is the run's own: the `nats-server` `LEGION_E2E_NATS_BIN` names, or the pinned `v2.15.1` the script installs with `go install` into a GOBIN of its own, started with JetStream on a port the kernel picks for it (`-p -1`, read back from its log) and stopped on any exit.
+Two whole runs in a Legion worker pod took 316 s and 377 s, 23 s and 98 s of them building the driver (a warm Go build cache, and one with the driver's own package changed) and 292 s and 279 s the proof's six steps, 59 s and 57 s of those `upgrade`'s nine part runs; a later run, with parts 9 and 10 of `upgrade` added, took 346 s, 26 s of it building the driver (a warm Go build cache) and 319 s the six steps, 89 s of those `upgrade`'s eleven part runs.
+GitHub-hosted CI runs its row in `.github/e2e-scripts.json` with the `e2e` label, by manual dispatch and each night, with a limit of 25 minutes, the proportion the neighbouring rows keep to their measured runs.
+The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s.
+
+| check | what it holds |
+| :--- | :--- |
+| `prerequisites` | what [`conflict-no-takeover.sh`](#conflict-no-takeoversh)'s holds, in the same words and with the same refusals |
+| `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
+| `driver` | a test binary of `TestProductionCheckLookIDLive` (`internal/daemon/production_check_look_id_live_test.go`, `-tags e2e`) |
+| `proof` | the six steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>`, or `FAIL <name> at <assertion>`; a step of parts prints each part between `-- <part>: <what>` and `ok <part>` or `FAIL <part> at <assertion>`, where `<part>` is `part <n>` or, for the one part no check numbers, `fresh session`, and fails naming each part that failed |
+
+The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and that broker, afresh for each part of a step of parts and for each other step that drives a check, so a step or a part that fails ends there and the next one runs.
+Each fixture is a tree of a project of its own: a root in `accepting` and its child under `production_check: tester`, or, where a part checks a root, that root alone.
+The checked issue reaches testing as production's does, and closes merged as `internal/api/handoff_check_route_test.go`'s fixture closes it:
+GitHub's merge of its pull request arrives while it is in testing, and a person then moves it to `done` on Dispatch, which opens the check and starts its first look on the tester's claim.
+Facts enter only as production's do: GitHub's and Dispatch's envelopes on the `ENVOY_NOTIFICATIONS` stream;
+the daemon's own HTTP routes for each role's registration, readiness, grants and reports, the operator's suspension and resume and the controller's fresh session;
+and the daemon's worker stream.
+Each report is the raw JSON body the plugin's `handoff_complete` sends (`checkOpenedAt`, `lookId`, `verdict`, `summary`, `wakeAt`), and the look id it gives is read from the look's task as it reached the role's connection.
+The checking role's agent is a raw shim of the driver's own: it answers the protocol negotiation and the state probe as the real shim and Oh My Pi do, answers busy (`session_busy`) a prompt that arrives in a turn, and hands every other prompt to the step, which answers it late, busy or not at all.
+A look's bound and a look's wake are brought forward by SQL on `outbox.next_at`, and a store an older daemon would have left is written by SQL while no daemon runs.
+
+| step | what it holds |
+| :--- | :--- |
+| `late turn` | c-late-turn: a report the checking role makes in the turn of the open look's task is recorded against that look, also when the turn match fails, and the daemon then stops sending that task and clears the claim's prompt counts: a look-2 send that runs out of its deadline after the prompt reached the agent (part 1), the same with the daemon restarted between that prompt and its turn (part 2), an implementer's check seeded as one opened before the rule that the tester checks production (part 3), and, on the wall clock, an acknowledged prompt whose turn starts while its next send is in flight (part 4) |
+| `testing turn behind the close` | c-no-id: a tester's testing turn that starts while the first look's task is in flight sends a pass with no look id, with a look id it made up and with no `check_opened_at`; each is refused and records nothing, and the look's own task reaches the connection after that turn and its report is taken |
+| `ended look` | c-ended-look: a report of a look its bound ended is taken until the next look starts, and one of a look the next look replaced is refused `409 CHECK_LOOK_NOT_OPEN`, while the same report with the next look's id is taken |
+| `task ends with its look` | c-task-ends: the task of a look the turn match fails for ends with its look, however the look ends (parts 1 to 5), and the next look's task takes its place, also behind an acknowledged prompt whose turn starts late (part 6); the check of a root reopened inside its linger (part 7) and of a child that re-entered (part 8) stays open and takes the look's report from the session of its turn, after that turn; it closes as not run at the new run's next merge (part 9) and at a move to backlog (part 10, a child and then a root), queuing no issue close or suspension of its own; and the ready after a fresh session sends nothing of a look that ended |
+| `upgrade` | c-upgrade: each part writes into the store, with the daemon stopped, what a daemon of the release before leaves there, its tester's claim registered on that release's plugin contract, and boots the daemon on it, whose stale-plugin lane relaunches the tester (or the operator's resume launches it, or the look's new start resumes it) and whose agent registers on this change's contract; the boot gives a look id and a new task to the open look of each part listed next, none of which has a look id of its own (`workflow.Engine.RepairOpenChecks` says which looks get one), keeping its number and the check open — an open look (part 1), the last look, whose pass closes the check (part 2), a look whose tester the operator holds and resumes after the boot, the boot's start row waiting on that hold (part 3), an id made for the previous look, which the release before's wake leaves in place when it starts the next look after a rollback (part 4), a look beside a start row of it that release queued, which waits on `a delivery is already pending` and finishes without acting whether it runs after the boot's row or before it (part 6), an id made for the check a later merge replaced (part 7) and a task written with no `check_opened_at` (part 8) — and a look that ended at the operator's hold is left to its next look (part 5); no text that release left reaches a connection, the look's new task does, and a report with its look id is taken, while one with the stale id of parts 4 and 7 is refused `409 CHECK_LOOK_NOT_OPEN`; and parts 9 and 10 run on a root whose look id the way back kept ("Rolling back the release whose look report gives its look id" in `docs/kubernetes.md`): with the root out of the workflow and its tester holding this change's task of the look in a delivery that holds no look id, the boot gives the look a new id and a new task, and a report with the kept id is refused `409 CHECK_LOOK_NOT_OPEN` and records nothing (part 9), and while the root runs again, the boot keeps the id and sends no task of the look, and the tester's report with that id is taken and recorded (part 10) |
+| `id hidden` | c-id-hidden, the last step: no look id the run saw is in any body of `GET /legion/v1/state`, of the record route `read_record` calls or of an answer to a report, each read before a look's task is sent, after a busy answer to it, after its report and after the next look starts, nor in the daemon's whole log of the run; the same search over the task texts that reached the connections finds each id; and at least one body read carries `check.openedAt`, and the log holds the line `workflow: production check opened`, which every run writes |
+
+`--base-commit <rev>` takes the tree of that commit with `git archive` into a directory of the run's own under `TMPDIR`, lays this checkout's driver file over it, and makes the same four checks there in a subshell whose root is that tree, with `PRODUCTION_CHECK_LOOK_ID_BASE=1`, so the daemon the driver builds is the base's.
+The driver names no Go symbol the base lacks: it reads the routes as raw JSON and each column the change adds by SQL, and under that variable it sends no `lookId`, which the base daemon's strict decoder refuses, reads no look id, reads and writes no column the change adds, and runs only the parts each check's negative control names.
+That run must fail, and the script's `negative-control` check reads its `proof.log` for each step failing at the assertion its check's negative control names, with the refusal that control names:
+`late turn` at part 1's `report` (`409 HANDOFF_ALREADY_RECORDED`) and part 3's (`409 CHECK_LOOK_NOT_SERVED`), `testing turn behind the close` at `no-id-refusal` and `ended look` at part 1's `report` (each `409 CHECK_LOOK_NOT_SERVED`), `task ends with its look` at the `next-look` of parts 2, 3 and 4, part 8's `report`, part 9's `close-line` and the `closed-at-move` of each half of part 10, and `upgrade` at the `seeded-text` of parts 1, 2, 3, 5 and 8 and of each half of part 6, where the text the release before left reaches the tester's connection once its claim is ready.
+It prints what part 4 of `late turn` and what `id hidden`, which has nothing to search at the base, did there as they came.
+An empty `<rev>` is refused with exit 2; the DSN is read with the same loopback guard before the tree is taken, and a refusal of the base run (exit 2) is the script's own exit 2; and a `proof.log` an earlier run left in the evidence directory is removed before the base run, so only that run's steps are read.
+
+What the proof stands in for lies outside the rule:
+the broker is a native `nats-server`, GitHub is the REST stand-in the whole-daemon drivers share (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`), Dispatch is their board (`liveDispatch`), Envoy's listener is the package's `noticeListener`, the two Apps' tokens are placeholders, and no agent runs:
+every claim is launched by the package's fake runtime, whose sweep of the claims' processes the driver makes itself, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
+The configuration, the store and its migrations, the HTTP API, the claim supervision with its worker stream and its timers, `openWorkflow`, the boot's repair of the open checks, the JetStream consumers and the outbox lanes are the real ones.
+`PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's output, and with `--base-commit` the base run's and the negative control's own transcript;
+the run's work directory, the driver binary among it, is under `TMPDIR` too.
 
 ## owner-steps-client.sh
 
@@ -6280,6 +4850,42 @@ Two things are stood in for, beside what [`step-records.sh`](#step-recordssh) st
 - no daemon of the release before registers the older pane: this daemon refuses a registration at any contract but its own and relaunches a pane of another contract once its turn ends, so the pane is one registered here whose claim the store records at the release before's contract, as that release leaves it.
 
 `OWNER_STEPS_CLIENT_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
+
+## delivery-rank.sh
+
+```sh
+LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector>' bash scripts/e2e/delivery-rank.sh [--base-commit <rev>]
+```
+
+This proof drives Dispatch and the whole daemon through real API calls and JetStream events.
+Each step uses fresh projects and isolated databases.
+The daemon runs with a fake claim runtime, or with the OMP stand-in when the proof starts the archived `legion` executable.
+The compatibility steps start a local Envoy listener so Dispatch receives the actual state messages on JetStream.
+No agent, Docker, live GitHub App or deployed Dispatch is required.
+
+Run it on Linux with Go, git, jj, tmux, jq, awk, tar, Python 3 and libpq.
+The PostgreSQL role must be able to create and drop databases.
+The harness starts its own `nats-server` with JetStream.
+Set `LEGION_E2E_NATS_BIN` to use an installed server instead of building the pinned version.
+
+`--base-commit` selects a commit before the reader release.
+It defaults to the merge base with `origin/main`.
+The proof fetches main without blobs if the checkout is shallow or lacks `origin/main`.
+If the merge base already contains the reader, the proof uses the newest first-parent commit of main without it.
+The archived base costs two serial Go builds, one for `legion` and one for Dispatch, plus the disk space for the extracted tree.
+The proof pays that cost once per run that selects steps requiring a base.
+
+Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
+For example, `DELIVERY_RANK_STEPS=c-order,c-unread-move` selects the return-order cases, both holder comparisons, and the waiting issue moved during a read.
+`DELIVERY_RANK_STEPS=c-unread-link,c-scope-expiry` selects the link added during a read and the timed reread for hidden inputs.
+`DELIVERY_RANK_STEPS=c-order-holders-priority-first,c-order-holders-board-rank-alone,c-unread-holder` selects the three slot-holder steps.
+The first two check that a holder inherits its dependent's rank without becoming a P0 holder.
+The third checks that a holder's board move makes the daemon discard an answer that was still in flight.
+`DELIVERY_RANK_STEPS=c-unread-waiting` selects the step in which a prerequisite finishes during a read, so one more issue waits for a slot.
+It checks that the daemon discards the answer in flight and that the slots line then names that issue as the first waiter.
+The script stops at the first failure.
+`DELIVERY_RANK_EVIDENCE_DIR` keeps the transcript, driver output, and NATS, daemon and Dispatch logs.
+If unset, the script creates and prints a directory under `TMPDIR`.
 
 ## experiment.sh
 
@@ -6464,6 +5070,15 @@ The script reads it into a shell variable it never exports and hands it to the t
 it never prints it, and refuses (exit 2) a file it cannot read or one that is empty.
 A caller's own `ANTHROPIC_API_KEY` reaches nothing the run starts.
 
+For browser requests under `--serve`, send `X-Dispatch-User: live-delivery`.
+In Playwright, set it in `extraHTTPHeaders`.
+The local stack trusts this header through `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`.
+
+Only `--serve` accepts `--log-model-requests`.
+This option gives both sessions a logging proxy in front of the model gateway that `ANTHROPIC_BASE_URL` specifies.
+The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the evidence directory.
+It records header names, the model, and the thinking configuration, but no header values or messages.
+
 It runs in an issue pod: no Docker, tmux or root.
 It needs `go`, `bun`, `jq`, `curl`, `socat` 1.8.0 or later (its `ACCEPT-FD` address), `setsid`, `psql`, `git`, `tar`, `pgrep`, `mkfifo` and `python3` (for [`lib/held-port.py`](#libheld-portpy)), and the checkout's `node_modules` (`bun install`).
 Everything is built from the checkout:
@@ -6506,13 +5121,21 @@ Every server takes its port from [`lib/held-port.py`](#libheld-portpy), never a 
 natsd binds the client and monitor ports the kernel chooses (`-p -1 -m -1`), and the script reads both from its log.
 Every other server restarts in a window, and a configuration names its port before it first starts:
 the sessions' `envoy.json` names listener `shared` and a proxy, and Dispatch's environment names listener `dispatch` and its proxy.
-So each serves on a copy of a socket a keeper (`held-port.py keep`, one per server, its socket under `ports/`) holds for the whole run:
+So each serves on a copy of a listening socket a keeper (`held-port.py keep`, one per server) holds for the whole run:
 each listener through `ENVOY_LISTEN_FD`, Dispatch through `DISPATCH_LISTEN_FD`, and each proxy as `socat ACCEPT-FD:3,fork` (the helper hands the socket over as descriptor 3).
+The keepers use Unix sockets in a short, private directory under `/tmp`, separate from the evidence path.
+The script removes that directory after the keepers stop.
 A restart serves the same port, and nothing else can take it while the server is down.
 A kept port with no server still listens: the kernel queues a connection and nothing answers it.
 A client of a server a window has stopped therefore waits rather than being refused, and the script polls every kept port with a timeout (`curl --max-time`, and for a proxy a read of natsd's `INFO` line within 2 s).
 Only a listener of a `--build-from` revision that takes no `ENVOY_LISTEN_FD` (`c3d09eec` and `926040d9` take none) binds a number:
 it can bind only the `PORT` it is given, so it gets a port picked free below the kernel's ephemeral range, and its restart binds the same number again.
+
+The script creates a separate, short, private directory at `/tmp/envoy-cc.XXXXXXXX` and reuses it across Claude Code restarts.
+Claude Code uses this directory as `XDG_RUNTIME_DIR` for its mod socket.
+The bridge uses the same directory as its `TMPDIR` for `legion-claude-*/inbox.sock`.
+Claude Code and its children still use `sessions/cc/tmp` under the evidence directory as their `TMPDIR`.
+The script stops its processes and removes the private directory and both sockets, leaving the evidence in place.
 
 Windows a to g publish these events.
 Each event carries a marker of its own in its text:
@@ -6582,14 +5205,109 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | `SESSION_DELIVERY_CLAUDE_CODE` | the worker image's pin (`packages/daemon/docker/claude-code/package.json`) | the Claude Code version `bunx` runs |
 | `SESSION_DELIVERY_HEARTBEAT_MS` | `10000` | the sessions' `ENVOY_HEARTBEAT_MS` |
 | `SESSION_DELIVERY_SETTLE_S`, `SESSION_DELIVERY_HOLD_S` | `60`, `15` | the per-window waits above; window e waits 60 s longer, the outbox's claim window |
-| `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt`, `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, both listeners, Dispatch, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files and sockets) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts) |
+| `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt`, `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, both listeners, Dispatch, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts) |
 
-No `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `LEGION_*`, `CLAUDE_*`, `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE` variable of the caller reaches anything the run starts.
+The run isolates caller variables for Dispatch, Envoy, NATS, Oh My Pi, Legion, Claude Code and PostgreSQL.
+In `--serve` only, it passes `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`, `DISPATCH_RUM_SITE`, `DISPATCH_RUM_ENV` and `DISPATCH_TEST_RUM_INTAKE_ORIGIN` to the local Dispatch process.
+Use fixture values and set `DISPATCH_TEST_RUM_INTAKE_ORIGIN` to the origin of a loopback HTTP capture.
+The browser sends its batches to Dispatch; Dispatch sends the test batches to the capture.
+If any RUM setting is present without a capture origin, `--serve` exits 2 before setup.
+The shell trace does not include the RUM values.
 `ANTHROPIC_BASE_URL` reaches the sessions alone, and `BUN_INSTALL_CACHE_DIR`, when the caller sets it, reaches `bunx`.
 On any exit the run stops everything it started by the pid it was started as (a session or proxy by its process group, and each keeper after the servers) and drops its database.
 Exit status: 0 pass, or the negative control holds;
 1 a wrong count, an order break or a failed step (`FAIL <step>: …`); 2 refused (an input or tool is missing).
 Do not edit the script while a run is going: bash reads it as it runs.
+
+## claude-bridge-stop.sh
+
+Run from the checkout with Linux, Go, Bun and bunx, Git and tar, and a writable, absolute `TMPDIR` short enough for the bridge's Unix socket.
+Use a model key file (default `/var/run/model-gateway-key/key`, or set `CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE`) and, for a gateway, set `ANTHROPIC_BASE_URL`.
+The key's value is not an argument or an evidence field.
+The default model is `claude-haiku-4-5`; `CLAUDE_BRIDGE_STOP_MODEL` can name the same model on another route.
+
+```bash
+base=5b588242a2ecb93bbdec78643e035dfe5dfa0dc0
+bash scripts/e2e/claude-bridge-stop.sh --base "$base"
+```
+
+The script builds `legion` from the current checkout and from a `git archive` of `--base` under `TMPDIR`, then runs both against the exact Claude Code pin in `packages/daemon/docker/claude-code/package.json`.
+The Bun tap relays the bridge's stream-json unchanged except for any occurrence of the model key.
+It records the Claude PID from `initialize` and `system:init`, not bunx's launcher PID.
+A real stdio MCP server records the two inbox variables from its own environment; it does not send messages or start a turn.
+
+- `c-bridge-stop` sends on the Unix inbox during fresh `/rename` and resumed `initialize` startup, and again on a later turn.
+  It writes Stop as soon as the turns watch names the turn; an attempt counts only when the raw capture puts the first interrupt before that step's `system:init`.
+  Each early case gets up to three attempts to reach that window, not three attempts to meet the stop bound.
+  The trace records whether the bridge sends a second interrupt at init.
+  Another turn starts with a daemon `prompt` RPC and is stopped after its foreground `sh ./slow.sh` writes a marker; left alone the script sleeps 30 times for 1 second.
+  The interrupted result and Stop answer must arrive within 2 seconds, with the answer after the result.
+  Claude may end that turn `aborted_streaming` or `aborted_tools`; 33 seconds after the marker the script must not have written `slow-finished`, and the shell PID in `slow-started` must have exited.
+  The bridge must emit one `agent_end`, plus a `prompt_result` without a provider failure for the daemon prompt.
+  The next inbox Send must receive a reply in the same session from the same native process.
+
+- `c-bridge-queue` queues two messages with distinct Dispatch IDs behind a running delivery and checks their withdrawal codes, the stop answer's order, and that neither prompt appears in Claude's input or transcript, including after the next Send.
+
+- `c-bridge-nothing` checks that stopping an idle session changes neither the stream nor the transcript and that a stale turn ID leaves a new 30-second tool turn to finish.
+
+- The real-bridge part of `c-bridge-sign` checks that only the checkout's bridge advertises the stop socket to MCP.
+  The base bridge must accept a kind-less delivery carrying the new `message` field exactly once.
+
+The script prints the private evidence directory and keeps it on exit, including failed or unmeasured attempts.
+`build-inputs.txt` records the base commit, archive path, Claude Code pin and build input hashes.
+Each launch saves `trace.jsonl` (shared timestamped timeline of raw stdin/stdout, RPC, inbox, and measured facts), `transcript.jsonl` and `mcp-environment.json` when available.
+`verdicts.jsonl` records per-case verdicts; exit 0 means every case passed, 1 means a case or run failed, and 2 means a prerequisite was refused.
+Keep the evidence out of the checkout.
+
+### Negative controls
+
+The command above also runs the unchanged base bridge control.
+To run each deliberately broken head, run the block below from the same checkout, with the bridge changes committed at `head`.
+The copies share only the Git object store for reading `--base`; they are not worktrees.
+The test driver and its assertions stay the same.
+
+```bash
+base=5b588242a2ecb93bbdec78643e035dfe5dfa0dc0
+head=$(git rev-parse HEAD) # In a Legion jj checkout use: jj log -r @- --no-graph -T commit_id
+git_dir=$(git rev-parse --absolute-git-dir)
+controls=$(mktemp -d "$TMPDIR/bridge-controls.XXXXXXXX")
+for control in no-init-retry premature-answer no-withdrawal; do
+  tree="$controls/$control"
+  mkdir -p "$tree/scripts/e2e"
+  (set -o pipefail; git archive "$head" go.work go.work.sum packages/daemon packages/envoy | tar -x -C "$tree") || break
+  cp scripts/e2e/claude-bridge-stop{.sh,.ts,-probe.ts} "$tree/scripts/e2e/" || break
+  bun -e '
+    const [control, dir] = process.argv.slice(1);
+    const [file, before, after] = {
+      "no-init-retry": ["bridge.go", "\t\t\tb.interrupt()\n", ""],
+      "premature-answer": ["stop.go", "\tcase strings.HasPrefix(id, interruptPrefix):\n",
+        "\tcase strings.HasPrefix(id, interruptPrefix):\n\t\tb.answerStop(\"stopped\", nil, nil)\n"],
+      "no-withdrawal": ["stop.go",
+        "\tn := len(slices.DeleteFunc(captured, withdraw))\n\tb.queue = slices.Delete(b.queue, n, len(captured))\n", ""],
+    }[control];
+    const path = `${dir}/packages/daemon/internal/claudebridge/${file}`;
+    const source = await Bun.file(path).text();
+    if (source.split(before).length !== 2) throw Error(`expected one mutation site in ${path}`);
+    await Bun.write(path, source.replace(before, after));
+  ' "$control" "$tree" || break
+  status=0
+  GIT_DIR="$git_dir" bash "$tree/scripts/e2e/claude-bridge-stop.sh" --base "$base" || status=$?
+  printf '%s exited %s; inspect the evidence below\n' "$control" "$status"
+  case "$control:$status" in
+    no-init-retry:0 | *:1) ;;
+    *) break ;;
+  esac
+done
+```
+
+- `no-init-retry`: read the **later turn** sample whose first interrupt preceded init.
+  On the pin that drops that interrupt, the trace must show `terminalReason: "completed"`, `toolFinished: true`, no second interrupt, and a failed stop verdict.
+  If the pin did stop on the first interrupt, report that result and the missing retry instead; neither a late sample nor a timeout demonstrates the drop.
+
+- `premature-answer`: read the stop verdict and timing showing `answerAfterResult: false`, not just the process exit code.
+
+- `no-withdrawal`: read the failed queue verdict and the two queued rows in `claude.in` and the transcript after the interrupted result.
+  An unrelated model, build or startup failure is not a negative control.
 
 ## nats-callout-sessions.sh
 
@@ -6615,7 +5333,7 @@ The stand-in starts the plugin's MCP server from the installed manifest with onl
 `--real-hosts`, run by hand on a Legion pod or any box given the pins and the model routes, is the hosts themselves:
 the Oh My Pi binary in RPC mode with this checkout's pi-envoy packed as the release packs it, the pinned Claude Code under `legion claude-bridge` (built from this checkout) with this checkout's claude-envoy,
 and the pinned Codex CLI in a tmux server of the run's own with this checkout's codex-envoy packed as the release packs it and installed with Codex's own `codex plugin marketplace add` and `codex plugin add` into a fresh Codex home under `${XDG_CACHE_HOME:-$HOME/.cache}` (outside `TMPDIR`, where Codex refuses its helper binaries).
-It needs a model route (`LEGION_E2E_MODEL_BASE_URL`, `LEGION_E2E_MODEL_KEY_FILE`, `LEGION_E2E_MODEL_ID`, `LEGION_E2E_CLAUDE_MODEL`), the omp binary (`LEGION_E2E_OMP_PATH`, default the build `.omp-pin` names where mise has it installed, else the `omp` on `PATH`, else the worker image's `/opt/omp/bin/omp`), its `--version` held to `.omp-pin`'s release and a mise install of oh-my-pi to its build, and the Claude Code pin (`LEGION_E2E_CLAUDE_CODE_PIN`, default the worker image's `/opt/legion/claude-code`), installed under `$TMPDIR` with `npm ci` and its `--version` held to the pin, as [`envoy-session-states.sh`](#envoy-session-statessh) takes them.
+It needs a model route (`LEGION_E2E_MODEL_BASE_URL`, `LEGION_E2E_MODEL_KEY_FILE`, `LEGION_E2E_MODEL_ID`, `LEGION_E2E_CLAUDE_MODEL`), the omp binary (`LEGION_E2E_OMP_PATH`, default the build `.omp-pin` names where mise has it installed, else the `omp` on `PATH`, else the worker image's `/opt/omp/bin/omp`), its `--version` held to `.omp-pin`'s release and a mise install of oh-my-pi to its build, and the Claude Code pin (`LEGION_E2E_CLAUDE_CODE_PIN`, default the worker image's `/opt/legion/claude-code`), installed under `$TMPDIR` with `npm ci` and its `--version` held to the pin, as `envoy-session-states.sh` takes them.
 Codex needs a route of its own, an OpenAI Responses-compatible endpoint, and its pin: `LEGION_E2E_CODEX_BASE_URL` (the endpoint, its `/v1` included), `LEGION_E2E_CODEX_KEY_FILE` (its key, preflighted: `GET /models` must answer the key 200 and list the model, and answer no key otherwise), `LEGION_E2E_CODEX_MODEL`, `LEGION_E2E_CODEX_PATH` (the `codex` binary) and `LEGION_E2E_CODEX_VERSION` (the release the deployment pins, tested with 0.154.0), which `codex --version` must print as `codex-cli <version>`.
 A missing input refuses the run, naming it; it needs `tmux` too.
 It runs every check but `receives-after-switch`, which drives each host's switch through its stand-in, and adds `transcript-in-evidence` for each Codex session (`17 of 17 checks passed (hosts: real)`).
@@ -6652,11 +5370,40 @@ By default it needs `go` (unless `--binaries`, passed on to dev-stack.sh, names 
 No `AGENT_SECRETS_*`, `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*` or `OPENAI_*` variable of the caller reaches anything the run starts; with `--real-hosts` each model key reaches its hosts' environments alone, never an argv.
 Exit status: 0 every check passed; 1 a check failed (`FAIL <check>: …`); 2 refused (an input or tool is missing, a pin does not match, or the stack or a client did not start).
 
+## forward-count.sh
+
+```sh
+bash scripts/e2e/forward-count.sh --from 2026-11-10 --to 2026-11-23 [--readings <readings.jsonl>]     # → "forward count: …", exit 0
+bash scripts/e2e/forward-count.sh --from <release day> --days 14 --readings <readings.jsonl>
+```
+
+The script collects returns from the retro and the merge within a date window, across the projects a Legion daemon runs (checks `c-forward-count-history` and `v-forward-count`).
+`collect` reads Dispatch for the returns, GitHub for each pull request's timeline, and the roles' own transcripts in the transcript store through `tq`; with `--readings` it then runs `resolve`, which writes `resolved.jsonl`, `summary.txt` for the window and `summary-<PROJECT>.txt` for each project.
+Each collect reads its sources again, even when it reuses an output directory.
+Without `--readings` the run stops after `collect`, with `returns.jsonl` for the readers to read.
+The readers read each return by `packages/pi-legion/scripts/skill-scenarios/rubrics/forward-count.md`, the planted returns of `planted-for-readers.jsonl` first.
+Reader 2 reads only returns that reader 1 does not count against R23.
+
+Run `bun install` in the checkout.
+The script needs `bun`, `gh` signed in, `jq`, and `tq` on PATH for the transcript store.
+The shared operator Dispatch helper resolves the server URL and bearer as the `dispatch` command does.
+It uses the same-server rule for file credentials and defaults to `${XDG_CONFIG_HOME:-$HOME/.config}/legion/envoy.json`.
+The run writes that bearer into a file of its own `mktemp -d`, mode 0600, and deletes that directory at its exit.
+It holds no GitHub credential at all: the count reads GitHub through `gh api`, which routes each call to the role App of the repository the path names, because a session of this fleet may not read a person's own `gh auth token` (the `gh` shim refuses it: "A call that acts as that login is the owner's own signature on GitHub; no agent process may use it").
+The hosted control keeps the other channel, a `--github-token-file` and HTTP requests to `--github-api-url`, because its GitHub is a stand-in of the run's own that no `gh` reaches.
+It reads and starts nothing else: no write of any kind reaches Dispatch or GitHub, which is why it is an `elsewhere` row of `.github/e2e-scripts.json`.
+
+| exit | printed | when |
+| :--- | :--- | :--- |
+| 0 | `forward count: …`, with the window's summary where `--readings` was given | the run read the window and wrote its files |
+| 1 | the program's own failure | `collect` or `resolve` failed |
+| 2 | `UNKNOWN: <reason>` | nothing could be read: no Dispatch is named, no credential, no `bun`, `gh`, `jq` or `tq` on PATH, or a usage error |
+
 ## lib/loopback-dsn.py
 
 Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, or refuses the DSN in one line.
 Python 3.9 or later, the standard library, and libpq itself, which it loads with `ctypes`.
-Fourteen call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
+Fifteen call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
 Seven are proofs of their own:
 [`plan-pointer-drive.sh`](#plan-pointer-drivesh), [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh).
 The eighth is [`lib/two-builds.sh`](#libtwo-buildssh), the harness the two two-builds proofs share, which reads `DATABASE_URL` once for `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`.
@@ -6673,6 +5420,7 @@ The eleventh is [`approved-version-news.sh`](#approved-version-newssh)'s `argume
 The twelfth is the skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, which reads a batch's `SKILL_SCENARIOS_POSTGRES_URL` with `require_loopback_env` in `services_up`, checks there with `run_database_url_env` that a run's connection string can carry it, and gives each run's Dispatch the string `run_database_url` rebuilds, in `own_dispatch`, through the copy [`lib/rig.sh`](#librigsh) sources.
 The thirteenth is `hook-prompt-two-builds.sh`'s `prerequisites` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
 The fourteenth is [`left-session-claims.sh`](#left-session-claimssh)'s negative control, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh)'s does.
+The fifteenth is [`merger-queued-conflict.sh`](#merger-queued-conflictsh)'s `arguments` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it builds or extracts anything, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`approved-version-news.sh`](#approved-version-newssh)'s does.
 `require_loopback_env` takes the variable's name rather than its value and hands the value to `require_loopback_dsn` with the shell's xtrace off, so a run under `bash -x` traces no DSN, where a caller's own line that passed the DSN would trace it.
 [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) read their DSN with `run_database_url` alone, in the step that names the run's own database, through `run_database_url_env`, which takes the variable's name in the same way.
 They create and drop that database with `psql_env`, which takes the name in the same way too, and hand Dispatch the connection string `run_database_url_env` rebuilt from a subshell that turns xtrace off before it expands that string, so a run of either under `bash -x` traces no part of the DSN.
@@ -6685,7 +5433,7 @@ A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first c
 psql reads `PGHOSTADDR`, and `PGSERVICE` with `PGSERVICEFILE` name an entry of `~/.pg_service.conf` that can set `hostaddr`.
 Measured with an exported entry that sets `hostaddr=127.0.0.2`: psql connected to 127.0.0.2, and the helper printed `127.0.0.1` for the same DSN.
 Each of the nine proofs those eight call sites serve drops the three before its first connection: six in the sweep of the environment it does not inherit, the two two-builds proofs through [`lib/two-builds.sh`](#libtwo-buildssh), and `plan-pointer-drive.sh` in an `unset` of its own.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unsets the three in `prerequisites`, before its own call, and [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh) and [`approved-version-news.sh`](#approved-version-newssh) unset them before their own calls.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unsets the three in `prerequisites`, before its own call, and [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh), [`approved-version-news.sh`](#approved-version-newssh) and [`merger-queued-conflict.sh`](#merger-queued-conflictsh) unset them before their own calls.
 The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, drops the three in the sweep of the environment it does not inherit, before its own calls in `services_up` and `own_dispatch`.
 
 `loopback-dsn.py NAME WHAT` reads the DSN from the environment variable NAME, never from the command line, so no process list holds its password.
@@ -6728,13 +5476,14 @@ Two more cases pin a refusal of that mode: a password of bytes libpq reads as no
 The two helpers a proof that writes a PostgreSQL server reads its caller's DSN with, and the one copy of why they ask libpq.
 Both answers come from [`lib/loopback-dsn.py`](#libloopback-dsnpy), which this file addresses beside itself, so it needs nothing of its caller's.
 A third helper, `empty_public_schema`, empties the database a run was given, so that a server migrates it from nothing, and a fourth, `psql_env`, runs `psql` on the DSN a variable holds.
-[`lib/rig.sh`](#librigsh) sources this file, which is how eight of the fourteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`).
+[`lib/rig.sh`](#librigsh) sources this file, which is how eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`).
 The sixth, [`envoy-session-delivery.sh`](#envoy-session-deliverysh), sources it on its own, since that proof keeps an `await_port_file` and a `keep_port` of its own and sources no rig.
 The ninth, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), sources it on its own too, and calls `require_loopback_env` in `prerequisites` for each proof that makes its run.
 The tenth, [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), has it through that file, and calls `require_loopback_env` itself once more, for its negative control.
 The eleventh, [`approved-version-news.sh`](#approved-version-newssh), has it through that file too, and calls `require_loopback_env` in its own `arguments` check as well, before it builds or extracts anything.
 The thirteenth, `hook-prompt-two-builds.sh`, sources it on its own, and calls `require_loopback_env` in its `prerequisites` check, before it takes the base commit's tree.
 The fourteenth, [`left-session-claims.sh`](#left-session-claimssh), has it through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), and calls `require_loopback_env` itself once more, for its negative control, as the tenth does.
+The fifteenth, [`merger-queued-conflict.sh`](#merger-queued-conflictsh), has it through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), and calls `require_loopback_env` in its own `arguments` check as well, before it builds or extracts anything, as the eleventh does.
 
 ```sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"     # sourced, never run
@@ -6827,9 +5576,8 @@ A check that the server is down therefore sees a hang, not a refusal: poll with 
 it serves on the port the port file names in the helper's own PID, a competing bind is refused before the server runs, the listener holds the socket only on its own close-on-exec copy, a command that cannot run frees its port, and a keeper keeps its port, unanswered, between two listeners.
 It builds the listener with `go`, so CI runs it after `setup-go`.
 
-Every stage proof and rig takes its servers' ports this way, apart from the ports Stage 4a and Stage 4b pin inside the range the devbox security group admits.
-[`lib/rig.sh`](#librigsh)'s `start_held`, `keep_port` and `start_kept` wrap it for the scripts that source the rig (Stage 1, Stage 3, the 4b.13b acceptance, `claude-backend-tmux.sh`, `controller-start-tmux.sh`, `dispatch-user-turns.sh`, the docs rigs and the skill-scenarios rig);
-Stage 2 and `verifiers-staging-token.sh` call it directly.
+Every stage proof and rig takes its servers' ports this way.
+[`lib/rig.sh`](#librigsh)'s `start_held`, `keep_port` and `start_kept` wrap it for the scripts that source the rig (Stage 1, `claude-backend-tmux.sh`, the docs rigs and the skill-scenarios rig).
 A daemon always serves on a keeper's socket, since its `legion.yaml` must name the port before it starts.
 A process that binds port 0 itself and reports what it got
 — `nats-server -p -1`, a Bun fake, `kubectl port-forward :<port>` — needs no helper; the rig reads its report with `report_port`.
@@ -6837,7 +5585,7 @@ A port a person sets explicitly is used as given, and an occupied one fails with
 
 ## lib/port-file.sh
 
-The wait for the port file [`lib/held-port.py`](#libheld-portpy) writes, which `lib/rig.sh`'s `start_held` and `keep_port`, `envoy-session-delivery.sh`, and `packages/envoy/scripts/search-smoke.sh` and `searchbench.sh` share.
+The wait for the port file [`lib/held-port.py`](#libheld-portpy) writes, which `lib/rig.sh`'s `start_held` and `keep_port`, `envoy-session-delivery.sh`, and `packages/envoy/scripts/search-smoke.sh` share.
 Sourced, never run; it needs nothing of its caller's.
 
 ```sh
@@ -6852,7 +5600,7 @@ it returns 0 once VAR is set, 1 when PID exits before FILE is written, and 2 aft
 ## lib/built-from.sh
 
 Prints what a stage proof ran, so a run can be tied to a commit after its scratch directory, and the binary in it, are gone.
-Stage 1, Stage 2, Stage 3, Stage 4a and Stage 4b print it through their own `note`.
+`stage1-skeleton.sh`, `claude-backend-tmux.sh` and `clean-session-stop-tmux.sh` print it.
 
 ```sh
 bash scripts/e2e/lib/built-from.sh "$root" "$work/legion"
@@ -6889,7 +5637,7 @@ Packs one of this checkout's two plugins, `@sjawhar/pi-envoy` (`packages/pi-envo
 what `npm pack` ships (`package.json` `files`:
 `dist/` with the one bundle and the prepack's `dist/skills`, the Legion plugin's `agents/`, and the packed manifest).
 Every script that installs a branch-built plugin packs through it:
-[`lib/install-plugin-profile.sh`](#libinstall-plugin-profilesh), which `controller-start-tmux.sh`, `stage2-tmux-supervision.sh`, `stage3-devbox-workflow.sh`, `stage3-4b13b-acceptance.sh`, `stage4b-sandbox-tree.sh`, `dispatch-user-turns.sh` and the skill-scenario rig (`packages/pi-legion/scripts/skill-scenarios/rig.sh`) call.
+[`lib/install-plugin-profile.sh`](#libinstall-plugin-profilesh), which `claude-backend-tmux.sh`, the operator walkthrough's `record-casts.sh` and the skill-scenario rig (`packages/pi-legion/scripts/skill-scenarios/rig.sh`) call.
 The worker image packs on its own, as the release does:
 `packages/daemon/docker/worker.Dockerfile`'s two plugin `RUN`s each rewrite `omp.extensions` with `jq` and run `bun pm pack`, and the prepack (`scripts/pi-plugin-prepack.sh`) refuses to pack any other `omp.extensions`, which holds all of them to the same manifest.
 
@@ -6965,9 +5713,13 @@ Each item below names a flag, then what it means.
 - `--omp <mise tool spec>`
 
   optional: the Oh My Pi build steps 2 and 3 run (`github:cybermonklabs/oh-my-pi@<version>`), `.omp-pin`'s by default.
-  Stage 2 and Stage 3 pass the build their daemon and panes run, so no other build opens the profile;
-  under `LEGION_E2E_MODEL_ROUTE=box-login` that profile's `agent.db` is the operator's login database ([`lib/install-box-login-route.sh`](#libinstall-box-login-routesh)).
   Refused when empty.
+
+- `--omp-path <binary>`
+
+  optional: the Oh My Pi binary steps 2 and 3 run in place of a build, an absolute path to an executable file, run by its real path with no `mise` call at all, as the daemon runs `LEGION_OMP_PATH` (`ResolveInvocation`, `packages/daemon/internal/omplaunch`).
+  [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) passes `LEGION_OMP_PATH` here where it is set, as a Legion issue pod sets it to its own Oh My Pi: mise has no build of the pin there, and an install would download one for these two steps alone.
+  Refused when empty, beside `--omp`, when it is not an absolute path, and when it is not an executable file.
 
 The first four flags are required; each refusal names its flag and exits 2.
 Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PROFILE=<name> omp plugin list --json` reports the plugin;
@@ -6983,9 +5735,9 @@ Then:
 
 3. `OMP_PROFILE=<name> omp plugin list --json` must show the package, by its npm name, at the tarball's version, enabled, and resolving to `<dir>`.
 
-Steps 2 and 3 run the Oh My Pi `--omp` names, else the one the daemon pins (`.omp-pin`), under `HOME=<home>`, from `<dir>`, as the daemon runs it:
-the build's own `bin/omp` by its absolute path (`mise where <pin>`) under `mise x <pin> --`, never an `omp` looked up on the caller's `PATH`.
-An operator's wrapper there (the devbox's `~/.dotfiles/shims/omp`) reads its own files from `HOME`, which is the run's, and its own setup could rewrite the profile, whose `agent.db` is the operator's login database under the box-login route.
+Steps 2 and 3 run the binary `--omp-path` names, else the Oh My Pi `--omp` names, else the one the daemon pins (`.omp-pin`), under `HOME=<home>`, from `<dir>`, as the daemon runs it:
+the binary by its real path, or the build's own `bin/omp` by its absolute path (`mise where <pin>`) under `mise x <pin> --`, never an `omp` looked up on the caller's `PATH`.
+An operator's wrapper there (the devbox's `~/.dotfiles/shims/omp`) reads its own files from `HOME`, which is the run's, and its own setup could rewrite the profile.
 
 Each step cites its source by what it runs, never by line number: the lines move with every edit above them.
 
@@ -7005,7 +5757,7 @@ Measured on the devbox with OMP 18.2.2: build, pack, install and verify took 2 s
 ## lib/model-gateway-url.sh
 
 Prints `LEGION_E2E_MODEL_GATEWAY_URL`, the model gateway's Anthropic endpoint, once it is one a stage proof can use.
-[`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) (Stage 2 and Stage 3) and Stage 4a read the variable through it.
+[`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) reads the variable through it.
 The repository carries no default: the operator sets it to the `baseUrl` of the `anthropic` provider in their own gateway route (`~/.omp/agent/models.yml`).
 
 ```sh
@@ -7016,52 +5768,10 @@ The URL is written into an Oh My Pi `models.yml` as one plain YAML scalar, so th
 Its refusal names the variable on stderr and never prints the value, which names production infrastructure;
 the scripts that use it print that the route comes from the variable, not the URL.
 
-## lib/model-gateway-audience.sh
-
-Prints `LEGION_E2E_MODEL_GATEWAY_AUDIENCE`, the audience the model gateway accepts on a worker's projected ServiceAccount token, once it is one a stage proof can use.
-Stage 4a and Stage 4b read the variable through it and put it in place of the `${MODEL_TOKEN_AUDIENCE}` placeholder in the run's copy of the operator route's `pod.yml`.
-The repository carries no default: the operator sets it to the audience their own gateway verifies.
-
-```sh
-gateway_audience=$(bash scripts/e2e/lib/model-gateway-audience.sh)
-```
-
-The audience is written inside a double-quoted YAML string, so the helper exits 1 when the variable is unset or holds a character other than letters, digits and `._:/-` (a quote or a backslash would break the pod the daemon loads).
-Its refusal names the variable on stderr and never prints the value.
-
-## lib/pod-service-account.sh
-
-Prints `LEGION_E2E_POD_SERVICE_ACCOUNT`, the ServiceAccount the deployment's pods run as, once it is a name a stage proof can use.
-Stage 4a, Stage 4b and [`claude-backend-sandbox.sh`](#claude-backend-sandboxsh) read the variable through it and put it in place of the `${POD_SERVICE_ACCOUNT}` placeholder in the run's copy of the operator route's `pod.yml` or `pod-key-file.yml`, which the daemon's loader refuses unfilled.
-The repository carries no default: the operator sets it to the account their own pods run as.
-
-```sh
-pod_service_account=$(bash scripts/e2e/lib/pod-service-account.sh)
-```
-
-A ServiceAccount's name is a DNS-1123 subdomain, so the helper exits 1 when the variable is unset or holds anything else: lowercase letters, digits, `-` and `.` alone, beginning and ending with a letter or a digit, at most 253 characters.
-Its refusal names the variable on stderr and never prints the value.
-
-## lib/broker-audience.ts
-
-Prints the broker audience Stage 4a mints its login token for, the one the namespace's own daemons enroll their pods for.
-It reads `kubectl get configmaps -o json` on stdin, and each ConfigMap with a `legion.yaml` key is a daemon's configuration.
-A daemon whose `runtime.kubernetes.agent_secrets` names no `audience` uses the daemon's default, which the script passes as the argument after reading it from `legion config reference --json`;
-with no `agent_secrets` block in any daemon, the run takes that default too.
-
-```sh
-agent_secrets_audience=$(op get configmaps -o json | bun scripts/e2e/lib/broker-audience.ts "$agent_secrets_default")
-```
-
-It exits 1 when a `legion.yaml` does not parse, naming its ConfigMap, or when the daemons use different audiences, naming each audience with its ConfigMaps: no one audience is then the deployment's.
-It exits 2 when the default is not one word.
-The harness reads the namespace's ConfigMaps for the pods it enrolls by the same rule (`deploymentBrokerAudience`, `packages/daemon/internal/runtime/sandbox/live_secrets_pure_test.go`).
-
 ## lib/install-model-gateway.sh
 
 Routes a named OMP profile's model turns to the Hawk model gateway (middleman) on the operator's own hawk login, the route a devbox's agent sessions use when it is configured for the gateway (`~/.omp/agent/models.yml`:
 `X-Api-Key: !hawk-token`), so the tmux stage proofs' panes reach Anthropic with no provider key.
-Stage 2 and Stage 3 run it under the operator's own `HOME`, before they move any XDG directory of their own.
 
 ```sh
 export LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic
@@ -7111,13 +5821,13 @@ A pane's `HOME` is the run's own ([`lib/omp-home.sh`](#libomp-homesh)), where ne
 Panes run as the operator's uid and can reach `/run/user/<uid>/bus` anyway, so the command gains nothing a pane lacks, and every pane's environment stays as it is.
 
 Oh My Pi falls back from a failing provider without a word, so the profile leaves it nowhere to fall.
-In that same pane, OMP logged `model-config: !command value resolution failed` and answered from `amazon-bedrock/us.anthropic.claude-opus-4-8` on the devbox's instance role, and an earlier Stage 3 retro's scout subagent ran on Bedrock's `openai.gpt-oss-120b`.
+In that same pane, OMP logged `model-config: !command value resolution failed` and answered from `amazon-bedrock/us.anthropic.claude-opus-4-8` on the devbox's instance role, and an earlier retro's scout subagent ran on Bedrock's `openai.gpt-oss-120b`.
 `enabledModels` holds each session's own model to `anthropic`: a pane whose key command fails refuses to start (`No model
 available matching enabledModels (anthropic/*) with usable credentials`), and the claim fails its launch budget.
 Subagents and retries choose from every enabled provider rather than that list (OMP's `resolveModelOverride` reads `getAvailable()`), so every provider a pane can use without the gateway is disabled:
 in a pane's environment with `GEMINI_API_KEY` set, `omp models` lists `amazon-bedrock`, `bedrock-mantle`, `google` and `anthropic` when the file sets only the default role, and `anthropic` alone with the file as written;
 the three local servers are ones OMP uses with no key.
-Every role is the one model because the gateway answers `claude-haiku-4-5`, the model OMP gave that Stage 3 scout once Bedrock failed it, with `404 model not found`.
+Every role is the one model because the gateway answers `claude-haiku-4-5`, the model OMP gave that scout once Bedrock failed it, with `404 model not found`.
 
 Its first mint is the preflight, before any pane exists.
 It exits 1 naming the cause when `hawk-token`, `flock` or `timeout` is not on `PATH`, when `DBUS_SESSION_BUS_ADDRESS` is unset, when `lib/model-gateway-url.sh` refuses `LEGION_E2E_MODEL_GATEWAY_URL`, when the keyring is locked (`the operator's keyring is locked, so hawk-token cannot read the hawk login: unlock it (the
@@ -7129,7 +5839,7 @@ The key is never printed.
 
 The key command mints once and keeps the key in `<cache-dir>/hawk-token.key` (`0600`) until 300 seconds before its JWT `exp`, or for 300 seconds when the key has none.
 Each `hawk-token` run reads the hawk login from the keyring over the session bus, and the devbox's keyring daemon died serving such a read at 09:33Z on 2026-09-24, relocking the keyring mid-run.
-A Stage 3 run invoked the command 29 times, once per pane launch plus the preflight, and each was a mint before the cache.
+A run invoked the command 29 times, once per pane launch plus the preflight, and each was a mint before the cache.
 Every call inside the window gets the kept key.
 A key the gateway refuses before then is not re-minted: the proof's model turns fail, loudly, which is right for a proof.
 (A call's parent is a helper the Oh My Pi process starts for each call, on 18.2.9 a child of the agent's own `omp`, so the record names the agent by the Legion pane's role and generation instead.)
@@ -7160,7 +5870,7 @@ The script creates the profile's two files, `<dir>` and `<cache-dir>`, and remov
 
 Routes a named OMP profile's model turns straight to a model endpoint, Anthropic's own unless `--base-url` names another, keyed from a local file:
 the key-file alternative to [`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh)'s Hawk route, for a devbox that has no Hawk gateway at all.
-Mirrors the model-route pattern [`deploy/kubernetes/operator-route/models-key-file.yml`](../../deploy/kubernetes/operator-route/models-key-file.yml) gives Stage 4a's pods:
+Mirrors the model-route pattern in [`deploy/kubernetes/operator-route/models-key-file.yml`](../../deploy/kubernetes/operator-route/models-key-file.yml):
 an operator-supplied key, read fresh on every call, never minted and never written into the tree.
 
 ```sh
@@ -7192,7 +5902,7 @@ the caller does, with its work directory, `<key-dir>` unconditionally and `<dest
 
 ## lib/model-endpoint.sh
 
-The model endpoint a Claude Code backend proof's key file is for, sourced by [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) and [`claude-backend-sandbox.sh`](#claude-backend-sandboxsh), whose own `note` and `fail` it calls, by [`parked-decision-devbox.sh`](#parked-decision-devboxsh), which checks `LEGION_E2E_MODEL_BASE_URL` with `model_base_url_refusal`, by [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh), and by [`nats-callout-sessions.sh`](#nats-callout-sessionssh), which also holds Codex's route to its key with `responses_key_preflight`.
+The model endpoint a Claude Code backend proof's key file is for, sourced by [`claude-backend-tmux.sh`](#claude-backend-tmuxsh), whose own `note` and `fail` it calls, by [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh), and by [`nats-callout-sessions.sh`](#nats-callout-sessionssh), which also holds Codex's route to its key with `responses_key_preflight`.
 `anthropic_base_url` is Anthropic's own endpoint, the one a run with no `LEGION_E2E_MODEL_BASE_URL` calls.
 `model_base_url_refusal URL` prints why `URL` cannot be a model base URL, and nothing when it can:
 an `http://` or `https://` URL of letters, digits and `:/._~-` alone (so it carries no user or password, and stays a plain YAML scalar), ending in neither a colon nor a slash.
@@ -7214,82 +5924,6 @@ The Codex CLI sessions of [`nats-callout-sessions.sh`](#nats-callout-sessionssh)
 `codex_start` starts each Codex session and makes its first prompt: under the stand-in in the default mode, and as the pinned Codex CLI in a tmux server of its own with `--real-hosts`.
 `codex_stop` keeps each real Codex's terminal in the evidence and quits it, and `codex_clean` keeps the stand-in transcripts and removes the real sessions' Codex homes and sockets.
 Sourced, never run: it defines functions and starts nothing of its own.
-
-## lib/install-box-login-route.sh
-
-Routes a named OMP profile's model turns to Anthropic on the operator's own Oh My Pi login, the one the devbox's own sessions use:
-the box-login alternative to [`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) and [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh), for a devbox whose operator lets Legion's test runs use that login.
-No key is minted, read or copied, and no gateway is involved.
-
-```sh
-scripts/e2e/lib/install-box-login-route.sh --profile <name> --home <dir> --dest <dir> --operator-home <dir>
-# → github:sjawhar/oh-my-pi@<the operator's version>
-```
-
-Oh My Pi keeps its stored logins in `<agentDir>/agent.db`, and a named profile's `agentDir` is `<home>/.omp/profiles/<name>/agent`, with no setting that moves the database.
-The script makes the profile's `agent.db` a symlink to `<operator-home>/.omp/agent/agent.db`;
-SQLite opens the database through the link and writes its `-wal` and `-shm` beside the real file, so every pane shares the operator's one database, never a copy.
-The script checks only that the operator's `agent.db` is a regular file, then links to it:
-it never opens, reads, copies or hashes it, and runs no `omp` command that touches a login.
-`--operator-home` is the operator's real home, which the stage proof captures before it runs anything under the run's own `HOME`;
-the script never takes it from its own `$HOME`.
-
-The profile's `agent/config.yml` is the key-file route's (every model role `anthropic/claude-opus-4-8`, `enabledModels` that one model, every other provider a pane could reach disabled, `startup.setupWizard: false`) plus `memory.backend: "off"`, so the run writes no memory into the operator's database.
-No `models.yml` is written, so no `apiKey` or `X-Api-Key` overrides the stored login.
-
-**The operator's build.**
-Processes sharing one `agent.db` refresh its OAuth token safely only on a build with the refresh-race fix, first released as `18.12.2-sami.20261026-004924`;
-on a build without it one process can spend the shared refresh token while another still holds it, which disables the login for every session on the box.
-So the panes run the operator's own build, the one the operator's sessions already run against that database, not `.omp-pin` (which also feeds the worker image and CI and is not moved for this).
-The script reads it with `cd / && HOME=<operator-home> mise ls --global --json`:
-from the filesystem root, so neither this checkout's nor the caller's directory's mise config can answer in place of the operator's global one.
-It takes the one active `github:sjawhar/oh-my-pi` entry's `version` and prints the tool spec on stdout, which the stage proof writes into `omp_invocation`.
-
-Each refusal goes to stderr and writes nothing into the profile.
-Exit 2 (arguments): a missing flag or a flag with no value (`--<flag> needs a value: …`), OMP's default profile, a `--profile` that is not one plain path segment (`--profile '<name>'
-is not one plain name …`: a letter or digit, then letters, digits, `.`, `_` or `-`, and no `..`), an agent directory whose canonical path is not `<home>/.omp/profiles/<name>/agent` (`… resolves to <path>,
-outside …`: a symlinked directory on the way), `--home` equal to `HOME` or `--operator-home` or without `.omp`, an existing `agent/models.yml` or `agent/config.yml`, a profile `agent.db` that exists and is not the symlink it would make (`… exists and is not the symlink to <db>; this installs a fresh profile's
-model route only, and never replaces a profile's own database`), and a `--dest` that is not empty.
-Exit 1 (the box):
-
-- `<db> is not a regular file: the operator has no Oh My Pi login on this box to share (log in with the operator's own omp first)`, or `<db> is a symlink; …`;
-
-- `the operator's global mise config pins no single active github:sjawhar/oh-my-pi, …`;
-
-- `the operator's github:sjawhar/oh-my-pi is <v>, not <base>-sami.YYYYMMDD-HHMMSS, so it cannot be compared with the refresh-race fix (18.12.2-sami.20261026-004924)`;
-
-- `the operator's github:sjawhar/oh-my-pi is <v>, base <b>; only base 18.12.2 is known here, …`: another base version is refused, never guessed at;
-
-- `the operator's github:sjawhar/oh-my-pi is <v>, older than 18.12.2-sami.20261026-004924, the first build with the refresh-race fix; …`.
-
-It writes `<dest>/box-login.route`, the link, the database's path and the build, for the evidence; it holds no secret.
-Claude Code has no such route ([`claude-backend-tmux.sh`](#claude-backend-tmuxsh) says why).
-
-## lib/box-login.sh
-
-What a `LEGION_E2E_MODEL_ROUTE=box-login` run needs beyond the route:
-one run at a time, a teardown that lets a pane finish a token refresh, and no link to the operator's login left behind.
-Sourced, never run; Stage 2 and Stage 3 source it first.
-
-```sh
-. "$root/scripts/e2e/lib/box-login.sh"
-take_box_login_lock || { echo "FAIL setup: another box-login proof is running on this box (the holder is named above)" >&2; exit 1; }
-…
-stop_marked_processes "$work" "$box_login_stop_grace"   # in the teardown (lib/process-tree.sh)
-unlink_box_login_db "$profile_agent"
-```
-
-`take_box_login_lock` takes a non-blocking `flock` on one fixed file per operator uid, `/tmp/legion-e2e-box-login.<uid>.lock` (`box_login_lock_file`), whatever `XDG_RUNTIME_DIR` or `TMPDIR` says, so every box-login run of that operator meets the same lock.
-The stages take it before they make a work or evidence directory.
-The lock stays on a file descriptor of the calling shell for its whole life, and of every process it starts that keeps the descriptor, so a pane a run leaves behind still holds it.
-A taken lock fails at once, naming the holder the file records:
-`another box-login proof holds <file>: pid <pid> (<command>); one box-login proof runs at a time`, or that the pid has exited and a process it started still holds the lock.
-Every pane of a box-login run shares the operator's login database; one run at a time keeps the load on that login bounded and each run's evidence its own.
-
-`box_login_stop_grace` (10) is the seconds a box-login teardown gives the run's marked processes after SIGTERM before any SIGKILL ([`stop_marked_processes`](#libprocess-treesh)), so a pane in the middle of a token refresh can write the rotated token back before it goes.
-`unlink_box_login_db
-AGENT_DIR` removes `AGENT_DIR/agent.db` when it is a symlink, the link itself and never what it names;
-the stages call it once the run's processes are gone, since a process that opened the database again after the link went would make a fresh database of its own in the profile.
 
 ## lib/model-gateway-unserved.sh
 
@@ -7330,48 +5964,17 @@ It prints, after the check's own failure, each agent that could have failed the 
 - **An agent served again before that window** held a key through the whole check, and is left out.
 
 A person then sees whether starvation could explain the failure.
-A run-wide "not scored" would not be honest:
-in Stage 4b the key command's one caller is the operator's controller, while every pod uses its projected token, so a worker's failure cannot come from a starved controller.
 
-`--fresh` is the refusal Stage 3, the 4b.13b acceptance and Stage 4b make first, before they write anything into their evidence directory or set any trap, when the operator's evidence directory exists and is not empty, or cannot be listed:
+`--fresh` is the refusal a proof can make first, before it writes anything into its evidence directory or sets any trap, when the operator's evidence directory exists and is not empty, or cannot be listed:
 whatever it holds is an earlier run's, whether or not that run got as far as its key command, and this run must neither overwrite it nor read it as its own.
 An absent directory, or an empty one it can list (every default), passes.
-Stage 4b prints its verdict line in that refusal, since no trap exists yet to print it.
 
 Every form exits 2 on an argument refusal (a `--record` in a directory that does not exist included), and `--record` and `--notes` 1 on a record line they cannot read.
-
-## lib/check-model-route.sh
-
-Proves a tmux stage proof's agents reached the model only through its configured route:
-every agent turn the isolated OMP profile recorded, each subagent's included, was served by the `anthropic` provider, the one [`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) (the Hawk gateway), [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh) (a local key file) or [`lib/install-box-login-route.sh`](#libinstall-box-login-routesh) (the operator's own login) routes and leaves enabled.
-Stage 2 runs it last, after `stop`.
-Stage 3 runs it once every agent process has stopped and before it copies the transcripts, then again over the copies, which must hold the same turns, sessions and subagents.
-
-```sh
-bash scripts/e2e/lib/check-model-route.sh --sessions "$work/omp-home/.omp/profiles/<profile>/agent/sessions" --control "$work/model-route-control"
-# → 74 assistant turns in 5 agent sessions (0 of them subagents'), every one on the anthropic provider; negative control: … refused
-```
-
-Each session is a JSONL file under `--sessions`; a subagent's is the `<AgentName>.jsonl` in its parent session's own directory.
-Every assistant turn must record `message.provider` `anthropic`, and every `model_change` a model under `anthropic/`;
-a line that does not parse is skipped, since a live agent may be mid-write.
-It exits 1 naming each session off the route with what it recorded, and when no session, or no assistant turn, exists.
-Run over the transcripts of a Stage 3 run from before either model route, it names the retro scout's Bedrock turn:
-
-```text
-check-model-route: agent sessions off the anthropic route:
-…/RetroFreshEyes.jsonl: model change to amazon-bedrock/openai.gpt-oss-120b
-…/RetroFreshEyes.jsonl: turn on amazon-bedrock/openai.gpt-oss-120b
-```
-
-Every run also carries its own negative control:
-the first session holding a turn is copied into `--control` with that one turn rewritten as `amazon-bedrock/us.anthropic.claude-opus-4-8`, and the same check must refuse the copy, or the run exits 1 (`the negative control passed`).
-An argument refusal exits 2.
 
 ## lib/transcript.sh
 
 The stage proof's transcript.
-Stage 2, Stage 3, Stage 4a, Stage 4b, `stage3-4b13b-acceptance.sh` and `controller-start-tmux.sh` source it before their first output.
+`claude-backend-tmux.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` use it for their transcripts.
 
 ```sh
 . "$root/scripts/e2e/lib/transcript.sh"     # sourced, never run
@@ -7405,7 +6008,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and `tar-pin.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -7430,7 +6033,7 @@ A run a signal ends never reaches that statement, so the mark alone keeps it fro
 The lib sets no signal trap, and a script needs none for this rule.
 bash runs a trapped signal's handler only once the foreground command returns, and a proof runs its driver in the foreground for up to an hour, so a trap would make a killed proof wait for its driver:
 measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a 6 s `sleep`, against 1217 ms with no trap.
-`dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
+`dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
 `dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other seven trap each to their teardown with it.
 A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and reads FAIL by the mark.
 
@@ -7468,16 +6071,49 @@ A one-line `if …; then …; fi` in an `else` branch, with more after its `fi` 
 `lib/approved-version-news-runs.test.ts` drives the script's run of both parts over the same stand-ins too, from a scratch checkout whose first commit is its base and whose next commit adds a news mark.
 It also drives the script, both parts and `--control`, from a branch merged forward past main's commit that adds the marks, where the base is that commit's parent and the merge base of `HEAD` and `origin/main` carries the marks, and from histories with no base, which the script refuses.
 
+## lib/go-tests-passed.sh
+
+The read a live proof makes of a Go test's own result line.
+Sourced, never run: it defines `go_tests_passed`, sets no variable, and needs nothing of its caller's.
+
+```sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"     # sourced, never run
+missing=$(go_tests_passed "$log" TestA TestB) || fail "no --- PASS line for $missing"
+```
+
+A run of `go test`, or of a test binary built with `go test -c`, exits 0 when its `-run` pattern matches no test, and exits 0 when the test it runs calls `t.Skip`.
+So a proof that read the exit status alone would pass a renamed test, or one that skipped, having proved nothing.
+A proof reads the test's own line instead: `go test -v` (a test binary's `-test.v`) prints `--- PASS: <name> (<seconds>s)` at the start of the line for a top-level test, and four spaces deeper for each level of subtest.
+
+`go_tests_passed LOG NAME...` returns 0, printing nothing, when for each NAME a line of the file LOG starts with `--- PASS: NAME (`.
+Otherwise it prints on stdout one line, the NAMEs that have no such line, in the order given and separated by single spaces, and returns 1, so the caller names them in its own FAIL line.
+A LOG the shell cannot open counts every NAME as missing, and the shell names the file on stderr.
+Called with no NAME, it prints `go_tests_passed: name at least one test` on stderr and returns 2, since an empty list must never pass.
+Called with an empty NAME, it prints `go_tests_passed: a test name is empty` on stderr and returns 2 before it reads LOG, since that NAME's line, `--- PASS:  (`, is one no run prints, yet the missing list could not name it, so it would pass any run.
+
+The line must start with that exact text at its first column, and the text is fixed, never a pattern:
+
+- `--- PASS: TestFooBar (` does not satisfy `TestFoo`, since the ` (` after the name is part of the text
+
+- a subtest's line, indented four spaces for each level, satisfies no NAME, so a caller names top-level tests alone
+
+awk's `index` matches the text, which awk reads from the environment of its one command rather than from `-v`, which reads backslash escapes in a value; grep would read a pattern.
+LOG reaches awk on stdin, never as an operand: awk reads an operand of `-` as its stdin, and one of the form `name=value` as a variable to set, after which it reads its stdin, so either would read the caller's stdin in place of LOG.
+
+[`controller-sweep-kind.sh`](#controller-sweep-kindsh) (each driver's check), `dispatch-broker.sh` (each test its mode selects), [`dispatch-served-addresses.sh`](#dispatch-served-addressessh) (its two tests) and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) (the `proof` check) call it.
+[`lib/go-tests-passed.test.ts`](lib/go-tests-passed.test.ts) (`bun test scripts/e2e/lib`) drives the function over the log of a run whose `-run` matched no test, a skip, a longer name's line and a subtest's line, over a LOG whose path awk would read as a `name=value` assignment while stdin holds the test's line and a LOG that does not exist, and over a call that names no test and one that names an empty test, and the code of the first two callers that reads its driver's output over a stand-in driver that exits 0: `drive` taken out of its script, and the whole of `dispatch-broker.sh` over stand-ins of `go`, `psql` and `python3`.
+
 ## lib/rig.sh
 
 The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
-Stage 1, Stage 3, Stage 4b, the 4b.13b acceptance and the controller, Dispatch user-turn and Claude Code backend proofs source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
-Eight of the fourteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth, pi-legion's skill-scenario rig.
+Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
+Eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth, pi-legion's skill-scenario rig.
 `envoy-session-delivery.sh` is the sixth: it sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](#libport-filesh) on its own, and keeps an `await_port_file` and a `keep_port` of its own.
 [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) is the ninth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 `busy-relaunch-delivery.sh` is the tenth and `approved-version-news.sh` the eleventh: each has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
 `hook-prompt-two-builds.sh` is the thirteenth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 `left-session-claims.sh` is the fourteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
+`merger-queued-conflict.sh` is the fifteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
 
 ```sh
 . "$root/scripts/e2e/lib/rig.sh"     # sourced, never run
@@ -7560,13 +6196,6 @@ Each item below names a function, then what it does.
   TERM, then KILL after 10 s, each sent through `freeze_if` held to the start time recorded for PID when the run learned it (`record_start`; `start_process` records each service, and a script records each `$!` and pid file it reads), so a pid whose process ended and passed to another process since, another user's or another run's, gets no signal; best effort, so a failed cleanup never hides the check that failed.
   An empty PID does nothing, a PID with no recorded start is named and left alone, and a PID that cannot name one process of the run (0 however spelled, so any value with a leading zero, 1, a negative or non-numeric value, the calling shell or its process group's leader) is refused with a printed line ([`signalable`](#libprocess-treesh)), since `kill 0` signals the caller's whole process group
 
-- `run_processes`
-
-  prints the pid of every process of the run still alive: each that carries the run's mark ([`marked_processes`](#libprocess-treesh)), which the run exports as `LEGION_E2E_RUN=$work` right after its transcript starts, or a daemon pane's `XDG_CONFIG_HOME` under `$work`.
-  A process that only works under `$work` or names it on its command line carries neither, so a person's shell `cd`'d there, a `tail -f` of the transcript, an editor on a file under it, or another agent's `grep -r` over it is none of the run's.
-  It prints why and exits 2 when the run's processes could not be read, which the cleanup checkpoint's wait and the two stage proofs' last checks fail on.
-  Each sweep that ends them is `stop_marked_processes "$work"`, which signals only the marked processes
-
 - `real_bin_path DEST NAME…`
 
   symlinks `DEST/NAME` to the real `NAME` binary `mise which NAME` resolves in the caller's own environment, for every `NAME`, and prints `DEST`:
@@ -7574,12 +6203,14 @@ Each item below names a function, then what it does.
   — `jj`'s own shim hands the call straight back to itself, exit 127.
   tmux also breaks for the daemon itself, which runs it with the pane environment's allow-list alone:
   under the daemon's tmux environment, which moves the XDG directories under the state directory (a relocated `HOME` has the same effect), a shimmed tmux run from a directory under the operator's real `HOME` finds that `HOME`'s mise config as a parent directory's config with no trust record, and exits 1, which the daemon's boot reads as a failed scrub of its private server's environment, not as no server, so boot refuses.
-  Every `NAME` must resolve through the caller's own mise configuration; it refuses naming the tool if `mise which` fails.
-  Stage 3 prepends `real_bin_path "$work/realbin" gh jj tmux` to the daemon's own PATH (`start_daemon`), which every pane inherits (`paneEnvAllowList`);
-  Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
-  Stage 2, the 4b.13b acceptance and the Claude Code backend proof, which do not call it, put a link to `mise which tmux` on their daemons' PATH the same way
+  Where mise pins no `NAME`, as on a host whose mise pins none of these tools, such as a Legion issue pod, `DEST/NAME` links to the first `NAME` on `PATH` that is the program itself ([`first_native`](#libprocess-treesh)), past the wrapper scripts such a host puts first (a pod's `/opt/legion/bin/gh` and `jj`), since the daemon's boot refuses a first `gh` that is a script;
+  it refuses, naming both reasons, where no `NAME` on `PATH` is the program itself either.
+  mise pins no `NAME` where `mise which NAME` fails saying `NAME is not a mise bin` and `mise ls --current --missing` names no pin mise has not installed, since mise says the same words for a pin it has not installed.
+  Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
+  Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise.
+  The Claude Code backend proof prepends the directory returned by `real_bin_path "$work/realbin" gh jj tmux bun` to its daemon's PATH.
 
-`lib/run-processes.test.ts` (`bun test scripts/e2e/lib`) runs `run_processes` over the devbox's own `/proc`, under an `ERR` trap that prints, with a `readlink` on `PATH` that records every call and answers nothing and a `grep` that counts its calls:
+`lib/run-processes.test.ts` (`bun test scripts/e2e/lib`) runs `marked_processes` over a `/proc` root of its own processes, under an `ERR` trap that prints, with a `readlink` on `PATH` that records every call and answers nothing and a `grep` that counts its calls:
 it names a process that carries the run's mark and a pane-shaped one whose `XDG_CONFIG_HOME` is under the run's state, leaves a process working in the run's directory, a `tail -f` of its transcript and an unrelated one alone, runs a handful of greps and no `readlink`, and trips no trap.
 It names a marked process double-forked to pid 1, which no tree the run started holds, once the process's exec of `sleep` is done (`untilExecDone`): inside the exec its `/proc/<pid>/environ` reads empty while its exe link, and then its command line, already name `sleep`, so a walk then names nothing, and the sweep row waits on its escaped process the same way.
 Every row of the file has the directory's row bound (`rowWaits(libRowBoundMs)`, [`lib/row-waits.ts`](#librow-waitsts)), whatever the runner's command line, and its waits on the kernel, `untilExecDone` among them, run until 20 s before it, then fail naming what they waited for; no shorter span decides a wait, since a loaded devbox held an escaped process inside its exec for more than the 3 s a fixed wait gave it.
@@ -7588,12 +6219,12 @@ Each of those two rows has the other process take a port the kernel chooses firs
 A port the kernel gives the other address can already be listening on `127.0.0.1`, which no order removes, since the box's processes share one network namespace: the row then takes a fresh port until its waits end, and past that fails naming each port `127.0.0.1` refused (`no port free on both … by the end of the row's waits`), with `listening_holders` not run.
 Under a 512 KiB stack (ARG_MAX 128 KiB) and an environment measured to fill it ([`lib/arg-max-force.sh`](#libarg-max-forcesh)), where `find /proc/[0-9]*/cwd` fails with E2BIG, it still names the run's process, and `listening_holders` still names the test process holding a listening socket; the forms they replaced name none.
 Where the kernel does not hold an exec to ARG_MAX, as gVisor does not, those two rows are skipped by that name (`argMaxForceHolds`, [`lib/arg-max-force.sh`](#libarg-max-forcesh)).
-A `find` or a `grep` that a signal ends after part of its output makes `listening_holders` and `run_processes` exit 2, a run that has not marked itself has no processes to read, and an empty run directory names none (`marked_processes`, `procs_naming` and `names_dir` exit 2).
+A `find` or a `grep` that a signal ends after part of its output makes `listening_holders` and `marked_processes` exit 2, also in an `EXIT` trap after `exit 0`, a run that has not marked itself has no processes to read, and an empty run directory names none (`marked_processes`, `procs_naming` and `names_dir` exit 2).
 A marked process whose name holds a newline and a `) ` is still named and ended.
 `stop_marked_processes` ends the marked processes, an escaped one too, and leaves a shell and a `tail -f` under the run's directory running, not stopped;
-with a grace it gives each SIGTERM and the grace, then SIGKILLs only a survivor;
 it signals no pid whose start time is not the one its walk read, which the row reads from a record of every signal the sweep sends (`kill` shadowed), and a sweep given the pid's own start fills that record;
-and it ends a child a marked process started under `env -i`, which carries no mark, with or without a grace, also when the grace's SIGTERM ends the process that started it.
+and it ends a child a marked process started under `env -i`, which carries no mark.
+It still ends them from an `EXIT` trap that runs after a command exited 1, over a proc root that also holds an environment `grep` cannot read, as a walk of a machine with another user's processes does.
 Every process a row signals, and every harness shell, runs in a process group of its own ([`lib/own-group.ts`](#libown-groupts)).
 
 ## lib/own-group.ts
@@ -7613,7 +6244,7 @@ Each row of `lib/run-processes.test.ts` whose walk must name a marked process it
 `lib/own-group.test.ts` holds that a wrapped shell leads its own group under the runner and has the same traps, blocked and ignored signals and environment as a plain one, that `untilRunning` fails at the end it is given and not before, naming the pid, the program and what the pid runs, and that it looks once at an end that has passed.
 It reads the ignored signals through the shell's own `trap -p` of each signal, and the blocked set through a perl the shell starts (`sigprocmask`; perl itself ignores SIGFPE, so its `%SIG` could not tell one it was handed), not `/proc/<pid>/status`, which a Legion pod's kernel writes no `Sig*` line to, and it fails where either shell's read prints no line.
 It holds that `untilExecDone` resolves for a process whose environment reads, and that for a process whose environment reads empty, as one inside its exec does, it fails at the end it is given, naming what the exe link and the environment read.
-`lib/run-processes.test.ts`, `lib/process-tree.test.ts`, `lib/leftovers.test.ts`, `lib/unread-proc.test.ts`, `lib/claude-backend-guards.test.ts`, `lib/controller-start-guards.test.ts`, the skill-scenario rig's sweep rows and `packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts` use `ownGroup`.
+`lib/run-processes.test.ts`, `lib/process-tree.test.ts`, `lib/leftovers.test.ts`, `lib/unread-proc.test.ts`, `lib/claude-backend-guards.test.ts`, the skill-scenario rig's sweep rows and `packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts` use `ownGroup`.
 The `lib/` files gate those rows on perl with `hostGate` (`@legion/test-fixtures/host-tools`): a host without perl skips them by name outside CI and fails them by name under `GITHUB_ACTIONS`; the skill-scenario rig's rows skip by name where the host has no perl
 
 ## lib/row-waits.ts
@@ -7624,7 +6255,7 @@ Bun ends a row at its bound and names no wait, so each wait gives up `rowWaitMar
 `rowWaits(rowBoundMs)` makes `rowBoundMs` the bound of every row of the calling file (`setDefaultTimeout`), whatever the runner's command line, and marks each row's start (`beforeEach`): its `end()` is that start plus the bound less the margin, and its `secondsLeft()` the whole seconds from now to that end, which each shell a row starts sets [`until_true_deadline`](#librigsh) from, so every wait of the row, the shell's own polls included, shares one end.
 `libRowBoundMs` is 200 s, the bound `bun run test:e2e-lib` gives every row: about twice the slowest row of the directory measured with 8 busy loops on its two CPUs (98.5 s).
 `untilTrue(what, end, look)` polls `look` every 50 ms until it answers true, looks once more at `end` itself, as `until_true` does, and then fails naming `what` and `look`'s last answer; `untilGone(pid, what, end)` waits so for `pid` to end, a zombie counting as ended, and refuses at once a pid that names no process at all, which would read as gone.
-`lib/row-waits.test.ts` holds each of those; `lib/process-tree.test.ts`, `lib/run-processes.test.ts`, `lib/unread-proc.test.ts`, `lib/leftovers.test.ts`, `lib/own-group.test.ts`, `lib/parked-decision-teardown.test.ts`, `lib/stage4b-role-kill.test.ts`, `lib/multi-repo-second-owner.test.ts`, `lib/held-port.test.ts`, `lib/claude-backend-guards.test.ts`, `lib/controller-start-guards.test.ts` and the skill-scenario rig's sweep rows wait through it
+`lib/row-waits.test.ts` holds each of those; `lib/process-tree.test.ts`, `lib/run-processes.test.ts`, `lib/unread-proc.test.ts`, `lib/leftovers.test.ts`, `lib/own-group.test.ts`, `lib/multi-repo-second-owner.test.ts`, `lib/held-port.test.ts`, `lib/claude-backend-guards.test.ts` and the skill-scenario rig's sweep rows wait through it
 
 ## lib/arg-max-force.sh
 
@@ -7640,28 +6271,22 @@ The control it must pass runs there too: OLD_FORM, the command line the walk rep
 ## lib/proc-root.ts
 
 A proc root of a test's own processes, for code under test that reads `${proc_root:-/proc}`: a directory holding a link to the real `/proc/<pid>` of each process the test names (`procRootOf`), so that code reads those processes' own files and signals their real pids, and its work is the test's processes rather than the host's.
-The walks of every process read it: `procs_naming` (and so `run_processes`, `marked_processes`, the sweep and the skill-scenario rig's `run_env_pids`), `listening_holders`, `refuse_leftovers`, the parked-decision proof's `stop_agent_daemons` and `lib/role-namespaces.sh`'s `role_kill_sh`.
+The walks of every process read it: `procs_naming` (and so `marked_processes`, the sweep and the skill-scenario rig's `run_env_pids`), `listening_holders` and `refuse_leftovers`.
 A walk of the host's whole `/proc` held a row to the host's process count; on this devbox at 25,474 entries `refuse_leftovers` alone took 29 s.
 Each row of `lib/run-processes.test.ts` walks a root of the processes it started and the test process, and its first row starts a marked process outside that root, which a walk that went back to the host's `/proc` would name.
 A harness shell makes the same root for itself with one `ln -s` an entry, as `lib/unread-proc.test.ts`'s row for an agent's member that outlives its TERM does
-
-## lib/process-alive.ts
-
-`alive(pid)` says whether a process a row started is still running: it answers signal 0, and `/proc/<pid>/stat` names a state other than `Z`, since a zombie still answers signal 0.
-A process that ends between the signal and the read leaves no stat file, and the read fails with `ENOENT` or `ESRCH`: `alive` returns false for it, and throws on any other failure of the read, which says nothing about the process.
-`lib/process-alive.test.ts` forces that race with a read that fails after the signal has succeeded.
-`lib/parked-decision-teardown.test.ts` waits on it for a pane, a broker and a broker's session to end.
 
 ## lib/process-tree.sh
 
 How a live proof knows a process it started: by the pid it had when it started, read from what started it, and by the program the kernel records it runs (`/proc/<pid>/exe`), never by a walk of the machine's `/proc` for its name, its command line or its working directory.
 On a devbox at load 469 one such walk of 29,613 entries took 504 s; every other Oh My Pi there runs under the same name, its own daemon broker child among them; an `omp_invocation`, a wrapper or `exec -a` gives `argv[0]` any name;
 and an entry read through `tr | grep -q` under `pipefail` reads as absent whenever grep stops before tr has written the rest, which missed 2 to 4 reads in 100 of a devbox's own environment and every read of one with a mebibyte after the variable.
-[`lib/rig.sh`](#librigsh) sources it, [`lib/leftovers.sh`](#libleftoverssh) sources it when no script has, and `stage2-tmux-supervision.sh`, which sources no rig, and `packages/dispatch/e2e/acceptance/replace-blocks.sh` source it on their own.
+[`lib/rig.sh`](#librigsh) and [`lib/live-rig.sh`](#liblive-rigsh) source it, [`lib/leftovers.sh`](#libleftoverssh) sources it when no script has, and `packages/dispatch/e2e/acceptance/replace-blocks.sh` sources it on its own.
 It needs nothing of its caller's.
 Its walks of every process (`procs_naming`) read `${proc_root:-/proc}` ([`lib/proc-root.ts`](#libproc-rootts)) and hand the entries to `grep` through `xargs` in calls that fit ARG_MAX, and [`lib/rig.sh`](#librigsh)'s `listening_holders` and [`lib/leftovers.sh`](#libleftoverssh)'s `refuse_leftovers` hand them to `find` on stdin (`-files0-from -`), which needs GNU findutils 4.9 or later: on an older `find` (4.8, Ubuntu 22.04's) both always exit 2.
 Both read their `find`'s stderr with `proc_walk_complaint ERRFILE PROC`, which prints its first line that is neither an entry of PROC this user may not read nor one whose process ended during the walk, and fails when there is none.
 A walk or a read that cannot see the processes it reads says why and fails with 2, never reads as none: a proc root that lists no process, an `xargs` or a `find` a signal ended, an unreadable `/proc/net/tcp`, and a Linux `/proc` with no `self` (an empty tmpfs mounted there, `proc_unreadable`), where `proc_children`, `proc_descendants`, `stop_tree`, `kill_frozen`, `kill_held` and the sweep fail with 2.
+Each walk's substitution exits with its reader's own status by name (`|| exit "$?"`): inside an `EXIT` trap a bare `exit` exits with the status from before the trap, so there a bare one gave the run's status for the reader's, and after `exit 1` the sweep stopped no process, while after `exit 0` a reader a signal ended read as a whole walk.
 
 ```sh
 . "$root/scripts/e2e/lib/process-tree.sh"     # sourced, never run
@@ -7702,7 +6327,6 @@ A walk or a read that cannot see the processes it reads says why and fails with 
   It signals a pid only while its parent is PARENT (default the calling shell), so a pid the watcher left and another process reused is never hit, and refuses the same pids `stop_pid` does:
   `kill -STOP 0` would freeze the whole driver and a later `kill -KILL 0` end it.
   It and the refusal read only the `/proc` entries of the processes they ask about (`proc_parent`, `proc_group` and `proc_children`), never every process of the machine as `ps -p` and `pgrep -P` do.
-  Stage 3's and Stage 4b's watchers are stopped with it.
   `proc_descendants` prints `PID START` for every process below PID, each parent held to its process and not to its pid: with START, the parent's start must read START before its children are read and again after each child's parent check, and each child, taken only while its parent is that pid and its start reads the same before and after the check, has its own children walked held to its start; so a stranger that took a reaped pid under a running parent, and the stranger's children, are left out.
   `kill_frozen` ends a process a caller has stopped and held to its start and its mark (`freeze_if … STOP`) with every process under it, each child through `stop_tree` held to it as the parent, without reading its own parent again: a parent that exits after the freeze cannot leave it stopped and alive.
   `kill_held` reads `PID START` lines on stdin and ends each through `freeze_if … STOP` and `kill_frozen` while it is still that process and still carries one of the NAMEs under DIR.
@@ -7719,16 +6343,15 @@ A walk or a read that cannot see the processes it reads says why and fails with 
   On a mismatch at the second read it thaws PID only when its own SIGSTOP stopped it: a process that was stopped already stays stopped.
   A stopped process cannot end and hand its pid to another between the check and the signal
 
-- `env_of PID NAME`, `env_has PID NAME`, `env_length PID NAME`, `process_args PID ARRAY`
+- `env_of PID NAME`, `env_has PID NAME`, `process_args PID ARRAY`
 
-  read PID's environment or command line whole, in the calling shell, with no pipe between the read and the check: `env_of` prints every value of NAME, `env_has` is 0 when NAME is there, 1 when it is not and 2 when the environment cannot be read, so an absence holds only on 1, and `env_length` prints the length of NAME's value (0 when absent), so a check of a secret never holds its value in a variable.
+  read PID's environment or command line whole, in the calling shell, with no pipe between the read and the check: `env_of` prints every value of NAME, `env_has` is 0 when NAME is there, 1 when it is not and 2 when the environment cannot be read, so an absence holds only on 1.
   Each reader of an environment turns xtrace off for itself, so a run under `bash -x` writes no value of it into its transcript
 
 - `environ_laid_out PID`
 
   succeeds once PID's environment holds a variable.
-  Linux names the program an exec starts in `/proc/<pid>/exe` before it lays out that program's arguments and environment: the command line reads empty until the environment's bounds are first set, and the environment until its end is, so `env_of`, `env_has` and `env_length` answer 2 there for a process that will run with a full environment.
-  A caller that found PID by the program it runs (`launched`, a wait on `/proc/<pid>/exe`) waits on this before it reads the environment, as the Stage 3 pane watchers do: an Oh My Pi found in that window is read again at the next poll, not counted as a violation.
+  Linux names the program an exec starts in `/proc/<pid>/exe` before it lays out that program's arguments and environment: the command line reads empty until the environment's bounds are first set, and the environment until its end is, so `env_of` and `env_has` answer 2 there for a process that will run with a full environment.
   It fails, too, for a process that has gone and for one started with an empty environment
 
 - `names_dir DIR NAME… PID`, `procs_naming DIR NAME…`
@@ -7736,24 +6359,23 @@ A walk or a read that cannot see the processes it reads says why and fails with 
   are whether PID's environment gives one of the NAMEs the value DIR or a path under it, and `PID START` for every process whose environment does, read from every process of the machine (one `grep` per `xargs` batch, then each match read whole), failing with 2 when the walk could not read the machine.
   Both refuse an empty DIR with 2: `NAME=` followed by any absolute path would match it
 
-- `marked_processes DIR`, `stop_marked_processes DIR [GRACE]`
+- `marked_processes DIR`, `stop_marked_processes DIR`
 
   are a stage proof's run's own processes and its sweep: each process that carries `LEGION_E2E_RUN=DIR`, which the run exports after its transcript starts, or the `XDG_CONFIG_HOME` under DIR that a daemon pane carries, its environment built from the daemon's allow-list (`paneEnvAllowList`, `packages/daemon/internal/runtime/tmux/environment.go`).
   `marked_processes` refuses an empty DIR and a run that has not marked itself.
-  `stop_marked_processes` stops each through `freeze_if`, so a pid that passed to another process since gets no signal, and then ends it with everything under it (`kill_frozen`), so a child that cleared its environment goes with it; with GRACE it gives each SIGTERM and GRACE seconds first, and what each had started, its children read while it was stopped for the TERM and theirs under running parents, each parent held to its start (`proc_descendants`), is ended by its own start time if it outlives the process that started it.
+  `stop_marked_processes` stops each through `freeze_if`, so a pid that passed to another process since gets no signal, and then ends it with everything under it (`kill_frozen`), so a child that cleared its environment goes with it.
   Every stage proof's sweep is this one, and a start that clears its environment (`env -i`) names `LEGION_E2E_RUN` itself.
   A fork of the driver that execs nothing, a background subshell or function such as a `pane_watcher`, carries the driver's environment from the driver's own exec, without the mark, so no sweep sees it: each is stopped by the pid it had when it started (the list is in `run_marks`'s comment)
 
 - `proc_describe PID…`
 
   prints one line for each PID that runs, with its parent, process group, session, start time (from `/proc/stat`'s `btime`) and command line, the fields of `ps -o pid,ppid,pgid,sid,lstart,args -p`, and nothing for one that has ended.
-  The parked-decision proof's cleanup wait names each survivor with it when it fails
+  The live rig's teardown names each process a run left with it (`live_rig_leftovers`, [`lib/live-rig.sh`](#liblive-rigsh))
 
 - `record_pid_sh`
 
   the POSIX sh a tmux pane's command runs as `sh -c "$record_pid_sh" record-pid FILE COMMAND…`:
   it writes its own pid and start time to FILE through a rename and execs COMMAND, so FILE names COMMAND's own process.
-  The controller, parked-decision and Stage 4b proofs start each `legion controller start` this way, and the Dispatch user-turn proof its session's Oh My Pi
 
 - `recorded_pid FILE EXE`
 
@@ -7763,7 +6385,7 @@ A walk or a read that cannot see the processes it reads says why and fails with 
 
   prints the one process below PID that runs one of the EXEs, going below no process that does: below a pane, the agent past its `sh -c`, its `legion worker-shim` and the `mise x` that execs, whatever helper the shim runs beside it (agent-secrets' keygen and renew).
   It refuses none and more than one, naming them, and on none it names each process it passed and the program it runs.
-  The controller, Stage 2, Stage 3, the 4b.13b acceptance, the Claude Code backend and the clean-session-stop proofs find their agents with it
+  The Claude Code backend and the clean-session-stop proofs find their agents with it
 
 - `child_of PID`
 
@@ -7796,7 +6418,7 @@ the pid file names the process the command execs into and nothing once it ends; 
 `launched` finds a program below `bash` and `sh -c`, and beside a helper child of its parent, which `child_of` refuses as two children, and refuses two matches, none, and a tree where only another program runs;
 and the processes of the rows that start a line or a helper are gone when they end;
 and `first_native` takes the first program itself on PATH, in a directory whose name holds a space, past a script and a mise shim.
-Its process-scan rows put a `ps`, `pgrep` and `pkill` on `PATH` that log each call and run nothing: `signalable` refuses the calling shell and, asked from a child shell that does not lead its group, that group's leader, `stop_tree` leaves a process whose parent is not the one it is given and then ends a parent and its two children, the cleanup wait's failure names each survivor that runs with its command line and none that has ended, and none of them starts any of the three.
+Its process-scan rows put a `ps`, `pgrep` and `pkill` on `PATH` that log each call and run nothing: `signalable` refuses the calling shell and, asked from a child shell that does not lead its group, that group's leader, `stop_tree` leaves a process whose parent is not the one it is given and then ends a parent and its two children, `proc_describe` prints nothing for a pid that runs nothing, and none of them starts any of the three.
 Where `strace` is on the host, a traced row holds that they open no other process's `/proc` entry, list no directory but the asked processes' `task` directories, and read no other `/proc` file than `/proc/stat` and bash's own `/proc/self/maps`; against the helpers before them each row fails.
 `lib/claude-backend-guards.test.ts` finds a pane's Claude Code under its bridge when its path holds a space and when it runs under another name, which the lookup by `argv[0]` before it did not;
 answers nothing while the bridge's child is still the bridge's own fork, the first wrapper of a chain of two (bash) or the second (sh), and then names the program the chain ends in;
@@ -7856,10 +6478,10 @@ Their ports differ, so nothing else collides.
 
 ## lib/nats-image.sh
 
-Sets `nats_image` to the NATS server image every live proof that starts its own server runs: `testnats.HubImage`, the constant `packages/envoy/internal/testnats/nats.go` declares, which is the hub's `nats:2.15.1-alpine` (`.github/ci-images.yaml`).
+Sets `nats_image` to the NATS server image every live proof that starts its own server runs: `testnats.HubImage`, the constant `packages/envoy/internal/testnats/nats.go` declares, which is the clustered hub's `nats:2.15.3-alpine` (`.github/ci-images.yaml`).
 The listener and the Legion daemon refuse a nats-server below the floor `packages/envoy/natsversion` holds, every 2.10 among them, so a proof on any older image never brings its stack up; reading the Go tests' own constant keeps the two from drifting.
 Needs `$root`; ends the script when it cannot read the constant, and says so on stderr under `set -e` too.
-Stage 2, Stage 3, both Claude backend proofs, the controller-start, user-turns, parked-decision and verifiers proofs, the operator walkthrough's `record-casts.sh` and pi-legion's skill-scenario rig source it.
+`claude-backend-tmux.sh`, the operator walkthrough's `record-casts.sh` and pi-legion's skill-scenario rig source it.
 `lib/nats-image.test.ts` scans every tracked shell script, and holds each one with a `docker run` line that passes `-js` to starting `"$nats_image"` and sourcing this helper; the drivers above are a floor under that scan.
 It also scans every tracked text file but dated plans and changelogs for the nats-server module's path followed by `@` and a version, in any command (`go install`, `go run`, `go get`), a literal version or `@$name` with a literal `name=<version>` in the same file, and fails on any version the floor refuses.
 It holds no copy of the floor: it builds `packages/envoy/natsversion/cmd/natsfloor` once and asks it, so the verdict is `natsversion.Refusal`'s, the rule the listener and the daemon refuse a server by, and so it needs `go` on `PATH`.
@@ -7868,13 +6490,12 @@ It does not see a `docker run` continued over lines, `podman` or a launcher that
 ## lib/omp-home.sh
 
 The run's own `HOME` for Oh My Pi, so a stage proof's isolated profile lives in its work directory and the operator's `~/.omp/profiles` is never written or deleted.
-Stage 2, Stage 3, the 4b.13b acceptance, Stage 4b's controller, the controller proof, `dispatch-user-turns.sh`, `parked-decision-devbox.sh`, `claude-backend-tmux.sh`, the operator walkthrough's `record-casts.sh` and pi-legion's skill-scenario rig source it, and so do the three model-route libraries ([`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh), [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh) and [`lib/install-box-login-route.sh`](#libinstall-box-login-routesh)) for `omp_setup_wizard_off`.
+`claude-backend-tmux.sh`, the operator walkthrough's `record-casts.sh` and pi-legion's skill-scenario rig source it, and so do the two model-route libraries ([`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) and [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh)) for `omp_setup_wizard_off`.
 
 ```bash
 . "$root/scripts/e2e/lib/omp-home.sh"     # sourced, never run
 make_omp_home "$work/omp-home"
 omp_setup_wizard_off "$work/omp-home/.omp/profiles/$profile/agent/config.yml"
-env "${omp_session_unsets[@]}" HOME="$work/omp-home" OMP_PROFILE="$profile" "$work/legion" controller start --config "$work/controller.yaml"
 ```
 
 Oh My Pi places a profile under its config root: `os.homedir()/.omp/profiles/<name>` (`getProfileConfigRoot`, `@oh-my-pi/pi-utils` `dirs.ts`), or `profiles/<name>` under the directory `OMP_CONFIG_ROOT` names, which the pinned build reads and which the driver's own shell is taken not to set.
@@ -7904,57 +6525,45 @@ Panes commit as their App's identity (`JJ_USER` and `JJ_EMAIL`), which `"own"` n
 A proof's panes and controller therefore see none of the operator's `~/.gitconfig`, `~/.claude`, `~/.codex` or `~/.aws`, which is what a Sandbox pod sees.
 The gateway key command alone runs under the operator's `HOME` ([`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh)).
 
-`omp_setup_wizard_off FILE` appends `startup.setupWizard: false` to `FILE`, the `agent/config.yml` of a profile the run writes, and every writer of a profile that an interactive Oh My Pi opens calls it: the three model-route libraries and the controller proof.
+`omp_setup_wizard_off FILE` appends `startup.setupWizard: false` to `FILE`, the `agent/config.yml` of a profile the run writes.
+Both model-route libraries call it.
 An interactive Oh My Pi in a terminal, such as the one `legion controller start` runs in a tmux pane, opens its first-run setup wizard (`Setup step 1 of 5`, `Sign in to your providers`) while the profile's `setupVersion` is below the build's `CURRENT_SETUP_VERSION`, and on a fresh profile the wizard blocks the session's first command and normal editor interaction (`runInteractiveMode` in `packages/coding-agent/src/main.ts` and `selectSetupScenes` in `packages/tui/src/setup/wizard.ts`, at the pin).
 `startup.setupWizard: false` shuts the wizard whatever setup version the build counts to; an Oh My Pi in `--mode rpc`, as every daemon pane runs, never opens it.
 A named profile's own settings file is its `agent/config.yml`, and it inherits no other `config.yml` of the home (`getProfileConfigRoot`, `@oh-my-pi/pi-utils` `dirs.ts`).
 Only the working directory's project settings and `PI_CONFIG_FILES` overlays merge over it, so each profile the run writes carries the line itself.
-`lib/omp-home.test.ts` reads back, as one YAML document, what `omp_setup_wizard_off` and the controller proof's profile writer (`write_controller_profile`) write, and each model-route library's own test reads `startup.setupWizard` from the `config.yml` it writes.
-
-`omp_session_unsets` is the one list of the operator's own Oh My Pi session variables that no Oh My Pi a rig starts from that session may inherit, as `env` options:
-`-u OMP_SESSION_ID -u OMPCODE -u PI_CONFIG_FILES -u ENVOY_NATS_URL -u LEGION_OMP_PATH -u OMP_SESSION_EXCLUSIVE`.
-They are that session's id, the mark Oh My Pi puts on the shells its bash tool spawns, its settings overlays (laid over every profile Oh My Pi opens), the NATS its Envoy plugin dials, the Oh My Pi binary that `legion controller start` and the daemon would run in place of `omp_invocation`, and the variable the runtime sets to `1` in a pane or pod that resumes a recorded Oh My Pi session, under which an Oh My Pi a rig resumes (`--continue`) exits rather than moving where another live process holds the session, and which `legion controller start` also drops from what it inherits.
-`legion controller start` hands Oh My Pi its caller's environment, so the four rigs that run it or an interactive `omp` from the operator's shell (`controller-start-tmux.sh`, `parked-decision-devbox.sh`, `stage4b-sandbox-tree.sh`, `dispatch-user-turns.sh`) put the list in front of each launch: `env "${omp_session_unsets[@]}" …` in an argv, and `env ${omp_session_unsets[*]} …` in a pane's shell command.
+`lib/omp-home.test.ts` reads back, as one YAML document, what `omp_setup_wizard_off` writes, and each model-route library's own test reads `startup.setupWizard` from the `config.yml` it writes.
 
 ## lib/leftovers.sh
 
 A driver that dies with no chance to clean up (SIGKILL, a crashed host) leaves its daemon, listener, agents and containers running.
 `refuse_leftovers PREFIX` is how the next run of the same stage notices:
-Stage 2 (`legion-e2e2`), Stage 3 (`legion-e2e3`), Stage 4b (`legion-e2e4b`) and the controller proof (`legion-e2e-controller`) run it before they start anything.
+`claude-backend-tmux.sh` (`legion-e2ecc`) runs it before it starts anything.
 
 ```sh
 . "$root/scripts/e2e/lib/leftovers.sh"     # sourced, never run
-refuse_leftovers legion-e2e3
+refuse_leftovers legion-e2ecc
 ```
 
 Everything a run starts carries its driver's pid:
 each container is named `<prefix>-<role>-<pid>`, and every process of the run holds its work directory, `/tmp/<prefix>.<pid>.<random>`, in its argv, its working directory (an agent) or its environment (a bridge handed the run's state directories).
 The check fails, through the caller's `fail`, naming each container and process whose driver is no longer alive and the command that removes it (`docker rm -f -v <name>`, `kill <pid>`).
+It lists containers only where `docker` is on `PATH`: a host with none, such as a Legion issue pod, has no container to leave, and its missing `docker` would otherwise fail inside the listing's process substitution, where a caller's `ERR` trap (`set -E`) prints a `FAIL` line.
 A driver counts as alive only while its pid is a live, non-zombie process that started no later than the container or process it would own, since pids are reused.
 Only processes in the caller's own pid namespace are read, since a pid means nothing across namespaces (an agent box's run is its own).
-What a live run started is left alone, since Stages 2 and 3 take no lock and two lanes may run one at once.
+What a live run started is left alone, so two lanes may run at once.
 It reads `${proc_root:-/proc}` (a test points `proc_root` at a proc root of its own, [`lib/proc-root.ts`](#libproc-rootts)), each process's command line and environment in the shell itself and the working directories of the processes neither names a run in through one `find`, so it starts no program for each process.
-A proc root that lists no process, and a `find` that failed, that a signal ended or that is too old for `-files0-from`, are reported through `fail`, naming them, with 2; a working directory of another user's process, or of one that ended during the walk, is no complaint ([`proc_walk_complaint`](#libprocess-treesh)).
+A proc root that lists no process, and a `find` that failed, that a signal ended or that is too old for `-files0-from`, are reported through `fail`, naming them, with 2, also from an `EXIT` trap after `exit 0`; a working directory of another user's process, or of one that ended during the walk, is no complaint ([`proc_walk_complaint`](#libprocess-treesh)).
 `lib/leftovers.test.ts` holds each, and the reading of each of the three places a process names its run
 
 ## lib/operator-dispatch.sh
 
 The operator's Dispatch, for a script run from the operator's shell.
-Stage 3 and `stage3-4b13b-acceptance.sh` read their production audit's server and bearer through it, and `packages/pi-envoy/scripts/smoke-btw.sh` the Dispatch it asks as an agent.
+`packages/pi-envoy/scripts/smoke-btw.sh` reads the Dispatch it asks as an agent through it.
 
 ```sh
 . "$root/scripts/e2e/lib/operator-dispatch.sh"     # sourced, never run
 operator_dispatch     # sets operator_dispatch_file, _url, _token and _notice
-operator_dispatch_hold_token     # moves DISPATCH_TOKEN into operator_token, out of the environment
-production_baseline     # sets prod_dispatch_url, prod_token, prod_baseline (`none` without Dispatch)
-production_dispatch_audit SESSIONS ENVOY     # the audit of every production Dispatch event from the baseline
 ```
-
-The two Stage 3 scripts call `operator_dispatch_hold_token` once at start, so nothing a run starts inherits the operator's production bearer, and `production_baseline` to open their audit's window:
-it resolves the operator's Dispatch with the held bearer and reads the newest event id of the issues updated in the last 24 hours, through a 0600 header file under the caller's `$work` (`prod_header_file`).
-Their `production_audit` calls `production_dispatch_audit`, which pages `GET /api/v1/events/log?after=` from the baseline id less one until a short page, so it reads every event at or above the baseline whatever owns it, and reads the production projects;
-it writes `$evidence/production-dispatch-audit.json` and fails on an event a rig session authored or that names the rig's `$project`, on a production project naming it, on a read that fails, and on a read that does not carry the baseline event.
-A Dispatch that answers that route 404 is a build from before it: the function says so and reads its `/ws/live` replay since the baseline less one for 25 s instead (`lib/dispatch-live-events.ts`); any other failure fails the audit.
 
 `operator_dispatch` runs `bun scripts/e2e/lib/operator-dispatch.ts <bearer file>`, which resolves Dispatch with `@legion/envoy-client` as every command does, so no script keeps its own copy of the which-file or the same-server rule:
 the envoy.json `envoyConfigPath("command")` chooses (`ENVOY_CONFIG_FILE`, which the operator's own session sets, then a named omp profile's `PI_CODING_AGENT_DIR`, and `CLAUDE_CONFIG_DIR` only under `CLAUDE_CODE_CHILD_SESSION=1` (a Claude Code shell), then `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`), the working directory's `.envoy/envoy.json`, and `dispatchSettings` over the environment as it is at the call (`DISPATCH_URL`, `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN`;
@@ -7971,18 +6580,15 @@ The entry imports the checkout's `packages/envoy-client`, so the checkout's depe
 ## lib/workflow.sh
 
 The vocabulary of a stage proof that drives Dispatch issues through the Go daemon's workflow with real agents:
-Dispatch, the daemon's state, each phase's worker, the smoke repository's pull request under the proof human, the handoffs the daemon accepted, the notices, and the negative controls.
-Stage 3, Stage 4b, the 4b.13b acceptance and the Claude Code backend proof source it after [`lib/rig.sh`](#librigsh).
+Dispatch, the daemon's state, each phase's worker, the smoke repository's pull request under the proof human, and the handoffs the daemon accepted.
+The Claude Code backend proof sources it after [`lib/rig.sh`](#librigsh).
 
 ```sh
 . "$root/scripts/e2e/lib/workflow.sh"     # sourced, never run
 ```
 
-The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token` (the bearer `claims_list` presents to `legion claims list`), `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller or by `write_dispatch_header`), `evidence`, `project` (the Dispatch project;
-the daemon writes as `legion-daemon:<project>`), `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), `dispatch_token_file` (the file holding the agents' Dispatch bearer, which `write_dispatch_header` reads:
-Stage 4b's `LEGION_E2E_DISPATCH_TOKEN_FILE`), `dispatch_default_assignee` (the email of the person a project `ensure_project` creates names as its default assignee, somebody who has signed in to that Dispatch:
-Stage 4b's `LEGION_E2E_DISPATCH_DEFAULT_ASSIGNEE`), `pg_container` (the daemon's Postgres), and, once they exist, `pr_number` and `smoke_file` (the one product file the pull request's first implementation changed).
-It defines `note`, `pass` and `fail`, `scrub` (the filter that hides the run's private hosts and its default assignee in what it prints, which only a caller of `ensure_project` needs), and the runtime seam, the only reads that depend on where an agent runs:
+The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_container` (the daemon's Postgres).
+It defines `note` and `fail`, and the runtime seam, the only reads that depend on where an agent runs:
 
 | seam | the caller's definition |
 | :--- | :--- |
@@ -7994,25 +6600,16 @@ It defines `note`, `pass` and `fail`, `scrub` (the filter that hides the run's p
 A root carries the Dispatch label `legion`, which hands it to the Go daemon (the daemon admits no root without it), and `SPEC` as its primary document, `smoke_spec` when `SPEC` is omitted.
 A child carries neither, since it runs under its root's tree.
 
-`write_dispatch_header` writes the two header files from `dispatch_token_file`;
-Stage 4b's `prerequisites` calls it first, before the lock, and `read_bearers` calls it again for the run proper.
-`ensure_project` creates `project` as a proof-human write, naming `dispatch_actor` and, as `default_assignee`, `dispatch_default_assignee`, since the agents' bearer acts for nobody and Dispatch refuses its create naming no person (400 `INVALID_PROJECT`) before it reads the key:
-it fails the check before any call when `dispatch_default_assignee` is unset, 201 and 409 `PROJECT_EXISTS` both leave the project ready, any other status fails the check naming the status and the body through `scrub`, and a failed connection fails it in one line naming curl's error.
-`400 ASSIGNEE_NOT_ALLOWED` names the email it refused as the operator spelled it, Go-quoted (`%q`) inside a JSON body, which escapes `\` and `"` and writes `&`, `<` and `>` as `\u0026`, `\u003c` and `\u003e`.
-Stage 4b's `scrub` replaces that email, in any case, with `<LEGION_E2E_DISPATCH_DEFAULT_ASSIGNEE>` in each of those spellings and as written.
-`dispatch_human METHOD PATH [BODY]` is every proof-human write, over `dispatch-human-header`;
-`dispatch_agent METHOD PATH BODY` is a write in an agent's name over `dispatch-auth-header`, the agents' bearer, whose body gains the stand-in session `stage3-architect-stand-in` as its `actor` (a bearer caller must name one;
-the stand-in holds no claim), for a proof step whose author must be a session, such as the decision block Stage 3 inserts into the spec as its architect would.
-`lib/ensure-project.test.ts` drives `write_dispatch_header`, `ensure_project` and `dispatch_agent` against a fake `curl`: among its rows, `ensure_project` refuses an unset `LEGION_E2E_DISPATCH_DEFAULT_ASSIGNEE` before any call and prints a refusal's body through `scrub`, and Stage 4b's own `scrub`, taken from its text, prints a refusal naming the person in the operator's spelling with the variable's name instead.
-It also holds Stage 4b's refusal of each development switch above the `ensure_project` call that makes that first write.
+`dispatch_human METHOD PATH [BODY]` is every proof-human write, over `dispatch-human-header`.
+
+`claims_list` reads `legion claims list --json` with the daemon's configuration and the operator bearer from `$work/operator-token`.
 
 `require_proof_human` is the proof human's precondition, which every stage proof that writes to GitHub as the proof human runs in `prerequisites` before its first `gh` call.
-It asks the devbox `gh` which account it acts as, through GraphQL's `viewer` with `GH_REPO` naming `repo` (the owner the dotfiles shim routes by):
+It asks the driver's `gh` which account it acts as, through GraphQL's `viewer` with `GH_REPO` naming `repo` (the owner the dotfiles shim routes by):
 an App installation token answers `viewer` with the App's bot login, where REST's `GET /user` refuses one (403, "Resource not accessible by integration").
 Unless the answer is `sjawhar-agent[bot]` it fails the check in one line:
-the account it found ("no account" when `gh` gave none, and why when it gave no answer within the probe's 60 s), the requirement (the operator's own Oh My Pi session, not a Legion pane, with no personal `GH_TOKEN` in its environment), and whatever `gh` wrote to stderr, where the shim names an inherited `GH_TOKEN`.
-Each harness's GitHub teardown (Stage 3's `close_unpassed_run_pull_requests`, 4b.13b's `github_cleanup`, Stage 4b's `remove_run_branches`) returns without a `gh` call unless the check passed.
-`lib/proof-human.test.ts` drives the check and Stage 3's teardown against a fake `gh` (`bun test scripts/e2e/lib`, which CI runs).
+the account it found ("no account" when `gh` gave none, and why when it gave no answer within the probe's 60 s), the requirement (the operator's own Oh My Pi session, not a Legion pane, or a Legion issue pod with `LEGION_E2E_PROOF_HUMAN_SECRET` naming the proof human's broker proxy profile, with no personal `GH_TOKEN` in its environment), and whatever `gh` wrote to stderr, where the shim names an inherited `GH_TOKEN`.
+`lib/proof-human.test.ts` drives the check against a fake `gh` (`bun test scripts/e2e/lib`, which CI runs).
 
 `read_app_logins` proves the run's two role Apps against GitHub and reads the bot login of each, as GitHub names it today, and every check that names an App compares with it:
 no script carries an App's name or id, so an App renamed on GitHub changes what the run reads and no line of it, and a name another App takes over later is never mistaken for Legion's.
@@ -8021,75 +6618,31 @@ The review App's key stays in that process: it signs an RS256 App JWT there, `GE
 The two Apps resolving to one login fail it, as the daemon refuses at boot, and so does a read of either App whose credential command fails, whose release holds no live installation token, whose key signs no App JWT GitHub mints a token for, whose viewer is no App's bot, or whose answer names another App id or lacks the write permission the role's work needs, the run failing with the reason the helper names by the App's role and id:
 a GitHub that never answered, an answer that is not 2xx (GitHub's 401 for a token it does not take), an answer naming another id (both ids named, never a token), or one without the role's permission (which refuses the two Apps configured the other way round).
 A stage proof calls it once in `prerequisites`, after `require_app_inputs` and `write_github_apps` and before its first write anywhere and any check that needs a login.
-`role_app ROLE` then prints the login of the App the role acts as (the implement App's for the implementer and the merger, the review App's for every other role, the controller's included), as REST and git name it, and `role_app_slug ROLE` the bare slug GraphQL names the bot by;
-either fails, saying so, when `read_app_logins` has not run.
-`lib/app-logins.test.ts` runs the helper, and `read_app_logins` over it, against a stand-in GitHub, `lib/github-apps.test.ts` runs the input checks over the same stand-in, and `lib/reviewer-thread.test.ts` drives `reviewer_thread` with the logins set.
-
-`clean_smoke_main` is Stage 3's `smoke-main-clean` and the cleanup inside Stage 4b's `done`:
-one fixture pull request, on the branch `proof/clean-main-<project, lowercased>`, that removes the handoffs and retro learnings earlier proof merges left on the smoke `main`.
-Stage 3's project is a fresh key per run, but Stage 4b's is `LEGSMOKE` in every run, so the branch's name alone cannot tell the run's own from one an earlier run left.
-The run records the branch as its own (`smoke_cleanup_branch`) once it has read that no such branch exists (`smoke_branch_state`, through `matching-refs`, which answers an absent branch with an empty list), just before it makes it, and empties the record once the merge has deleted it;
-it fails, naming the branch, when one is already there.
-`close_smoke_cleanup` is both stages' teardown of a run that stopped in between (Stage 3's `close_unpassed_run_pull_requests`, Stage 4b's `remove_run_branches`):
-it closes each open pull request whose branch is exactly the recorded one, with a comment naming the run's script, project and pid, deletes the branch, prints one line per pull request (its URL, and gh's reason when the close failed) and for the branch, and returns 1 when the pull request may still be open or the branch remains.
-Without a record it makes no `gh` call.
-`lib/smoke-cleanup.test.ts` drives both teardowns against a fake `gh`.
+`role_app ROLE` then prints the login of the App the role acts as (the implement App's for the implementer and the merger, the review App's for every other role, the controller's included), as REST and git name it;
+it fails, saying so, when `read_app_logins` has not run.
+`lib/app-logins.test.ts` runs the helper, and `read_app_logins` over it, against a stand-in GitHub, and `lib/github-apps.test.ts` runs the input checks over the same stand-in.
 
 Every wait for an issue to reach one phase is `wait_for_phase ISSUE PHASE [SECONDS]`:
 `phase_seconds` (600 s, the proof's budget for an agent's turn), unless the phase's worker runs a whole loop and the caller passes its own bound:
-a correction round, the retro, and planning, whose planner runs its gap analyst and its plan-review rounds, which have no limit, before its handoff (Stage 4b's `plan_seconds`, 2700 s).
-`round_correction_pushed ROUND` accepts the round's line only as an addition in `smoke_file`'s patch, never in a notes file that quotes it.
-`review_cap_posted ISSUE`, Stage 3's wait for its third review round's `pr-blocked`, holds that a message on the issue names `review_round_cap=3`, a message its author deleted counting as not posted ([`lib/review-cap-posted.jq`](lib/review-cap-posted.jq), tested by `bun test scripts/e2e/lib`).
-
-With the design gate armed (`gates.design: root-issues`), a root whose architect registers a closed gate while no worker of its tree runs waits on a person:
-`drive_gate ISSUE LABEL [SECONDS]` runs `architect_registers_gate`, then `await_gate_wait` (the root in `awaiting_person` with `waitingOn.kind` `gate` and no `answeredAt`, holding its `.slot` and named by `admission.active`, while its architect stays live within `phase_seconds`), approves the registered version as the proof human, then `await_answered_resume`:
-the answer (`waitingOn.answeredAt`, or the root already out of `awaiting_person`) within 120 s, then `await_root_resume`, the root resumed out of `awaiting_person` with its wait cleared and its architect live, within `SECONDS` (`phase_seconds` by default;
-Stage 3's first root passes 1800, which is slack now that a resume takes no slot and waits for no other root).
-A timeout in any of them prints the root's phase, slot, `waitingOn` and architect state and the admission state.
-Only then does it wait for planning.
-`wait_for_architect ISSUE` and so `architect_registers_gate` require that architect to remain live even after the root's wait began.
-
-`request_changes_as_reviewer ISSUE ROUND BODY [NOTE]` is a scripted changes-requested round:
-it tells the reviewer pane its decision and the review's text, quoted, which the reviewer ends with the Legion footer naming its own session, as its role ends every review.
-The daemon sets aside a review-App review whose footer does not name the session that the claims record holds for the claim the daemon starts the reviewer under, and that session is recorded when the reviewer's agent registers, so a round that told the reviewer to post a body verbatim, footer-less, would decide nothing, in the first round as in every later one, and leave the issue in `reviewing`.
-`NOTE` is a further step the round asks of the reviewer, never part of the review.
-The round waits for `reviewer_requested_changes_from ROUND SESSION`:
-the review App's ROUND-th changes-requested review whose last footer names the session the daemon's state gives the reviewer, read as the daemon reads it.
-`lib/reviewer-footer.test.ts` drives both against a fake `gh`.
+planning, whose planner runs its gap analyst and its plan-review rounds, which have no limit, before its handoff.
+`wait_for_architect ISSUE` and so `architect_registers_gate` require that architect to be live.
 
 The handoff checks read the daemon's phase record (the `phases` table joined to `issues`, and the same row as `legion state --json` shows it under `.workers[ROLE]`), not the ids of the facts it processed, so they hold whatever format a handoff event id takes.
 A role's completion of a file-backed phase (planning, implementing, testing, reviewing) names the Dispatch handoff record it wrote with `dispatch handoff-write` (`handoffRecord`:
 its id and version) and the head that record's body names under `head` (`handoff_commit`:
 the head the work it reports was done against, which for the implementer in implementing the `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`, and for retro and the merger the commit the workspace stands on).
-The daemon empties both when a transition starts that role on a new phase (`clearHandoff`, `packages/daemon/internal/workflow/effects.go`);
-the implementer's `rounds` counts its returns to implementing.
+The daemon empties both when a transition starts that role on a new phase (`clearHandoff`, `packages/daemon/internal/workflow/effects.go`).
+On an issue with no plan rows, the implementer's `rounds` counts the review rounds that requested changes.
+An issue with plan rows counts them on its task (`plan_tasks.rounds`).
 Read right after the transition a completion caused, a role's handoff is that phase's own:
 `assert_round_handoff ISSUE ROUND` (testing reached on the implementer's completion of that round;
 in the default steps, implementing moves to testing only on it), `assert_handoff_record ISSUE ROLE PHASE ROUND` (Dispatch's `GET /api/v1/handoffs/<id>` holds the record as the issue's handoff of the role's word
 — `plan`, `implement`, `test`, `review` — at the version named, written by the session the role's claim registered;
-for the implementer, its commit is authored and committed by its own App, read with `workspace_jj`), `assert_review_of_head ISSUE ROUND STATE` (the reviewer's newest review of that state names the pull request's head the daemon records:
-the reviewer pushes nothing), `pull_request_legion_only_commits` (each commit of the proof's pull request that changes only `.legion/`, of which a run makes none) and `retro_reported` (the implementer's completion while the issue is merging or awaiting merge).
-
-The production check after the close is no phase, and it is opened only where the project's `production_check` names the role that works it (`off` opens none; `tester` is the key's other word and its default):
-a look's report is that role's `handoff_complete` with a verdict and no commit, moves no phase and writes no handoff, so it is read from `legion state
---json`'s `.issues[KEY].check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role`, `looks`, `lookOpen`, `lastWake{kind, detail, at}`, `nextWakeAt`, `last`), present while the check is open and omitted once it closed.
-`nextWakeAt` is when the next look is due: the moment a pending report's `wake_at` named, the retry of a look nobody reported, or the check's own bound where neither stands.
-`check_open ISSUE` (the check is open), `check_opened_on ISSUE MERGE` (open on the merge commit `MERGE` at its first look, woken by the merge), `check_look_open ISSUE ROLE N
-[KIND]` (look `N` is open and the check records `ROLE` as the role that works it, woken by `KIND` when named — `merge`, `check wake` for the wake a report named, `bound`;
-`bound` also requires `last`), `check_look_reported ISSUE N` (look `N` reported and the check still open, which only a `pending` before the last look leaves:
-a pass or fail closes it), `check_closed ISSUE` (the state omits the check and the issue is `done`), `last_look_started ISSUE` (a look open, woken by the bound and `last`, whatever its number, or the check closed since, so a read after the fact is not failed by an agent that reported the last look first), `check_look_logged ISSUE N CAUSE` (the daemon log's `workflow:
-production check look started` for look `N` on `CAUSE`, `last` for the bound's, the record of a look the state no longer shows), `last_look_logged ISSUE` (the same line for the look the bound started as `last`, with no number of its own), `check_wake_named ISSUE N` (the daemon log's `workflow:
-production check wake named` for look `N`: the wake that report asked for, the one thing that starts a look before the bound), `check_wake_past_bound ISSUE N` (the daemon log's `workflow:
-production check names no wake: it falls at or past the check's bound` for look `N`, the wake that names no look of its own) and `check_closed_as ISSUE OUTCOME` (the daemon log's `workflow:
-production check closed` for the issue with `recorded`, `defect` or `not_run`) are each a predicate a wait polls or an assertion reads.
-Beside them, `claims_list` reads `legion claims list --json` over the operator bearer, `issue_claim_states ISSUE` prints each claim's role and state, `claim_pending_phase ISSUE
-ROLE` the phase of the task the claim holds (how `accepting` is shown to start no worker:
-the implementer holds no retro task), `claim_states_are ISSUE ROLE STATES OTHERS` holds the issue's six claims to `ROLE` in one of the states `STATES` names and every other claim in one of `OTHERS` (at a root's close, which lingers its tree: the checking role live at a look, `suspended` between looks, `retired` once the check closed, beside five `suspended`; an empty `ROLE` spares none, which is how an `off` project's close of a root leaves the six, and a child's close retires them), and `phase_change_logged ISSUE FROM TO TRIGGER` finds the daemon log's `workflow: phase
-changed` line for a move (`sign_off`, `pull_request_merged`).
+for the implementer, its commit is authored and committed by its own App, read with `workspace_jj`).
 
 ## lib/github-apps.sh
 
-Legion's two role Apps as a live proof takes them, sourced by `lib/workflow.sh` (so by every stage proof that sources it) and by Stage 4a directly.
+Legion's two role Apps as a live proof takes them, sourced by `lib/workflow.sh` (so by every stage proof that sources it).
 Each App is an id and one credential, which operator inputs give:
 the implement App's credential is the name of a secrets broker profile of that App's github-app secret, and the review App's is a command that prints that App's private key.
 
@@ -8111,8 +6664,9 @@ Each item below names an input, then what it names.
   it is their command, run where they ran the script.
   What it prints goes to the run's own `review/key.pem`, mode 0600 in a directory of mode 0700, and the review App's `private_key_command` is `cat -- '<that file>'`, the shape a Legion reviewer pod is configured with (`deploy/kubernetes/daemon/legion.yaml.example`, `private_key_command: cat ./review-app.pem`).
 
-  It is required, with no default and nothing behind it, of every run of the six proofs that drive the review App, this deployment's own included:
-  this repository is public (`AGENTS.md`), so a value a live script needs is a required operator input the script refuses to start without, never a name in the script, and no name of the store a deployment keeps that key in belongs here either.
+  The key route requires this input and gives it no default.
+  This repository is public (`AGENTS.md`), so it names no store that holds the key.
+  [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) alone reads its absence as a choice: that of its proxy route, on which no review App runs and the review role acts as the implement App (`write_github_apps --proxy`, below).
 
   `require_app_inputs review` refuses a value that is unset, empty or whitespace alone.
   A key command is arbitrary shell text — a `cat` of a file, an `awk` between two markers, a deployment's own secret-store client — so no shape every legitimate command has exists and no positive test can stand.
@@ -8143,71 +6697,63 @@ Two key commands an operator might give, as examples and not as values any scrip
 
 Either prints the PEM on stdout, which is all the run reads of it.
 The run runs that command once, in `prerequisites`, before it writes anything;
-the key file it writes then lasts the whole run, because the daemon runs the `cat` of it at every load of a configuration whose App credentials it resolves, which is every daemon start and not `legion config check` or `legion state --config` (`internal/config`, `Load` and `LoadForValidation`), and three of the six proofs restart their daemon mid-run (Stage 3, the 4b.13b acceptance and Stage 4b), so each start reads that file again.
+the key file it writes then lasts the whole run, because the daemon runs the `cat` of it at every load of a configuration whose App credentials it resolves, which is every daemon start and not `legion config check` or `legion state --config` (`internal/config`, `Load` and `LoadForValidation`).
 The operator's own command is run neither then nor by the check, so a command that works once in their shell is enough, and no environment of theirs stands between what `check_github_apps` proves and what the daemon loads.
-Under `bridge` the Claude Code sandbox proof writes the key into the App credential directory the daemon's container mounts, since that container can run neither `agent-secrets` nor anything else of the devbox's ([Pod reachability](#pod-reachability));
-the command still runs on the devbox, as it does in every other mode, and only the directory differs.
 
 `require_app_inputs ROLE...` reads each role's inputs, taking the default for an id or the implement secret that is unset, and fails naming the input that is set but malformed:
 an id that is not a number of at most 12 digits, or a secret name that is not letters, digits and underscores of at most 64 (so it is safe in a shell command and as a variable name, and a pasted token is refused by its length).
 A refusal never prints the value.
 For the review role it applies the key command's own refusals above, and refuses a run that still exports the retired `LEGION_E2E_REVIEW_APP_SECRET`, naming the key command to set in its place.
 With both roles read it also refuses one id for both Apps.
+The proxy route's caller reads the implement role alone, since both roles act as that App there, and every other caller's read is unchanged by that route.
 `app_token_command NAME` prints the token command for the profile `NAME`, `P=NAME${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets "$P" --ttl 12h --reason=legion-live-proof-github-app-token ${LEGION_GITHUB_OWNER:+--target "$LEGION_GITHUB_OWNER"} -- printenv "$P"`, whose `${…}` expansions the daemon's `sh` expands:
 the daemon sets `LEGION_GITHUB_OWNER` to the owner it needs a token for (empty for every installation), which `--target` narrows the profile to, and `LEGION_GITHUB_READ_ONLY` to `1` for a read-only token, which asks for the read profile `NAME_READ` and holds what that profile names, cut to what the installation holds, and it asks for no narrowing by repository, so a release reaches every repository the owner's installation holds.
 The `--ttl 12h` is the deployment example's (`docs/deployment.md`): a deployment may hold a role's github-app secret at human tier, a request of one naming no lifetime gets 15 minutes, and the daemon renews a lease about 40 minutes after it mints one, so without the flag every renewal of such a run would wait for a person again, where with it the approver reads the twelve hours on the card and decides them for one profile and target.
 The broker reuses a live grant only for the same profile and target, so a human-tier profile on such a command needs one decision per profile and owner, up to 2N+1 every twelve hours for N owners, and while one waits, the request for another owner is refused `REQUEST_PENDING`, which the daemon retries as it retries exit 75.
 It depends on nothing but `NAME`.
-`write_github_apps (--token-dir DIR | --key-dir DIR) ROLE...` writes `$work/github-apps.yaml`, the `github_apps` block a run's `legion.yaml` includes as it is:
-each App's `app_id` and exactly one credential field, which is what the daemon admits (`packages/daemon/internal/config/stage3.go`, `readGitHubApp`) — the implement App a `token_command`, `app_token_command`'s, and the review App a `private_key_command` that reads the run's own key file, `cat -- 'DIR/review/key.pem'`, in any POSIX `sh` (busybox's included).
-The operator's key command is never that field and the daemon never runs it, so a call that writes the review role names the directory that key file goes in, one of the two ways below, or is refused having written nothing;
-a call naming both is refused the same way, since the two name one key file by two routes.
+`write_github_apps [--key-dir DIR | --proxy OWNER/REPO] ROLE...` writes `$work/github-apps.yaml`, the `github_apps` block a run's `legion.yaml` includes as it is:
+each role gets an `app_id` and exactly one credential field, which is what the daemon admits (`packages/daemon/internal/config/stage3.go`, `readGitHubApp`).
+Without `--proxy`, the implement App uses `app_token_command` and the review App uses a `private_key_command` that reads the run's own key file, `cat -- 'DIR/review/key.pem'`, in any POSIX `sh` (busybox's included).
+The daemon never runs the operator's own key command.
+A call that writes the review role must take the proxy route, which has no key file, or give its key directory with `--key-dir`.
+A call naming both routes is refused before it writes anything.
 `--key-dir DIR` resolves the key here:
 this call runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, on the driver, in the caller's own environment, into `DIR/review/key.pem` (0600, in a directory of mode 0700, through `app_token_mint_key`), before a line of the block is written, so a key command that fails leaves no block behind either, and the implement App's `token_command` still runs `agent-secrets`.
-`--token-dir DIR` is the directory `mint_app_tokens` already wrote, which holds that key file and the releases:
-each command reads a file of it with `cat --` instead, the implement App's `token_command` the release file `DIR/implement/${owner:-_all}${LEGION_GITHUB_READ_ONLY:+.read}.json`, the owner lowercased and refused unless it is letters, digits and `-`, and the review App's `private_key_command` that same `DIR/review/key.pem`.
-That second form serves what the refresher minted, which is keyed by owner and the read-only flag, as every release the daemon asks for is, and answers a token over every repository of the owner's installation.
-Either `DIR` must be a path the caller's cleanup removes unconditionally, on every exit, since the App's private key is in it:
+`DIR` must be a path the caller's cleanup removes unconditionally, on every exit, since the App's private key is in it:
 not the evidence directory, and not a workspace a failing run keeps for debugging — the rule [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh)'s own `--key-dir` states for the model key, and the reason is the same.
+`--proxy OWNER/REPO` is the proxy route, for a run whose secrets broker serves no review App, as a Legion issue pod's serves none, which [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) takes where no review App key command is given:
+every role acts as the implement App, whose inputs alone the last `require_app_inputs` must have read, and with both roles written the block sets `one_app_for_both_roles: true`, the daemon's setting that takes one App for both roles and refuses two ids under it (`stage3.go`, `readGitHubApps`).
+Each role's `token_command` is `app_proxy_token_command`'s: for the account `OWNER`, which `LEGION_GITHUB_OWNER` names in any case or leaves empty for every installation, it runs a nested `agent-secrets GITHUB_WRITE --target OWNER/REPO --ttl 1h` run, or `GITHUB_READ` under `LEGION_GITHUB_READ_ONLY`, and prints `{"installations":{"OWNER":{"installation_id":1,"token":<that run's placeholder>,"expires_at":<now + 50 minutes>}}}`, and for any other account `{"installations":{}}`, asking the broker nothing.
+The daemon checks no form of a release's token, and in token mode an installation id only counts rate use and finds a stale lease, so the fixed id serves;
+the daemon renews a lease once fewer than 20 minutes remain on it, 30 minutes in, while the nested grant still holds.
+`jq` prints the release from its own environment, so the placeholder is in no argv, and a run that set none fails naming the profile.
+A placeholder works only through the airlock proxy of a run that holds it, its own or one it is nested in, so the caller's daemon runs inside an `agent-secrets GITHUB_WRITE --target OWNER/REPO` run, and `check_github_apps` runs its proof inside one of its own (below).
+`OWNER` must be a GitHub login and `REPO` a repository's name, since the command carries both in its shell text, and the call sets `github_apps_proxy` to `OWNER/REPO`.
 It refuses, writing nothing, a role the last `require_app_inputs` did not read, and the block it writes names commands, never a token and never a key.
 
-In the four tmux proofs — [`stage3-devbox-workflow.sh`](#stage3-devbox-workflowsh), [`stage3-4b13b-acceptance.sh`](#stage3-4b13b-acceptancesh), [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) and [`parked-decision-devbox.sh`](#parked-decision-devboxsh) — that key is `$work/app-key/review/key.pem`, mode 0600 in a directory of mode 0700, and `$work` is a `mktemp -d` under `/tmp`, or under `$TMPDIR` where the proof takes one.
-[`stage4b-sandbox-tree.sh`](#stage4b-sandbox-treesh) writes that same file under its own `$work` (`/tmp/legion-e2e4b.<pid>.<random>`), and so does [`claude-backend-sandbox.sh`](#claude-backend-sandboxsh) under `aws-private-ip`, its one pod-reachability mode other than `bridge`:
-six proofs in all leave the review App's private key on the driver for as long as their run lasts.
-Owner-only there is the operator's own uid, so every process of that uid can read the key, the four tmux proofs' agent panes included:
+On the key route, [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) writes `$work/app-key/review/key.pem` with mode 0600 in a directory of mode 0700, and `$work` is a `mktemp -d` under `$TMPDIR` when set, or `/tmp` otherwise.
+Owner-only there is the operator's own uid, so every process of that uid can read the key, the proof's agent panes included:
 a pane runs as the operator, and an agent's own bash can `cat` that file.
-The other two run their agents in pods, so no agent of theirs reads the driver's filesystem at all.
-Each proof's `EXIT` trap removes the key directory first and unconditionally, before anything slower in the teardown can hang, and `app_key_left`, which every one of those traps calls at its end, is what holds it to that:
-the lib's own check that the directory the removal was to take is gone, failing the run when it is still there — `FAIL cleanup: the review App's private key remains in <dir>` on stderr, or, under Stage 4b, the `CHECK app-key: FAIL: …` line its verdict and its exit status carry.
+The proof's `EXIT` trap removes the key directory first and unconditionally, before anything slower in the teardown can hang, and `app_key_left`, which the trap calls at its end, is what holds it to that:
+the lib's own check that the directory the removal was to take is gone, failing the run when it is still there — `FAIL cleanup: the review App's private key remains in <dir>` on stderr.
 A private key never expires, so a run that leaves one behind leaves a usable credential on the driver whatever else its teardown did, and fails itself for it.
-A run killed outright — `SIGKILL`, a crashed host — runs no trap at all, so in any of those six the key stays where it was written until a person removes it:
+A run killed outright — `SIGKILL`, a crashed host — runs no trap at all, so the key stays where it was written until a person removes it:
 nothing later in that run removes it, that check never runs, and no run after it removes it either, since [`lib/leftovers.sh`](#libleftoverssh) refuses an earlier driver's leftovers by naming what is still running and removes no directory.
-An operator whose run died that way removes that run's `$work` themselves, the path the run prints when it keeps one (`the run's scratch workspace …`, which the 4b.13b acceptance prints after every outcome, since it keeps its workspace always), and for Stage 4b, which prints no such line, the `/tmp/legion-e2e4b.<pid>.<random>` its own `mktemp -d` made.
-Under `bridge` the key is not under `$work`:
-[`claude-backend-sandbox.sh`](#claude-backend-sandboxsh) writes it beside the releases on the devbox user's tmpfs, under `XDG_RUNTIME_DIR`, which `require_app_tokens_home` holds to a directory that user owns, of mode 0700, on a tmpfs or a ramfs, failing the run and naming what is wrong otherwise;
-and the next run's `remove_dead_app_tokens` removes, before it mints anything of its own, the credential directory of a run whose driver is gone.
+An operator whose run died that way removes that run's `$work` themselves, the path the run prints when it keeps one.
 The model key command under `$work/model-gateway-key` has had that same lifetime and that same reach all along ([`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh)):
 it bakes in `--key-file`'s resolved path, so anyone who can run it reads that key, it sits in the same `$work` under the same uid, and the trap of each proof that installs that route removes it first and unconditionally, just above the key directory.
 This is the same exposure an operator already takes for the model key, written here for the App key too.
 
-The refresher is for a daemon that can run neither `agent-secrets` nor anything else of the devbox's (the Claude Code sandbox proof's container under `bridge`).
-`mint_app_tokens DIR OWNER...` records the owners the run serves and mints, once and synchronously, the implement App's releases into `DIR/implement/` — `_all.json`, and `<owner>.json` and `<owner>.read.json` for each `OWNER`, lowercased — when the last `require_app_inputs` read that role, since that App is the one whose credential the broker holds, and, when it read the review role, writes that App's private key once to `DIR/review/key.pem`, each directory 0700 and each file 0600.
-Each release, and the key with it, passes from its command's `sh` child to a temporary file of the same directory, and `mv` renames it over the file, so a reader sees the whole old file or the whole new one;
-a mint that fails or prints nothing leaves no temporary file, keeps the last good file, and fails the run naming the App by its role and id — a release also by its secret and `agent-secrets`' exit status, the key by the file it was to be written to and what went wrong — never a token and never a byte of the key.
-`start_app_token_refresher DIR` mints the same release files again every `app_token_refresh_seconds` (900) in the background, keeping the last good files when a round fails, and `stop_app_token_refresher` stops it.
-It never touches `DIR/review/key.pem`: a private key does not expire, and that App has no broker secret to ask for.
-A `DIR` holding anything but letters, digits and `_ . / -` is refused, by `mint_app_tokens` and by `write_github_apps --token-dir` and `--key-dir` alike, since the credential commands carry it in their shell text.
+The key passes from its command's `sh` child to a temporary file of the same directory, and `mv` renames it over the file, so a reader sees the whole old file or the whole new one;
+a mint that fails or prints nothing leaves no temporary file, keeps the last good file, and fails the run naming the App by its role and id, the file the key was to be written to and what went wrong — never a byte of the key.
+A `DIR` holding anything but letters, digits and `_ . / -` is refused by `write_github_apps --key-dir`, since the credential command carries it in its shell text.
 
-Two relays carry a credential command's stderr to the run's, whole lines only and at most `app_token_release_limit` bytes, and `app_token_mint_command` picks between them by channel: `app_token_redact` for a release mint, and `app_token_redact_key`, which its `key` mode selects, for the operator's key command alone.
-`app_token_redact` masks GitHub token forms and nothing else, because its channel is `agent-secrets`' own stderr: the broker's own words, among them what a request waits on and the link a person approves a human-tier grant by.
-Nothing of the operator's is echoed back there — what runs is `app_token_command`'s text, which names a secret and never a key — so a token is all there is to mask, and the rest of each line, approval link and path and identifier alike, reaches the operator whole.
-Merging the two relays again would hide that link: a deployment that holds the implement App's github-app secret at human tier waits on a person's approval, the broker prints the link that person approves it by on that channel (the person also finds the request in their Dispatch Inbox), and the key relay's base64 rule would take the middle out of it.
-`app_token_redact_key` is the relay of the one channel a key can be pasted into, the stderr of the key command `app_token_mint_key` runs in that `key` mode, where a value that was a key itself rather than a command reaches `sh`, and `sh` echoes back the lines it cannot run.
-Besides the token forms it masks a PEM armour marker, `-----BEGIN…` or `-----END…`, whole or cut to its first word by the shell that echoed the line, and a run of base64 characters too long for an ordinary message to carry: 20 or more of them where the run holds an upper-case letter or a digit, as the base64 of a key does, and 40 or more otherwise, which leaves a lower-case path in a message as it is.
+`app_token_redact_key` relays the stderr of the key command `app_token_mint_key` runs, whole lines only and at most `app_token_release_limit` bytes.
+A value that was a key itself rather than a command reaches `sh`, and `sh` echoes back the lines it cannot run.
+It masks GitHub token forms, a PEM armour marker, `-----BEGIN…` or `-----END…`, whole or cut to its first word by the shell that echoed the line, and a run of base64 characters too long for an ordinary message to carry: 20 or more of them where the run holds an upper-case letter or a digit, as the base64 of a key does, and 40 or more otherwise, which leaves a lower-case path in a message as it is.
 What is masked is settled by the text of a line and not by the shape of the value that produced it, and everything else of the line is passed on, so a command that failed still tells the operator what went wrong in its own words — a secret store's refusal, a missing file — which is all they have, since this script names no store of theirs.
 A path or an identifier in a command's own error message can come back partly masked — `gcloud`'s `projects/1234/secrets/<name>` loses everything up to the name's first `-`, so `projects/1234/secrets/legion-review-key` reads `[redacted key]-review-key`, since `/` is a base64 character and the run holds a digit.
 That is the relay doing its work on a run it cannot tell from a key's, not a value the run corrupted: the command received what the operator wrote, and the masking is of the message alone.
-The key command's channel is the only one read that way, and `agent-secrets`' messages are not: there a path, an identifier and an approval link are left as the broker wrote them.
 
 What the key relay does not mask is a run shorter than those bounds, and a key can end in one.
 A PEM's last body line is `4*ceil((DER length mod 48)/3)` characters, so a key whose DER length leaves 12 bytes or fewer in its last group ends in a line of 16 characters or fewer, which this relay passes.
@@ -8217,12 +6763,11 @@ A key re-wrapped below 20 columns, or broken up every 16 characters, passes line
 A fragment that short rebuilds no key, and the bound stays at 20 rather than dropping lower, where the mask would take the ordinary words of a message instead.
 So what a paste the guard misses costs the run is a masked line apiece for the lines a key is wrapped at — a PEM body line is 64 base64 characters and a `base64` line 76 — and, where that key ends in a line of 16 characters or fewer, that last line in the run's kept transcript.
 
-When a line of a credential command's stderr reaches the operator, in either mode, is decided by the stages between the command and the run's: where every stage is prompt — the probes below took their flags, or the awk refused one and reads a line at a time anyway — each line reaches the run's stderr as it is written, so a credential command's first line reaches the operator while that command is still running, and otherwise it waits until the stage holding it fills its own buffer or the command exits.
-`app_token_mint_command` builds the pipeline out of the `head -c` that cuts the stream at one byte past the limit, a NUL replacement, `app_token_stderr_bound` and one of the two relays, and each of those stages can hold a line it has already read until its own buffer fills or its writer closes:
+When a line of the key command's stderr reaches the operator is decided by the stages between the command and the run's: where every stage is prompt — the probes below took their flags, or the awk refused one and reads a line at a time anyway — each line reaches the run's stderr as it is written, so a key command's first line reaches the operator while that command is still running, and otherwise it waits until the stage holding it fills its own buffer or the command exits.
+`app_token_mint_command` builds the pipeline out of the `head -c` that cuts the stream at one byte past the limit, a NUL replacement, `app_token_stderr_bound` and `app_token_redact_key`, and each of those stages can hold a line it has already read until its own buffer fills or its writer closes:
 `head` and `tr` write their stdout through stdio, which is fully buffered on a pipe, so each holds the first line until its buffer has filled or its input has ended, unless it is run under `stdbuf -o0`;
-the bound and `app_token_redact_key` are awk, and mawk, which is awk on a Debian devbox and in this pod, reads a pipe a block at a time unless it is given `-W interactive`, the flag that has it read a line at a time and write each line out as it goes, where gawk and busybox awk read a line at a time already;
-and `app_token_redact`'s `sed -u` is prompt already, which is what its `-u` is for, so in the `key` mode, whose last stage is awk too, every stage of the pipeline is one that holds a line.
-The buffers are in series, so one stage left buffered holds the line by itself, and each flag is taken by a probe of its own, `app_token_flag_taken`, which runs that flag exactly as the pipeline runs it, once where the lib is sourced, and takes it only when that run exits 0 and writes nothing at all to stderr — a warning is an answer that must be refused, since it would be a line of the relay's own in the channel these relays exist to keep readable.
+the bound and `app_token_redact_key` are awk, and mawk, which is awk on a Debian devbox and in this pod, reads a pipe a block at a time unless it is given `-W interactive`, the flag that has it read a line at a time and write each line out as it goes, where gawk and busybox awk read a line at a time already.
+The buffers are in series, so one stage left buffered holds the line by itself, and each flag is taken by a probe of its own, `app_token_flag_taken`, which runs that flag exactly as the pipeline runs it, once where the lib is sourced, and takes it only when that run exits 0 and writes nothing at all to stderr — a warning is an answer that must be refused, since it would be a line of the relay's own in the channel it exists to keep readable.
 Where a tool refuses its flag — an `awk` that answers `-W interactive` with a warning, as gawk and busybox awk do, or a host with no `stdbuf` for the probe to run — that tool is run bare and nothing says so: such an awk reads a line at a time anyway, and a `head` or `tr` left buffered holds a line until the stage holding it fills its own buffer or the command exits.
 A `stdbuf` that cannot preload its libc shim into the host's libc (musl) is the quiet half of the same thing: it runs the program, exits 0, says nothing and leaves the stage buffered as before, so the probe takes a prefix that does nothing.
 
@@ -8232,22 +6777,20 @@ without it the bound counts fewer bytes than arrived and reads a line that is tw
 A credential command's stderr is not promised to be text, so those bytes are replaced rather than trusted to be absent, and that stage is unbuffered for the reason the cut before it is.
 
 `check_github_apps ROLE...` runs [`lib/app-logins.ts`](#libworkflowsh) `--roles` over `$work/github-apps.yaml` and fails the check unless each App's one credential gives a token whose GraphQL viewer is an App's bot, `<slug>[bot]`, and GitHub's `GET /apps/<slug>`, under that token, answers the configured id and the write permission the role's work needs (the implement role's `contents`, the review role's `checks`):
-a token GitHub does not take is refused by GitHub's 401, an answer naming another id is refused naming both ids, and the two Apps configured the other way round are refused by the permission, since the implement App holds `checks: read` alone.
+a token GitHub does not take is refused by GitHub's 401, an answer naming another id is refused naming both ids, and an App without its role's write permission is refused by it.
+Legion's own two Apps each hold `contents` and `checks` at write (GitHub's `GET /apps/<slug>` answered so for `legion-implementer` and `legion-reviewer`), so the configured id is what tells those two apart, and the implement App passes the review role's check where one App runs both roles.
+Two roles on one App are refused, as the daemon refuses them at boot, unless the block sets `one_app_for_both_roles: true`.
+Where `github_apps_proxy` is set, `lib/app-logins.ts` runs inside an `agent-secrets GITHUB_WRITE --target <that repository> --ttl 1h` run, since the placeholder each `token_command` prints works only through such a run's proxy, which Bun's `fetch` reaches by the run's `HTTPS_PROXY` and trust variables.
 The implement App's `token_command` releases that token, and the review App's `private_key_command` prints the PEM that signs an RS256 App JWT, under which `GET /app/installations` names an installation of the App and `POST /app/installations/<id>/access_tokens` mints that installation's token, so a key-configured App is held to every observation a token-configured one is.
 A broker that serves no github-app secret under the name the implement role gave refuses that role's token command outright (`UNKNOWN_SECRET`, `no agent secret has this name`), the one failure of this check whose fix is an input and not GitHub.
 `lib/app-logins.ts` reads that refusal out of the run it already makes, asking the broker nothing of its own, since a probe of a human-tier secret would raise a person's approval card, and names the role and the input to set in place of its reason for that one failure:
 `LEGION_E2E_IMPLEMENT_APP_SECRET` for the implement role, and for a review role, which a hand-written `github_apps.yaml` can still give a `token_command`, the key command `LEGION_E2E_REVIEW_APP_KEY_COMMAND` and the `private_key_command` that reads it, since that App asks the broker for nothing.
 It reads the whole of the command's stderr, so a refusal the client prints under a line of its own is named the same way, and `agent-secrets`' own lines reach the run's output as they are written, redacted of every token form before anything sees one.
 The key that command prints, and the App JWT it signs, stay in `lib/app-logins.ts`'s own memory: neither is printed, written to a file, or handed to another process.
-No token and no key enters the script's shell or an argv:
-each passes from its command's stdout to an owner-only file of a directory its caller names and removes at teardown, and the commands the block carries read those files.
-The review App's key reaches such a file in every mode, under `$work/app-key` or, under the sandbox proof's `bridge`, beside the releases on the devbox user's tmpfs (`XDG_RUNTIME_DIR`);
-a token reaches one only where the daemon can run neither `agent-secrets` nor a key command, which is that `bridge` container, and the run's teardown removes them ([Pod reachability](#pod-reachability)).
+No key enters the script's shell or an argv:
+it passes from the command's stdout to an owner-only file under `$work/app-key`, and the command the block carries reads that file.
 A run refuses before its first write anywhere:
-Stage 3, 4b.13b, the Claude Code backend and Stage 4b check both Apps (`read_app_logins`), Stage 4a, which acts as the implement App alone, checks that one.
-`TestRealGitHubCredentialSurface` sources this lib and runs its `require_app_inputs implement`, `app_token_command` and `check_github_apps implement` (through `liveProofImplementApp` and `proveLiveProofApps` in `packages/daemon/internal/api/real_github_test.go`;
-`proveLiveProofApps` checks the very block the proofs act with), so it holds no copy of the App, its checks or its token command, and it proves the implement App as the stage proofs do before it acts: it takes the implement inputs and no others, so no review input, the key command included, is read for it.
-Stage 4a hands its Go harness the implement App's id, its secret and that App's `app_token_command`, which the harness's token manager runs with `sh -c`, so it holds no copy of the token command either.
+the Claude Code backend proof checks both Apps (`read_app_logins`).
 The checks run in the C locale whatever the caller's, so a UTF-8 locale does not admit fullwidth digits or accented letters.
 `require_app_inputs` also fills `app_key_unsets`, the `env` argument list (`-u NAME` …) every proof passes to a process it starts, so no such process inherits an App credential, the proof human's included.
 It strips the implement App's two profile names, the one the input names and its read profile, when that role is read — the review App has no broker secret — and the implement default's two;
@@ -8256,97 +6799,17 @@ It strips the implement App's two profile names, the one the input names and its
 `LEGION_E2E_REVIEW_APP_KEY_COMMAND`, which this lib alone reads and whose value may be a key itself, since the refusals above turn back the common pastes but a value that holds a key and still runs — a one-line `printf` of a PEM — is taken, and no process a run starts needs it;
 and every exported variable whose name holds `PRIVATE_KEY`.
 `lib/github-apps.test.ts` drives the functions under a stage script's shell options against a stand-in GitHub that serves GraphQL's viewer, `GET /apps/<slug>` and the two App-JWT routes a key proof takes, those two to a request signed with that App's own key, with a stand-in `agent-secrets`:
-the defaults, an unset input taking its default, an empty one refused rather than read as a choice of the default, a malformed one refused by name with its value unprinted, the review App's key command required and an unset, empty or blank one refused by name, a run that still exports the retired review secret input refused by name, a key command that is the key itself refused with no part of the key printed and the same PEM behind a leading newline or space refused the same way, one that is the key as a single base64 word and one that is the key as `base64` wraps it at 76 columns each refused with no line of it printed, a command that reads the key between its PEM markers and one carrying a long base64 word each taken as the command it is, `app_token_command`'s text, the read profile it asks for and the `--target` it passes only when the daemon sets each variable, `write_github_apps` refusing an unread role and writing the daemon's block (the implement App's `token_command`, the review App's `private_key_command`), `app_key_unsets` leaving no App secret in a child's environment, an answer naming another App id refused naming both ids, a secret the broker does not serve failing the check by its role and its input, the same refusal below the first line of the command's stderr failing it the same way, no token and no key in any message, and a match accepted (`lib/app-logins.test.ts` holds the rows over the helper beneath them: a role's missing write permission refused, a failed token command named by its field, exit code and stderr, that command run without the NATS seeds and with owner, repositories and read-only empty, and an App proved from its key, its two JWT routes asked before the viewer, refused there too for another id or a missing permission, and its key command named by its field, exit code and stderr when it fails or prints nothing);
+the defaults, an unset input taking its default, an empty one refused rather than read as a choice of the default, a malformed one refused by name with its value unprinted, the review App's key command required and an unset, empty or blank one refused by name, a run that still exports the retired review secret input refused by name, a key command that is the key itself refused with no part of the key printed and the same PEM behind a leading newline or space refused the same way, one that is the key as a single base64 word and one that is the key as `base64` wraps it at 76 columns each refused with no line of it printed, a command that reads the key between its PEM markers and one carrying a long base64 word each taken as the command it is, `app_token_command`'s text, the read profile it asks for and the `--target` it passes only when the daemon sets each variable, `write_github_apps` refusing an unread role and writing the daemon's block (the implement App's `token_command`, the review App's `private_key_command`), `app_key_unsets` leaving no App secret in a child's environment, an answer naming another App id refused naming both ids, a secret the broker does not serve failing the check by its role and its input, the same refusal below the first line of the command's stderr failing it the same way, no token and no key in any message, and a match accepted (`lib/app-logins.test.ts` holds the rows over the helper beneath them: a role's missing write permission refused, a failed token command named by its field, exit code and stderr, that command run without the NATS seeds and with owner, repositories and read-only empty, an App proved from its key, its two JWT routes asked before the viewer, refused there too for another id or a missing permission, and its key command named by its field, exit code and stderr when it fails or prints nothing, and two roles on one App taken where the block sets `one_app_for_both_roles: true` and refused where it sets it false or not at all; `lib/claude-backend-choices.test.ts` holds the proxy route's rows: its block, its token commands' releases, and its proof run inside a stand-in airlock run);
 the six shapes a pasted key arrives in — quoted, behind a byte-order mark, its header line gone, behind `openssl`'s Bag Attributes, behind an `export`, and base64 in one word — each refused by name with no part of the key printed, a key quoted with `> ` before each line refused too with the directory the run ran from left empty, and the commands operators write taken whatever they mention, however many lines they have and whatever they redirect;
-the same six put straight into the variable the key mint reads, as a guard that missed a shape would leave them, with no 20-character head of any line of the key, or of the key's `base64`, reaching the run's output or the file it wrote — 20 is the bound below which the key relay passes a run — the key relay masking a line's PEM armour and base64 while the command's own words pass on, and a release mint reaching the operator with the approval link of a waiting request whole while the key command's relay masks a key's body line;
+the same six put straight into the variable the key mint reads, as a guard that missed a shape would leave them, with no 20-character head of any line of the key, or of the key's `base64`, reaching the run's output or the file it wrote — 20 is the bound below which the key relay passes a run — and the key relay masking a line's PEM armour and base64 while the command's own words pass on;
 the key command's first line reaching the run's stderr while that command is still running, read as it arrives rather than after the exit, with the key the command printed after it still reaching its file whole; the relay writing nothing of its own, the run's stderr holding the command's one masked line and nothing besides, proved behind a stand-in `awk` that warns when it is given `-W` and is the host's own awk otherwise, first on `PATH` for that row alone, since the awk here takes `-W interactive` without a word and a probe that wrongly accepted a warning would pass the row against it; and a key command whose stderr holds NUL bytes bounded at a megabyte all the same, refused with 123, leaving no key file, with the lines that fitted relayed and masked, no NUL byte in the run's stderr and the token the command wrote after them not relayed at all;
-and `mint_app_tokens` writing each release 0600 and atomically and the review App's key once beside them, the broker asked for the implement App's two profiles alone, a failed or empty mint or key command leaving no file and the last good release (a mint that printed only white space, such as the newline `printenv` prints for an empty variable, is an empty one), the refresher minting the releases again and never the key and stopping, `write_github_apps --key-dir` running the key command once, here, and writing a block that reads the file it wrote, a call that writes the review role with neither directory flag refused naming both and writing nothing, the two flags together refused as one key file named twice, `write_github_apps --token-dir`'s commands reading the right release file and the key file under busybox `sh`, its block proved with `agent-secrets` broken after the mint, the key reaching its own file and nothing else with the run's teardown leaving neither it nor its directory, and a credential directory unsafe in shell text refused.
-`app_key_left` names a key directory a teardown left behind, on stderr and as a `CHECK` line, and says nothing once it is gone.
-
-## lib/namespace-rig.sh
-
-The namespace rig of a stage proof that runs pods in a shared cluster namespace.
-Stage 4a, Stage 4b and [`claude-backend-sandbox.sh`](#claude-backend-sandboxsh) source it.
-
-```sh
-. "$root/scripts/e2e/lib/namespace-rig.sh"     # sourced, never run
-```
-
-The caller sets `operator` (the admin kubectl context), `namespace`, `run_label` (the run's `legion.dev/project` label, named apart from `lib/workflow.sh`'s `project`, the Dispatch project key), and either `label_prefix` (the prefix every run label of the proof carries, Stage 4a's `s4a-`) or `label_exact` (the one fixed label the proof owns while it holds its run lock, Stage 4b's `legsmoke`), `record` (a file with one Sandbox name per line), `work`, `evidence`, and `torn_down` and `compared` empty;
-it defines `begin`, `note`, `pass` and `fail`, which exits.
-
-Each item below names a function, then what it does.
-
-- `op ARGS…`
-
-  `kubectl --context $operator -n $namespace ARGS…`, bounded at 300 s (`timeout --foreground`, so a Ctrl-C still reaches kubectl)
-
-- `snapshot FILE`
-
-  writes the run's own Sandboxes, Secrets, PVCs, pods, ConfigMaps and Services (`kinds`), sorted:
-  those labelled with its project, and those with no project label that `run_named` counts as the run's.
-  It fails when either listing does
-
-- `run_named LIST`
-
-  prints the lines of a `-o name` listing whose object name carries the run's label as written, or as a claim token carries it (every character outside `a-z0-9` dropped):
-  every object the run's daemon and harness create is named from one or the other
-
-- `teardown`
-
-  runs once and never fails.
-  It refuses a label without `label_prefix`, or other than `label_exact`, so a mistyped label cannot select another run's objects;
-  deletes every recorded Sandbox by name, then the Sandboxes and ConfigMaps labelled with that exact project;
-  then lists the project's objects every 2 s, up to 150 listings, until none is left.
-  Secrets and PVCs the Sandboxes' own deletion has not taken by the 90th listing are deleted by that exact label once, on the first listing from then on that answers;
-  three failed listings in a row end the wait, naming the context and its error
-
-- `namespace_clean`
-
-  the check `namespace-clean`: a fresh snapshot, written to `$evidence/namespace-after.txt`, must equal `$evidence/namespace-before.txt`
-
-## lib/session-db.sh
-
-A stage proof's scratch session database, where every pod of the run keeps its sessions (`session_store: postgres`):
-Oh My Pi's table `omp_session_files` and its parts `omp_session_files_parts`, keyed by the path the session's file would have had.
-Stage 4b and [`claude-backend-sandbox.sh`](#claude-backend-sandboxsh) source it, after [`lib/rig.sh`](#librigsh), and start the database's container with `session_db_start`.
-
-```sh
-. "$root/scripts/e2e/lib/session-db.sh"     # sourced, never run
-session_db_start "$host" --cpus 2 --memory 4g   # Stage 4b; the sandbox proof binds bind_host, --cpus 1
-```
-
-The caller sets `session_db_container`, the container running the database (owner `legion`, database `sessions`).
-Every read goes through that container, with no client on the devbox.
-For `session_db_start` it also sets `session_db_image` (the pinned Postgres image), `port_session_db` (the devbox port the container publishes), `host` (the address every pod dials the database at) and `work`, and defines `fail`, which exits.
-
-Each item below names a function, then what it does.
-
-- `session_db_start BIND DOCKER_RUN_ARG…`
-
-  writes a fresh password only to the owner-only env file `$work/session-db.env` and the pod-facing URL `postgres://legion:…@$host:$port_session_db/sessions?sslmode=disable` only to the owner-only `$work/session-dsn` (for the providers Secret;
-  never printed), then runs `session_db_image` as `session_db_container` with DOCKER_RUN_ARG… (the caller's CPU and memory limits), its data directory on tmpfs, publishing `BIND:$port_session_db`, and waits up to 60 s for `pg_isready`;
-  a container docker cannot start fails naming `BIND:$port_session_db`.
-  The caller prints its own note of where the pods reach it
-
-- `session_psql NAME VALUE`
-
-  runs the SQL on stdin with `psql -q -A -t` as `legion`, in one read-only transaction that opens with `SET LOCAL search_path = pg_catalog, pg_temp`, `SET LOCAL row_security = off` and `SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'`, so the SQL names each table `public.<table>`, and a view at a table's name fails the read;
-  VALUE is the psql variable NAME, which the SQL quotes as `:'NAME'`, so no value is spliced into it; an SQL error is its exit status
-
-- `session_text PATH`
-
-  prints the session the table holds at PATH whole, the row's content and then its parts in `start_offset` order, from one statement;
-  a session the table does not hold, or a read that fails, fails naming PATH
-
-- `session_byte_len PATH`
-
-  prints the row's `byte_len` at PATH; an answer that is no number (no such row), or a read that fails, fails naming PATH
+and `write_github_apps --key-dir` running the key command once, here, and writing a block that reads the file it wrote, a failed or empty key command leaving no file, a call that writes the review role without `--key-dir` refused naming the flag and writing nothing, the flag given twice refused, the key reaching its own file and nothing else, and a credential directory unsafe in shell text refused.
+`app_key_left` names a key directory a teardown left behind on stderr, and says nothing once it is gone.
 
 ## lib/claude-transcript.sh
 
 What a Claude Code backend proof judges in its implementer's transcript, Claude Code's own session JSONL.
-[`claude-backend-tmux.sh`](#claude-backend-tmuxsh), whose transcript is a file on the devbox, and [`claude-backend-sandbox.sh`](#claude-backend-sandboxsh), whose transcript is on the implementer pod's disk, source it after [`lib/workflow.sh`](#libworkflowsh).
+[`claude-backend-tmux.sh`](#claude-backend-tmuxsh), whose transcript is a file on the devbox, sources it after [`lib/workflow.sh`](#libworkflowsh).
 
 ```sh
 . "$root/scripts/e2e/lib/claude-transcript.sh"     # sourced, never run
@@ -8354,10 +6817,11 @@ What a Claude Code backend proof judges in its implementer's transcript, Claude 
 
 The caller defines `transcript_since OFFSET`, which prints the transcript's bytes past OFFSET bytes (OFFSET 0:
 all of it) and fails when it cannot read them:
-the tmux proof `tail`s its local file, the sandbox proof runs the same `tail` in the pod's `roles` container (`roles_exec`).
+the tmux proof `tail`s its local file.
 Every predicate here reads the transcript through it alone.
-The caller also sets `issue` and `stall_offset` (the transcript's size when it told the implementer to stall), and defines `note`; `role_handoff` is `lib/workflow.sh`'s.
-The file sets `stall_reminder_needle`, a sentence that both `owedReminder` and `UNREAD_REMINDER` in `packages/pi-shared/src/phase-stall.ts` carry ("This reminder repeats at the end of every turn"), which the caller's notes name.
+The caller also sets `issue`, `repo` (the smoke repository), `transcript` (the implementer's transcript, which a failure of `legion_handoff_in` names) and `stall_offset` (the transcript's size when it told the implementer to stall), and defines `note` and `fail`;
+`wait_for_phase`, `role_handoff`, `assert_round_handoff`, `assert_handoff_record` and `smoke_commit_files` are `lib/workflow.sh`'s.
+The file sets `stall_reminder_needle`, a sentence of `owedReminder` in `packages/pi-shared/src/phase-stall.ts`, the only reminder text ("This reminder repeats at the end of every turn"), which the caller's notes name.
 
 | function | does |
 | :--- | :--- |
@@ -8368,35 +6832,14 @@ The file sets `stall_reminder_needle`, a sentence that both `owedReminder` and `
 | `report_stall_entries` | a `timeout_hook`: notes the first 200 characters of each entry since `stall_offset` |
 | `legion_handoff_in` | the whole transcript holds a `tool_use` of a tool named `…__legion` whose input names `handoff_complete`, and a `tool_result` for it that is not an error |
 | `resumed_reply_names OFFSET MARKER` | an assistant text block past OFFSET holds MARKER, as a fixed string |
-| `handoff_recorded` | the daemon recorded a handoff of `issue`'s implementer's `implementing` phase (`role_handoff`) |
-
-## lib/bridge-tunnel.sh
-
-The reverse-tunnel bridge a stage proof uses when its pods cannot reach the devbox at all (`LEGION_E2E_POD_REACHABILITY=bridge`, GKE's shape).
-Two callers source it, each after [`lib/namespace-rig.sh`](#libnamespace-rigsh):
-Stage 4a, which bridges two ports (the worker stream and the session database), and [`claude-backend-sandbox.sh`](#claude-backend-sandboxsh), which bridges six (its daemon's API and worker stream, the scratch Dispatch, Envoy listener, NATS and session database).
-
-```sh
-. "$root/scripts/e2e/lib/bridge-tunnel.sh"     # sourced, never run
-```
-
-The caller sets `operator` (the admin kubectl context, the only one this file uses), `work` (the run's scratch directory), `bridge_name` (the run's deterministic bridge pod/Service name, set before `bridge_start` runs, so the cluster-DNS name pods dial is known from it alone), `run_label` and, optionally, `bridge_priority_class` (a PriorityClass the bridge pod runs at;
-unset, it has none), beside `lib/namespace-rig.sh`'s own (`namespace`, and `op`, which every read and write here goes through) and `begin`, `note`, `fail` and `pass`.
-It defines `kill_harness`, which stops whatever the run drives.
-This file defines `bridge_start` and `bridge_stop`.
-The watchdog's two fatal paths, a port-forward it cannot restart within 60 s and a chisel client that exits, both go through `bridge_down`:
-it writes the reason and the bridge pod's last events (or, once the pod's are gone, its node's) to `$work/bridge-failed` for the caller's `FAIL` line, calls `kill_harness` and sends the script `SIGTERM`, and does nothing once `bridge_stop` has begun.
-The watchdog runs under the caller's `errexit`, so every command on that path that may fail (a `kill` of a process already gone, `kill_harness`) is guarded, and its `EXIT` trap, which stops the port-forward and the chisel client it last started, never changes its exit status.
-
-| function | does |
-| :--- | :--- |
-| `bridge_start PORT…` | for one or more ports (a call naming none fails), creates a run-labelled Secret (`$bridge_name-auth`, a random `AUTH` value), then a chisel server Pod (`--host 127.0.0.1`, reading `AUTH` from the Secret through `secretKeyRef`, never argv) and a ClusterIP Service naming it, with one Service port per named port, named `p<port>`, both `create`d so no `last-applied-configuration` annotation ever carries the auth; records the pod's node once it is Ready; forwards the pod's control port with `kubectl port-forward` from a devbox port the kernel chooses (kubectl binds `:<control port>` and its `Forwarding from 127.0.0.1:<port>` line names the port), starts a chisel client against that port with `AUTH` in its own environment opening one reverse listener per named port, each to `127.0.0.1:<port>` on the devbox, waits for every one in the bridge pod's log, and starts the watchdog that restarts a dropped port-forward (up to 60 s) on a new kernel-chosen port and then a chisel client against it, and ends the run through `bridge_down` when it cannot or the client's own bounded reconnect budget is exhausted |
-| `bridge_stop` | runs once and never fails: stops the watchdog and the chisel client, kills the port-forward (both the one it is tracking and the current global one, so a restart in flight is never orphaned), and deletes the Secret, the Pod and the Service by their one exact name |
+| `implementer_handoff` | prints the commit of `issue`'s implementer's handoff, with the issue in `implementing` or `testing` (`role_handoff`): the completion of implementing moves the issue to `testing` in the same step |
+| `handoff_recorded` | `implementer_handoff` prints a commit |
+| `assert_implementer_handoff SECONDS` | the checkpoint after the instruction to open a pull request and complete implementing: waits SECONDS for `testing` with `wait_for_phase`'s own bound, sets `commit` to the implementer's handoff read in `testing`, and holds `assert_round_handoff` and `assert_handoff_record` for round 0, no path under `.legion/` in the commit, exactly one pull request open on `legion/<issue>` (the daemon refuses a completion of implementing with none, `HANDOFF_NO_PULL_REQUEST`) and `legion_handoff_in` |
 
 ## lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh` and `shared-clone-kind.sh` source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -8410,12 +6853,14 @@ Each item below names a function, then what it does.
 - `kind_sandbox_install_kind WORK`
 
   downloads kind v0.33.0 into `WORK`, checks it against its sha256 and makes it the kind the lib runs (`kind_bin`), with that release's default node image, `kindest/node:v1.37.0`, as `.github/ci-images.yaml` copies it by digest (`kind_node_image`), which `kind_sandbox_create` then names;
-  `shared-clone-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, calls it, and the other kind proofs use the kind on `PATH` and its default node image
+  `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
 
-- `kind_sandbox_create NAME WORK`
+- `kind_sandbox_create NAME WORK [VOLUMES]`
 
   creates the cluster `NAME`, its kubeconfig a file of `WORK` (`kind_kubeconfig`) and its context `kind-NAME` (`kind_context`);
-  creates the `legion` namespace and checks kind's `standard` storage class
+  creates the `legion` namespace and checks kind's `standard` storage class.
+  `VOLUMES`, where given, is a host directory that holds the node's local-path volumes, the ones that class makes: a kind `extraMounts` entry puts it at `/var/local-path-provisioner`, where kind's provisioner writes each volume, so a proof whose volumes outgrow the disk of docker's own storage puts them on a disk with room (`issue-pod-start-kind.sh`).
+  `kind delete cluster` leaves the volumes' files there, for the caller to remove; without `VOLUMES` the cluster is made with no configuration file, and its volumes are on the node's own disk
 
 - `kind_k ARGS…`
 
@@ -8438,6 +6883,19 @@ Each item below names a function, then what it does.
 
   writes the kubeconfig a container on the kind network reads, whose server is the node's address on that network
 
+- `kind_sandbox_on_kind NAME WORK OPTION… -- COMMAND…`
+
+  runs `COMMAND`, a static binary of `WORK`, in a busybox container named `<the cluster>-NAME` on the kind network beside the node, with `--cpus 2 --memory 2g`, `WORK` mounted at its own path, the caller's user and each `docker run` `OPTION`:
+  the pods reach the kind network's containers, while a host firewall can drop what they send the host at the network's gateway.
+  The container is busybox as `.github/ci-images.yaml` copies it by digest (`kind_busybox`), and the caller's `EXIT` trap removes it by its name;
+  `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` run their launch drivers in it
+
+- `kind_sandbox_worker_image COMMIT`
+
+  prints the worker image of `COMMIT` by digest: the digest the registry gives `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of COMMIT>`, which `worker-image.yaml` publishes, read with an anonymous pull token that reaches `curl` on its standard input, never on an argv.
+  It fails where ghcr.io gives no token, and returns 1, printing nothing, where the registry has no such tag, so the caller fails naming the tag and what publishes it:
+  `shared-clone-kind.sh` and `cache-remake-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit
+
 - `kind_sandbox_teardown STATUS EVIDENCE`
 
   when `STATUS` is not 0, writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then deletes the cluster.
@@ -8451,19 +6909,35 @@ The run a whole-daemon live proof makes around its driver.
 Every entry script that sources this file differs from the others only in what its driver proves, so each sets its own values and makes this run.
 [`approved-version-news.sh`](#approved-version-newssh) makes it twice, once for each of its parts, each in a subshell rather than as its last command, since it reads each run's outcome and the driver's output to count the checks and the runs and to judge its negative control.
 `busy-relaunch-delivery.sh --base-commit <rev>` makes it once over a `git archive` of that commit instead, in a subshell whose `root` is that tree, so the run's exit trap is the subshell's and the script goes on to read the run's `proof.log`.
-`left-session-claims.sh --base-commit <rev>` makes it the same way.
+`left-session-claims.sh --base-commit <rev>` and `production-check-look-id.sh --base-commit <rev>` make it the same way.
+[`merger-queued-conflict.sh`](#merger-queued-conflictsh) makes it once, under the label `merger queued conflict runs`, in a subshell rather than as its last command, and hands it the driver its `plan` check built, since it reads the run's outcome and the driver's output to count the runs and judge each scenario's control.
+[`lib/live-rig.sh`](#liblive-rigsh) sources this file too, and makes a run of its own rather than this one: it takes this file's `begin`, `note`, `pass`, `refuse` and `fail`, `build_daemon_driver`, `require_test_pg_dsn` and `require_nats_server` (below), and the helpers this file sources (`transcript_to`, `run_verdict`, `run_end` and `go_tests_passed`).
 
 ```sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"     # sourced, never run
 live_daemon_proof LABEL SLUG TEST EVIDENCE [TIMEOUT [DRIVER [STAMP]]]    # the script's last command, or a subshell's, as above
 ```
 
-An entry script whose driver runs this checkout's `dispatch` CLI (`handoff-records.sh`, `left-session-claims.sh`, `step-records.sh`, `plan-ratings.sh`) calls `require_dispatch_cli` between the two lines above: it refuses a host with no `bun` on PATH or no `node_modules` at the checkout's root with `FAIL prerequisites: …` and exit 1, before the run builds or starts anything, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from and runs the CLI out of.
+An entry script whose driver runs this checkout's `dispatch` CLI (`handoff-records.sh`, `left-session-claims.sh`, `step-records.sh`, `plan-ratings.sh`, `merger-queued-conflict.sh`) calls `require_dispatch_cli` between the two lines above: it refuses a host with no `bun` on PATH or no `node_modules` at the checkout's root with `FAIL prerequisites: …` and exit 1, before the run builds or starts anything, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from and runs the CLI out of.
 `left-session-claims.sh --base-commit <rev>` calls it inside the subshell of its base run, once `root` names the base tree, so the base run builds Dispatch and the listener from that tree and runs its CLI.
+
+`check_jj` fails the run with `FAIL <check>: …` and exit 1 unless the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, is 0.38 or later, read from `jj --version` as the daemon's boot reads it.
+[`approved-version-news.sh`](#approved-version-newssh) and [`merger-queued-conflict.sh`](#merger-queued-conflictsh) call it in their `arguments` checks, since each of their runs boots the whole daemon, whose boot refuses an older jj.
+
+`key_leaks KEY_FILE EVIDENCE` prints how many times the key in the file `KEY_FILE` occurs in the evidence directory `EVIDENCE`, and nothing of the key: `grep` reads what it looks for from a pipe, and only the count of matches leaves it.
+It looks for the key's first 8 characters, or, where the key is a JWT (three base64url parts joined by dots), for its header, the part before its first dot, since a JWT's first 8 characters are those of every JWT whose header names its algorithm first.
+It turns the shell's xtrace off for itself (`local -`) before it reads the file, so a run under `bash -x` traces no part of the key, and it fails, printing no count, where the key file cannot be read or holds nothing.
+[`approved-version-news.sh`](#approved-version-newssh) and [`merger-queued-conflict.sh`](#merger-queued-conflictsh) call it in their `key-leak` checks, the first for a key file's key alone.
 
 `build_daemon_driver OUT [STAMP]` builds every proof's driver, the daemon package's `-tags e2e` test binary, from `root`'s `packages/daemon` into `OUT` (`go test -c -tags e2e ./internal/daemon`).
 With a `STAMP`, the merge order `scripts/daemon-contract-order.sh --stamp` prints, it adds `-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=<STAMP>"`; with none, or an empty one, it adds no flag and the binary numbers its entries by id.
 The `driver` check builds with it, and so does a caller that builds the driver before the run and hands it over as `DRIVER`.
+
+`require_test_pg_dsn` and `require_nats_server` are the two parts of `prerequisites` that [`lib/live-rig.sh`](#liblive-rigsh)'s run makes too, so both runs make them in the same words.
+Each caller hands `require_test_pg_dsn` its own list of the tools that must be on PATH, `python3` among them, since the loopback guard runs it.
+`require_test_pg_dsn TOOL...` refuses, through `refuse` (exit 2), a `LEGION_TEST_PG_DSN` that is unset, fails, through `fail` (exit 1), for each `TOOL` that is not on PATH, and then, once it has unset `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, refuses one whose host is not loopback (`require_loopback_env`), in the order each run made those checks before.
+`require_nats_server` sets the caller's `nats_bin` to `LEGION_E2E_NATS_BIN`, or, when that names none, to `nats_version` installed with `go install` into the run's own GOBIN, `$work/bin`, by the toolchain's own `go` under its own `GOROOT`, since mise's go shim replaces a caller's `GOBIN` and an activated shell exports mise's Go's `GOROOT`.
+It fails, through `fail` (exit 1), when it can install none or `nats_bin` names no executable, and notes the server's `--version`.
 
 The caller sets `set -euo pipefail` and `root`, the checkout.
 `live_daemon_proof` starts the transcript ([`lib/transcript.sh`](#libtranscriptsh)) in the evidence directory, then runs the four checks each script's section lists
@@ -8484,49 +6958,100 @@ A run that ended before its last check with status 0 says so on the line before,
 
 | argument | is |
 | :--- | :--- |
-| `LABEL` | the run's name in its last line: `busy relaunch delivery`, or `busy relaunch delivery at <sha12>` for its negative control's base run, `child adoption`, `conflict no takeover`, `behind entry fence`, `phase entry converge`, `handoff records`, `left session claims`, or `left session claims at <sha12>` for its negative control's base run, `register gate basis`, `parent waits`, `review range`, `merge wait readable`, `step records`, `plan ratings`, `owner steps`, `owner steps client`, `experiment`, `approved version news part one`, `approved version news part two`, `provider error retry`, `claim compaction`, `role prompt rule`, `late completion`, `sub architect` |
+| `LABEL` | the run's name in its last line: `busy relaunch delivery`, or `busy relaunch delivery at <sha12>` for its negative control's base run, `child adoption`, `conflict no takeover`, `behind entry fence`, `phase entry converge`, `handoff records`, `left session claims`, or `left session claims at <sha12>` for its negative control's base run, `register gate basis`, `parent waits`, `review range`, `merge wait readable`, `step records`, `plan ratings`, `owner steps`, `owner steps client`, `experiment`, `approved version news part one`, `approved version news part two`, `merger queued conflict runs`, `provider error retry`, `claim compaction`, `role prompt rule`, `late completion`, `sub architect`, `production check look id`, or `production check look id at <sha12>` for its negative control's base run |
 | `SLUG` | the name of the run's own files under `TMPDIR` (or `/tmp` when it is unset): the work directory `legion-e2e-SLUG.<pid>.*`, which holds the broker's store and, where the `driver` check builds one, the driver binary `SLUG.test`, and the evidence directory `legion-e2e-SLUG-evidence.*` when `EVIDENCE` is empty |
-| `TEST` | the one test the driver runs (`-test.run '^TEST$'`); `proof` fails unless the driver reports `--- PASS: TEST`, so a driver that skipped, or a pattern that matched nothing, is no pass |
-| `EVIDENCE` | the evidence directory the script's own variable names (`BUSY_RELAUNCH_DELIVERY_EVIDENCE_DIR`, `CHILD_ADOPTION_EVIDENCE_DIR`, `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`, `CONFLICT_MERGER_EVIDENCE_DIR`, `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`, `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`, `HANDOFF_RECORDS_EVIDENCE_DIR`, `LEFT_SESSION_CLAIMS_EVIDENCE_DIR`, `REGISTER_GATE_BASIS_EVIDENCE_DIR`, `PARENT_WAITS_EVIDENCE_DIR`, `REVIEW_RANGE_EVIDENCE_DIR`, `MERGE_WAIT_READABLE_EVIDENCE_DIR`, `STEP_RECORDS_EVIDENCE_DIR`, `PLAN_RATINGS_EVIDENCE_DIR`, `OWNER_STEPS_EVIDENCE_DIR`, `OWNER_STEPS_CLIENT_EVIDENCE_DIR`, `EXPERIMENT_EVIDENCE_DIR`, `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`, `CLAIM_COMPACTION_EVIDENCE_DIR`, `ROLE_PROMPT_RULE_EVIDENCE_DIR`, `LATE_COMPLETION_EVIDENCE_DIR`, `SUB_ARCHITECT_EVIDENCE_DIR`, and a `part-one.*` or `part-two.*` directory inside `APPROVED_VERSION_NEWS_EVIDENCE_DIR`), or empty for a fresh one; kept and printed, it holds `transcript.log`, the broker's `nats.log`, the daemon's own `daemon.log`, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's `proof.log` |
-| `TIMEOUT` | the driver's own deadline (`-test.timeout`), `20m` when it is not given or is empty; `approved-version-news.sh` gives part two 9 minutes for each run its pick makes and 20 more, since the driver bounds each run at eight minutes, and counts no base run of `a4` or `answers` in a run that picks no arm |
-| `DRIVER` | a driver the caller built with `build_daemon_driver` before the run, which the `driver` check notes and does not build again, and which the run does not remove; not given, or empty, the check builds one into the work directory; `approved-version-news.sh` hands both its parts the driver its `plan` check built, in a run of both parts, and every other entry script gives none |
+| `TEST` | the one test the driver runs (`-test.run '^TEST$'`); `proof` fails unless the driver prints its own `--- PASS: TEST (` line, read by `go_tests_passed` ([`lib/go-tests-passed.sh`](#libgo-tests-passedsh)), so a driver that skipped, or a pattern that matched nothing, is no pass |
+| `EVIDENCE` | the evidence directory the script's own variable names (`BUSY_RELAUNCH_DELIVERY_EVIDENCE_DIR`, `CHILD_ADOPTION_EVIDENCE_DIR`, `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`, `CONFLICT_MERGER_EVIDENCE_DIR`, `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`, `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`, `HANDOFF_RECORDS_EVIDENCE_DIR`, `LEFT_SESSION_CLAIMS_EVIDENCE_DIR`, `REGISTER_GATE_BASIS_EVIDENCE_DIR`, `PARENT_WAITS_EVIDENCE_DIR`, `REVIEW_RANGE_EVIDENCE_DIR`, `MERGE_WAIT_READABLE_EVIDENCE_DIR`, `STEP_RECORDS_EVIDENCE_DIR`, `PLAN_RATINGS_EVIDENCE_DIR`, `OWNER_STEPS_EVIDENCE_DIR`, `OWNER_STEPS_CLIENT_EVIDENCE_DIR`, `EXPERIMENT_EVIDENCE_DIR`, `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`, `CLAIM_COMPACTION_EVIDENCE_DIR`, `ROLE_PROMPT_RULE_EVIDENCE_DIR`, `LATE_COMPLETION_EVIDENCE_DIR`, `SUB_ARCHITECT_EVIDENCE_DIR`, `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`, a `part-one.*` or `part-two.*` directory inside `APPROVED_VERSION_NEWS_EVIDENCE_DIR`, and a `runs.*` directory inside `MERGER_QUEUED_CONFLICT_EVIDENCE_DIR`), or empty for a fresh one; kept and printed, it holds `transcript.log`, the broker's `nats.log`, the daemon's own `daemon.log`, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's `proof.log` |
+| `TIMEOUT` | the driver's own deadline (`-test.timeout`), `20m` when it is not given or is empty; `approved-version-news.sh` gives part two 9 minutes for each run its pick makes and 20 more, since the driver bounds each run at eight minutes, and counts no base run of `a4` or `answers` in a run that picks no arm; `merger-queued-conflict.sh` gives 22 minutes for each run its pick makes and 20 more, since the driver bounds each run at twenty minutes |
+| `DRIVER` | a driver the caller built with `build_daemon_driver` before the run, which the `driver` check notes and does not build again, and which the run does not remove; not given, or empty, the check builds one into the work directory; `approved-version-news.sh` hands both its parts the driver its `plan` check built, in a run of both parts, `merger-queued-conflict.sh` hands its run the driver its `plan` check built, and every other entry script gives none |
 | `STAMP` | the merge order the check builds the driver with (`build_daemon_driver OUT STAMP`); not given, or empty, the driver numbers its entries by id; [`owner-steps-client.sh`](#owner-steps-clientsh) alone gives one, and a handed `DRIVER` is built with the order its caller chose |
 
 The drivers share their Go harness the same way:
 `internal/daemon/live_proof_test.go` (no build tag, so the package's ordinary `go test` builds it too) holds the broker and log variables (`LEGION_E2E_NATS_URL`, `LEGION_E2E_DAEMON_LOG`);
 the configuration the daemon boots with (`newLiveProof` reads `LEGION_E2E_NATS_URL`, skips when it is unset, and builds the workflow configuration around it);
 the stream the daemon's intake consumes;
-the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_test.go` beside it, which holds each issue's status, parent and labels and 404s an issue it does not hold), which the drivers of `handoff-records.sh`, `review-range.sh`, `late-completion.sh`, `step-records.sh`, `plan-ratings.sh`, `owner-steps.sh`, `owner-steps-client.sh` and `approved-version-news.sh` replace with the real Dispatch server;
+the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_test.go` beside it, which holds each issue's status, parent and labels and 404s an issue it does not hold), which the drivers of `handoff-records.sh`, `review-range.sh`, `late-completion.sh`, `step-records.sh`, `plan-ratings.sh`, `owner-steps.sh`, `owner-steps-client.sh`, `approved-version-news.sh` and `merger-queued-conflict.sh` replace with the real Dispatch server;
 the store; the seeding of a tree into the next free admission slots (`admit`);
 and the envelope, `processed_events` and notice reads and writes a step makes, the notices read by the issue whose architect they tell (`architectNotices`), and GitHub's merge of a pull request (`publishMergeOf`).
 `register-gate-basis.sh`'s driver takes the two variables alone from that file and runs on the person-handover rig of `internal/daemon/person_handover_scratch_dispatch_test.go` instead, which `newPersonHandoverRigOn` points at the script's broker and checkout.
 `left-session-claims.sh`'s driver runs on that rig too, beside the Envoy listener `startSessionsListener` starts (in `internal/daemon/approved_version_news_sessions_setup_live_test.go`), and runs the CLI through `handoff-records.sh`'s `liveCLICheckout`, `cliShell` and `dispatchCLI`.
 The drivers of one issue on an open pull request (`behind-entry-fence.sh`'s, `conflict-no-takeover.sh`'s, `conflict-merger.sh`'s, `phase-entry-converge.sh`'s and `parent-waits.sh`'s) share more of it (`liveIssueProof`), in `internal/daemon/live_issue_proof_test.go`, which carries `//go:build e2e` because no untagged test calls it: that issue's seed and the daemon's boot over the fake runtime, each role's registered session and the turns a step plays on its connection (`liveSession`, `liveClaimant`), GitHub's stand-in for the pull request at the head last pushed (`liveGitHub`), and the envelopes of a push to the issue's branch, GitHub's synchronize and a push onto the base.
-`conflict-no-takeover.sh`'s and `conflict-merger.sh`'s drivers share more again (`conflictLive`), in `internal/daemon/conflict_live_test.go`: the daemon's log kept in memory as it is written, what each role topic of the issue took since a step's baseline, the wait for the outbox to have published every message of the issue, the read of a role's connection that must stay silent, and the base branch's rules GitHub answers for a conflicting head.
+`conflict-no-takeover.sh`'s and `conflict-merger.sh`'s drivers share more again (`conflictLive`), in `internal/daemon/conflict_live_test.go`: the daemon's log kept in memory as it is written, what each role topic of the issue took since a step's baseline, the merge-forward messages the daemon logged, the wait for the outbox to have published every message of the issue, the read of a role's connection that must stay silent, the pull request's record of its conflict and its merge forward, and the base branch's rules GitHub answers for a conflicting head.
 `review-range.sh`'s driver embeds `handoff-records.sh`'s rig, in `internal/daemon/handoff_records_live_test.go`: Dispatch started and its project made (`startOnDispatch`), the issues created and seeded (`createIssue`, `seedIssues`), the daemon booted (`boot`), and each claim brought to ready and driven over the worker stream (`handoffClaimant`).
 `merge-wait-readable.sh`'s and `review-range.sh`'s drivers publish the review App's review, the implementer's push and GitHub's synchronize through one copy of each envelope (`publishReviewAs`, `publishPushOf`, `publishSynchronizeOf`), and `merge-wait-readable.sh`'s and `conflict-merger.sh`'s publish CI's settlement through one (`publishSettlementOf`), in `internal/daemon/github_envelopes_live_test.go`, which carries `//go:build e2e` because no untagged test calls it.
 
-## lib/secret-leaks.ts
+## lib/live-rig.sh
 
-Stage 4b's check that no pod carried a value of its Sandbox's Secret in a container's command, args or environment.
-A pod's `-boot` Secret holds the next generation's token after each relaunch, and the pod watch records no Secret value, so a check made from a later read would judge the wrong values or none.
-The helper watches the run's Secrets from `pod-watch` on and keeps every value each one held in memory only.
-It never prints or writes a value.
+The run a live proof on the daemon's rig ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)) makes around its driver: the run [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) makes, but with the Envoy listener release production pins, built from its own commit, the NATS grants production renders, and the panes' model the proof asks for.
+[`live-rig-smoke.sh`](#live-rig-smokesh) makes it.
+It sources `lib/live-daemon-proof.sh`, for `begin`, `note`, `pass`, `refuse`, `fail`, `build_daemon_driver`, the two parts of its `prerequisites` that `live_daemon_proof` makes too (`require_test_pg_dsn` and `require_nats_server`), and `go_tests_passed`, which that file sources, and [`lib/process-tree.sh`](#libprocess-treesh), for `marked_processes`, `stop_marked_processes` and `proc_describe`.
 
 ```sh
-bun scripts/e2e/lib/secret-leaks.ts <context> <namespace> <label-selector> <pod-watch> <verdict> &
-kill -TERM $!    # judges the recorded pods and writes <verdict>, then exits 0
+. "$root/scripts/e2e/lib/live-rig.sh"     # sourced, never run
+live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]    # the script's last command
 ```
 
-On SIGTERM it reads `<pod-watch>` (one watch event a line) and writes one JSON line to `<verdict>`:
-`pods`, `secrets` and `values` are counts, `leaks` names each pod whose worker ran ready and one of whose containers carries a value `<pod>-boot` held, and `unseen` names each such pod whose `-boot` Secret the watch never saw.
-Each entry is `{uid, pod, secret}`.
-`unreadable` counts the lines of `<pod-watch>` before its last that do not parse; the last may be one the watch is still writing, and is skipped.
-Each watch asks the server to end it within 300 s and resumes from the last resourceVersion;
-a watch that delivered nothing is resumed after a pause, and a line that does not parse ends that watch.
-On 410 Gone it lists the Secrets again, so a value a Secret held only between the last version seen and that list is not seen;
-every value a list or a watch event shows is.
-It exits 2 when it cannot start.
+The caller sets `set -euo pipefail` and `root`, the checkout, and calls `live_rig_proof` as its last command ([`lib/run-verdict.sh`](#librun-verdictsh) says why).
+
+| argument | is |
+| :--- | :--- |
+| `LABEL` | the run's name in its last line: `live rig smoke` |
+| `SLUG` | the name of the run's own files under `TMPDIR` (or `/tmp` when it is unset): the work directory `legion-e2e-SLUG.<pid>.*`, which holds the run's own git repository, the two pinned trees, the listener binary, the driver and the driver's own `TMPDIR`, and is removed on any exit, and the evidence directory `legion-e2e-SLUG-evidence.*` when `EVIDENCE` is empty |
+| `PATTERN` | the driver's `-test.run`; the top-level test it names is the one `proof` reads |
+| `EVIDENCE` | the evidence directory the script's own variable names (`LIVE_RIG_SMOKE_EVIDENCE_DIR`), or empty for a fresh one; kept and printed, it holds `transcript.log`, the driver's `proof.log`, `model.txt`, `listener.txt` (both pins, the image, where each commit was fetched from and the binary's build information), `listener-build.log` (every fetch and build of `pinned-listener`), `grants.json`, and what the driver writes beside `daemon.log`: the daemon's log, the nats-server's `nats.log` and each pane's log under `panes/` |
+| `EXPECT` | `pass`, the default, holds that the driver exited 0 and printed the test's own `--- PASS` line; `fail` only that it ran the test |
+| `MODEL` | the model the proof's panes take their turns from, `standin`, `gateway` or `either`, the default (`live_rig_model`) |
+
+Each of its five checks prints `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails prints `FAIL <check>: <why>` and ends the run, with exit 2 for an input of the caller's and exit 1 otherwise.
+`proof` is the one exception: its failure is printed, `teardown` still runs, and the run then exits 1, so a driver that failed is read for the processes it left too.
+
+| check | what it holds |
+| :--- | :--- |
+| `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` set and on a loopback host (`require_test_pg_dsn`, exit 2 otherwise), with `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` unset first; the checkout's `node_modules`, which the driver packs the panes' two plugins through; an executable `LEGION_OMP_PATH` (exit 2 otherwise); `EXPECT` `pass` or `fail` (exit 2 otherwise); the model (`live_rig_model`), which it exports as `LEGION_E2E_RIG_MODEL` and writes to `model.txt`, with a gateway run's key file readable; and the nats-server `LEGION_E2E_NATS_BIN` names, or `nats_version` installed with `go install` into a GOBIN of the run's own (`require_nats_server`); it notes `go version`, `$LEGION_OMP_PATH --version` and `nats-server --version` |
+| `pinned-listener` | the five pins of `packages/daemon/internal/testenvoy/pinned.go` (`live_rig_pin`), each revision a full commit; each pinned commit fetched into a git repository of the run's own (`live_rig_fetch`) and checked out detached in a directory of its own; in the listener's tree, `bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts'` at its root and `bun run gen:go` in its `packages/contracts`, the image's order, which must leave its tracked files as they were, then `CGO_ENABLED=0 go build` of `./cmd/listener` in `packages/envoy`, stamped with its commit (`testenvoy.PinnedBuild`), each go command of a pinned tree with `GOWORK` unset; `listener.txt`; the binary's build information held to `vcs.revision=<PinnedRevision>` and `vcs.modified=false`, as `testenvoy.CheckPinned` holds the driver's listener, since Go reads `vcs.modified` from the tree's whole status, its untracked files among them; and `lib/live-rig-grants.go` copied into the grants tree's `packages/envoy/infra` and run there for the machine `legion-rig`, into `grants.json` with its `revision` added |
+| `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`) |
+| `proof` | the driver, with `-test.run PATTERN`, `-test.timeout` `LIVE_RIG_TEST_TIMEOUT` (`90m` when it is unset), and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables, since the run may be inside an agent's session; it fails when the pattern matched no test or the test skipped, and with `EXPECT` `pass` when the driver exited non-zero or printed no `--- PASS` line for the test (`go_tests_passed`) |
+| `teardown` | after the driver exits, whatever its status: no process of the run is left (`live_rig_leftovers`); it waits up to 10 s for one the driver's cleanup has just signalled, and one still there then fails the check, each named, and is ended (`stop_marked_processes`), that sweep run with SIGHUP ignored (`live_rig_cleanup`'s comment in [`lib/live-rig.sh`](lib/live-rig.sh) says why) |
+
+Once its transcript runs, the run exports `LEGION_E2E_RUN`, its work directory, so every program it execs after carries the run's mark ([`lib/process-tree.sh`](#libprocess-treesh)'s `run_marks`): the driver and, through it, the listener, the nats-server and every pane.
+The EXIT trap (`live_rig_cleanup`) ends every process of the run still alive (`stop_marked_processes`), removes the work directory, and prints the last line through [`lib/run-verdict.sh`](#librun-verdictsh): `LABEL e2e: PASS in <n>s (evidence: <dir>)` only for a run that reached `run_end`, and `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` for every other.
+That sweep runs with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment in [`lib/live-rig.sh`](lib/live-rig.sh) gives.
+
+- `live_rig_model MODEL`
+
+  prints the model a run of a proof that asks for MODEL takes, `standin` or `gateway`.
+  `either` is the gateway when `LEGION_E2E_MODEL_KEY_FILE` or `LEGION_E2E_MODEL_KEY_COMMAND` is set, and the stand-in when neither is.
+  It refuses with exit 2, the reason on stderr, a gateway run that names no base URL (`LEGION_E2E_MODEL_BASE_URL`, else `ANTHROPIC_BASE_URL`) or no key, a stand-in run that names a key, which nothing would read, and any MODEL but the three.
+  `prerequisites` unsets both key variables for a stand-in run.
+
+- `live_rig_fetch_source ROOT SHA`
+
+  prints where the run fetches the commit SHA from: `checkout` when the git of ROOT, the checkout, holds it, else the public repository, `https://github.com/cybermonklabs/legion.git` (`live_rig_repository`).
+  A hosted checkout is one commit deep, so there it is the public repository.
+
+- `live_rig_fetch REPO ROOT SHA DIR`
+
+  fetches SHA, one commit deep, into REPO, a git repository of the run's own, from where `live_rig_fetch_source` says, checks it out detached at DIR, a worktree of REPO, and prints that source.
+  A fetch from the checkout names its git directory by path, so it only reads it, and asks protocol v2, whose upload-pack hands over a commit that no ref names.
+  No credential helper runs and no prompt is shown, and REPO runs no background gc or maintenance, so no process of the run outlives the fetch.
+
+- `live_rig_leftovers DIR`
+
+  prints one `proc_describe` line for each process of the run under DIR still alive (`marked_processes`), nothing when none is, and fails with 2, saying why on stderr, when the machine's processes could not be read, which is never the same as none.
+
+- `live_rig_pin NAME`
+
+  prints the value `pinned.go` gives the constant NAME, read from its line of a const block.
+
+`live_rig_render_grants`, `yes` as this file sets it, is `no` for a caller that sets it after sourcing this file and before `live_rig_proof`, as `live-rig-smoke.sh --leave-out grants` does: `pinned-listener` then writes no `grants.json` and still names its path to the driver, which refuses it.
+Either way, `pinned-listener` first removes any `grants.json` an earlier run left in the evidence directory, and fails with `rm`'s reason where it cannot, so the driver reads this run's own or none.
+
+[`lib/live-rig.test.ts`](lib/live-rig.test.ts) (`bun test scripts/e2e/lib`) takes `live_rig_model`, `live_rig_fetch_source`, `live_rig_fetch`, `live_rig_leftovers` and `live_rig_cleanup` out of the library by name and runs each under the entry scripts' `set -euo pipefail`, in an environment of `PATH` and the row's own variables alone:
+`live_rig_model` takes the stand-in for `either` with no key, the gateway for `either` with a key file or a key command, and `ANTHROPIC_BASE_URL` where no base URL is named, and refuses with exit 2 the gateway with no base URL or no key, the stand-in with a key, and a model it does not know;
+the fetch's source is the checkout for a commit its git holds and the public repository for one it does not, and a fetch from a scratch checkout checks the commit out detached, one commit deep, in the run's own repository, and leaves the checkout's refs, objects and every file under its `.git` as they were;
+`live_rig_leftovers` names a process started with the run's mark and none once it has ended;
+and `live_rig_cleanup`, the EXIT trap, run with [`lib/process-tree.sh`](#libprocess-treesh) and [`lib/run-verdict.sh`](#librun-verdictsh) sourced, in a shell that leads a session of its own (`setsid --wait`), as an agent's bash tool starts an entry script, ends two processes that carry the run's mark, one in the shell's own process group and one in a session of its own, and prints the run's `FAIL at proof` last line, though the row's own `kill` sends the shell's group SIGHUP and then SIGCONT after the sweep stops the first, as an issue pod's kernel does and Linux does not.
+No row reaches the network.
 
 ## lib/h2-settings.ts
 
@@ -8549,7 +7074,7 @@ Certificates are verified, so a proxy behind a private CA needs `NODE_EXTRA_CA_C
 
 ## lib/dispatch-live-events.ts
 
-A Dispatch deployment's event feed as a page reads it, for a stage proof's audit of what a run wrote and for the production check after a deploy.
+A Dispatch deployment's event feed as a page reads it, for the production check after a deploy.
 It opens `/ws/live`, subscribes the event feed and writes one JSON line per frame until an event matches `--until` (exit 0) or `--timeout` seconds pass (exit 1);
 Dispatch's refusal of the feed is printed on stderr (exit 1), a usage error exits 2:
 
@@ -8640,32 +7165,3 @@ A step fails where a read answers other than `200`, or `201` for a write, where 
 It fails too where a page holds another member or a row the lists do not give, where no try's lists agree, where a timed read's percentile is above 200 ms, and where a reply's read-back holds no `quote` or another one.
 `dispatch-thread-pages.test.ts` (`bun test scripts/e2e/lib`) runs it against a stand-in Dispatch whose pages agree with its lists, one whose comment page leaves out the thread the lists cannot tell, one that answers the bare list, one whose page leaves out a thread, one whose page's `remaining` is one too many, one whose first comment list misses a reply, one whose first pages weigh over 630,000 bytes, one whose pages hold another member or another row, one whose Agents page answers late and one whose read-back holds no `quote`, and without each required flag.
 
-## lib/stage4b-tools.jq
-
-What a tool returned in a role's Oh My Pi session, for a Stage 4b checkpoint to prove a tool ran rather than that the model said it did.
-`assistant_said ISSUE ROLE TEXT` reads the claim's assistant turns, the reply text and each tool call's arguments, so it proves what the model wrote;
-the session's `toolResult` entries are what the tools answered.
-The tool helpers take SESSION, the session file a checkpoint fetched once (`claim_session_text`) and keeps as evidence, so one fetch is what every assertion judges and the bytes kept are the bytes judged:
-`tool_ran SESSION TOOL` holds when one call of TOOL in the session returned without error, `tool_result_said SESSION TOOL TEXT` when such a result's text carries TEXT, literally and case-sensitively, and `tool_result_answered
-SESSION TOOL ARGS TEXT` when such a result's call carried ARGS too, judged on the argument that carries the call's target and never on the model's `i` intent, which Oh My Pi puts in every tool's arguments (an intent could name a command the call never ran, `gh api graphql` in the intent of a `gh pr view`, or `skill://fixture-omp-skill` on a read of the skill's file path):
-for `bash`, ARGS must be in the call's `command`;
-for `read`, in its `path`; for every other tool, in its arguments object with `i` removed, as JSON text, which is the device's content for a write to `xd://<name>` (the hover of one file among the lsp tool's hovers, `NoSuchSymbol` among the codegraph calls, an edit's `input`, since Oh My Pi's edit has no path argument).
-A bash call dispatched through `eval`, or through a write to `xd://bash` whose content is no JSON object, has no `command`, so a bound bash assertion does not see it, while `tool_result_said SESSION bash TEXT` still counts it.
-A result is TOOL's by the call it answers, never by the `toolName` it records:
-the model calls a tool by its name, by a `write` to its device `xd://<name>`, or by `eval` code calling `tool.<name>(…)`, and a write to the device records `toolName: "write"`, the device's name only in the paired call's `arguments.path`.
-The library pairs each result with its call by `toolCallId`, judges the call with `lib/omp-tool-calls.jq`'s `calls`, the one rule every live proof uses for "the agent called this tool", and keeps the call's arguments (`call_arguments`, as JSON text) on the result.
-An error result (`isError` true; a `bash` whose command exited 1 after printing what was wanted) never counts, and a result whose call the session no longer holds is no tool's.
-`tool_results(name)` (each `{toolCallId, isError, text, arguments}`), `tool_result_texts(name)` (the non-error texts, for a checkpoint's note to quote), `tool_result_quote($lead; $max)` (one result on one line, for a fail line to quote), `arguments_carry(name; $args)` (whether a result's call carried `$args`:
-its `command` for bash, its `path` for read, its arguments without `i` as JSON text otherwise), `tool_ran(name)`, `tool_result_said(name; $text)` and `tool_result_answered(name; $args; $text)` take the session's text read with `jq -R -s` and are loaded with `jq -L scripts/e2e/lib 'include "stage4b-tools"; …'` (the script's `session_jq SESSION
-JQ-ARGS…`).
-
-`lib/stage4b-tools.test.ts` (`bun test scripts/e2e/lib`, which CI runs) lifts the three helpers from the script by name and runs them over `lib/testdata/stage4b-tools-session.jsonl`, a session an implementer pod wrote:
-`eval` returned `42`; the `lsp` device's two writes are `lsp`'s results and a `write`'s alike, each carrying its call's `action`;
-the Go version is in the session only in a `bash` that exited 1 and the browser's refusal only in an `eval` that errored, and each is refused;
-`notebook`, which never ran, is the never-ran control;
-a word the model wrote in a call's arguments, which `assistant_said` accepts, is refused as a tool's answer;
-the hover's text is no answer of the status call;
-a composed `bash` call whose intent names `gh api graphql` beside a `gh pr view` command is refused for `gh api graphql`, where the fixture's real `gh api graphql` call, which answered the implement App's bot login as it was when the session was recorded, is accepted;
-a composed `read` of `.omp/skills/fixture-omp-skill/SKILL.md` whose intent names `skill://fixture-omp-skill` is refused for the `skill://`, where a read whose `path` is the `skill://` is accepted;
-a composed `lsp` hover called by name on `greet.ts` whose intent names `greet.go` is refused for `greet.go` and accepted for `greet.ts`, and a `codegraph` call whose intent alone names `NoSuchSymbol` is not the control (`codegraph_control`'s selector) where one whose `query` names it is;
-and a `bash` call dispatched through `eval`, which has no `command`, is counted by `tool_result_said` and not by a bound `tool_result_answered`.

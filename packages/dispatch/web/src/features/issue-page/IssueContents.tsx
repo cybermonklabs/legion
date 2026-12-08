@@ -3,23 +3,25 @@ import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useStat
 
 import { whoAmIQuery } from "../../api/queries";
 import {
-  focusVisibleRing,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
   pageHairBorder,
   pageInkBg,
   pageInkBorder,
-  pageInkText,
   pageKindTag,
   pageMarkBg,
-  pageMutedText,
   pagePaperBg,
   pagePersonBg,
   pageQuestionBg,
-  pageQuietText,
   pageWaitingBg,
 } from "../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -150,16 +152,16 @@ const MARK_TEXT_REM = 0.75;
  * The Contents list (R14, the prototype's `#left`): its heading with the Focus branch toggle,
  * and one row per entry, each its node's first line by R1's rule, cut from its first block's
  * words with each bare address as written (`lineWordsRaw`) at a word to the row's width, with
- * each reference in it named once the line is cut (`referenceStandIns`), as the node's row in the
- * outline names it, from the names the page published: an issue by its key and its title, and a
- * reference the page has no name for as its author wrote it; a node with no words is named by its
- * kind's word. `slots/contents.tsx` draws it under the issue's three sentences, in the Contents
- * pane from 1024 px up and in its Outline sheet below that (`contents-frame.tsx`). It is one tab
- * stop, as the outline is: the arrow keys move inside it, the right and left arrows unfold and
- * fold an entry, and Enter or a press goes to that node in the outline. The entry the reader is
- * in - the one holding the node the focus is on, or last was on, else the entry the list last
- * took the outline to - is marked by a rule and a ground of its own, and is the branch Focus
- * branch draws.
+ * each reference in it named once the line is cut (`referenceStandIns`), by the names the page
+ * published, as plain text writes a reference: an issue by its key alone, where the node's row in
+ * the outline draws its status mark before the key, and a reference the page has no name for as its
+ * author wrote it; a node with no words is named by its kind's word. `slots/contents.tsx` draws it
+ * under the issue's three sentences, in the Contents pane from 1024 px up and in its Outline sheet
+ * below that (`contents-frame.tsx`). It is one tab stop, as the outline is: the arrow keys move
+ * inside it, the right and left arrows unfold and fold an entry, and Enter or a press goes to that
+ * node in the outline. The entry the reader is in - the one holding the node the focus is on, or
+ * last was on, else the entry the list last took the outline to - is marked by a rule and a ground
+ * of its own, and is the branch Focus branch draws.
  */
 export function ContentsList({
   focusBranch,
@@ -466,8 +468,6 @@ export function ContentsList({
               >
                 {drawnWords}
               </span>
-              {/* An entry whose question waits on the reader carries the waiting dot, and says so
-                  in words to a reader who cannot see it (the prototype's `.mrow .dot`). */}
               {node.waiting ? (
                 <span className="inline-flex shrink-0 items-center" data-contents-waiting="">
                   <i aria-hidden="true" className={`size-2 rounded-full ${pageWaitingBg}`} />

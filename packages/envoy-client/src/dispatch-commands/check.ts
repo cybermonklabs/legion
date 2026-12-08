@@ -7,6 +7,7 @@ import {
   withoutOwnerRule,
   zodSchemaApi,
 } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { z } from "zod";
@@ -31,6 +32,8 @@ import {
 } from "./context";
 import { dispatchRefFromUrl } from "./links";
 import {
+  answerAskIdProblem,
+  askIdOf,
   askIdProblem,
   commentIdProblem,
   innerRefProblem,
@@ -53,12 +56,14 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_issue: true,
   dispatch_edit_ask: true,
   dispatch_resolve_ask: true,
+  dispatch_answer: true,
   dispatch_resolve_comment: true,
   dispatch_edit_comment: true,
   dispatch_delete_comment: true,
   dispatch_edit_message: true,
   dispatch_delete_message: true,
   dispatch_follow: true,
+  dispatch_unfollow: true,
   dispatch_search: true,
   dispatch_related: true,
   dispatch_issues: true,
@@ -78,10 +83,12 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   // A session's own conversation belongs to no issue, so the call names the session instead.
   dispatch_send_to_agent: true,
   dispatch_architecture_sync: true,
+  // A node's lenses are read at the node's own address, which names its issue, if any, itself.
+  dispatch_lenses: true,
 };
 
 function canonicalExternalIssueRef(value: string): string {
-  const match = value.trim().match(externalIssueRefPattern);
+  const match = goTrimSpace(value).match(externalIssueRefPattern);
   return match ? `${canonicalRepo(match[1] ?? "", match[2] ?? "")}#${match[3]}` : value;
 }
 /** The question text sent to Dispatch: the ref appended unless the question already cites it.
@@ -131,6 +138,29 @@ const ownerRequiredProblem = "issue is required; supply issue or set LEGION_ISSU
  */
 const ownerStandInIssue = "OWNER-1";
 /**
+ * The refusal of a `comment` argument that names no comment, or undefined. A bare value that is
+ * no id leaves something in the request's path that is not an id: a blank one and the dot
+ * segments the URL parse removes each reach /api/v1/comments/ or /api/v1/, which every build
+ * answers with its router's no-route 404, whatever its age, and that 404 is this release's own
+ * tell for a server without the correction routes (dispatch://INFRA-1523). No reading of that
+ * answer separates the two, so the id is refused here, before anything is sent, for dispatch
+ * resolve-comment, dispatch follow and dispatch unfollow as much as for the two corrections, since
+ * all five read this argument the same way. The rule is the server's own: a whole uuid, or a
+ * prefix of at least eight hex characters.
+ */
+function commentArgumentProblem(comment: string | undefined): string | undefined {
+  if (comment === undefined) return undefined;
+  if (!comment.startsWith("dispatch://")) {
+    return normalizeUUID(comment) === undefined && !isIdPrefix(comment)
+      ? commentIdProblem
+      : undefined;
+  }
+  return parseDispatchRef(comment)?.kind === "comment"
+    ? undefined
+    : (itemRefProblem(comment) ?? commentIdProblem);
+}
+
+/**
  * Cross-field checks the schema cannot express, run as predicates over the (possibly
  * unparsed) arguments so every problem is reported in the same refusal.
  */
@@ -139,39 +169,33 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
   switch (tool) {
     case "dispatch_edit_ask":
     case "dispatch_resolve_ask":
-    case "dispatch_follow": {
+    case "dispatch_answer":
+    case "dispatch_follow":
+    case "dispatch_unfollow": {
       const ask = optionalString(args, "ask");
       if (ask?.startsWith("dispatch://") && parseDispatchRef(ask)?.kind !== "ask") {
         problems.push(itemRefProblem(ask) ?? askIdProblem);
+      } else if (
+        tool === "dispatch_answer" &&
+        ask !== undefined &&
+        normalizeUUID(askIdOf(ask)) === undefined
+      ) {
+        problems.push(answerAskIdProblem);
       }
+      // dispatch_follow and dispatch_unfollow name a comment thread by any comment of it instead
+      // of an ask.
+      const comment =
+        tool === "dispatch_follow" || tool === "dispatch_unfollow"
+          ? commentArgumentProblem(optionalString(args, "comment"))
+          : undefined;
+      if (comment !== undefined) problems.push(comment);
       break;
     }
     case "dispatch_resolve_comment":
     case "dispatch_edit_comment":
     case "dispatch_delete_comment": {
-      const comment = optionalString(args, "comment");
-      // A bare value that is no id leaves something in the request's path that is not an id:
-      // a blank one and the dot segments the URL parse removes each reach
-      // /api/v1/comments/ or /api/v1/, which every build answers with its router's no-route
-      // 404, whatever its age, and that 404 is this release's own tell for a server without
-      // the correction routes (dispatch://INFRA-1523). No reading of that answer separates the
-      // two, so the id is refused here, before anything is sent, for dispatch resolve-comment
-      // as much as for the two corrections, since all three read this argument the same way.
-      // The rule is the server's own: a whole uuid, or a prefix of at least eight hex
-      // characters.
-      if (
-        comment !== undefined &&
-        !comment.startsWith("dispatch://") &&
-        normalizeUUID(comment) === undefined &&
-        !isIdPrefix(comment)
-      ) {
-        problems.push(commentIdProblem);
-      } else if (
-        comment?.startsWith("dispatch://") &&
-        parseDispatchRef(comment)?.kind !== "comment"
-      ) {
-        problems.push(itemRefProblem(comment) ?? commentIdProblem);
-      }
+      const comment = commentArgumentProblem(optionalString(args, "comment"));
+      if (comment !== undefined) problems.push(comment);
       break;
     }
     case "dispatch_edit_message":

@@ -6,7 +6,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -27,8 +26,10 @@ import (
 )
 
 // The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
-// recorded, which stores it at generation 0. The root walks its own plan to its merge, the linger
-// closes its tree, and a person sets the root todo again, which re-admits it at generation 2. The
+// recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
+// waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person
+// closes the root, the linger closes its tree, and a person sets the root todo again, which
+// re-admits it at generation 2. The
 // re-admission clears the facts of the tree's recorded issues (record.ClearTreeGeneration) and no
 // plan row: the child's rows at generation 0 stand as given, and the root's plan stays at
 // generation 1. The architect of a tree is the claim of its root's key at every generation
@@ -68,6 +69,8 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			r.givePlan("implementer", "reviewer")
 			r.openGate(phase.Implementing)
 			r.walkSteps([]string{"implementer", "reviewer"})
+			r.waitPhaseOf(root, phase.Verifying)
+			r.doneByPerson()
 			r.waitLingerEnded(1)
 			ran := r.storedPlan(root, 1)
 			if ran == nil || len(ran.Tasks) != 1 || ran.Tasks[0].State != record.TaskDone {
@@ -177,7 +180,7 @@ func stepRoles(steps []record.PlanStep) string {
 // waitLingerEnded waits for the record to hold the end of the linger of the walk's issue at
 // generation as applied (intake.LingerExpired): the outbox applies it once the linger's time has
 // passed, and it closes the tree.
-func (r *ownerStepsRig) waitLingerEnded(generation uint64) {
+func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 	r.t.Helper()
 	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
@@ -191,28 +194,14 @@ func (r *ownerStepsRig) waitLingerEnded(generation uint64) {
 }
 
 // todoAgain is a person setting the walk's issue todo in Dispatch, and the event Dispatch relays for
-// that write, which the daemon's consumer reads as it reads any issue event.
-func (r *ownerStepsRig) todoAgain() {
-	t := r.t
-	t.Helper()
-	var moved createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": "todo"}, http.StatusOK, &moved)
-	payload, err := json.Marshal(map[string]any{
-		"id": moved.LastSeq, "issue_key": r.key, "project": r.cfg.Project, "seq": moved.LastSeq, "type": "issue.updated",
-		"actor": map[string]string{"kind": "user", "id": "a-person"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": r.key, "status": "todo", "title": r.title(), "parent": nil, "rank": moved.Rank,
-			"labels": liveDispatchLabels(true), "last_seq": moved.LastSeq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
-	})
-	if err != nil {
-		t.Fatalf("encode the Dispatch event of %s: %v", r.key, err)
-	}
-	r.publish("notifications.dispatch.issue."+r.key+".issue.updated", "dispatch", fmt.Sprintf("%s-todo-%d", r.key, moved.LastSeq), string(payload))
+// that write (personMoves). The daemon's consumer reads it as it reads any issue event.
+func (r *stepRecordsRig) todoAgain() {
+	r.t.Helper()
+	r.personMoves("todo", "issue.updated")
 }
 
 // waitStands waits for issue to stand in want at generation.
-func (r *ownerStepsRig) waitStands(issue string, generation uint64, want phase.Phase) {
+func (r *stepRecordsRig) waitStands(issue string, generation uint64, want phase.Phase) {
 	r.t.Helper()
 	var last api.Issue
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
@@ -221,4 +210,11 @@ func (r *ownerStepsRig) waitStands(issue string, generation uint64, want phase.P
 	}) {
 		r.t.Fatalf("%s stands in %q at generation %d, want %s at %d", issue, last.Phase, last.Generation, want, generation)
 	}
+}
+
+// doneByPerson is a person setting the walk's issue done in Dispatch, and the event Dispatch relays
+// for that write (personMoves). The daemon's consumer reads it as it reads any issue event.
+func (r *ownerStepsRig) doneByPerson() {
+	r.t.Helper()
+	r.personMoves("done", "issue.closed")
 }

@@ -115,10 +115,11 @@ fi
 # sign-in, the one shape the server reads it in: a suite whose assertions count search hits
 # counts the keyword answers Dispatch gives a deployment with no embedder, which is what every
 # spec but the ones that drive meaning search is written against. The acceptance driver and the
-# two-process run ask for it (packages/dispatch/README.md). No row of the two-process run reads
-# a vector since INFRA-1554 moved its rollout row to a Go test, so that run's request is for the
-# work ahead of it rather than for a row it has: dispatch://INFRA-558's plan builds on an embedder
-# there, and the dev embedder calls no model service, so leaving it on costs that run nothing.
+# two-process run ask for it (packages/dispatch/e2e/acceptance/README.md, "Acceptance drivers", and
+# the package script e2e:multiprocess:run). No row of the two-process run reads a vector since
+# INFRA-1554 moved its rollout row to a Go test, so that run's request is for the work ahead of it
+# rather than for a row it has: dispatch://INFRA-558's plan builds on an embedder there, and the
+# dev embedder calls no model service, so leaving it on costs that run nothing.
 # DISPATCH_E2E_EMBEDDER=fake is the other embedder a harness can have, the fake below, which this
 # block leaves alone: the server reads it as Bedrock, not as a dev-only setting, so it goes with
 # either sign-in.
@@ -159,6 +160,21 @@ case "${DISPATCH_E2E_SIGNIN:-}" in
     exit 1
     ;;
 esac
+
+# Only the two-build dev-sign-in fixture sets these values. Use its existing loopback proxy
+# as the intake; do not read any caller-supplied DISPATCH_RUM_* settings.
+rum_env=()
+rum_application_id=''
+rum_client_token=''
+if [ "${DISPATCH_E2E_RUM_FIXTURE:-}" = "1" ] && [ "${DISPATCH_E2E_PROCESSES:-1}" = "2" ] && [ -z "${DISPATCH_E2E_SIGNIN:-}" ]; then
+  rum_application_id=$(bun -e 'process.stdout.write(crypto.randomUUID())')
+  rum_client_token="pub$(openssl rand -hex 16)"
+  rum_env=(
+    DISPATCH_RUM_SITE=us3.datadoghq.com
+    DISPATCH_RUM_ENV=rolling-release-e2e
+    DISPATCH_TEST_RUM_INTAKE_ORIGIN="$dashboard_origin"
+  )
+fi
 
 # The secrets broker the server relays credential requests to, read before
 # the sweep below drops every DISPATCH_* variable. DISPATCH_E2E_AGENT_SECRETS_URL
@@ -383,19 +399,20 @@ if [ "$stacks" -gt 1 ]; then
   gomaxprocs_env=(GOMAXPROCS="$gomaxprocs")
 fi
 
-# The events outbox publishes through NATS, and this rig has none, so the server runs with
-# DISPATCH_NATS_DISABLED=1 by default: no spec here wants a bus, and a server that kept trying to
-# reach one would log a reconnect loop for every run. The publisher is the only writer of what a
-# delivery states in the node and tuple store - `delivered_to`, a role's `held_by`, a session's
-# and a page's `part_of`, and the role, session and page nodes themselves (outbox.recordBatch) -
-# so a driver that proves those writes starts a NATS of its own (`go build
-# github.com/nats-io/nats-server/v2`, a direct dependency of packages/envoy) and names it in
-# DISPATCH_E2E_NATS_URLS, which this script hands the server as its NATS_URLS and which turns the
-# publisher on. It is a variable of this rig's own rather than NATS_URLS itself because a
-# developer's shell exports NATS_URLS for the Envoy listener, and a server that took it would
-# publish test notifications to the bus that listener delivers to real sessions. Every NATS_*
-# variable a shell exported is still swept below, and a caller that names none gets exactly the
-# server every spec has always run against.
+# The events outbox publishes through NATS, which this script starts none of, so the server runs
+# with DISPATCH_NATS_DISABLED=1 unless it is named one: a server that kept trying to reach a bus
+# would log a reconnect loop for every run. The publisher is the only writer of what a delivery
+# states in the node and tuple store - `delivered_to`, a role's `held_by`, a session's and a
+# page's `part_of`, and the role, session and page nodes themselves (outbox.recordBatch) - and
+# the only sender of what it publishes to each session's subject, so a run that proves those
+# starts a NATS and names it in DISPATCH_E2E_NATS_URLS, which this script hands the server as its
+# NATS_URLS and which turns the publisher on: the `chromium-bus` project's stacks each run a natsd
+# of their own for it (e2e/harness-bus.ts), and a driver of its own may name a `nats-server -js`.
+# It is a variable of this rig's own rather than NATS_URLS itself because a developer's shell
+# exports NATS_URLS for the Envoy listener, and a server that took it would publish test
+# notifications to the bus that listener delivers to real sessions. Every NATS_* variable a shell
+# exported is still swept below, and a caller that names none gets exactly the server every spec
+# but the bus project's has always run against.
 nats_urls="${DISPATCH_E2E_NATS_URLS:-}"
 if [ -n "$nats_urls" ]; then
   nats_env=(NATS_URLS="$nats_urls")
@@ -445,17 +462,23 @@ if [ -z "$server_bin" ]; then
   flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
-# The settings that hold a secret, the caller's DATABASE_URL (password and all), the App key made
-# above and the sign-in keys (signin_secret_env), are exported and so reach the server through the
-# environment held-port.py and env hand on, never through their arguments, which every user of
-# the machine reads for as long as each runs. Every other setting is env's, as before.
+# The server inherits the database URL, App key and sign-in keys through its
+# process environment, not through command arguments. The two-build fixture
+# also exports its public browser monitoring application ID and client token.
+# The server inherits both, and neither appears in the argument list.
+# The other settings stay as arguments to `env`.
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
+if [ -n "$rum_application_id" ]; then
+  export DISPATCH_RUM_APPLICATION_ID="$rum_application_id"
+  export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"
+fi
 exec "${listen[@]}" env \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \
   "${signin_env[@]}" \
+  "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \

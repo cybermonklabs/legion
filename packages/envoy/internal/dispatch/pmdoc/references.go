@@ -154,7 +154,6 @@ func numericReferenceCharacter(code int) rune {
 	return rune(code)
 }
 
-// digitValue is the value of the digit char in base 10 or 16, and whether char is one.
 func digitValue(char byte, base int) (int, bool) {
 	switch {
 	case char >= '0' && char <= '9':

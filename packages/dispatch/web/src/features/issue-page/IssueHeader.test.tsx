@@ -9,7 +9,7 @@ import {
   test,
 } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), a blur of the window and its focus as the reader comes back, and a key pressed during an IME composition or, as Safari sends it, just after one.
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -17,41 +17,55 @@ import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { nextFrame } from "../../__tests__/frames";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
+  ApprovalGateLine,
   ArtifactReview,
   Ask,
   IssueCoverage,
   IssueDetails,
-  Project,
   StatusChangeAnswer,
   UserIssueState,
 } from "../../api/types";
 import { subsetRanges } from "../../fonts/inter/subset-script";
+import { decision } from "../decision-card/decision-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG, parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
+import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { decisionsRead } from "./decisions-filter/decisions-fixtures";
+import { LABELS_MEASURE } from "./IssuePropertiesRow";
+import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
-import { ShellNavigationContext } from "./shell-navigation";
+import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { HeaderSlot } from "./slots/header";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 
@@ -117,6 +131,7 @@ const issue = {
   route: null,
   repo: null,
   resolved_repo: null,
+  due_date: null,
   status: "todo",
   priority: null,
   priority_from: null,
@@ -172,9 +187,7 @@ function approvalAsk(): NonNullable<IssueDetails["open_asks"]>[number] {
  *  stubbed. */
 let stubbedIssue: IssueDetails = issue;
 
-/** Answers the header's reads through `api`: the issue, the reader's state of it, its comments
- *  (which the count reads a Change from) and the projects, whose gates only a root issue reads.
- *  A list without this issue's project gates nothing, which is the one chip these tests assert. */
+/** Answers the header's issue, user state and comments (which the count reads a Change from). */
 function stubHeader(
   nextIssue: IssueDetails,
   state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 }
@@ -339,44 +352,32 @@ test("the header hides whose turn when the server sent open asks without waiting
   }
 });
 
-// The count reads the reader's login, the decisions, the coverage, the comments and the decisions
-// document's blocks, under the keys the outline reads them by, and a root issue's header reads the
-// projects for its gated steps, under the key the shell's sidebar reads them by. The header mounts
-// again each time the reader comes back to the issue's page, and under the app's `staleTime` a
-// read is stale 30 s after it answered (`main.tsx`), each observer judging it by its own options:
-// read with the app's defaults, the header mounted again past that would send all six and the
-// projects read again, although the feed's events keep them fresh (decision 180).
+// The count reads Dashboard's reads (`useWaitingItems`): the reader's login, the decisions, the
+// coverage, the comments of each document a decision's block stands in, the open asks and the
+// reader's unread threads. The header draws its gated steps from the issue's own read, and reads
+// no projects. It mounts again each time the reader comes back to the issue's page, and under the
+// app's `staleTime` a read is stale 30 s after it answered (`main.tsx`), each observer judging it
+// by its own options: read with the app's defaults, the header mounted again past that would send
+// all six again, although the feed's events keep them fresh (decision 180).
 test("the header mounted again past 30 s sends none of its count's reads, nor the projects read, again", async () => {
-  const decisionsDocument = {
-    ...issue.artifacts[0],
-    id: "artifact-decisions",
-    name: "decisions.md",
-    primary: false,
-    ref_key: `CORE-1/${DECISIONS_DOCUMENT_SLUG}`,
-    slug: DECISIONS_DOCUMENT_SLUG,
-  };
-  const restore = stubHeader({ ...issue, artifacts: [...issue.artifacts, decisionsDocument] });
-  // The issue's own read keeps the app's 30 s, so the header mounted again reads it again: that is
-  // what says the mount came past the age the six and the projects read would go stale at.
+  const restore = stubHeader(issue);
+  // The issue's own read keeps the app's 30 s staleness, so the second mount sends it again.
   const getIssue = spyOn(api, "getIssue");
   // The count's reads are Dashboard's (`useWaitingItems`, dispatch://INFRA-5702/spec#b-r-header-count):
-  // the login and the decisions answered here, and the coverage, the decisions document's
-  // comments, the open asks and the reader's unread threads by what the file and the suite
-  // already answer them with. The decisions name the issue's decisions document, so its comments
-  // are read, and no blocks are.
+  // the login and the decisions answered here, and the coverage, the comments of the document the
+  // decision stands in (the spec), the open asks and the reader's unread threads by what the file
+  // and the suite already answer them with. No blocks are read.
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: buildDispatchReference({ key: "CORE-1", kind: "decisions" }),
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(
+      decisionsRead([decision("d1")], issue.artifacts[0])
+    ),
     spyOn(api, "getIssueCoverage"),
     spyOn(api, "listComments"),
     spyOn(api, "listIssueAsks"),
     spyOn(api, "listMyReplies"),
   ];
-  // The issue has no parent, so its header reads the projects, answered by `stubHeader`'s list.
+  // Approval steps come from the issue read; the header does not read the projects.
   const listProjects = spyOn(api, "listProjects");
   const sent = () => reads.map((read) => read.mock.calls.length);
   // The app's client's defaults (`main.tsx`), which a read that sets none of its own takes.
@@ -388,7 +389,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
   try {
     // The login is the one the shell already holds, and each other read is sent once.
     await waitFor(() => expect(sent()).toEqual([0, 1, 1, 1, 1, 1]));
-    await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(1));
+    expect(listProjects).not.toHaveBeenCalled();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const issueReads = getIssue.mock.calls.length;
     view.unmount();
@@ -402,9 +403,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
     expect(sent(), "the header mounted again sent a read of its count's again").toEqual([
       0, 1, 1, 1, 1, 1,
     ]);
-    expect(listProjects.mock.calls.length, "the header mounted again read the projects again").toBe(
-      1
-    );
+    expect(listProjects, "the header read the projects").not.toHaveBeenCalled();
   } finally {
     view.unmount();
     setSystemTime();
@@ -594,7 +593,6 @@ test("the count draws no control where nothing waits", async () => {
     restore();
   }
 });
-
 test("the header keeps state actions available while approval awaits", async () => {
   // The request waits on the reader, so its chip carries Approve in the header.
   const restore = stubHeader({
@@ -619,7 +617,7 @@ test("the header keeps state actions available while approval awaits", async () 
     const stateActions = screen.getByTestId("issue-state-actions");
     expect(within(stateActions).getByRole("combobox", { name: "Status" })).not.toBeNull();
     expect(
-      within(stateActions).getByRole("combobox", { name: "Priority of CORE-1" })
+      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
@@ -632,26 +630,25 @@ test("the header keeps state actions available while approval awaits", async () 
   }
 });
 
+const unwrittenSteps: ApprovalGateLine[] = [
+  { approval: null, artifact_id: null, step: "criteria" },
+];
+
 test("the header draws a gated root issue's steps where the header's one chip sat", async () => {
+  const spec = {
+    ...issue.artifacts[0],
+    approval: { latest_version: 1, state: "awaiting" },
+  };
   const restore = stubHeader({
     ...issue,
-    artifacts: [
-      {
-        ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
-      },
+    approval_gate: [
+      ...unwrittenSteps,
+      { approval: spec.approval, artifact_id: spec.id, step: "spec" },
     ],
+    artifacts: [spec],
     open_asks: [approvalAsk()],
   });
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const listProjects = spyOn(api, "listProjects");
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
@@ -663,18 +660,19 @@ test("the header draws a gated root issue's steps where the header's one chip sa
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
     // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
-    // The two steps nobody has written say so, rather than borrowing the spec's state.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    // The step nobody has written says so, rather than borrowing the spec's state.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     // The steps take the chip's place when one of them holds the primary document: the row
     // draws one approval area, not both, so it carries one pair of controls.
     expect(
       within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
     ).toBe(1);
     expect(within(stateActions).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
+    expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -683,18 +681,16 @@ test("the header draws a gated root issue's steps where the header's one chip sa
 });
 
 test("the header draws the steps of a root whose parent is in another project", async () => {
-  // CORE-1 under OTHR-6 is a root of CORE: a parent of another project passes nothing on, so the
-  // issue stands in CORE's gate and the header reads the projects to draw it.
-  const restore = stubHeader({ ...issue, parent: "OTHR-6" });
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  // The issue read identifies CORE-1 as a root of CORE even under a parent in another project.
+  const restore = stubHeader({
+    ...issue,
+    approval_gate: [
+      ...unwrittenSteps,
+      { approval: null, artifact_id: issue.primary_artifact_id, step: "spec" },
+    ],
+    parent: "OTHR-6",
+  });
+  const listProjects = spyOn(api, "listProjects");
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
@@ -705,7 +701,8 @@ test("the header draws the steps of a root whose parent is in another project", 
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
+    expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -716,6 +713,8 @@ test("the header draws the steps of a root whose parent is in another project", 
 test("the header keeps the primary document's chip when no gated step reviews it", async () => {
   const restore = stubHeader({
     ...issue,
+    // A deployment can gate Verification without gating the spec.
+    approval_gate: unwrittenSteps,
     artifacts: [
       {
         ...issue.artifacts[0],
@@ -724,17 +723,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
     ],
     open_asks: [approvalAsk()],
   });
-  // A deployment may gate the decisions and the Verification document and not the spec; the
-  // spec still has an approval to answer, and only the header's own chip can answer it.
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const listProjects = spyOn(api, "listProjects");
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
@@ -745,14 +734,15 @@ test("the header keeps the primary document's chip when no gated step reviews it
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria"]);
-    // Neither step holds the primary document, so neither carries its state or its actions.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    ).toEqual(["criteria"]);
+    // The step holds no primary document, so it carries neither its state nor its actions.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
     // The primary document's own chip stays in the state row, with both of its controls.
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
+    expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -775,7 +765,9 @@ test("the header draws no character the page's typeface lacks", async () => {
   const queryClient = headerClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
-    <ShellNavigationContext.Provider value={{ onOpen: () => {}, open: false }}>
+    <ShellNavigationContext.Provider
+      value={{ hold: () => () => {}, onOpen: () => {}, open: false }}
+    >
       {headerTree("/issues/CORE-1/conversation", queryClient)}
     </ShellNavigationContext.Provider>
   );
@@ -3056,13 +3048,7 @@ test.each([
 
     try {
       const { editor, heading } = await editTitle(user, "Review the plan");
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(
-        editor,
-        mark === "isComposing"
-          ? { isComposing: true, key }
-          : { isComposing: false, key, keyCode: 229 }
-      );
+      pressInputMethodKey(editor, key, mark === "isComposing" ? COMPOSING : KEY_CODE_229);
       expect(editor).toBeInTheDocument();
       expect(editor).toHaveValue("Review the plan");
       expect(editor).toHaveFocus();
@@ -3205,6 +3191,45 @@ test("the actions group closes once a focus moved by code goes to a control outs
   }
 });
 
+// Safari focuses no button a press lands on, so the group can be open with the focus on no
+// control, and a key then puts the focus in a field outside it without closing it: `e` opens the
+// title's editor. A reader typing Chinese, Japanese or Korean there drops a candidate with Escape:
+// that Escape is the input method's, marked `isComposing`, or sent unmarked with keyCode 229 after
+// the composition's end, as Safari sends it (WebKit bug 165004), and the group stays open with the
+// focus in the editor. A plain Escape after it closes the group.
+test("an input method's Escape in the title's editor leaves the actions group open, and a plain Escape closes it", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const { control, first } = await openIssueActionsByKey(user);
+    // The focus falls to no control, as a press on the control leaves it in Safari.
+    act(() => first.blur());
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("e");
+    const editor = await screen.findByRole("textbox", { name: "Issue title" });
+    await waitFor(() => expect(editor).toHaveFocus());
+    expect(control, "the title's editor closed the group").toHaveAttribute("aria-expanded", "true");
+
+    expect(
+      pressAsInputMethod(editor, "Escape", {
+        beforePlain: () => {
+          expect(control, "an input method's Escape closed the group").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+          expect(editor, "an input method's Escape took the focus from the editor").toHaveFocus();
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 // The rule's question on the new page's header (INFRA-4731): the header draws what the dry run of a
 // status write answers, so a write the rule would refuse never leaves the status pending with
 // nothing on the screen and every later pick refused as one too many.
@@ -3324,5 +3349,1164 @@ test("a second status pick while the first one's dry run is out shows at once, a
     view.unmount();
     patchIssue.mockRestore();
     restore();
+  }
+});
+
+// Part N's R22: where the issue's read carries `pull_request`, the properties line draws one link
+// after the assignee, before the children's progress and the count of what waits on the reader,
+// named by its number and its state in the page's own words, and linking to its address.
+test("the header links the issue's pull request by its number and its state", async () => {
+  for (const [state, word] of [
+    ["open", PULL_REQUEST_STATE_WORDS.open],
+    ["merged", PULL_REQUEST_STATE_WORDS.merged],
+    ["closed", PULL_REQUEST_STATE_WORDS.closed],
+  ] as const) {
+    const url = `https://github.com/cybermonklabs/legion/pull/5545`;
+    const restore = stubHeader({
+      ...issue,
+      children: [
+        {
+          active_at: "2026-09-09T00:00:00Z",
+          external_links: null,
+          key: "CORE-2",
+          status: "done",
+          subtree_done: 1,
+          subtree_total: 1,
+          title: "Child",
+        },
+      ],
+      open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" }],
+      pull_request: { number: 5545, repo: "cybermonklabs/legion", state, url },
+    });
+    const view = renderHeader("/issues/CORE-1");
+    try {
+      const line = await screen.findByTestId("issue-state-actions");
+      const links = within(line).getAllByRole("link");
+      expect(links).toHaveLength(1);
+      const link = links[0];
+      expect(link).toHaveAttribute("href", url);
+      expect(link).toHaveTextContent(`#5545`);
+      expect(link).toHaveTextContent(word);
+      const assignee = within(line).getByRole("button", { name: pickNamed("Assignee of CORE-1") });
+      const progress = within(line).getByTestId("issue-progress-children");
+      const count = within(line).getByTestId("issue-whose-turn");
+      expect(
+        assignee.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(
+        link.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(link.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+});
+
+test("an issue with no pull request draws no link", async () => {
+  const restore = stubHeader({ ...issue, pull_request: undefined });
+  const view = renderHeader("/issues/CORE-1");
+  try {
+    const line = await screen.findByTestId("issue-state-actions");
+    expect(within(line).queryAllByRole("link")).toEqual([]);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// R22 of dispatch://INFRA-3940 (`c-title-edge`): from 761 px, where the title block stays at the
+// top of the screen, it draws its lower line, 1 px in the page's line colour, from the first
+// pixel the page scrolls, and its soft shadow under that line past 40 px, as the prototype does,
+// so the properties line passes under an edge and not under a cut. At the page's top it draws
+// neither, nor where the header scrolls away with the page, at 760 px and below. The header's
+// `data-condensed`, which part P's rows read, keeps its 40 px rule. happy-dom applies no style
+// sheet, so the cases read the class the block draws its edge with, and its window is 1024 px
+// wide, where the block stays.
+
+/** The class the title block draws its lower line with. */
+const LOWER_LINE = "shadow-[0_1px_0_var(--color-page-line)]";
+
+/** The class the title block draws that line and the soft shadow under it with. */
+const LINE_AND_SOFT_SHADOW =
+  "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]";
+
+/** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
+function placePage(y: number): void {
+  Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
+}
+
+/** Scrolls the page to `y` and says so, as the browser does: the block's listener sets its state
+ *  from the event, so the event is sent inside `act`. */
+function scrollPageTo(y: number): void {
+  act(() => {
+    placePage(y);
+    window.dispatchEvent(new Event("scroll"));
+  });
+}
+
+/** Puts back the `scrollY` a case found, which `placePage` replaced. */
+function restoreScrollY(found: PropertyDescriptor | undefined): void {
+  if (found === undefined) Reflect.deleteProperty(window, "scrollY");
+  else Object.defineProperty(window, "scrollY", found);
+}
+
+/** The classes the title block in `container` draws an edge with: its `shadow-` ones. */
+function titleBlockEdges(container: HTMLElement): string[] {
+  const block = container.querySelector("[data-identity-block]");
+  if (block === null) throw new Error("the header draws no title block");
+  return [...block.classList].filter((name) => name.startsWith("shadow-"));
+}
+
+/** The header's `data-condensed` in `container`, as part P's rows read it. */
+function headerCondensed(container: HTMLElement): string | null {
+  return container.querySelector("[data-issue-header]")?.getAttribute("data-condensed") ?? null;
+}
+
+test("the title block draws no edge at the page's top", async () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  placePage(0);
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(titleBlockEdges(view.container), "the block draws an edge as it opens").toEqual([]);
+    // Scrolled down and back to the top, it draws none again.
+    scrollPageTo(320);
+    expect(titleBlockEdges(view.container)).toEqual([LINE_AND_SOFT_SHADOW]);
+    scrollPageTo(0);
+    expect(titleBlockEdges(view.container), "the block draws an edge back at the top").toEqual([]);
+    expect(headerCondensed(view.container)).toBe("false");
+  } finally {
+    view.unmount();
+    restore();
+    restoreScrollY(scrollY);
+  }
+});
+
+test("from the first pixel scrolled it draws its lower line, and past 40 px the soft shadow too", async () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  placePage(0);
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    for (const [y, edge, condensed] of [
+      [1, LOWER_LINE, "false"],
+      [20, LOWER_LINE, "false"],
+      [40, LOWER_LINE, "false"],
+      [41, LINE_AND_SOFT_SHADOW, "true"],
+      [320, LINE_AND_SOFT_SHADOW, "true"],
+    ] as const) {
+      scrollPageTo(y);
+      expect(titleBlockEdges(view.container), `the block's edge at ${y} px scrolled`).toEqual([
+        edge,
+      ]);
+      expect(headerCondensed(view.container), `data-condensed at ${y} px scrolled`).toBe(condensed);
+    }
+  } finally {
+    view.unmount();
+    restore();
+    restoreScrollY(scrollY);
+  }
+});
+
+test("where the header scrolls away it draws neither", async () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const originalMatchMedia = window.matchMedia;
+  // happy-dom answers every media query against its own 1024 px window, where the block stays:
+  // here `HEADER_SCROLLS_QUERY` answers as a width of 760 px or less does, and every other query
+  // as happy-dom answers it.
+  const narrow = {
+    addEventListener: () => {},
+    addListener: () => {},
+    dispatchEvent: () => true,
+    matches: true,
+    media: HEADER_SCROLLS_QUERY,
+    onchange: null,
+    removeEventListener: () => {},
+    removeListener: () => {},
+  } as MediaQueryList;
+  window.matchMedia = (query: string) =>
+    query === HEADER_SCROLLS_QUERY ? narrow : originalMatchMedia.call(window, query);
+  placePage(0);
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    for (const y of [0, 1, 20, 40, 41, 320]) {
+      scrollPageTo(y);
+      expect(
+        titleBlockEdges(view.container),
+        `the block draws an edge at ${y} px scrolled`
+      ).toEqual([]);
+      expect(headerCondensed(view.container), `data-condensed at ${y} px scrolled`).toBe("false");
+    }
+  } finally {
+    view.unmount();
+    restore();
+    window.matchMedia = originalMatchMedia;
+    restoreScrollY(scrollY);
+  }
+});
+
+/** Twenty labels, the most Dispatch lets an issue hold, as part P's rows write them
+ *  (`e2e/issue-page-p.ts`): more than the header's line holds. */
+const TWENTY_LABELS = [
+  "dispatch",
+  "layout",
+  "redesign",
+  "header",
+  "details",
+  "keyboard",
+  "phone",
+  "typeface",
+  "accessibility",
+  "approval",
+  "outline",
+  "presets",
+  "contents",
+  "composer",
+  "decisions",
+  "verification",
+  "plan",
+  "children",
+  "routing",
+  "web",
+] as const;
+
+/** The header's properties line as `labelsLaidOut` lays it out: a character of a chip's or the
+ *  count's words 7 px wide, a chip 16 px wider for its padding and its border, the chips 6 px
+ *  apart (`gap-1.5`) on lines 26 px apart, the line's items 12 px apart on rows 30 px apart, and
+ *  the line 600 px across inside 14 px of padding. */
+const LINE = {
+  across: 600,
+  character: 7,
+  chipGap: 6,
+  chipPadding: 16,
+  itemGap: 12,
+  padding: 14,
+  row: 30,
+} as const;
+
+/**
+ * Where a browser lays the header's labels out, which the unit DOM does not, on a properties line
+ * whose first row has `room` px left after its other properties: the labels' box, which grows
+ * into them from no width, unless it holds a least width wider than that (`min-width`) and so
+ * goes on to the next row, first on it; the count after the box on its row where it fits there,
+ * and on the next row where it does not; and the box's chips, which wrap inside it, the first
+ * chip of the box's first line wrapping too, after the empty item that begins it. Answers the
+ * box of the line, of the labels' box, of the count and of each chip.
+ */
+function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect> {
+  const laid = new Map<Element, DOMRect>();
+  const line = document.querySelector('[data-testid="issue-state-actions"]');
+  const box = document.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
+  if (line === null || box === null) return laid;
+  const count = document.querySelector<HTMLElement>('[data-testid="issue-labels-left"]');
+  const { across, character, chipGap, chipPadding, itemGap, padding, row } = LINE;
+  const words = (element: Element) => (element.textContent ?? "").length * character;
+  const least = (element: HTMLElement) => {
+    const capped = /^min\(([\d.]+)px, 100%\)$/u.exec(element.style.minWidth);
+    return capped === null
+      ? Number.parseFloat(element.style.minWidth) || 0
+      : Math.min(Number(capped[1]), across);
+  };
+  const boxLeast = least(box);
+  const moved = boxLeast > room;
+  const left = moved ? 0 : across - room;
+  const top = (moved ? row : 0) + 2;
+  const space = moved ? across : room;
+  const countWidth = count === null ? 0 : Math.max(words(count), least(count));
+  const beside = count !== null && boxLeast + itemGap + countWidth <= space;
+  const narrowing = box.classList.contains("invisible") ? 0 : narrowWhenDrawn;
+  const width = Math.max(0, (beside ? space - itemGap - countWidth : space) - narrowing);
+  laid.set(line, new DOMRect(-padding, 0, across + 2 * padding, 3 * row));
+  laid.set(box, new DOMRect(left, top, width, 20));
+  if (count !== null) {
+    laid.set(
+      count,
+      beside
+        ? new DOMRect(left + width + itemGap, top - 2, countWidth, 24)
+        : new DOMRect(0, top - 2 + row, countWidth, 24)
+    );
+  }
+  let x = 0;
+  let y = 0;
+  for (const chip of box.querySelectorAll("[data-header-label]")) {
+    const chipWidth = words(chip) + chipPadding;
+    if (x + chipWidth > width && (y === 0 || x > 0)) {
+      x = 0;
+      y += 20 + chipGap;
+    }
+    laid.set(chip, new DOMRect(left + x, top + y, chipWidth, 20));
+    x += chipWidth + chipGap;
+  }
+  return laid;
+}
+
+/** Has `getBoundingClientRect` answer the header's labels where `labelsLaidOut` places them at
+ *  `room.width`, read at each call, and every other element with the empty box the DOM gives it,
+ *  and `getComputedStyle` answer the gaps and the padding `LINE` gives the labels' box and the
+ *  line. Counts the reads of a chip's box. */
+function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
+  readonly chipReads: () => number;
+  readonly restore: () => void;
+} {
+  let chipReads = 0;
+  // Stubbed on Element, the prototype that owns the method: patching HTMLElement would leave an
+  // own property behind that shadows every later spy on Element.
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.matches("[data-header-label]")) chipReads += 1;
+    return labelsLaidOut(room.width, room.narrowWhenDrawn).get(this) ?? new DOMRect();
+  });
+  const computed = window.getComputedStyle;
+  const styles = spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+    if (element.matches('[data-testid="issue-header-labels"]')) {
+      return { columnGap: `${LINE.chipGap}px` } as CSSStyleDeclaration;
+    }
+    if (element.matches('[data-testid="issue-state-actions"]')) {
+      return {
+        borderLeftWidth: "0px",
+        borderRightWidth: "0px",
+        columnGap: `${LINE.itemGap}px`,
+        paddingLeft: `${LINE.padding}px`,
+        paddingRight: `${LINE.padding}px`,
+      } as CSSStyleDeclaration;
+    }
+    return computed(element, pseudo);
+  });
+  return {
+    chipReads: () => chipReads,
+    restore: () => {
+      boxes.mockRestore();
+      styles.mockRestore();
+    },
+  };
+}
+
+interface DrawnLabels {
+  readonly count: string | null;
+  readonly hidden: readonly string[];
+  readonly shown: readonly string[];
+}
+
+/** The header's labels as drawn at `room` px of room (`labelsLaidOut`): the chips, by their
+ *  words; those of them not wholly on the box's first line and inside its end; and the count's
+ *  words, null where no count is drawn. */
+function labelsDrawn(room: number, narrowWhenDrawn = 0): DrawnLabels {
+  const laid = labelsLaidOut(room, narrowWhenDrawn);
+  const box = screen.getByTestId("issue-header-labels");
+  const outer = laid.get(box) ?? new DOMRect();
+  const chips = [...box.querySelectorAll("[data-header-label]")];
+  return {
+    count: screen.queryByTestId("issue-labels-left")?.textContent ?? null,
+    hidden: chips
+      .filter((chip) => {
+        const drawn = laid.get(chip);
+        return drawn === undefined || drawn.top !== outer.top || drawn.right > outer.right;
+      })
+      .map((chip) => chip.textContent ?? ""),
+    shown: chips.map((chip) => chip.textContent ?? ""),
+  };
+}
+
+// Part P's rules for the labels (dispatch://INFRA-3940 R21's c-header-labels, the plan's g24):
+// the line draws the chips its box's first line holds whole beside the count and no other, and
+// the count names every chip it leaves out, in a room that holds five chips beside the count, in
+// one that holds one, and in one that holds no chip and not the count either, where the labels go
+// on to the count's row. The unit DOM lays nothing out, so the labels are laid out as a browser
+// lays them (`labelsLaidOut`), and each `ResizeObserver` notification a frame brings is sent by
+// hand.
+test("with 20 labels the line draws no chip it hides and the count names every chip left out", async () => {
+  const sizes = installResizeObserver();
+  const room = { width: 480 };
+  const layout = layOutLabels(room);
+  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
+  const view = renderHeader();
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    // The frame that lays the chips out notifies the observer, which reads them.
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 480 px of room").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+    // The count keeps the width it had in the reading, where it read "+20 labels".
+    expect(screen.getByTestId("issue-labels-left").style.minWidth).toBe("70px");
+
+    // The room narrows: the frame it narrows in notifies the box's new width, and the next frame,
+    // which lays the chips out again, notifies the observer, which reads them.
+    await act(nextFrame);
+    room.width = 200;
+    sizes.resize(box);
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 200 px of room").toEqual({
+      count: "+19 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 1),
+    });
+
+    await act(nextFrame);
+    room.width = 60;
+    sizes.resize(box);
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 60 px of room").toEqual({
+      count: "+13 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 7),
+    });
+    expect(box.style.minWidth, "the labels did not go on to the count's row").toBe(
+      "min(72px, 100%)"
+    );
+  } finally {
+    view.unmount();
+    restore();
+    layout.restore();
+    sizes.restore();
+  }
+});
+
+/** Sends the box's size as a browser would in a ResizeObserver entry. */
+function installLabelResizeObserver(reportFreshInFrame = false) {
+  const original = globalThis.ResizeObserver;
+  const live = new Set<ObserverStub>();
+
+  class ObserverStub implements ResizeObserver {
+    readonly targets = new Map<Element, boolean>();
+
+    constructor(readonly callback: ResizeObserverCallback) {
+      live.add(this);
+    }
+
+    observe(target: Element): void {
+      if (!this.targets.has(target)) this.targets.set(target, true);
+    }
+
+    unobserve(target: Element): void {
+      this.targets.delete(target);
+    }
+
+    disconnect(): void {
+      live.delete(this);
+    }
+  }
+
+  function depth(target: Element): number {
+    let level = 0;
+    for (let parent = target.parentElement; parent !== null; parent = parent.parentElement) {
+      level += 1;
+    }
+    return level;
+  }
+
+  function entryFor(target: Element): ResizeObserverEntry {
+    const contentRect = target.getBoundingClientRect();
+    const size = [{ inlineSize: contentRect.width, blockSize: contentRect.height }];
+    return {
+      target,
+      borderBoxSize: size,
+      contentBoxSize: size,
+      devicePixelContentBoxSize: [],
+      contentRect,
+    };
+  }
+
+  globalThis.ResizeObserver = ObserverStub;
+  return {
+    newlyObserved(target: Element) {
+      return [...live].some((observer) => observer.targets.get(target) === true);
+    },
+    resize(target: Element) {
+      const root = document.documentElement;
+      const first = new Set([target]);
+      if (reportFreshInFrame && [...live].some((observer) => observer.targets.get(root) === true)) {
+        first.add(root);
+      }
+      act(() => {
+        let targets = first;
+        while (targets.size > 0) {
+          const entries = [...targets].map(entryFor);
+          for (const observer of [...live]) {
+            const observed = entries.filter((entry) => observer.targets.has(entry.target));
+            if (observed.length === 0) continue;
+            for (const entry of observed) observer.targets.set(entry.target, false);
+            observer.callback(observed, observer);
+          }
+          if (!reportFreshInFrame) break;
+          // The browser reports fresh observations of deeper targets in this frame's next
+          // gather round. A newly observed root waits for the next frame.
+          const shallowest = Math.min(...entries.map((entry) => depth(entry.target)));
+          targets = new Set<Element>();
+          for (const observer of live) {
+            for (const [element, fresh] of observer.targets) {
+              if (fresh && depth(element) > shallowest) targets.add(element);
+            }
+          }
+        }
+      });
+    },
+    restore() {
+      globalThis.ResizeObserver = original;
+    },
+  };
+}
+
+function labelMeasureDetails(): unknown[] {
+  return performance
+    .getEntriesByName(LABELS_MEASURE, "measure")
+    .map((entry) => (entry as PerformanceMeasure).detail);
+}
+
+const WIDE_FIRST_LABELS = ["w".repeat(75), "needs-design-review", "api"];
+
+// The older code used by the controls did not tag its measures. Those were all readings.
+function fullLabelReadings(): number {
+  return labelMeasureDetails().filter((detail) => detail !== "check").length;
+}
+
+interface LabelGridLine extends DrawnLabels {
+  readonly place: "none" | "below" | "beside";
+  readonly boxRow: number;
+  readonly boxInvisible: boolean;
+  readonly countInvisible: boolean;
+}
+
+function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number): LabelGridLine {
+  const drawn = labelsDrawn(room, narrowWhenDrawn);
+  const laid = labelsLaidOut(room, narrowWhenDrawn);
+  const count = screen.queryByTestId("issue-labels-left");
+  const outer = laid.get(box) ?? new DOMRect();
+  const counter = count === null ? undefined : laid.get(count);
+  const place = counter === undefined ? "none" : counter.top > outer.bottom ? "below" : "beside";
+  return {
+    ...drawn,
+    place,
+    boxRow: outer.top > LINE.row ? 1 : 0,
+    boxInvisible: box.classList.contains("invisible"),
+    countInvisible: count?.classList.contains("invisible") === true,
+  };
+}
+
+type LabelGridDrive = "stub" | "depth";
+
+/**
+ * One state of the grid: the header drawn with `labels` at `before` px of room, read, then the
+ * room changed to `after` and the frames after it read. Every drive renders under `client`, which
+ * the row's drives share and which each drive empties as it ends. A client of its own for each
+ * drive gave the row a write store for each of its thousands of drives (`writesOf`), and the
+ * preload clears every store after the row (`setup.ts`), each clear an IndexedDB transaction of
+ * its own (`Writes.clear`'s `keepOnly`). fake-indexeddb runs those one after another, a turn of
+ * the event loop or more each, and until the last has ended every connection that closed queues
+ * its close again on each turn, reading every transaction the database has run: thousands of
+ * turns, each slower than the one before, after the row. Under `--rerun-each` the next run's
+ * drives waited out their frames behind them, and the database keeps every transaction, so each
+ * run's wait was longer than the last.
+ */
+async function driveLabelGrid(
+  client: QueryClient,
+  drive: LabelGridDrive,
+  labels: readonly string[],
+  before: number,
+  after: number,
+  ownMove: boolean,
+  narrowWhenDrawn = 0
+) {
+  performance.clearMeasures(LABELS_MEASURE);
+  const sizes = installLabelResizeObserver(drive === "depth");
+  const room = { width: before, narrowWhenDrawn: before === after ? narrowWhenDrawn : 0 };
+  const layout = layOutLabels(room);
+  const nextIssue = { ...issue, labels: [...labels] };
+  const restore = stubHeader(nextIssue);
+  client.setQueryData(["issue", "CORE-1"], nextIssue);
+  const view = renderHeader("/issues/CORE-1", client);
+  try {
+    const box = view.getByTestId("issue-header-labels");
+    const line = () => labelGridLine(room.width, box, room.narrowWhenDrawn);
+    const frame = async () => {
+      await act(nextFrame);
+      sizes.resize(box);
+      // In the stub drive, also notify the box after the fit's draw in this frame.
+      if (drive === "stub") sizes.resize(box);
+    };
+    sizes.resize(box);
+    const read = line();
+    const afterReading = fullLabelReadings();
+    if (ownMove) sizes.resize(box);
+
+    room.width = after;
+    room.narrowWhenDrawn = narrowWhenDrawn;
+    // Inspect the old fit in the new room before the observer can hide or replace it.
+    const atNewWidth = line();
+    const breaksRule = atNewWidth.hidden.length > 0 || atNewWidth.place !== read.place;
+    if (before !== after) sizes.resize(box);
+    const changed = line();
+    await frame();
+    const between = line();
+    await frame();
+    const settled = line();
+    const settledAt = fullLabelReadings();
+    await frame();
+    await frame();
+    return {
+      read,
+      changed,
+      between,
+      settled,
+      breaksRule,
+      afterReading,
+      settledAt,
+      final: fullLabelReadings(),
+    };
+  } finally {
+    view.unmount();
+    view.container.remove();
+    client.clear();
+    restore();
+    layout.restore();
+    sizes.restore();
+    performance.clearMeasures(LABELS_MEASURE);
+  }
+}
+
+function labelGridBrief(line: LabelGridLine): string {
+  const cut = line.hidden.length > 0 ? ` (${line.hidden.length} cut)` : "";
+  const visibility = `${line.boxInvisible ? ", box hidden" : ""}${line.countInvisible ? ", count hidden" : ""}`;
+  return `${line.shown.length} shown${cut}, count ${line.count ?? "none"} ${line.place}, box row ${line.boxRow}${visibility}`;
+}
+
+async function labelGrid(
+  client: QueryClient,
+  drive: LabelGridDrive,
+  sets: Record<string, readonly string[]>,
+  narrowWhenDrawn = 0
+) {
+  const rooms = [30, 45, 60, 75, 90, 115, 150, 200, 260, 330, 430, 480, 600];
+  const countWords = (left: number) =>
+    left === 0 ? null : `+${left} label${left === 1 ? "" : "s"}`;
+  const emptyBelow = (line: LabelGridLine) => line.shown.length === 0 && line.place === "below";
+  const fit = ({ shown, count, place, boxRow }: LabelGridLine) =>
+    JSON.stringify([shown, count, place, boxRow]);
+  const failures: string[] = [];
+  const kinds = new Map<string, number>();
+  // The depth drive already notifies the box after the fit's draw.
+  const ownMoves = drive === "stub" ? [true, false] : [true];
+  let states = 0;
+  for (const [name, labels] of Object.entries(sets)) {
+    const freshFits = new Map<number, LabelGridLine>();
+    for (const room of rooms) {
+      freshFits.set(
+        room,
+        (await driveLabelGrid(client, drive, labels, room, room, true, narrowWhenDrawn)).settled
+      );
+    }
+    for (const before of rooms) {
+      for (const [after, fresh] of freshFits) {
+        if (before === after) continue;
+        for (const ownMove of ownMoves) {
+          states += 1;
+          const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
+            await driveLabelGrid(client, drive, labels, before, after, ownMove, narrowWhenDrawn);
+          const fail = (kind: string) => {
+            kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+            const variant = ownMove ? "" : " (no own-move notification)";
+            failures.push(
+              `${drive} | ${kind} | ${name} ${before}->${after}${variant}, ${narrowWhenDrawn} px drawn-only narrowing | read ${labelGridBrief(read)}; changed ${labelGridBrief(changed)}; between ${labelGridBrief(between)}; settled ${labelGridBrief(settled)}; fresh ${labelGridBrief(fresh)}; readings ${afterReading}/${settledAt}/${final}`
+            );
+          };
+          for (const [line, phase] of [
+            [changed, "before paint"],
+            [between, "in the next frame"],
+            [settled, "once settled"],
+          ] as const) {
+            if (!line.boxInvisible && line.hidden.length > 0) {
+              fail(phase === "once settled" ? "settled cut" : `cut ${phase}`);
+            }
+            if (!line.countInvisible) {
+              const visible = line.boxInvisible ? 0 : line.shown.length - line.hidden.length;
+              if (line.count !== countWords(labels.length - visible)) fail(`count wrong ${phase}`);
+            }
+            if (line.boxInvisible !== line.countInvisible) fail(`partly hidden ${phase}`);
+          }
+          if (breaksRule && !changed.boxInvisible) fail("visible while a reading is owed");
+          if (settled.boxInvisible) fail("still hidden once settled");
+          const trimmedEmptyBelow = narrowWhenDrawn > 0 && settledAt === afterReading + 1;
+          if (emptyBelow(settled) && !trimmedEmptyBelow) {
+            fail(
+              changed.shown.length < read.shown.length
+                ? "empty box, count below"
+                : "empty box, count below, no chip taken out"
+            );
+          }
+          if (breaksRule && fit(settled) !== fit(fresh)) fail("differs from a fresh reading");
+          if (breaksRule && settledAt === afterReading) fail("missing reading after a broken fit");
+          if (final - afterReading > 1) fail("more than one reading after the fit's own");
+          if (final !== settledAt) fail("a reading after the line settled");
+        }
+      }
+    }
+  }
+  return { states, failures, kinds };
+}
+
+async function expectLabelGrid(client: QueryClient) {
+  const sets = { one: ["api"], three: ["api", "web", "docs"], twenty: TWENTY_LABELS };
+  const wide = { wide: WIDE_FIRST_LABELS };
+  const failures: string[] = [];
+  for (const drive of ["stub", "depth"] as const) {
+    const grids = [
+      await labelGrid(client, drive, sets),
+      await labelGrid(client, drive, wide),
+      await labelGrid(client, drive, { ...sets, ...wide }, 40),
+    ];
+    let states = 0;
+    let failureCount = 0;
+    const kinds = new Map<string, number>();
+    for (const grid of grids) {
+      states += grid.states;
+      failureCount += grid.failures.length;
+      failures.push(...grid.failures);
+      for (const [kind, count] of grid.kinds) {
+        kinds.set(kind, (kinds.get(kind) ?? 0) + count);
+      }
+    }
+    console.log(
+      `GRID ${drive}: ${states} states, ${failureCount} failures: ${JSON.stringify(Object.fromEntries(kinds))}`
+    );
+  }
+  expect(
+    failures.length,
+    `${failures.length} grid failures\n${failures.slice(0, 20).join("\n")}`
+  ).toBe(0);
+}
+
+async function expectWideMovedBox(client: QueryClient) {
+  for (const width of [30, 45, 60]) {
+    const { read, settled, afterReading, final } = await driveLabelGrid(
+      client,
+      "depth",
+      WIDE_FIRST_LABELS,
+      width,
+      width,
+      true
+    );
+    const expected: LabelGridLine = {
+      boxRow: 1,
+      boxInvisible: false,
+      count: "+2 labels",
+      countInvisible: false,
+      hidden: [],
+      place: "below",
+      shown: [WIDE_FIRST_LABELS[0]],
+    };
+    expect(read, `the count should be under the moved box at ${width} px`).toEqual(expected);
+    expect(final, `the count below the moved box at ${width} px should take only one reading`).toBe(
+      1
+    );
+    expect(afterReading, `the first fit at ${width} px takes one reading`).toBe(1);
+    expect(settled, `the moved box should stay drawn at ${width} px`).toEqual(expected);
+  }
+}
+
+async function expectLabelsFitAfterInFrameChange() {
+  performance.clearMeasures(LABELS_MEASURE);
+  const sizes = installLabelResizeObserver();
+  const room = { width: 150, narrowWhenDrawn: 0 };
+  const layout = layOutLabels(room);
+  const shortLabels = ["api", "web", "docs"];
+  const restore = stubHeader({ ...issue, labels: shortLabels });
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    const setRoom = (width: number) => {
+      room.width = width;
+      sizes.resize(box);
+    };
+    const labelsHidden = () =>
+      box.classList.contains("invisible") &&
+      screen.queryByTestId("issue-labels-left")?.classList.contains("invisible") === true;
+    const readFrame = (boxChanged = false) => {
+      const before = box.getBoundingClientRect().width;
+      // The root notifies first. The box reports a width change or a fresh observation.
+      sizes.resize(document.documentElement);
+      const reobserved = sizes.newlyObserved(box);
+      if (boxChanged || reobserved || box.getBoundingClientRect().width !== before) {
+        sizes.resize(box);
+      }
+      return reobserved;
+    };
+    const nextReadingFrame = async (boxChanged = false) => {
+      await act(nextFrame);
+      return readFrame(boxChanged);
+    };
+    const expectAfterTwoFrames = async (readings: number, fit: DrawnLabels) => {
+      await nextReadingFrame();
+      await nextReadingFrame();
+      expect(fullLabelReadings(), `another reading followed at ${room.width} px`).toBe(readings);
+      expect(labelsDrawn(room.width), `the fit changed at ${room.width} px`).toEqual(fit);
+    };
+
+    const allThree = { count: null, hidden: [], shown: shortLabels };
+    readFrame();
+    expect(labelsDrawn(room.width), "all three chips fit without a count at 150 px").toEqual(
+      allThree
+    );
+    expect(fullLabelReadings(), "the first fit takes one reading").toBe(1);
+
+    // At 30 px, the first row cannot hold a chip or the count. The box moves to the next row.
+    setRoom(30);
+    const hiddenAt30 = labelsHidden();
+    await nextReadingFrame();
+    expect(
+      { ...labelsDrawn(room.width), readings: fullLabelReadings() },
+      "narrowing to 30 px should take one more reading and move the chips to the count's line"
+    ).toEqual({ ...allThree, readings: 2 });
+    expect(hiddenAt30, "the box and count should be hidden before the reading at 30 px").toBe(true);
+    const expectMovedBox = () => {
+      expect(box.style.minWidth, "the box needs the width of the first chip").toBe(
+        "min(37px, 100%)"
+      );
+      expect(box.getBoundingClientRect().top, "the box should be on the count's line").toBe(
+        LINE.row + 2
+      );
+    };
+    expectMovedBox();
+    await expectAfterTwoFrames(2, allThree);
+    expectMovedBox();
+
+    const readAllThreeAgain = async (readings: number) => {
+      setRoom(150);
+      await nextReadingFrame();
+      expect(labelsDrawn(room.width), "all three chips fit again without a count").toEqual(
+        allThree
+      );
+      expect(fullLabelReadings(), "widening outside the reading's frame takes one reading").toBe(
+        readings
+      );
+    };
+    await readAllThreeAgain(3);
+
+    // At 115 px, only the first chip fits once the count comes back beside the box.
+    setRoom(115);
+    expect(labelsHidden(), "the box and count should be hidden before the reading at 115 px").toBe(
+      true
+    );
+    await nextReadingFrame();
+    const oneChip = { count: "+2 labels", hidden: [], shown: ["api"] };
+    expect(labelsDrawn(room.width), "one whole chip fits beside the count at 115 px").toEqual(
+      oneChip
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").style.minWidth,
+      "the count keeps the width it had for three labels"
+    ).toBe("63px");
+    expect(fullLabelReadings(), "narrowing to 115 px did not take one more reading").toBe(4);
+    await expectAfterTwoFrames(4, oneChip);
+
+    await readAllThreeAgain(5);
+
+    // At 70 px, the first chip still fits, but the count goes below the box.
+    setRoom(70);
+    expect(labelsHidden(), "the box and count should be hidden before the reading at 70 px").toBe(
+      true
+    );
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "one whole chip fits above the count at 70 px").toEqual(
+      oneChip
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count should be on the row below the box"
+    ).toBeGreaterThan(box.getBoundingClientRect().bottom);
+    expect(fullLabelReadings(), "narrowing to 70 px did not take one more reading").toBe(6);
+    await expectAfterTwoFrames(6, oneChip);
+
+    // At 100 px, the count is beside the box but leaves no room for a chip. At 70 px the
+    // count moves below the box. No chip came out, but the count's move still needs a reading.
+    setRoom(100);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "the count leaves no room for a chip at 100 px").toEqual({
+      count: "+3 labels",
+      hidden: [],
+      shown: [],
+    });
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count starts beside the box"
+    ).toBeLessThan(box.getBoundingClientRect().bottom);
+    expect(fullLabelReadings(), "the fit at 100 px takes one reading").toBe(7);
+
+    setRoom(70);
+    expect(
+      labelsHidden(),
+      "moving the count should hide the box and count before the reading"
+    ).toBe(true);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "a chip fits when the count moves below the box").toEqual(
+      oneChip
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count should stay below the box after the reading"
+    ).toBeGreaterThan(box.getBoundingClientRect().bottom);
+    expect(fullLabelReadings(), "moving the count without removing a chip takes one reading").toBe(
+      8
+    );
+    await expectAfterTwoFrames(8, oneChip);
+
+    room.width = 480;
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...issue,
+        labels: [...TWENTY_LABELS],
+      });
+    });
+    expect(await nextReadingFrame(), "the box should report again even at the same width").toBe(
+      true
+    );
+    expect(labelsDrawn(room.width), "five whole chips fit beside the count at 480 px").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+    expect(fullLabelReadings(), "changing the labels takes one reading").toBe(9);
+
+    setRoom(430);
+    expect(labelsHidden(), "the box and count should be hidden before the reading at 430 px").toBe(
+      true
+    );
+    await nextReadingFrame();
+    const fourChips = { count: "+16 labels", hidden: [], shown: TWENTY_LABELS.slice(0, 4) };
+    expect(labelsDrawn(room.width), "four whole chips fit beside the count at 430 px").toEqual(
+      fourChips
+    );
+    expect(fullLabelReadings(), "narrowing to 430 px did not take one more reading").toBe(10);
+    await expectAfterTwoFrames(10, fourChips);
+
+    setRoom(400);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "four whole chips still fit at 400 px").toEqual(fourChips);
+    expect(fullLabelReadings(), "narrowing outside a reading's frame takes one reading").toBe(11);
+
+    // Five chips would fit at 480 px, but a widening in the reading's frame keeps the four.
+    setRoom(480);
+    await nextReadingFrame();
+    await nextReadingFrame();
+    expect(
+      fullLabelReadings(),
+      "widening in the reading's frame should not take another reading"
+    ).toBe(11);
+    expect(labelsDrawn(room.width), "widening in the reading's frame should keep the fit").toEqual(
+      fourChips
+    );
+
+    // Both readings find room for all three chips. Only drawing the box narrows it.
+    performance.clearMeasures(LABELS_MEASURE);
+    room.width = 150;
+    room.narrowWhenDrawn = 45;
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...issue,
+        labels: shortLabels,
+      });
+    });
+    await nextReadingFrame();
+    expect(fullLabelReadings(), "the first fit takes one reading").toBe(1);
+    expect(labelsHidden(), "the first break hides the box for another reading").toBe(true);
+    await nextReadingFrame();
+    expect(fullLabelReadings(), "the first break takes one more reading").toBe(2);
+    const afterRereading = labelsDrawn(room.width, room.narrowWhenDrawn);
+
+    // The trim changes the box's width. Its notification must not start another reading.
+    await nextReadingFrame(true);
+    await nextReadingFrame();
+    expect(fullLabelReadings(), "a break after the second reading must not start another").toBe(2);
+    expect(box.classList.contains("invisible"), "the labels' box is drawn").toBe(false);
+    const settled = { count: "+3 labels", hidden: [], shown: [] };
+    expect(afterRereading, "the trim and count are right before paint").toEqual(settled);
+    expect(labelsDrawn(room.width, room.narrowWhenDrawn)).toEqual(settled);
+  } finally {
+    view.unmount();
+    restore();
+    layout.restore();
+    sizes.restore();
+    performance.clearMeasures(LABELS_MEASURE);
+  }
+  // One client for every drive of the grid, which each drive empties as it ends
+  // (`driveLabelGrid` says why).
+  const gridClient = headerClient();
+  await expectWideMovedBox(gridClient);
+  await expectLabelGrid(gridClient);
+}
+
+test(
+  "a box that narrows in the frame of a reading draws no chip it hides, and its count names every chip left out",
+  expectLabelsFitAfterInFrameChange,
+  300_000
+);
+
+// Each full reading has one measure and reads each chip once. A notification in that frame can
+// check the count's place in its own measure without taking another full reading.
+test("each reading of the labels is one `issue-header-labels` measure", async () => {
+  performance.clearMeasures(LABELS_MEASURE);
+  const sizes = installLabelResizeObserver();
+  // A room that holds no chip and not the count either, so the first fit moves the box on to the
+  // count's row, where it is 518 px wide.
+  const room = { width: 60 };
+  const layout = layOutLabels(room);
+  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    expect(labelMeasureDetails(), "the commit that laid the chips out read them").toEqual([]);
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "the first reading has one measure").toEqual(["reading"]);
+    expect(layout.chipReads(), "the first reading read each chip's box once").toBe(20);
+    // The box moves to the count's row. Check that they still share a row.
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "checking the count does not take another full reading").toEqual([
+      "reading",
+      "check",
+    ]);
+    expect(layout.chipReads(), "checking the count does not read the chips again").toBe(20);
+    expect(box.querySelectorAll("[data-header-label]"), "the fit was let go").toHaveLength(7);
+
+    await act(nextFrame);
+    room.width = 480;
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "the chips were read before they were laid out again").toEqual([
+      "reading",
+      "check",
+    ]);
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "the reading after the room changed has one measure").toEqual([
+      "reading",
+      "check",
+      "reading",
+    ]);
+    expect(layout.chipReads(), "the second reading read each chip's box once").toBe(40);
+
+    await act(nextFrame);
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...issue,
+        labels: TWENTY_LABELS.slice(0, 19),
+      });
+    });
+    expect(labelMeasureDetails(), "the commit that laid the new labels out read them").toEqual([
+      "reading",
+      "check",
+      "reading",
+    ]);
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "the reading after the labels changed has one measure").toEqual([
+      "reading",
+      "check",
+      "reading",
+      "reading",
+    ]);
+    expect(layout.chipReads(), "the third reading read each chip's box once").toBe(59);
+
+    await act(nextFrame);
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "a frame where nothing changed read the labels").toEqual([
+      "reading",
+      "check",
+      "reading",
+      "reading",
+    ]);
+  } finally {
+    view.unmount();
+    restore();
+    layout.restore();
+    sizes.restore();
+    performance.clearMeasures(LABELS_MEASURE);
+  }
+});
+
+// A commit that lays the line out for a reading draws neither the labels' box nor the count until
+// the `ResizeObserver` notification that takes the reading draws its fit: both carry `invisible`
+// (`visibility: hidden`, which keeps every box where it is laid out), so a check of the page run
+// before that notification, as `e2e/layout-check.ts`'s runs as soon as the fonts have loaded,
+// finds no chip the line does not hold and no count of the wrong number. So for the first
+// reading, for one after the room changes, and for one after the document's fonts finish loading,
+// which the unit DOM has none of: the case gives it a font set of its own.
+test("the labels' box and count are hidden from the commit that lays them out for a reading until its fit is drawn", async () => {
+  const sizes = installResizeObserver();
+  const room = { width: 480 };
+  const layout = layOutLabels(room);
+  // Before the header is drawn: the line listens to the font set it finds as it first lays out.
+  const fonts = new EventTarget();
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
+  const view = renderHeader();
+  const both = ["issue-header-labels", "issue-labels-left"];
+  /** Which of the labels' box and the count carry `invisible`. */
+  const invisible = () =>
+    both.filter((testId) => screen.getByTestId(testId).classList.contains("invisible"));
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    expect(invisible(), "the first commit drew the line before its reading").toEqual(both);
+    expect(labelsDrawn(room.width), "the first commit laid the line out for a reading").toEqual(
+      expect.objectContaining({ count: "+20 labels", shown: [...TWENTY_LABELS] })
+    );
+    // The frame that lays the chips out notifies the observer, which reads them.
+    sizes.resize(box);
+    expect(invisible(), "the first reading's fit was drawn hidden").toEqual([]);
+    expect(labelsDrawn(room.width), "in 480 px of room").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+
+    // The room narrows: the frame it narrows in notifies the box's new width, which lays the
+    // line out for a reading again, and the next frame notifies the observer, which reads it.
+    await act(nextFrame);
+    room.width = 200;
+    sizes.resize(box);
+    expect(invisible(), "the line was drawn before the reading after the room changed").toEqual(
+      both
+    );
+    sizes.resize(box);
+    expect(invisible(), "the fit read after the room changed was drawn hidden").toEqual([]);
+    expect(labelsDrawn(room.width), "in 200 px of room").toEqual({
+      count: "+19 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 1),
+    });
+
+    // The fonts finish loading, which lays the line out for a reading again.
+    await act(nextFrame);
+    act(() => {
+      fonts.dispatchEvent(new Event("loadingdone"));
+    });
+    expect(invisible(), "the line was drawn before the reading after the fonts loaded").toEqual(
+      both
+    );
+    sizes.resize(box);
+    expect(invisible(), "the fit read after the fonts loaded was drawn hidden").toEqual([]);
+    expect(labelsDrawn(room.width), "in 200 px of room, once the fonts loaded").toEqual({
+      count: "+19 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 1),
+    });
+  } finally {
+    view.unmount();
+    restore();
+    Reflect.deleteProperty(document, "fonts");
+    layout.restore();
+    sizes.restore();
   }
 });

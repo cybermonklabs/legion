@@ -32,6 +32,7 @@ import {
   DECISIONS_WORDS,
   DECLARED_WORDS,
   DELIVERY_STATE_WORDS,
+  DUE_DATE_REFUSALS,
   EMPTY_STATE_LINES,
   FILE_WORDS,
   FILTER_SIGNAL_WORDS,
@@ -145,6 +146,7 @@ const UNASKED: readonly unknown[] = [
 const ANSWERS: readonly unknown[] = [
   ANSWER_LINES,
   BLOCKED_BY_REFUSALS,
+  DUE_DATE_REFUSALS,
   HELP_LINES,
   KEY_REPORTS,
   ...WORD_FILES.flatMap<unknown>(({ module }) => module.default.answers),
@@ -368,7 +370,7 @@ test("what the page draws unasked holds no sentence about the page or about Disp
 test("every answer to the reader's own act is one sentence with no schema token", () => {
   expect([...ANSWER_SOURCES]).toEqual([...ANSWERS]);
   expect([...ANSWER_PHRASES]).toEqual(ANSWERS.flatMap(phrasesOf));
-  for (const answer of [ANSWER_LINES, HELP_LINES, KEY_REPORTS]) {
+  for (const answer of [ANSWER_LINES, DUE_DATE_REFUSALS, HELP_LINES, KEY_REPORTS]) {
     for (const line of Object.values(answer)) {
       expect(sentencesIn(line).length, line).toBeLessThanOrEqual(1);
       expect(line, line).not.toMatch(/_|#b-|dispatch:\/\//u);

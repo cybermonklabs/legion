@@ -5,6 +5,7 @@ import {
   checkStanding,
   namedCommit,
   newestFirst,
+  standsAsEvidence,
   standsAtBasis,
   stateAtCommit,
   statementState,
@@ -24,9 +25,10 @@ import {
  * - **Met, Not met, Unknown.** A statement reads Met where every check of it passed at that
  *   commit, Not met where one failed there, and Unknown otherwise - no check at all, a result
  *   recorded at another commit than the one the page names, a result recorded against another
- *   commit than its check compares with, a withdrawn one, or a check Dispatch could not read. It
- *   is `statement-rules.ts`'s `statementState` over each check read by `stateAtCommit`, the rule
- *   Dashboard's two tiles read too, so a tile and this body count one statement alike.
+ *   commit than its check compares with, a withdrawn one or one that counts for nothing, or a
+ *   check Dispatch could not read. It is `statement-rules.ts`'s `statementState` over each check
+ *   read by `stateAtCommit`, the rule Dashboard's two tiles read too, so a tile and this body
+ *   count one statement alike.
  * - **Covered.** How many statements carry a check. It is covered and never proven or met: a
  *   statement that has a check is not a statement that is true (R17, R22).
  *
@@ -40,7 +42,7 @@ import {
  * names reads Passed on its row, and Out of date in its statement's state.
  * The tree's check node holds the same reading (`addChecks`), so this body, the outline's row,
  * the fold's frontier and the filter row's failing count say one word for one check, and it is
- * the word the check's result says of itself (`check-facts.ts`'s `resultFacts`).
+ * the word the check's result says of itself (`check-node-facts.ts`'s `resultFacts`).
  *
  * A statement is a requirement of the issue's spec (`isStatement`) and a check a check of its
  * Verification document (`isCheck`): a `requirement` or `check` block of any other document is a
@@ -108,15 +110,6 @@ export interface VerificationReading {
    *  (R19, R20). */
   readonly others: readonly TreeNode[];
   readonly statements: readonly StatementReading[];
-}
-
-/** How many characters of a commit the page draws, which is the short form the approved
- *  prototype draws ("a2ea3fd269"). */
-export const COMMIT_CHARACTERS = 10;
-
-/** A commit as the page draws it: its first ten characters, and the whole of a shorter one. */
-export function shortCommit(sha: string): string {
-  return sha.slice(0, COMMIT_CHARACTERS);
 }
 
 /**
@@ -238,9 +231,10 @@ function checkReading(
   const standing = checkStanding(block);
   const { state, stands } = standing;
   const results = newestFirst(block.results ?? []);
-  // What the body draws under the check: the newest result that stands, and where a retraction
-  // left none standing the newest withdrawn one, which is what a retracted check has to show.
-  const latest = results.find((result) => result.retracted === undefined) ?? results[0];
+  // What the body draws under the check: the newest result that stands (`standsAsEvidence`:
+  // nobody withdrew it and it counts for something), and where none stands the newest of them
+  // all, a withdrawn one being what a retracted check has to show.
+  const latest = results.find(standsAsEvidence) ?? results[0];
   const resultNodes = new Map(
     node.children.filter((child) => child.type === "result").map((child) => [child.id, child])
   );

@@ -3,14 +3,22 @@ package accesslog
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -28,16 +36,19 @@ func capture(t *testing.T) *lockedBuffer {
 // line is the one access-log line logged holds.
 func line(t *testing.T, logged *lockedBuffer) string {
 	t.Helper()
-	var lines []string
-	for _, l := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(l, `msg="`+Message+`"`) {
-			lines = append(lines, l)
-		}
-	}
+	lines := accesslogtest.Lines(logged.String())
 	if len(lines) != 1 {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	return lines[0]
+}
+
+// accesslogtest, which these tests read the line through, holds its own copy of Message, since
+// it cannot import this package: the two are one text.
+func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
+	if accesslogtest.Message != Message {
+		t.Fatalf("accesslogtest.Message = %q, want accesslog.Message %q", accesslogtest.Message, Message)
+	}
 }
 
 func carries(t *testing.T, got string, want ...string) {
@@ -88,6 +99,54 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	if got := line(t, logged); strings.Contains(got, "aborted") {
 		t.Fatalf("access-log line %q is marked aborted", got)
+	}
+}
+
+// A request that waits on nothing writes its four timings as 0: they are on every line, right
+// after bytes and before the fields a line may leave out, so status, elapsed_ms and bytes stay
+// next to each other.
+func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
+	logged := capture(t)
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindSharedToken, "")
+		Note(r.Context(), KindSession, "session-0123456789abcdef")
+		_, _ = w.Write([]byte("hello"))
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	got := line(t, logged)
+	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
+		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
+	}
+	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 credential=shared-token`)
+}
+
+// The line writes what its request's Timing was given, from any goroutine of the request: each sum
+// is kept in nanoseconds and cut to milliseconds once, so eight adds of 1.5 ms write 12, where
+// eight cuts would write 8. A context that carries no line, the server's own or one Detached masks,
+// has no Timing, and an add to that nil Timing reaches no line.
+func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
+	logged := capture(t)
+	if TimingOf(context.Background()) != nil {
+		t.Fatal("a context no request made has a Timing")
+	}
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if TimingOf(Detached(r.Context())) != nil {
+			t.Error("a detached context has its request's Timing")
+		}
+		var adds sync.WaitGroup
+		for range 8 {
+			adds.Go(func() {
+				timing := TimingOf(r.Context())
+				timing.AddDatabase(1500*time.Microsecond, 2)
+				timing.AddPoolWait(1250 * time.Microsecond)
+				timing.AddRosterWait(750 * time.Microsecond)
+			})
+		}
+		adds.Wait()
+		TimingOf(Detached(r.Context())).AddDatabase(time.Second, 1)
+		TimingOf(context.Background()).AddRosterWait(time.Second)
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	if read, want := accesslogtest.Timings(t, line(t, logged)), [4]int64{12, 16, 10, 6}; read != want {
+		t.Fatalf("db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want %v", read, want)
 	}
 }
 
@@ -146,6 +205,56 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 			carries(t, line(t, logged), " "+want)
 			if response.Code != http.StatusInternalServerError {
 				t.Errorf("the client was sent %d, want the 500 the handler wrote", response.Code)
+			}
+		})
+	}
+}
+
+// ClosedByClient takes a failure as the client's closing only when the failure is the request's
+// own cancel and the client ended the request: its line then reads 499 and one debug line stands
+// for it. Any other failure that reaches a request its client also ended - a dependency's answer
+// that landed with the close - keeps the status its handler writes, and no debug line.
+// MarkedClosedByClient reads that same mark off the request's context, so a reader beside the
+// line (a search's record) names the line's status: false before the mark, and after it exactly
+// what the line says; false too for a context no request made and one Detached masks.
+func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
+	if MarkedClosedByClient(context.Background()) {
+		t.Error("MarkedClosedByClient of a context no request made = true, want false")
+	}
+	for _, test := range []struct {
+		name   string
+		err    error
+		closed bool
+	}{
+		{"the request's own cancel", fmt.Errorf("read the store: %w", context.Canceled), true},
+		{"a dependency's failure", errors.New("the store answered 500"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := &lockedBuffer{}
+			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ended, closeClient := context.WithCancel(context.Background())
+			closeClient()
+			closed, before, after, detached := false, false, false, false
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				before = MarkedClosedByClient(r.Context())
+				closed = ClosedByClient(w, test.err)
+				w.WriteHeader(http.StatusBadGateway)
+				after, detached = MarkedClosedByClient(r.Context()), MarkedClosedByClient(Detached(r.Context()))
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
+			want, debug := "status=502 ", 0
+			if test.closed {
+				want, debug = "status=499 ", 1
+			}
+			if closed != test.closed {
+				t.Errorf("ClosedByClient = %v, want %v", closed, test.closed)
+			}
+			if before || after != test.closed || detached {
+				t.Errorf("MarkedClosedByClient before the mark, after it and on a detached context = %v, %v, %v, want false, %v, false",
+					before, after, detached, test.closed)
+			}
+			carries(t, line(t, logged), " "+want)
+			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {
+				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, debug)
 			}
 		})
 	}
@@ -313,6 +422,212 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
+// timingResponseWriter keeps the headers of a 103 separately; httptest.ResponseRecorder treats
+// it as final. It also offers ReadFrom as the server's writer does.
+type timingResponseWriter struct {
+	*httptest.ResponseRecorder
+	early http.Header
+}
+
+func (w *timingResponseWriter) WriteHeader(status int) {
+	if status == http.StatusEarlyHints {
+		w.early = w.Header().Clone()
+		return
+	}
+	w.ResponseRecorder.WriteHeader(status)
+}
+
+func (w *timingResponseWriter) ReadFrom(body io.Reader) (int64, error) {
+	return io.Copy(w.ResponseRecorder, body)
+}
+
+func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
+	const suppliedID = "6b8adbc8-9422-4055-9250-4d858c646d17"
+	const read = "/api/v1/asks/{id}"
+	const write = "/api/v1/issues/{key}/comments"
+	issued := make(map[string]bool)
+	for _, tt := range []struct {
+		name, method, route, kind string
+		values                    []string
+		status                    int
+		replayed, want            bool
+	}{
+		{"read", http.MethodGet, read, KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"not modified", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotModified, false, true},
+		{"write", http.MethodPost, write, KindUser, []string{"1"}, http.StatusCreated, false, true},
+		{"not modified without opt-in", http.MethodGet, read, KindUser, nil, http.StatusNotModified, false, false},
+		{"not modified without a person", http.MethodGet, read, KindAnonymous, []string{"1"}, http.StatusNotModified, false, false},
+		{"not modified replay", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotModified, true, false},
+		{"legacy header alone", http.MethodGet, read, KindUser, nil, http.StatusOK, false, false},
+		{"raw text", http.MethodGet, read, KindUser, []string{"caller text"}, http.StatusOK, false, false},
+		{"wrong value", http.MethodGet, read, KindUser, []string{"01"}, http.StatusOK, false, false},
+		{"two values", http.MethodGet, read, KindUser, []string{"1", "1"}, http.StatusOK, false, false},
+		{"combined values", http.MethodGet, read, KindUser, []string{"1, 1"}, http.StatusOK, false, false},
+		{"unlisted route", http.MethodGet, "/api/v1/inbox", KindUser, []string{"1"}, http.StatusOK, false, false},
+		{"wrong method", http.MethodPost, read, KindUser, []string{"1"}, http.StatusOK, false, false},
+		{"session caller", http.MethodGet, read, KindSession, []string{"1"}, http.StatusOK, false, false},
+		{"anonymous caller", http.MethodGet, read, KindAnonymous, []string{"1"}, http.StatusOK, false, false},
+		{"failed read", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotFound, false, false},
+		{"replayed write", http.MethodPost, write, KindUser, []string{"1"}, http.StatusCreated, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(tt.method, "/fixture", nil)
+			request.Header.Set(contracts.DispatchTimingIDHeader, suppliedID)
+			for _, value := range tt.values {
+				request.Header.Add(contracts.DispatchTimingHeader, value)
+			}
+			response := httptest.NewRecorder()
+			HandlerFunc(tt.route, func(w http.ResponseWriter, r *http.Request) {
+				if tt.kind != KindAnonymous {
+					Note(r.Context(), tt.kind, "fixture")
+				}
+				if tt.replayed {
+					w.Header().Set("Idempotency-Replayed", "?1")
+				}
+				w.WriteHeader(tt.status)
+			}).ServeHTTP(response, request)
+			result := response.Result()
+			defer result.Body.Close()
+			if result.StatusCode != tt.status {
+				t.Errorf("response status = %d, want %d", result.StatusCode, tt.status)
+			}
+			got := line(t, logged)
+			if strings.Contains(got, suppliedID) || strings.Contains(got, "caller text") {
+				t.Fatalf("request header text reached the log: %s", got)
+			}
+			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
+			if !tt.want {
+				if len(ids) != 0 || strings.Contains(got, " request_id=") {
+					t.Fatalf("nonjoining request returned %q or logged a timing ID: %s", ids, got)
+				}
+				return
+			}
+			id := requireBrowserTimingID(t, ids, got)
+			if id == suppliedID || issued[id] {
+				t.Fatalf("fresh request reused timing ID %q", id)
+			}
+			issued[id] = true
+		})
+	}
+}
+
+func requireBrowserTimingID(t *testing.T, ids []string, logged string) string {
+	t.Helper()
+	if len(ids) != 1 {
+		t.Fatalf("response timing IDs = %q, want one", ids)
+	}
+	id, err := uuid.Parse(ids[0])
+	if err != nil || id.Version() != 4 || id.String() != ids[0] {
+		t.Fatalf("response timing ID %q is not a canonical v4 UUID", ids[0])
+	}
+	if strings.Count(logged, " request_id=") != 1 {
+		t.Fatalf("want one timing ID in the request log: %s", logged)
+	}
+	carries(t, logged, " request_id="+ids[0])
+	return ids[0]
+}
+
+func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		write     func(http.ResponseWriter, context.CancelFunc)
+		status    int
+		published bool
+		joined    bool
+	}{
+		{"early hints then explicit success", func(w http.ResponseWriter, _ context.CancelFunc) {
+			w.WriteHeader(http.StatusEarlyHints)
+			w.WriteHeader(http.StatusCreated)
+			w.WriteHeader(http.StatusNoContent)
+		}, http.StatusCreated, true, true},
+		{"early hints then implicit write", func(w http.ResponseWriter, _ context.CancelFunc) {
+			w.WriteHeader(http.StatusEarlyHints)
+			_, _ = w.Write([]byte("answer"))
+		}, http.StatusOK, true, true},
+		{"early hints then failure", func(w http.ResponseWriter, _ context.CancelFunc) {
+			w.WriteHeader(http.StatusEarlyHints)
+			w.WriteHeader(http.StatusNotFound)
+		}, http.StatusNotFound, false, false},
+		{"switching protocols is final", func(w http.ResponseWriter, _ context.CancelFunc) {
+			w.WriteHeader(http.StatusSwitchingProtocols)
+			w.WriteHeader(http.StatusOK)
+		}, http.StatusSwitchingProtocols, false, false},
+		{"implicit streamed body", func(w http.ResponseWriter, _ context.CancelFunc) {
+			_, _ = w.(io.ReaderFrom).ReadFrom(strings.NewReader("answer"))
+		}, http.StatusOK, true, true},
+		{"stream copy fails after the headers", func(w http.ResponseWriter, _ context.CancelFunc) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.(io.ReaderFrom).ReadFrom(iotest.ErrReader(io.ErrUnexpectedEOF))
+		}, http.StatusOK, true, false},
+		{"empty stream does not hide a following failure", func(w http.ResponseWriter, _ context.CancelFunc) {
+			_, _ = w.(io.ReaderFrom).ReadFrom(strings.NewReader(""))
+			w.WriteHeader(http.StatusNotFound)
+		}, http.StatusNotFound, false, false},
+		{"implicit flush", func(w http.ResponseWriter, _ context.CancelFunc) {
+			w.(http.Flusher).Flush()
+		}, http.StatusOK, true, true},
+		{"implicit empty answer", func(http.ResponseWriter, context.CancelFunc) {}, http.StatusOK, true, true},
+		{"client canceled before the answer", func(w http.ResponseWriter, cancel context.CancelFunc) {
+			cancel()
+			w.WriteHeader(http.StatusOK)
+		}, http.StatusOK, false, false},
+		{"client canceled before revalidation", func(w http.ResponseWriter, cancel context.CancelFunc) {
+			cancel()
+			w.WriteHeader(http.StatusNotModified)
+		}, http.StatusNotModified, false, false},
+		{"client canceled after the headers", func(w http.ResponseWriter, cancel context.CancelFunc) {
+			w.WriteHeader(http.StatusOK)
+			cancel()
+		}, http.StatusOK, true, false},
+		{"handler aborts after the headers", func(w http.ResponseWriter, _ context.CancelFunc) {
+			w.WriteHeader(http.StatusOK)
+			panic(http.ErrAbortHandler)
+		}, http.StatusOK, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logged := capture(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/asks/fixture", nil)
+			request.Header.Set(contracts.DispatchTimingHeader, "1")
+			response := &timingResponseWriter{ResponseRecorder: httptest.NewRecorder()}
+			handler := HandlerFunc("/api/v1/asks/{id}", func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindUser, "fixture")
+				w.Header().Set("Link", "</next>; rel=preload")
+				tt.write(w, cancel)
+			})
+			aborted := func() (panicked any) {
+				defer func() { panicked = recover() }()
+				handler.ServeHTTP(response, request)
+				return nil
+			}()
+			if aborted != nil && aborted != http.ErrAbortHandler {
+				t.Fatalf("unexpected panic: %v", aborted)
+			}
+			if response.early != nil && (response.early.Get("Link") == "" || len(response.early.Values(contracts.DispatchTimingIDHeader)) != 0) {
+				t.Fatalf("the 103 headers = %v, want Link and no timing ID", response.early)
+			}
+			result := response.Result()
+			defer result.Body.Close()
+			if result.StatusCode != tt.status || result.Header.Get("Link") == "" {
+				t.Errorf("response = %d %v, want %d with Link", result.StatusCode, result.Header, tt.status)
+			}
+			got := line(t, logged)
+			carries(t, got, fmt.Sprintf(" status=%d ", tt.status))
+			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
+			if (tt.published && len(ids) != 1) || (!tt.published && len(ids) != 0) {
+				t.Errorf("response timing IDs = %q, want header: %v", ids, tt.published)
+			}
+			if tt.joined {
+				requireBrowserTimingID(t, ids, got)
+			} else if strings.Contains(got, " request_id=") {
+				t.Fatalf("nonjoining request logged a timing ID: %s", got)
+			}
+		})
+	}
+}
+
 // A method is the caller's own text on a route mounted for every method, so it is clipped too.
 func TestAnUnknownMethodIsClipped(t *testing.T) {
 	logged := capture(t)
@@ -337,5 +652,106 @@ func TestANamedSessionIsClipped(t *testing.T) {
 	carries(t, got, `caller=`+strings.Repeat("s", fieldBytes)+" ")
 	if strings.Contains(got, strings.Repeat("s", fieldBytes+1)) {
 		t.Fatalf("access-log line keeps more than %d bytes of the named session", fieldBytes)
+	}
+}
+
+// Caller answers whom the authentication layer noted on the request, as the line names them, so
+// a search's record names the caller its request's line does: the last noting wins and a noting
+// on a detached context changes nothing. A request nothing was noted on, a context Detached masks
+// and one no request made answer KindAnonymous and "", which is what the line of a request nothing
+// was noted on names.
+func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
+	type caller struct{ kind, id string }
+	read := func(ctx context.Context) caller {
+		kind, id := Caller(ctx)
+		return caller{kind, id}
+	}
+	anonymous := caller{KindAnonymous, ""}
+	if got := read(context.Background()); got != anonymous {
+		t.Errorf("Caller of a context no request made = %+v, want %+v", got, anonymous)
+	}
+	logged := capture(t)
+	var before, noted, detached caller
+	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		before = read(r.Context())
+		Note(r.Context(), KindSharedToken, "")
+		Note(r.Context(), KindSession, "session-0123456789abcdef")
+		Note(Detached(r.Context()), KindUser, "nobody@example.com")
+		noted = read(r.Context())
+		detached = read(Detached(r.Context()))
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
+	if before != anonymous {
+		t.Errorf("Caller before the authentication layer noted anyone = %+v, want %+v", before, anonymous)
+	}
+	if want := (caller{KindSession, "session-0123456789abcdef"}); noted != want {
+		t.Errorf("Caller after the layer noted the shared token and then the session it named = %+v, want %+v", noted, want)
+	}
+	if detached != anonymous {
+		t.Errorf("Caller of the request's context Detached masks = %+v, want %+v", detached, anonymous)
+	}
+	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
+}
+
+// Clip is the cut the line makes of the text a caller wrote, so a store that keeps that text
+// beside the line (a search's record: its client and its caller id) keeps what the line names. A
+// user agent and a named session of 300 bytes, a three-byte character across byte fieldBytes, are
+// each logged as Clip of the text sent: its first fieldBytes less the character the cut splits.
+func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
+	sent := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300-fieldBytes-2)
+	if len(sent) != 300 {
+		t.Fatalf("the text sent is %d bytes, want 300", len(sent))
+	}
+	if got, want := Clip(sent), sent[:fieldBytes-1]; got != want {
+		t.Fatalf("Clip of 300 bytes with a character across byte %d = %q, want its first %d bytes %q", fieldBytes, got, fieldBytes-1, want)
+	}
+	logged := capture(t)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
+	request.Header.Set("User-Agent", sent)
+	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindSession, sent)
+	})).ServeHTTP(httptest.NewRecorder(), request)
+	carries(t, line(t, logged), ` user_agent=`+Clip(sent)+` `, ` caller=`+Clip(sent)+` `)
+}
+
+// A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live
+// socket's upgrade (contracts.LiveSocketWebBuildParam, since a browser sets no header on a
+// websocket), and the line writes it as web_build, after the timings. The header wins over the
+// parameter; the parameter is read only on the live socket's route, so another route's query is
+// never parsed for it; a request that names neither carries no field and no other query parameter;
+// and the value, the caller's own text, is clipped to fieldBytes.
+func TestTheLineNamesThePagesBuild(t *testing.T) {
+	long := strings.Repeat("b", 4*fieldBytes)
+	for _, row := range []struct {
+		name, route, target, header string
+		want                        []string
+		absent                      []string
+	}{
+		{name: "a request's header", route: "/r", target: "/r", header: "/assets/index-a.js",
+			want: []string{` roster_wait_ms=0 web_build=/assets/index-a.js`}},
+		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
+			want: []string{` roster_wait_ms=0 web_build=/assets/index-b.js`}},
+		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
+			absent: []string{"web_build=", "index-b"}},
+		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",
+			want: []string{` web_build=/assets/index-a.js`}, absent: []string{"other"}},
+		{name: "neither", route: "/r", target: "/r?q=hidden-query", absent: []string{"web_build=", "hidden-query"}},
+		{name: "a long header", route: "/r", target: "/r", header: long,
+			want: []string{` web_build=` + strings.Repeat("b", fieldBytes)}, absent: []string{strings.Repeat("b", fieldBytes+1)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodGet, row.target, nil)
+			if row.header != "" {
+				request.Header.Set("Dispatch-Web-Build", row.header)
+			}
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, absent := range row.absent {
+				if strings.Contains(got, absent) {
+					t.Errorf("access-log line %q carries %q", got, absent)
+				}
+			}
+		})
 	}
 }

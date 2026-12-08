@@ -26,6 +26,8 @@ const (
 	reasonComponents = "This field comes from the present component model. The model keeps no history."
 	// E
 	reasonNoEvent = "No event records this field."
+	// E, for the pull request attributed to an issue.
+	reasonPullRequest = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	// E, for a delivery attempt.
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
 	// E, for a session's answers.
@@ -100,6 +102,9 @@ const (
 // Dispatch-As-Of-Absent header only when it leaves that member out, and it names only members
 // this table holds for its route (WriteHeaders, which tests check with ValidAbsent).
 //
+// The members beside the plan's list include /pull_request for an issue read.
+// pull_request_heads keeps only the present state of each pull request (reasonPullRequest).
+//
 // The comment beside a route whose entry names no member of an ask's wording says why the route
 // gives none that can be unknown at the cut.
 var AbsentFields = map[string][]AbsentField{
@@ -111,6 +116,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/last_seen", reasonLiveness},
 		{"/takeable_at", reasonLiveness},
 		{"/design_gates", reasonNoEvent},
+		{"/pull_request", reasonPullRequest},
 		{"/referenced_by_count", reasonGraph},
 		{"/open_asks/*/referenced_by_count", reasonGraph},
 		{"/components/ids", reasonComponents},
@@ -121,7 +127,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/open_asks/*/waiting_on_person", reasonProjectDefault},
 		{"/open_asks/*/approval/documents", reasonMigrationFill},
 		{"/open_asks/*/anchor/block_id", reasonAnchorBlockID},
-	}, documentFields("/artifacts/*"), askWordingFields("/open_asks/*")),
+	}, documentFields("/artifacts/*"), documentFields("/approval_gate/*"), askWordingFields("/open_asks/*")),
 	// An unpaged listing is an array of issues; a paged one holds them under issues. The listing
 	// counts an issue's open asks and resolve answers keys: neither gives an ask's wording.
 	"GET /api/v1/issues":         slices.Concat(issueListingFields("/*"), issueListingFields("/issues/*")),
@@ -160,7 +166,7 @@ var AbsentFields = map[string][]AbsentField{
 	},
 	"GET /api/v1/inbox": slices.Concat([]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},
-	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*")),
+	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*"), documentFields("/*/approval_gate/*")),
 	"GET /api/v1/agents/{session_id}/answers": {
 		{"/items", reasonSessionPublication},
 		{"/items/*/ask/question", reasonAskWording},

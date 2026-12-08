@@ -1,7 +1,5 @@
 package store
 
-// LargeArgumentBytesForTest is largeArgumentBytes: the size of a statement's counted arguments
-// past which its connection gives them back when it returns to its pool (argumentReleaser).
 const LargeArgumentBytesForTest = largeArgumentBytes
 
 // CountedArgumentBytesForTest is how many of arg's bytes argumentReleaser counts toward

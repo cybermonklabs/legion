@@ -18,7 +18,8 @@ const (
 	// or beside any OAuth scope or a cut; the project scope named beside no person and any OAuth
 	// scope; the scope read or results or a cut beside the project scope named or person; a
 	// narrowed project scope in any shape but shapeReadOnly's; the scope approve in any shape but
-	// shapeApproveOnly's; or a run beside any token but a results token.
+	// shapeApproveOnly's or the ordinary person approve shape; or a run beside any token but a
+	// results token.
 	// It also is the consented scope in any shape but consentedToken's.
 	shapeNotASession tokenShape = iota
 	// shapeOrdinary is the project scope named beside a person with no scope read, results or
@@ -28,7 +29,8 @@ const (
 	// token the broker minted before read entries existed, every job's token, and every token it
 	// mints from any other entry than a read or result entry, for a trade that does not ask for
 	// read.
-	// It also is the consented scope as consentedToken takes it.
+	// It also includes the consented scope as consentedToken takes it and the exact scope set
+	// {person, approve} under project scope person, with a person and no service, cut or run.
 	shapeOrdinary
 	// shapeReadOnly is a token that only reads, which a verifier accepts only under
 	// Options.ServesReadOnly. It is the token a read entry mints (BROKER_EXCHANGE_READ_ACCOUNTS):
@@ -45,16 +47,16 @@ const (
 	shapeResults
 	// shapeApproveOnly is the token the broker mints for a person's approve grant and spends
 	// through its proxy: the project scope person, the scope exactly the one word approve, a
-	// person, and no service, no projects and no cut (approveShapeOf). A verifier accepts it only
-	// under Options.ServesApproveOnly.
+	// person, and no service, projects, cut or run (approveShapeOf). Unlike the ordinary
+	// person approve shape, a verifier accepts this token only under Options.ServesApproveOnly.
 	shapeApproveOnly
 )
 
 // shapeOf is the one rule that says what a read-only token, a results token, an approve-only
-// token and a job's token are, and so what every other answer is beside them. The limited shapes
-// are exact. The read entry's token is the project scope ProjectScopeNone, a Scope that is the
-// one word ScopeRead, a service, no person, no projects and no cut, and
-// oauthwire.ProjectScopeReadNone is held to the same but may carry a cut. A token of
+// token, a confirmed box sign-in's token and a job's token are, and so what every other answer is
+// beside them. The limited shapes are exact. The read entry's token is the project scope
+// ProjectScopeNone, a Scope that is the one word ScopeRead, a service, no person, no projects and
+// no cut, and oauthwire.ProjectScopeReadNone is held to the same but may carry a cut. A token of
 // oauthwire.ProjectScopeReadNamed or oauthwire.ProjectScopeReadPerson holds the one word
 // ScopeRead, and a read-person token that names its person may hold ScopeRead and
 // oauthwire.ScopePerson; sessionCaller holds its projects to its base word's rules. A results
@@ -62,14 +64,17 @@ const (
 // person, one project, no service, no cut and a run that reads whole (oauthwire.ParseCIRun),
 // which shapeOf answers beside the shape, so the run is read once. The approve-only token is the
 // project scope ProjectScopePerson, a Scope that is the one word ScopeApprove, a person, and no
-// service, no projects and no cut (approveShapeOf). An answer carrying none, results or a narrowed word in
-// any other shape is no session's token, and so is one whose Scope holds the word read or
-// results, or that names a cut or carries a run, beside the project scope named or person, one
-// that names a cut beside none or results, one that carries a run beside any project scope but
-// results, and one whose Scope holds approve in any other shape: no broker mints any of them,
-// since a cut needs a trade that asks for read, which mints a narrowed word, and a run a result
-// entry, which mints results; a word that limits a token, beside a project scope that writes,
-// would let a token meant to read, or to write only its results, write; and approve beside
+// service, no projects and no cut (approveShapeOf). A confirmed box sign-in's token is the
+// project scope ProjectScopePerson, a Scope that is the set of the words oauthwire.ScopePerson and
+// ScopeApprove, each once, a person, no service and no cut, and it may name projects: it is an
+// ordinary token, whose Caller says Approve (approveShapeOf). An answer carrying none, results or
+// a narrowed word in any other shape is no session's token, and so is one whose Scope holds the
+// word read or results, or that names a cut or carries a run, beside the project scope named or
+// person, one that names a cut beside none or results, one that carries a run beside any project
+// scope but results, and one whose Scope holds approve in any other shape: no broker mints any of
+// them, since a cut needs a trade that asks for read, which mints a narrowed word, and a run a
+// result entry, which mints results; a word that limits a token, beside a project scope that
+// writes, would let a token meant to read, or to write only its results, write; and approve beside
 // anything else would read as an ordinary token whose scope a reader of ordinary tokens ignores.
 //
 // A consented token is consented.go's: it names its person and its sign-in, no service, no read
@@ -86,16 +91,17 @@ const (
 //
 // Scope is read as RFC 7662 spells it, words separated by spaces, and as the set of words RFC 6749
 // (section 3.3) makes it: the order of its words means nothing, so read person and person read
-// are one scope. A word named twice is no set the broker grants, and no read-only shape. It is
-// read one word at a time and with no slice built of them, because this runs on every request a
-// verifier decides, an answer served from the cache included.
+// are one scope, and so are person approve and approve person. A word named twice is no set the
+// broker grants, and no read-only or approve shape. It is read one word at a time and with no
+// slice built of them, because this runs on every request a verifier decides, an answer served
+// from the cache included.
 func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
 	// A run belongs to a results token alone: one rule, ahead of every shape, so no case below and
 	// no shape added later can take a token that carries a run as any other kind.
 	if answer.CI != nil && answer.ProjectScope != ProjectScopeResults {
 		return shapeNotASession, nil
 	}
-	// The approve-only shape next and whole (approveShapeOf), so no word of the read and results
+	// The approve shapes next and whole (approveShapeOf), so no word of the read and results
 	// shapes below, and no order among their cases, can make a token that holds approve anything
 	// but the one shape it is.
 	if shape, holds := approveShapeOf(answer); holds {
@@ -176,23 +182,36 @@ func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
 // approveShapeOf is shapeOf's reading of an answer whose Scope holds the word ScopeApprove, and
 // whether it holds it at all. Such an answer is the approve-only token when its Scope is that one
 // word, its project scope ProjectScopePerson, and it names a person, no service, no projects and
-// no cut; in any other shape it is no session's token. Scope is read one word at a time with no
-// slice built, as shapeOf reads it.
+// no cut. It is a confirmed box sign-in's token, an ordinary one, when its Scope is the two words
+// oauthwire.ScopePerson and ScopeApprove, each once and in either order, under the same project
+// scope, with a person, no service and no cut, whatever projects it names. In any other shape it
+// is no session's token. Scope is read one word at a time with no slice built, as shapeOf reads
+// it.
 func approveShapeOf(answer Introspection) (tokenShape, bool) {
-	approves, others := 0, 0
+	approves, persons, other := 0, 0, false
 	for word := range strings.FieldsSeq(answer.Scope) {
-		if word == ScopeApprove {
+		switch word {
+		case ScopeApprove:
 			approves++
-		} else {
-			others++
+		case oauthwire.ScopePerson:
+			persons++
+		default:
+			other = true
 		}
 	}
-	switch {
-	case approves == 0:
+	if approves == 0 {
 		return shapeNotASession, false
-	case approves == 1 && others == 0 && answer.ProjectScope == ProjectScopePerson && answer.AsOf == "" &&
-		answer.Person != "" && answer.Service == "" && len(answer.Projects) == 0:
-		return shapeApproveOnly, true
 	}
-	return shapeNotASession, true
+	if approves != 1 || other || answer.ProjectScope != ProjectScopePerson ||
+		answer.Person == "" || answer.Service != "" || answer.AsOf != "" || answer.CI != nil {
+		return shapeNotASession, true
+	}
+	switch {
+	case persons == 0 && len(answer.Projects) == 0:
+		return shapeApproveOnly, true
+	case persons == 1:
+		return shapeOrdinary, true
+	default:
+		return shapeNotASession, true
+	}
 }

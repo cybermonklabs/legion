@@ -184,7 +184,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, errors.New("dispatch_url is configured with no Dispatch credential: set dispatch_token_file to the bearer's file, or dispatch_token_broker: true where this machine proves an identity of its own and the controller's session trades it at the secrets broker")
 	}
 	if cfg.InstructionsPath != "" {
-		if _, err := config.ReadDeploymentInstructions(cfg.InstructionsPath); err != nil {
+		if _, err := cfg.ReadInstructions(); err != nil {
 			return 0, err
 		}
 	}
@@ -209,17 +209,22 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// One environment, probed and then launched: the operator's own with the controller's set on
 	// top, later pairs replacing inherited values of the same name. The controller is pane-side, so
 	// the daemon's own NATS seed, which an operator shell that also runs a daemon may export, is
-	// dropped by value and by pointer; its pane seed pointer is the controller's set's. A pane's boot
-	// token, which a start from inside a Legion pane inherits, is dropped too: the plugin takes a
-	// controller carrying one for a controller the daemon launched (`controller: daemon`). So is the
+	// dropped by value and by pointer, and so is the pointer to the daemon's own NATS service token
+	// (NATS_DAEMON_SERVICE_TOKEN_FILE), the daemon's credential and never a pane's; its pane seed
+	// pointer is the controller's set's. A pane's boot token, which a start from inside a Legion
+	// pane inherits, is dropped too: the plugin takes a controller carrying one for a controller the
+	// daemon launched (`controller: daemon`). So is the
 	// table of every role's identity such a start inherits (runtime.RoleIdentitiesVariable): a
 	// controller pushes nothing, and its process has no table, as the daemon's controller has none.
 	// So are the Slack channels the daemon tells its own controller (LEGION_SLACK_CHANNELS): only that
 	// controller hears a project's mentions, and an inherited list is no project's word for this
 	// one. So is OMP_SESSION_EXCLUSIVE (runtime.SessionExclusiveVariable), which a resumed pane is
 	// told: this controller resumes no recorded session, and an inherited value would stop it where
-	// Oh My Pi would otherwise move a held session to a new id. A machine that holds its Dispatch
-	// credential at the broker drops the operator's own Dispatch bearer and pointer as well: either
+	// Oh My Pi would otherwise move a held session to a new id.
+	// A session REST budget inherited from a role is dropped too: an operator-run controller
+	// takes the built-in default, not that role's daemon setting.
+	// A machine that holds its Dispatch credential at the broker drops the operator's own
+	// Dispatch bearer and pointer as well: either
 	// would be presented in place of the traded token as a bearer Dispatch refuses
 	// (controllerDispatchBroker). The drop is not the whole of it — the
 	// operator's HOME is the controller's, and the envoy.json there holds that person's
@@ -237,11 +242,13 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	env := processEnvironment()
 	delete(env, natsauth.DaemonSeedVariable)
 	delete(env, natsauth.DaemonSeedFileVariable)
+	delete(env, natsauth.ServiceTokenFileVariable)
 	delete(env, "LEGION_BOOT_TOKEN")
 	delete(env, "LEGION_BOOT_TOKEN_FILE")
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
+	delete(env, ghconfig.SessionRESTBudgetVariable)
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")
@@ -302,7 +309,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	instructionsFile := ""
 	if cfg.InstructionsPath != "" {
-		if instructionsFile, err = config.MaterializeDeploymentInstructions(cfg.InstructionsPath, stateDir, cfg.Project); err != nil {
+		if instructionsFile, err = cfg.MaterializeInstructions(stateDir); err != nil {
 			return 0, err
 		}
 	}
@@ -369,7 +376,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		case end.Exited != nil:
 			return end.Exited.ExitCode(), nil
 		case end.Signal != "":
-			return 1, nil // killed by a signal
+			return 1, nil
 		}
 		return 0, fmt.Errorf("run Oh My Pi: %w", err)
 	}

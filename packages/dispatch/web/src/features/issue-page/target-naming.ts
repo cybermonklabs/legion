@@ -1,8 +1,9 @@
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
 import type { Artifact, DisplayTree, IssueDetails, ReferenceTarget } from "../../api/types";
-import { blockWords } from "../decision-card/adapters";
+import { blockWords } from "../decision-card/block-words";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
+import { type CitedPost, citesPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
@@ -98,18 +99,23 @@ export interface TreeContext {
  *   draw the very title their rows draw. Any other issue is named by the read's name for it,
  *   which is the first 240 characters of its title (the server's `refs.excerptRunes`). An issue
  *   the read has not answered for yet has no name, as a block has none.
- * - **Anything else** by the read's `name` for it. An ask's, a comment's and a message's name is
- *   the question or the body as stored, which is markdown whose marks are no word of it (R21),
- *   and the read sends no reading of it, so it is named from the reading of its stored text in
- *   the shape of the server's (`storedReading`), whose words are the server's for every text that
- *   holds none of three things (`STORED_TEXT_PARSE`): an HTML comment an agent's comment ends
- *   with is no word of it. A comment or a message the read marks deleted
- *   (`ReferenceTarget.deleted_at`) is named by the deleted line's words (`deletedLineText`),
- *   never by the emptied body, which is no words at all, as a link to it is
- *   (`reference-target.ts`'s `useReferenceLabel`); the model reads no agent registry, so the
- *   line names the actor as `AgentName` does before the registry answers (`actorLabelText`),
- *   where a link names a listed session by its registry title. A component's name is a title,
- *   which is no markdown, and is drawn as the read gives it.
+ * - **Anything else** by the read's `name` for it. A component's name is a title, which is no
+ *   markdown, and is drawn as the read gives it.
+ * - **A post** - a comment, an ask, a part of an ask, a message, or a block of a comment or a
+ *   message (`citesPost`) - is named by its citation wherever a name is drawn
+ *   (`refs/post-citation.ts`'s `postCitation`), whatever its words above, so its reading
+ *   carries what the read answered for that (`ReferenceNameReading.cited`): the post's maker
+ *   (`ReferenceTarget.author`), the type of a part of an ask (`ask_part`) and the name of the
+ *   project document an item of one is on (`document_name`), and a deleted one's citation ends on
+ *   its deleted line, from the delete the page publishes beside it. Its words stay its reading,
+ *   which a chip names a block of one by (`chipLineReading`); a block of a post whose read sent
+ *   no words is named all the same, since its citation needs none. A whole ask's reading is its
+ *   question, which a `#id` naming the ask reads it by rather than by its citation
+ *   (`KnownReferences.pointers`): the read's `name` for it is the question as stored, which is
+ *   markdown whose marks are no word of it (R21), and the read sends no reading of it, so it is
+ *   read in the shape of the server's (`storedReading`), whose words are the server's for every
+ *   text that holds none of three things (`STORED_TEXT_PARSE`). A whole comment's or message's
+ *   words are read by nothing, so no reading of them is made.
  *
  * A chip carries the marks the read answers for a post (`NodeChip.deletedAt`, `deletedBy`,
  * `editedAt`), and its reading is of the words alone: a place that draws the name of an edited
@@ -195,9 +201,12 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     }
     if (target === undefined) return undefined;
     if (target.kind === "ask" || target.kind === "comment" || target.kind === "message") {
-      return deleted === null
+      if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
+      // A post is named by its citation (`citing`), so only an ask's words are read: a `#id`
+      // naming the ask reads it by its question.
+      return target.kind === "ask" || !citesPost(route)
         ? { tree: storedReading(target.name, target) }
-        : { words: deletedLineText(deleted, ACTOR) };
+        : { words: "" };
     }
     if (target.kind === "issue") {
       return { tree: titleReading(titles.get(reference) ?? target.name) };
@@ -220,7 +229,9 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       // A deleted post's deleted line already says what became of its text, so it carries no
       // edit mark.
       const edited = deleted === null ? target?.edited_at : undefined;
-      const reading = gone ? undefined : readingOf(reference, target, deleted);
+      const reading = gone
+        ? undefined
+        : citing(reference, target, readingOf(reference, target, deleted));
       const chip: NodeChip = {
         ...(target?.ambiguous === true ? { ambiguous: true } : {}),
         answered: target !== undefined,
@@ -230,6 +241,7 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
         gone,
         ...(reading === undefined ? {} : { reading }),
         ref: reference,
+        ...(target?.status === undefined ? {} : { status: target.status }),
       };
       chips.set(reference, chip);
       return chip;
@@ -245,6 +257,23 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     treeOf: (reference: string) => names.get(reference)?.text_tree,
     viewer: reads.viewer,
   };
+}
+
+/** `reading` with what the batched read answered of the post `reference` cites, which names it
+ *  by its citation (`ReferenceNameReading.cited`): no words of a block of one are needed for it.
+ *  `reading` as it is for every other target, and for one the read has not answered. */
+function citing(
+  reference: string,
+  target: ReferenceTarget | undefined,
+  reading: ReferenceNameReading | undefined
+): ReferenceNameReading | undefined {
+  if (target === undefined || !citesPost(parseNodeReference(reference))) return reading;
+  const cited: CitedPost = {
+    ...(target.author === undefined ? {} : { author: target.author }),
+    ...(target.ask_part === undefined ? {} : { askPart: target.ask_part }),
+    ...(target.document_name === undefined ? {} : { documentName: target.document_name }),
+  };
+  return { ...(reading ?? { words: "" }), cited };
 }
 
 /**
@@ -270,6 +299,7 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
   edited: new Set(),
   gone: new Set(),
   readings: new Map(),
+  statuses: new Map(),
   unnamed: new Set(),
 };
 
@@ -277,7 +307,8 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
  * How the page names each target the batched reference read answered, by the chip naming it
  * (`targetNaming`), under the chip's own reference (`NodeChip.ref`). Each reference is in one of
  * the four - `readings`, `ambiguous`, `gone`, `unnamed` - read from its chip in one walk, so the
- * four cannot disagree, and the marks of a named post are read in the same walk.
+ * four cannot disagree, and the marks of a named post and the status of a named issue are read
+ * in the same walk.
  *
  * - **`readings`**: how each target that something answers to now is named, by its address: the
  *   reading of a chip naming it (`NodeChip.reading`), which the store projects.
@@ -300,6 +331,8 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
  *   line. A row's words draw that line in the deleted line's italic and name its actor as the
  *   page names an author, where the published name holds the actor as no registry knows it
  *   (`RowText.tsx`, INFRA-1196's decision 342); every other link draws the published name.
+ * - **`statuses`**: each named issue's status as the read answered it, by its address, from its
+ *   chip (`NodeChip.status`), which the mark beside a reference to it draws.
  *
  * Every reference in `edited` and in `deleted` is in `readings`: a target with no name takes no
  * mark, and a block of a deleted post is gone. None is in both `edited` and `deleted`: a deleted
@@ -312,6 +345,7 @@ export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences,
   const gone = new Set<string>();
   const unnamed = new Set<string>();
   const readings = new Map<string, ReferenceNameReading>();
+  const statuses = new Map<string, string>();
   for (const chip of chips) {
     if (chip.ambiguous === true) ambiguous.add(chip.ref);
     else if (chip.gone) gone.add(chip.ref);
@@ -321,9 +355,10 @@ export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences,
       if (chip.editedAt !== undefined) edited.add(chip.ref);
       const deletion = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
       if (deletion !== null) deleted.set(chip.ref, deletion);
+      if (chip.status !== undefined) statuses.set(chip.ref, chip.status);
     }
   }
-  return { ambiguous, deleted, edited, gone, readings, unnamed };
+  return { ambiguous, deleted, edited, gone, readings, statuses, unnamed };
 }
 
 /**
@@ -348,25 +383,27 @@ export function documentReading(
 /**
  * The page's word for one document of the issue, which a chip naming the whole document draws
  * (`documentReading`): the name of the filter that draws what it holds (`PRESET_NAMES`) for the
- * spec and for the plan, Verification and decisions documents, and the page's word for a
- * document (`NODE_TYPE_NAMES.document`) for any other, another issue's included (`undefined`),
- * since another issue's document plays no part of this one. A link and every line read a
- * document by its own name, which is its file name, `spec.md` (R8); a chip never draws it
- * (decision 39). A chip the page has given no word yet draws this rule as far as an address and
- * the row's issue say it (`node-row-chip.ts`'s `documentWord`).
+ * spec and for the plan and Verification documents, and the page's word for a document
+ * (`NODE_TYPE_NAMES.document`) for any other, another issue's included (`undefined`), since
+ * another issue's document plays no part of this one. A link and every line read a document by
+ * its own name, which is its file name, `spec.md` (R8); a chip never draws it (decision 39). A
+ * chip the page has given no word yet draws this rule as far as an address and the row's issue
+ * say it (`node-row-chip.ts`'s `documentWord`).
  *
  * Which document plays which part is the issue read's answer and nothing else: the id it names
- * for each (`primary_artifact_id`, `plan_artifact_id`, `verification_artifact_id`,
- * `decisions_artifact_id`), read by `primarySpec` and `roleDocument`, the rule the tree reads the
- * documents' blocks by (`useIssueTree.ts`). Where the issue names no id for a part - none
- * (`""`), or a Dispatch older than that part (absent) - no document plays it, and a document
- * flagged `primary` or carrying that part's `role` is named by the page's word for a document:
- * a chip naming "Spec" or "Decisions" opens a document whose blocks the tree reads as that part.
+ * for each (`primary_artifact_id`, `plan_artifact_id`, `verification_artifact_id`), read by
+ * `primarySpec` and `roleDocument`, the rule the tree reads the documents' blocks by
+ * (`useIssueTree.ts`). Where the issue names no id for a part - none (`""`), or a Dispatch older
+ * than that part (absent) - no document plays it, and a document flagged `primary` or carrying
+ * that part's `role` is named by the page's word for a document: a chip naming "Spec" or "Plan"
+ * opens a document whose blocks the tree reads as that part. A decisions document plays no part:
+ * a decision is a `decision` block of the spec or of another document, and a decisions document
+ * an earlier release stored is named by the page's word for a document too.
  */
 function documentWord(issue: IssueDetails, document: Pick<Artifact, "id"> | undefined): string {
   if (document === undefined) return NODE_TYPE_NAMES.document;
   if (document.id === primarySpec(issue)?.id) return PRESET_NAMES.spec;
-  for (const role of ["plan", "verification", "decisions"] as const) {
+  for (const role of ["plan", "verification"] as const) {
     if (document.id === roleDocument(issue, role)?.id) return PRESET_NAMES[role];
   }
   return NODE_TYPE_NAMES.document;

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
-	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -37,7 +36,7 @@ import (
 // `secret set` stores a value the decoder reads, the reread it asks for writes one
 // ServableMessage line, both series are gone, and a release of the secret mints.
 func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_value_refused_test.go:76); it signals the test process or changes its signal handling (ciphertest.NewRig, api.Register, api.routes, (*server).listLauncherCredentials, (*server).machineLoginsOwnOnly, projectaccess.Restricted, (*Client).MemberKind, (*Client).askKind, (*Client).readKind, (*Client).get, (Reader).Get, (*GoogleAccount).Read, (*GoogleAccount).read, (*GoogleAccount).mint, (*GoogleAccount).generateIDToken, (*GoogleAccount).accessToken, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault at logtest.go:36); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of AGENT_SECRETS_URL, awstest.Use, useRigSession); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault); it sets a package variable the package's other tests read (main.useStdin, secretStdin).
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	var tokensAsked atomic.Int32
@@ -72,8 +71,9 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 	// The person's own sign-in reads through valueReads, which refuses every GetSecretValue as
 	// IAM refuses a role that holds no read; the broker reads local itself.
 	signedIn := &valueReads{Local: local}
-	awsTypeStore{signedIn}.refuseValueReads(true)
-	useAWS(t, signedIn, testAccount, adaSignIn)
+	awsTypeStore{sm: signedIn}.refuseValueReads(true)
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, signedIn, testAccount, adaSignIn)
 	t.Setenv("AGENT_SECRETS_URL", rig.URL)
 	useRigSession(t, rig)
 
@@ -122,7 +122,7 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 
 	// The retag: tags written, the value unchecked, and the broker's refusal of the profile its
 	// reread answers.
-	stdout, stderr, code := runSecret("retag", "APP_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
+	stdout, stderr, code := runSecretOn(t, stores, "retag", "APP_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
 	if code != 1 {
 		t.Fatalf("retag: exit %d, stdout %q, stderr %q; want 1, the broker refusing the secret it reread", code, stdout, stderr)
 	}
@@ -170,7 +170,7 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 
 	// A value that decodes: the next reread serves the secret again.
 	useStdin(t, policytest.TypeValue(policy.TypeGitHubApp))
-	stdout, stderr, code = runSecret("set", "APP_KEY")
+	stdout, stderr, code = runSecretOn(t, stores, "set", "APP_KEY")
 	if code != 0 || !strings.Contains(stdout, "broker: serving APP_KEY") {
 		t.Fatalf("set of a value the decoder reads: exit %d, stdout %q, stderr %q; want 0 with the secret served", code, stdout, stderr)
 	}
@@ -184,17 +184,10 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 		t.Fatalf("after the set the broker has read %s values; want 2, one for the new version", got)
 	}
 
-	// A release mints: a machine of the operator's logs in, enrolls a session, and is granted the
+	// A release mints: an operator's session, which the rig inserts (rig.NewSession), is granted the
 	// agent-tier secret its own person owns at once.
+	enrollmentID, sessionKey := rig.NewSession(t, rig.Operator)
 	client := ciphertest.NewClient(t, rig.URL, strings.TrimPrefix(rig.URL, "http://"))
-	client.UIToken, client.DPoP = rig.UIToken, cipherclient.NewDPoPTransport
-	machineKey := ciphertest.NewSigningKey(t)
-	authorization := client.DeviceLogin(t, machineKey, rig.Operator, "value-box")
-	credentialID := client.ApproveMachineLogin(t, rig.Operator, authorization.UserCode)
-	if _, err := client.DeviceToken(t, machineKey, authorization); err != nil {
-		t.Fatalf("exchange the device code: %v", err)
-	}
-	enrollmentID, sessionKey := client.EnrollSession(t, machineKey, credentialID, "value-box-session")
 	grantID := client.RequestAgentSecret(t, sessionKey, enrollmentID, "the stored value decodes now", "APP_KEY")
 	if values := client.GrantValues(t, sessionKey, enrollmentID, grantID); !strings.Contains(values["APP_KEY"], "ghs-value-7") {
 		t.Fatalf("the release = %v; want APP_KEY minted from the installation's token", values)

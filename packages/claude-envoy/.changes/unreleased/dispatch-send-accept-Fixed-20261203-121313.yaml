@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch can record a Send or Aside to Claude Code while an earlier message still waits for Claude Code to confirm its write. Claude Code still receives messages in order.
+  Claude Code and Codex no longer start an old relay's queued accept or host handoff after shutdown or a session change.
+  If the relay closes before handoff, the original session replies once to each confirmed plain Send or Aside. The message can return as a card if that session resumes. The session refuses any queued BTW without starting a side turn.
+  If a relay closes before handing off an accepted slash command, the original session replies that it was not sent. If the process is killed with the command queued, the original session replies when it resumes. The command does not run or return as a card.
+time: 2026-12-03T12:13:13Z
+custom:
+    Issue: dispatch-send-accept

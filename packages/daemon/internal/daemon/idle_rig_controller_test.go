@@ -540,17 +540,14 @@ func (c *idleRigController) summaries() string {
 
 // awaitGivenOnce waits for the session to be given summary and then reads the count again once
 // idleRigControllerSettle has passed: it must be one event, given once. A session never given it
-// fails naming the count, 0. Pass or fail, it logs where the daemon published the notice, as the
-// listener logged each publish of it (idleRigListener.publishesOf): the topic and the answer, so
-// a run of the code before this change names the controller topic, and a run of this code the
-// role topic.
+// fails naming the count, 0. For diagnosis, also print the listener's answers on the current
+// controller role topic and the legacy controller topic. The caller records omit the notice text.
 func (c *idleRigController) awaitGivenOnce(summary string) {
 	c.t.Helper()
 	defer func() {
-		published := c.rig.listener.publishesOf(summary)
-		c.t.Logf("the listener logged %d publishes of %q", len(published), summary)
-		for _, line := range published {
-			c.t.Logf("the listener's publish of %q: %s", summary, line)
+		roleTopic := notify.RoleTopicPrefix + c.rig.controllerRole()
+		for _, line := range c.rig.listener.publishesTo(roleTopic, c.rig.controllerNoticeTopic()) {
+			c.t.Logf("listener controller publish: %s", line)
 		}
 		if c.t.Failed() {
 			c.t.Logf("the controller %s was given: %s", c.session, c.summaries())

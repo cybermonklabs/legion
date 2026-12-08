@@ -21,6 +21,7 @@ package helper
 import (
 	"context"
 	"crypto/ecdsa"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +31,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // otherBootID is a boot id no running kernel has: any well-formed UUID that is not this boot's.
@@ -478,16 +480,12 @@ func reclaimedIdentityRigAmending(t *testing.T, amend func(*Record)) (*rig, *ecd
 		amend(&recs[0])
 		writeRecords(t, state, recs)
 	}
-	r := newRig(t, state)
+	r := newRigOn(t, state)
 	gate, release := testGate(t)
 	// The confirming renew this gate holds is a FIRST confirmation, so the helper bounds it
-	// (Server.FirstConfirmBound, DefaultFirstConfirmBound = 3 s in production). The rows here
-	// hold the gate across that confirmation and release it in milliseconds, and the renew
-	// must still be the one that lands when they do: a bound of a minute is past anything but
-	// a hung host, so a loaded CI box cannot turn their ordering into a race with the bound.
-	// A variant that opens the gate at once is unaffected either way, and one that reads the
-	// bound itself (reclaimedIdentityRigNeverAnswering) sets its own.
-	r.srv.FirstConfirmBound = time.Minute
+	// (DefaultFirstConfirmBound, 3 s). That bound is armed on this rig's own clock, which no row
+	// moves unless it is the bound it reads, so the rows that hold the gate across the
+	// confirmation and release it cannot race it at all, however loaded the host.
 	r.fake.mu.Lock()
 	r.fake.renewGate = gate
 	r.fake.mu.Unlock()
@@ -544,14 +542,14 @@ func reclaimedIdentityRigFailingRenew(t *testing.T) *rig {
 
 // reclaimedIdentityRigNeverAnswering is that same fixture against the outage the bound exists
 // for: a broker that ACCEPTS the connection and never answers, which the gate — held, and
-// never released by the row — is exactly. bound is the row's own FirstConfirmBound, short so
-// the row is quick; the renew that the first confirmation sends then runs into it instead of
-// into the helper's whole client timeout (leasetime.RenewClientTimeout, 30 s). The gate still
-// opens at cleanup, before the fake's Close, so no held request outlives the row.
-func reclaimedIdentityRigNeverAnswering(t *testing.T, bound time.Duration) *rig {
+// never released by the row — is exactly. The first confirmation's renew then runs into
+// DefaultFirstConfirmBound, which the row fires on this rig's clock rather than waiting out;
+// unbounded it would run into the helper's whole client timeout (leasetime.RenewClientTimeout,
+// 30 s). The gate still opens at cleanup, before the fake's Close, so no held request outlives
+// the row.
+func reclaimedIdentityRigNeverAnswering(t *testing.T) *rig {
 	t.Helper()
 	r, _, _, _ := reclaimedIdentityRig(t)
-	r.srv.FirstConfirmBound = bound
 	return r
 }
 
@@ -561,9 +559,9 @@ func reclaimedIdentityRigNeverAnswering(t *testing.T, bound time.Duration) *rig 
 // what that renew read when it started and what the waiting register reads are two different
 // readings of the same credential (DefaultFirstConfirmBound). The login is taken after the rig
 // is built, so the register that admits the session is still the first call the row makes.
-func reclaimedIdentityRigLoggedInNeverAnswering(t *testing.T, bound time.Duration) *rig {
+func reclaimedIdentityRigLoggedInNeverAnswering(t *testing.T) *rig {
 	t.Helper()
-	r := reclaimedIdentityRigNeverAnswering(t, bound)
+	r := reclaimedIdentityRigNeverAnswering(t)
 	r.login(t)
 	return r
 }
@@ -743,7 +741,9 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	key := parkedRecord(t, state)
-	r := startRig(t, state)
+	r := newRigOn(t, state)
+	start := r.clock.Now()
+	r.login(t)
 	// The broker holds enr-before for this runtime id but will NOT answer an enroll with it:
 	// its conflict is keyed on (launcher credential, runtime id), not on the key's thumbprint,
 	// so a machine that has logged in again is refused 409 rather than handed the same row.
@@ -755,7 +755,39 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	r.fake.mu.Unlock()
 
 	id := testSessionID
-	if resp := r.call(t, Request{Op: "register", SessionID: &id, WaitSeconds: 5}); !resp.OK {
+	// The register waits for the session to enroll or for its 5 s on the server's fake
+	// (waitForRegister), and the confirming renew the 503 failed retries a second later on that
+	// same fake (confirmInherited's retry), which nothing has moved from its start. So the row
+	// sends the register, fires that retry once it is armed, and only then reads the answer.
+	// The first confirm's bound (DefaultFirstConfirmBound on the same fake) is no longer pending
+	// then: the first attempt cancels it as it returns, before the retry is armed
+	// (server.go:1681-1682, 1384).
+	const waitSeconds = 5
+	wait := waitSeconds * time.Second
+	replies := sendCall(t, r.sock, Request{Op: "register", SessionID: &id, WaitSeconds: waitSeconds})
+	retry := start.Add(time.Second)
+	r.clock.AwaitArmedAt(t, "the inherited enrollment's confirming renew retried 1 s after the 503", retry)
+	before := moveTo(r.clock, retry)
+	// A retried renew that fails too arms the next retry 2 s on (server.go:1659, 1384-1385), which
+	// nothing in the row fires, and fails the row at once. The register's own waits run out on the
+	// fake: the connection's deadlines, armed before the register made its session
+	// (registerWaits), and its wait, armed from start, or from the retry where the register's
+	// handler reached it only after the move.
+	ownWaits := registerWaits(start, wait)
+	awaitOnFake(t, r.clock, "the register's answer, or its session enrolled, once the confirming renew's retry ran", before, func(at time.Time) bool {
+		return ownWaits(at) || at.Equal(retry.Add(wait))
+	}, func() (string, bool) {
+		if len(replies) > 0 {
+			return "the register has answered", true
+		}
+		sess := r.srv.Registry.Get(os.Getpid())
+		if sess == nil {
+			return "no answer yet, and no session registered", false
+		}
+		st := sess.snapshot()
+		return fmt.Sprintf("no answer yet; the session reads %s (last error %q)", st.State, st.LastError), st.State == "enrolled"
+	})
+	if resp := replyOf(t, replies, "the helper's answer to the register"); !resp.OK {
 		t.Fatalf("register: %+v", resp)
 	}
 	sess := r.srv.Registry.Get(os.Getpid())
@@ -781,7 +813,8 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 // this change exists to prevent. A wake counts only while the identity has in fact moved on.
 func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 	t.Parallel()
-	r := startRig(t, "")
+	r := newRigOn(t, "")
+	r.login(t)
 	sess, err := newSession(1000, 1, "testhost:1000:1", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -793,11 +826,22 @@ func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan bool, 1)
-	go func() { done <- r.srv.renewLoop(ctx, sess, time.Now().Add(time.Hour), served) }()
+	start := r.clock.Now()
+	go func() { done <- r.srv.renewLoop(ctx, sess, start.Add(time.Hour), served) }()
+	// The loop waits for its renew a third of the way into the hour's lease.
+	r.clock.AwaitArmedAt(t, "the renew loop's wait, a third of the way into its lease", start.Add(time.Hour/3))
+	// A minute on, a wake for the identity the loop renews comes again, as the one left over did.
+	// Whichever of the two it takes after the move, a loop that went back to its wait arms its
+	// next renew a third of the way into what is left of the lease then: a moment of its own, which
+	// a loop that acted on a wake and returned never arms, and which no wait armed before the move
+	// is due at.
+	r.clock.Advance(time.Minute)
+	sess.wakeEnroll()
+	r.clock.AwaitArmedAt(t, "the renew loop's wait, armed again after the left-over wake", start.Add(time.Minute+(time.Hour-time.Minute)/3))
 	select {
 	case <-done:
 		t.Fatal("a wake left over from before this enrollment sent the session back to the enroll, abandoning a live enrollment")
-	case <-time.After(200 * time.Millisecond):
+	default:
 	}
 
 	// A wake for an identity that really has moved on still ends the loop at once.
@@ -805,13 +849,8 @@ func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 		t.Fatal("rename")
 	}
 	sess.wakeEnroll()
-	select {
-	case again := <-done:
-		if !again {
-			t.Fatal("a rename's wake must send the session to the enroll, not end its loops")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a rename's wake did not reach the renew loop")
+	if again := testwait.Receive(t, "a rename's wake to reach the renew loop", done); !again {
+		t.Fatal("a rename's wake must send the session to the enroll, not end its loops")
 	}
 }
 
@@ -930,9 +969,10 @@ func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 	r.srv.Registry.Add(sess)
 	t.Cleanup(func() { r.srv.Registry.Remove(sess) })
 
-	// Hold the removal of enr-old long enough for the rename to land under it.
+	// Hold the removal of enr-old at the gate until the rename has landed under it.
+	gate, open := testGate(t)
 	r.fake.mu.Lock()
-	r.fake.revokeFirstDelay = 500 * time.Millisecond
+	r.fake.revokeFirstGate = gate
 	r.fake.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -948,6 +988,7 @@ func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 		t.Fatal("rename")
 	}
 	takeLapsed(sess, []string{"enr-blocking"}, true)
+	open() // the revoke of enr-old finishes now, after the rename it raced
 
 	waitFor(t, func() bool { return sess.snapshot().State == "enrolled" })
 	if got := sess.RuntimeID(); got != SessionRuntimeID(testSessionID) {
@@ -999,7 +1040,8 @@ func TestARegisterForASessionTheRegistryNoLongerHoldsIsRefused(t *testing.T) {
 // nothing live holds and the sweep is about to revoke.
 func TestARegisterWaitingWhenItsSessionRetiresIsNotASuccess(t *testing.T) {
 	t.Parallel()
-	r := startRig(t, "") // logged in, so the reply actually waits
+	r := newRigOn(t, "") // its clock never moves, so only the retire can end the wait below
+	r.login(t)           // logged in, so the reply actually waits
 	sess, err := newSession(4242, 1, "testhost:4242:1", testSessionID, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1009,12 +1051,7 @@ func TestARegisterWaitingWhenItsSessionRetiresIsNotASuccess(t *testing.T) {
 	go func() { done <- r.srv.registerReply(sess, 5*time.Second) }()
 	// Retire it while the reply is mid-wait; Remove closes its stop, which wakes the wait.
 	r.srv.Registry.Remove(sess)
-	select {
-	case resp := <-done:
-		if resp.OK || resp.Code != CodeNotASession {
-			t.Fatalf("a register whose session retired mid-wait got %+v, want NOT_A_SESSION", resp)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("registerReply did not return after its session retired")
+	if resp := testwait.Receive(t, "registerReply to return once its session retired", done); resp.OK || resp.Code != CodeNotASession {
+		t.Fatalf("a register whose session retired mid-wait got %+v, want NOT_A_SESSION", resp)
 	}
 }

@@ -42,10 +42,16 @@ export const FORM_SCOPE = "scope";
  *  identity the same trade would have had, and Dispatch refuses every write it makes. */
 export const SCOPE_READ = "read";
 
+/** The OAuth scope a confirmed box sign-in holds alongside `person` (`oauthwire.ScopeApprove`). */
+export const SCOPE_APPROVE = "approve";
+
 /** The broker's fourth form parameter: the cut, the past time a read trade's token reads at, as
  *  an RFC 3339 time with at most six fractional digits (`oauthwire.FormAsOf`). Only a trade that
  *  asks for {@link SCOPE_READ} sends it, and the broker refuses a cut later than the trade. */
 export const FORM_AS_OF = "as_of";
+
+/** `true` on the opening trade of a box sign-in that requests approve, absent otherwise. */
+export const FORM_APPROVE = "approve";
 
 /** The header of a read trade's second proof (`oauthwire.HeaderDPoPHolder`): a DPoP proof of the
  *  same request signed with a key made for the token's holder, which the broker binds the token

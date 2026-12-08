@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/daemon/docker/gh TestTheRuntimesGhWrappersAreOnesLegionGhAccepts ../../docker/gh
-
 import (
 	"bytes"
 	"cmp"
@@ -30,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
 	"github.com/sjawhar/legion/daemon/internal/testkernel"
@@ -98,7 +97,7 @@ func legionCommand(t *testing.T, dir string, env map[string]string, args ...stri
 	t.Helper()
 	cmd := exec.Command(legionCopy(t), args...)
 	cmd.Dir = dir
-	cmd.Env = append([]string{testMainEnv + "=1", "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, testDeadlineEnviron()...)
+	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, testDeadlineEnviron()...)
 	for name, value := range env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
@@ -115,6 +114,9 @@ func legionCommand(t *testing.T, dir string, env map[string]string, args ...stri
 // is handed on.
 func testGhChildEnviron(environ []string) []string {
 	out := append([]string{testMainEnv + "=1"}, testDeadlineEnviron()...)
+	if roleState := os.Getenv(testRoleStateEnv); roleState != "" {
+		out = append(out, testRoleStateEnv+"="+roleState)
+	}
 	for _, pair := range environ {
 		if name, _, _ := strings.Cut(pair, "="); strings.HasPrefix(name, "GH_STANDIN_") {
 			out = append(out, pair)
@@ -148,7 +150,13 @@ func legionGhIn(t *testing.T, dir string, env map[string]string, stdin string, a
 // beside the package's other tests.
 func legionIn(t *testing.T, dir string, env map[string]string, stdin string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
-	cmd := legionCommand(t, dir, env, args...)
+	return runLegionCommand(t, legionCommand(t, dir, env, args...), stdin)
+}
+
+// runLegionCommand runs cmd, a `legion` command legionCommand built, with stdin, and answers what
+// it exited with and printed.
+func runLegionCommand(t *testing.T, cmd *exec.Cmd, stdin string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errb bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(stdin), &out, &errb
 	err := cmd.Run()
@@ -156,13 +164,13 @@ func legionIn(t *testing.T, dir string, env map[string]string, stdin string, arg
 		return exit.ExitCode(), out.String(), errb.String()
 	}
 	if err != nil {
-		t.Fatalf("legion %v: %v", args, err)
+		t.Fatalf("legion %v: %v", cmd.Args[1:], err)
 	}
 	return 0, out.String(), errb.String()
 }
 
 // `legion gh` execs the real gh (LEGION_GH_PATH) as `gh`, with its arguments untouched and
-// GH_CONFIG_DIR pointed at the directory of the owner the command names — one naming one of
+// LEGION_GH_ROUTED_DIR pointed at the directory of the owner the command names — one naming one of
 // that owner's repositories, two of them, and one where a selector named the owner alone run
 // with that one directory alike — and at the issue's owner's (the GH_CONFIG_DIR it was
 // given) when the command names no owner, reading --help=false as no help. It
@@ -184,11 +192,11 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The stub answers `[<command>] --help` with the saved help of that command, gh's own for none,
-	// as the real gh would, and every other run with its argv and GH_CONFIG_DIR, then the rest of
+	// as the real gh would, and every other run with its argv and routed directory, then the rest of
 	// the environment `legion gh` gives it.
 	stub := filepath.Join(t.TempDir(), "gh")
 	script := ghStandInPrefix(help) +
-		"printf '%s|%s|%s\\n' \"$0\" \"$GH_CONFIG_DIR\" \"$*\"\n" +
+		"printf '%s|%s|%s\\n' \"$0\" \"$LEGION_GH_ROUTED_DIR\" \"$*\"\n" +
 		"printf 'env %s|%s|%s=%s|%s=%s|%s=%s|%s=%s|%s=%s|%s|%s|%s|%s|%s|%s\\n' \"$GH_PATH\" \"$GIT_CONFIG_COUNT\" " +
 		"\"$GIT_CONFIG_KEY_0\" \"$GIT_CONFIG_VALUE_0\" \"$GIT_CONFIG_KEY_1\" \"$GIT_CONFIG_VALUE_1\" \"$GIT_CONFIG_KEY_2\" \"$GIT_CONFIG_VALUE_2\" " +
 		"\"$GIT_CONFIG_KEY_3\" \"$GIT_CONFIG_VALUE_3\" \"$GIT_CONFIG_KEY_4\" \"$GIT_CONFIG_VALUE_4\" " +
@@ -383,12 +391,24 @@ func TestLegionGhHandsGhThePrePushHooksVariables(t *testing.T) {
 // help reads (ghVisibilityRead): the read's real gh, the shim, leads back once and that run
 // refuses. It holds through the leak guard too, which blanks the variable for its children. The
 // guard's own read for a push a real gh makes, whose `legion leak-check pre-push` runs under the
-// variable, is two `legion gh` starts deep: the one the read runs through the wrapper, and the one
-// the shim that read runs, for its help read or for the read itself under the token, leads back
-// to, which refuses. The shared check's own read, which the check makes itself, is three deep: the
-// `legion gh` that answers it (answerVisibilityRead), the one that answer's REST read runs through
-// the wrapper, and the one that read's shim leads back to, which refuses. A refusal that let the
-// guard's reads through under the variable loops under the token until the cap stops it.
+// variable, is one `legion gh` start deep: the hook's guard runs the read's real gh, the shim,
+// itself (ghGuardRead), under the variable again, and the `legion gh` the shim leads back to
+// refuses. The shared check's own read, which the check makes itself, is two deep: the `legion gh`
+// that answers it (answerVisibilityRead), whose guard runs the read's real gh, the shim, itself
+// (ghGuardRead), under the variable again, and the `legion gh` the shim leads back to, which
+// refuses. A refusal that let the guard's reads through under the variable loops under the token
+// until the cap stops it.
+//
+// The shared check's fork-parent lookup, which `legion gh` answers with one run of the real gh
+// handed the call's own argv (answerParentLookup), stands after that refusal. The lookup made
+// with the variable already set, as when a hook runs the shared check itself during a real gh's
+// own push, outside the guard, which blanks the variable for every child, is refused, exit 2, and
+// starts no gh; the check reads that as a failed lookup. A shim that runs the wrapper again from
+// the lookup, with the lookup's arguments and the environment `legion gh` gave it, which holds no
+// GH_HOST (ghChildEnviron), starts once, and its `legion gh` takes the ordinary path and is
+// refused, exit 2, which the outer `legion gh` exits with. So is the same shim that sets
+// GH_HOST=github.com again first, whose call is the lookup in every word and variable but the one
+// that refuses it: a lookup answered before the refusal fails this row at the cap.
 func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -450,7 +470,7 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 		})
 	}
 
-	pushDir, pushLine := aPushFixture(t, "a commit of nothing in particular")
+	pushDir, pushURL, pushLine := aGuardedPushFixture(t, "a commit of nothing in particular")
 	const slug = "acme/widgets"
 	for _, tc := range []struct {
 		name  string
@@ -462,8 +482,8 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	}{
 		{"the guard's REST read under GH_TOKEN", true, leakguard.VisibilityReadWithHeadersArgs(slug), 1},
 		{"the guard's GraphQL read under GH_TOKEN", true, leakguard.VisibilityGraphQLArgs(slug), 1},
-		{"the pre-push hook of a push the real gh makes", false, nil, 2},
-		{"the pre-push hook of a push the real gh makes under GH_TOKEN", true, nil, 2},
+		{"the pre-push hook of a push the real gh makes", false, nil, 1},
+		{"the pre-push hook of a push the real gh makes under GH_TOKEN", true, nil, 1},
 	} {
 		t.Run("a shim that runs the wrapper: "+tc.name, func(t *testing.T) {
 			if err := os.Remove(starts); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -491,10 +511,12 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	}
 
 	// The shared check's own read of slug, made by a stand-in check of the hook of a push the real
-	// gh makes. The push names a local path, so the hook's guard reads no visibility of its own and
-	// the check's read is where every start comes from. The `legion gh` that answers the read finds
-	// no visibility, since the real gh its read reaches leads back, and answers exit 1, which the
-	// check records with what that `legion gh` said.
+	// gh makes. The push is to a local bare destination from a repository with a remote at a host,
+	// which the hook does not clear (aGuardedPushFixture), so the stand-in runs, and the destination
+	// names no GitHub repository, so the hook's guard reads no visibility of its own and the check's
+	// read is where every start comes from. The `legion gh` that answers the read finds no
+	// visibility, since the real gh its read reaches leads back, and answers exit 1, which the check
+	// records with what that `legion gh` said.
 	for _, token := range []bool{false, true} {
 		name := "a shim that runs the wrapper: the shared check's own read in the hook of a push the real gh makes"
 		if token {
@@ -514,14 +536,61 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 			if token {
 				env["GH_TOKEN"] = "ghs_caller"
 			}
-			code, printed := legionLeakCheckPrePush(t, pushDir, env, pushLine, pushDir+".git")
+			code, printed := legionLeakCheckPrePush(t, pushDir, env, pushLine, pushURL)
 			if code != leakguard.StatusClean || printed != "" {
 				t.Errorf("legion leak-check pre-push = exit %d, stderr %q; want exit 0 and nothing printed", code, printed)
 			}
 			want := "the real gh " + shim + " ran `legion gh` again"
-			if status, said, got := readRecord(t, record+".status"), readRecord(t, record), startsOf(t); status != "exit 1\n" || !strings.Contains(said, want) || got != 3 {
-				t.Errorf("the shared check's own read with LEGION_GH_PATH %s = %q, stderr %q, and `legion gh` started %d more times; want exit 1 containing %q and 3 more starts",
+			if status, said, got := readRecord(t, record+".status"), readRecord(t, record), startsOf(t); status != "exit 1\n" || !strings.Contains(said, want) || got != 2 {
+				t.Errorf("the shared check's own read with LEGION_GH_PATH %s = %q, stderr %q, and `legion gh` started %d more times; want exit 1 containing %q and 2 more starts",
 					shim, status, said, got, want)
+			}
+		})
+	}
+
+	// The lookup's rows, each shim counting its own starts beside `legion`'s.
+	shimStarts := filepath.Join(t.TempDir(), "shim-starts")
+	countedShim := func(before string) string {
+		path := filepath.Join(t.TempDir(), "gh")
+		script := "#!/bin/sh\necho start >>'" + shimStarts + "'\n" + before + "exec '" + filepath.Join(wrappers, "gh") + "' \"$@\"\n"
+		if err := execfile.Write(path, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	sameShim, hostShim := countedShim(""), countedShim("GH_HOST=github.com\nexport GH_HOST\n")
+	shimStartsOf := func(t *testing.T) int {
+		t.Helper()
+		return strings.Count(readRecord(t, shimStarts), "start\n")
+	}
+	lookup := leakguard.ParentLookupArgs(slug)
+	for _, tc := range []struct {
+		name string
+		shim string
+		// marked is whether the caller sets leakguard.RunByRealGhVar itself.
+		marked        bool
+		starts, shims int
+	}{
+		{"the parent lookup under the variable", sameShim, true, 0, 0},
+		{"a shim that runs the wrapper again from the parent lookup", sameShim, false, 1, 1},
+		{"a shim that sets GH_HOST and runs the parent lookup again", hostShim, false, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, path := range []string{starts, shimStarts} {
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+			}
+			env := envFor(tc.shim)
+			env["GH_HOST"] = "github.com"
+			if tc.marked {
+				env[leakguard.RunByRealGhVar] = tc.shim
+			}
+			code, stdout, stderr := legionGh(t, env, lookup...)
+			want := "the real gh " + tc.shim + " ran `legion gh` again"
+			if got, shims := startsOf(t), shimStartsOf(t); code != 2 || stdout != "" || !strings.Contains(stderr, want) || got != tc.starts || shims != tc.shims {
+				t.Errorf("legion gh %q with LEGION_GH_PATH %s = exit %d, stdout %q, stderr %q, and `legion gh` started %d more times and the shim %d; want exit 2 containing %q, %d more starts and %d of the shim",
+					lookup, tc.shim, code, stdout, stderr, got, shims, want, tc.starts, tc.shims)
 			}
 		})
 	}
@@ -726,15 +795,17 @@ func readRecord(t *testing.T, path string) string {
 // and is not logged, since the call it reads for logs it. The variable makes no other call one
 // of those reads: a write under it, another read under it, and the same read under a variable
 // naming no repository are each checked like anything else. The shared check's own read this
-// command answers itself, through the guard's REST read, which reaches gh.
+// command answers itself, through the guard's REST read, which reaches gh. The shared check's
+// fork-parent lookup passes unchecked too, answered with one run of gh
+// (TestLegionGhAnswersTheSharedChecksParentLookup).
 //
 // A push made with the caller's own token carries GH_TOKEN or GITHUB_TOKEN into the guard, and so
 // into each of those reads. Each read runs under that token, for a repository of an owner the
 // bundle holds no directory for too. The token widens nothing else. Under it, this command runs
-// the guard's two visibility reads, the shared check's own read, the exact `gh api rate_limit` and
-// `gh auth git-credential`, and refuses every other call before gh runs, naming the token. So
-// another read under the variable, the guard's read under no variable, and the guard's read of
-// another repository than the variable names are each refused.
+// the guard's two visibility reads, the shared check's own read and its fork-parent lookup, the
+// exact `gh api rate_limit` and `gh auth git-credential`, and refuses every other call before gh
+// runs, naming the token. So another read under the variable, the guard's read under no variable,
+// and the guard's read of another repository than the variable names are each refused.
 func TestLegionGhChecksTheCallWithTheLeakGuard(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -1083,59 +1154,158 @@ func graphQLOf(query string) []string {
 
 const inventedMutation = "mutation($owner: String!, $name: String!) { createIssue(input: {repositoryId: $owner, title: $name}) { issue { id } } }"
 
-// ghVisibilityRead lets through the guard's own REST and GraphQL visibility reads, and
-// sharedCheckVisibilityRead the shared check's visibility callback, each for exactly the
-// repository PUBLIC_LEAK_CHECK_VISIBILITY_READ names, and nothing else: neither takes the other's
-// read, and neither takes the GraphQL read of another repository, another query, a mutation, the
-// read with a field added, the read with no variable, or a variable naming no repository.
+// runGh decides five calls by their exact argv before it reads the command, and this is their
+// inventory: the exact `gh api rate_limit` (ghRateLimitRead), the guard's own REST and GraphQL
+// visibility reads (ghVisibilityRead) and the shared check's fork-parent lookup
+// (sharedCheckParentLookup), which it passes to gh with no guard, and the shared check's
+// visibility callback (sharedCheckVisibilityRead), which it answers itself with the guard's REST
+// read (answerVisibilityRead). The guard's reads and the callback are each for exactly the
+// repository PUBLIC_LEAK_CHECK_VISIBILITY_READ names, and the lookup is under GH_HOST=github.com.
+// Each of them is taken by exactly one of the four matchers, and no matcher takes the callback or
+// the GraphQL read of another repository, another query, a mutation, the read with a field added,
+// the read with no variable, a variable naming no repository, or the lookup under the visibility
+// read's variable. `legion gh auth git-credential` is no row: runGh answers it by its first two
+// words, before any argv is matched. The lookup's own near misses are
+// TestSharedCheckParentLookupTakesOnlyTheExactLookup's.
 func TestGhVisibilityReadLetsThroughOnlyTheExactReads(t *testing.T) {
 	t.Parallel()
 	const slug = "sjawhar/legion"
 	env := map[string]string{leakguard.VisibilityReadVar: slug}
 	graphql := leakguard.VisibilityGraphQLArgs(slug)
+	// repositoryOf is matches, a matcher that answers a repository, answering its name instead.
+	repositoryOf := func(matches func([]string, map[string]string) (ghrepo.Repository, bool)) func([]string, map[string]string) (string, bool) {
+		return func(argv []string, env map[string]string) (string, bool) {
+			repo, ok := matches(argv, env)
+			return repo.StringOrEmpty(), ok
+		}
+	}
+	// The matchers, each with the repository it reads of a call it takes: none for the rate-limit
+	// read, which names none.
+	matchers := []struct {
+		name  string
+		takes func([]string, map[string]string) (string, bool)
+	}{
+		{"ghRateLimitRead", func(argv []string, _ map[string]string) (string, bool) { return "", ghRateLimitRead(argv) }},
+		{"ghVisibilityRead", repositoryOf(ghVisibilityRead)},
+		{"sharedCheckVisibilityRead", repositoryOf(sharedCheckVisibilityRead)},
+		{"sharedCheckParentLookup", repositoryOf(sharedCheckParentLookup)},
+	}
 	for _, tc := range []struct {
 		name string
 		argv []string
 		env  map[string]string
-		// guards is whether ghVisibilityRead takes argv, checks whether sharedCheckVisibilityRead does.
-		guards, checks bool
+		// takenBy is the one matcher that takes argv under env, "" for none, and repository the
+		// name it reads.
+		takenBy, repository string
 	}{
-		{"the shared check's callback", leakguard.VisibilityReadArgs(slug), env, false, true},
-		{"the guard's REST read", leakguard.VisibilityReadWithHeadersArgs(slug), env, true, false},
-		{"the guard's GraphQL read", graphql, env, true, false},
-		{"the callback with no variable", leakguard.VisibilityReadArgs(slug), map[string]string{}, false, false},
-		{"the callback of another repository", leakguard.VisibilityReadArgs("sjawhar/other"), env, false, false},
+		{"the rate-limit read", []string{"api", "rate_limit"}, map[string]string{}, "ghRateLimitRead", ""},
+		{"the shared check's callback", leakguard.VisibilityReadArgs(slug), env, "sharedCheckVisibilityRead", slug},
+		{"the guard's REST read", leakguard.VisibilityReadWithHeadersArgs(slug), env, "ghVisibilityRead", slug},
+		{"the guard's GraphQL read", graphql, env, "ghVisibilityRead", slug},
+		{"the shared check's parent lookup", leakguard.ParentLookupArgs(slug), map[string]string{"GH_HOST": "github.com"}, "sharedCheckParentLookup", slug},
+		{"the callback with no variable", leakguard.VisibilityReadArgs(slug), map[string]string{}, "", ""},
+		{"the callback of another repository", leakguard.VisibilityReadArgs("sjawhar/other"), env, "", ""},
 		{
 			"the callback under a variable naming no repository",
 			leakguard.VisibilityReadArgs("sjawhar/legion/pulls"),
 			map[string]string{leakguard.VisibilityReadVar: "sjawhar/legion/pulls"},
-			false, false,
+			"", "",
 		},
-		{"the GraphQL read of another repository", leakguard.VisibilityGraphQLArgs("sjawhar/other"), env, false, false},
-		{"another GraphQL query", graphQLOf("{viewer{login}}"), env, false, false},
-		{"a GraphQL mutation", graphQLOf(inventedMutation), env, false, false},
-		{"the GraphQL read with a field added", append(slices.Clone(graphql), "-f", "extra=1"), env, false, false},
-		{"the GraphQL read with no variable", graphql, map[string]string{}, false, false},
+		{"the GraphQL read of another repository", leakguard.VisibilityGraphQLArgs("sjawhar/other"), env, "", ""},
+		{"another GraphQL query", graphQLOf("{viewer{login}}"), env, "", ""},
+		{"a GraphQL mutation", graphQLOf(inventedMutation), env, "", ""},
+		{"the GraphQL read with a field added", append(slices.Clone(graphql), "-f", "extra=1"), env, "", ""},
+		{"the GraphQL read with no variable", graphql, map[string]string{}, "", ""},
 		{
 			"the GraphQL read under a variable naming no repository",
 			leakguard.VisibilityGraphQLArgs("sjawhar/legion/pulls"),
 			map[string]string{leakguard.VisibilityReadVar: "sjawhar/legion/pulls"},
-			false, false,
+			"", "",
+		},
+		{
+			"the parent lookup under the visibility read's variable",
+			leakguard.ParentLookupArgs(slug),
+			map[string]string{"GH_HOST": "github.com", leakguard.VisibilityReadVar: slug},
+			"", "",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, read := range []struct {
-				name string
-				of   func([]string, map[string]string) (ghrepo.Repository, bool)
-				want bool
-			}{{"ghVisibilityRead", ghVisibilityRead, tc.guards}, {"sharedCheckVisibilityRead", sharedCheckVisibilityRead, tc.checks}} {
-				repo, got := read.of(tc.argv, tc.env)
-				if got != read.want {
-					t.Errorf("%s(%q) = %v, want %v", read.name, tc.argv, got, read.want)
+			for _, matcher := range matchers {
+				repository, got := matcher.takes(tc.argv, tc.env)
+				if want := matcher.name == tc.takenBy; got != want {
+					t.Errorf("%s(%q, %v) = %v, want %v", matcher.name, tc.argv, tc.env, got, want)
 				}
-				if got && repo.String() != slug {
-					t.Errorf("%s(%q) read the repository %q, want %s", read.name, tc.argv, repo, slug)
+				if got && repository != tc.repository {
+					t.Errorf("%s(%q) read the repository %q, want %q", matcher.name, tc.argv, repository, tc.repository)
 				}
+			}
+		})
+	}
+}
+
+// sharedCheckParentLookup takes the shared check's fork-parent lookup and nothing else: exactly
+// leakguard.ParentLookupArgs of a repository GitHub could serve, a managed user's owner among
+// them, under GH_HOST=github.com and with none of GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN and
+// PUBLIC_LEAK_CHECK_VISIBILITY_READ set. It refuses each of the six words changed, a word added, a
+// word removed and two words swapped, another jq program, an endpoint that names no repository
+// ghrepo.Parse takes or is no `repos/` endpoint, a GH_HOST absent, empty or other than exactly
+// github.com, and each of the three variables set, to the empty string as to a value.
+func TestSharedCheckParentLookupTakesOnlyTheExactLookup(t *testing.T) {
+	t.Parallel()
+	const slug = "acme/widgets"
+	exact := leakguard.ParentLookupArgs(slug)
+	jq := exact[5]
+	host := map[string]string{"GH_HOST": "github.com"}
+	replaced := func(at int, word string) []string {
+		argv := slices.Clone(exact)
+		argv[at] = word
+		return argv
+	}
+	type row struct {
+		name string
+		argv []string
+		env  map[string]string
+		// want is the repository the matcher reads, "" where it takes no lookup.
+		want string
+	}
+	rows := []row{
+		{"the exact lookup", exact, host, slug},
+		{"the exact lookup of a managed user's repository", leakguard.ParentLookupArgs("mona-cat_octo/widgets"), host, "mona-cat_octo/widgets"},
+		{"another command", replaced(0, "repo"), host, ""},
+		{"another option before the host", replaced(1, "--host"), host, ""},
+		{"another host", replaced(2, "api.github.com"), host, ""},
+		{"another endpoint", replaced(3, "orgs/acme/widgets"), host, ""},
+		{"-q for --jq", replaced(4, "-q"), host, ""},
+		{"another jq program", replaced(5, strings.Replace(jq, "@tsv", "@csv", 1)), host, ""},
+		{"a word added at the end", append(slices.Clone(exact), "--paginate"), host, ""},
+		{"the last word removed", slices.Clone(exact[:5]), host, ""},
+		{"--hostname and github.com swapped", []string{"api", "github.com", "--hostname", "repos/" + slug, "--jq", jq}, host, ""},
+		{"--jq .fork", replaced(5, ".fork"), host, ""},
+		{"the jq program with one space more", replaced(5, strings.Replace(jq, ", ", ",  ", 1)), host, ""},
+		{"the endpoint /repos/acme/widgets", replaced(3, "/repos/acme/widgets"), host, ""},
+		{"the endpoint repos/acme/widgets/", replaced(3, "repos/acme/widgets/"), host, ""},
+		{"the endpoint repos/acme/widgets/pulls", replaced(3, "repos/acme/widgets/pulls"), host, ""},
+		{"the endpoint repos/acme", replaced(3, "repos/acme"), host, ""},
+		{"the endpoint repos/acme/widgets?x=1", replaced(3, "repos/acme/widgets?x=1"), host, ""},
+		{"the endpoint repos/acme/..", replaced(3, "repos/acme/.."), host, ""},
+		{"the endpoint repos/acme/widgets.git", replaced(3, "repos/acme/widgets.git"), host, ""},
+		{"no GH_HOST", exact, map[string]string{}, ""},
+		{"an empty GH_HOST", exact, map[string]string{"GH_HOST": ""}, ""},
+		{"GH_HOST=GitHub.com", exact, map[string]string{"GH_HOST": "GitHub.com"}, ""},
+		{"GH_HOST=api.github.com", exact, map[string]string{"GH_HOST": "api.github.com"}, ""},
+	}
+	for name, value := range map[string]string{"GH_ENTERPRISE_TOKEN": "ghe_invented", "GITHUB_ENTERPRISE_TOKEN": "ghe_invented", leakguard.VisibilityReadVar: slug} {
+		for _, set := range []string{"", value} {
+			env := maps.Clone(host)
+			env[name] = set
+			rows = append(rows, row{fmt.Sprintf("%s=%q", name, set), exact, env, ""})
+		}
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, ok := sharedCheckParentLookup(tc.argv, tc.env)
+			if ok != (tc.want != "") || repo.StringOrEmpty() != tc.want {
+				t.Errorf("sharedCheckParentLookup(%q, %v) = %q, %v; want %q", tc.argv, tc.env, repo.StringOrEmpty(), ok, tc.want)
 			}
 		})
 	}
@@ -1167,11 +1337,11 @@ func TestLegionGhRunsTheGuardsVisibilityReadsWithTheRepositorysOrTheCallersToken
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The stub records the GH_CONFIG_DIR, the GH_TOKEN, the GITHUB_TOKEN and the argv of every
+	// The stub records the routed directory, the GH_TOKEN, the GITHUB_TOKEN and the argv of every
 	// run, then answers as the package's stand-in does: a help request with the saved help, a
 	// visibility read with public.
 	stub := filepath.Join(t.TempDir(), "gh")
-	script := "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$GH_CONFIG_DIR\" \"$GH_TOKEN\" \"$GITHUB_TOKEN\" \"$*\" >>\"${GH_STANDIN_RECORD:-/dev/null}\"\n" +
+	script := "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$LEGION_GH_ROUTED_DIR\" \"$GH_TOKEN\" \"$GITHUB_TOKEN\" \"$*\" >>\"${GH_STANDIN_RECORD:-/dev/null}\"\n" +
 		strings.TrimPrefix(ghStandInPrefix(help), "#!/bin/sh\n") + "exit 0\n"
 	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -1223,8 +1393,9 @@ func TestLegionGhRunsTheGuardsVisibilityReadsWithTheRepositorysOrTheCallersToken
 // that a read with the bundle's directory would be refused for a repository the caller's token
 // writes — is this refusal.
 //
-// One gate holds it: the routing in the ghVisibilityCall arm, which refuses the unheld owner from
-// the read's own repository. ghroute.TargetOf never reads these reads, which read no gh help
+// One gate holds it: the routing of ghVisibilityReadChild, which the ghVisibilityCall mode and the
+// guard of `legion gh` (ghGuardRead) both run, and which refuses the unheld owner from the read's
+// own repository. ghroute.TargetOf never reads these reads, which read no gh help
 // (TestLegionGhReadsNoHelpForTheGuardsVisibilityReads).
 func TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken(t *testing.T) {
 	t.Parallel()
@@ -1264,13 +1435,13 @@ func TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerTok
 // `legion gh` answers the shared check's own visibility read itself, by the guard's rule, and
 // prints what `gh api ... --jq .visibility` prints: the word and a newline, exit 0; or, where no
 // read answers, nothing on standard output and exit 1, which the check reads as an unknown
-// visibility and refuses. The guard's reads come back through `legion gh` to the stand-in gh: the
-// REST read, then, with the installation's REST limit spent, the GraphQL read, then a stand-in
-// git's ls-remote, which can answer only public. Where gh's REST read fails on its connection to
-// GitHub, the read through curl comes next, and it is a stand-in curl's (testCurlEnv) that records
-// itself beside them: the system's curl would carry a token of the bundle to api.github.com, and
-// the row's verdict would be the network's. Neither stream carries the shared check's own
-// refusal, which only the check prints.
+// visibility and refuses. The guard runs its reads through gh with the stand-in real gh itself
+// (ghGuardRead): the REST read, then, with the installation's REST limit spent, the GraphQL read,
+// then a stand-in git's ls-remote, which can answer only public. Where gh's REST read fails on its
+// connection to GitHub, the read through curl comes next, and it is a stand-in curl's
+// (testCurlEnv) that records itself beside them: the system's curl would carry a token of the
+// bundle to api.github.com, and the row's verdict would be the network's. Neither stream carries
+// the shared check's own refusal, which only the check prints.
 //
 // The read is fresh: the check reads another remote of a push with it, and counts the commits of
 // one it reads public as held, which it does not scan, so a public the guard kept for a
@@ -1341,27 +1512,29 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 		}
 		return files
 	}
-	// keepPublic plants the guard's kept public answer for slug under state, as Guard.Visibility
-	// keeps one, and fails the test unless the guard's own Visibility then answers public from it
-	// without a read.
-	keepPublic := func(t *testing.T, state string) {
+	// keep plants body as the guard's kept answer for slug under base, where Guard.Visibility keeps
+	// it (state, the XDG_STATE_HOME, for a public answer; roleState for a private one inside the
+	// 2-minute bound), and fails the test unless the guard's own Visibility then answers want from
+	// it without a read.
+	keep := func(t *testing.T, state, roleState, base, body string, want leakguard.Visibility) {
 		t.Helper()
-		dir := filepath.Join(state, "legion-gh", "visibility")
+		dir := filepath.Join(base, "legion-gh", "visibility")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		entry := filepath.Join(dir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(slug))))
-		if err := os.WriteFile(entry, []byte(`{"visibility":"public"}`+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(entry, []byte(body+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		visibility, err := leakguard.New(leakguard.Options{
-			Env: []string{"XDG_STATE_HOME=" + state},
+			RoleState: roleState,
+			Env:       []string{"XDG_STATE_HOME=" + state},
 			Visibility: func(context.Context, string) (leakguard.Visibility, error) {
-				return "", errors.New("the kept answer was not read")
+				return "", errors.New("the kept " + string(want) + " answer was not read")
 			},
 		}).Visibility(context.Background(), slug)
-		if err != nil || visibility != leakguard.Public {
-			t.Fatalf("the guard's own Visibility answered %q, %v from the kept entry; want the kept public", visibility, err)
+		if err != nil || visibility != want {
+			t.Fatalf("the guard's own Visibility answered %q, %v from the kept %s entry; want the kept %s", visibility, err, want, want)
 		}
 	}
 	for _, tc := range []struct {
@@ -1373,8 +1546,9 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 		// curl is the stand-in curl's answer, curlUnreached where it is empty.
 		curl string
 		// kept is whether the guard holds a kept public answer for the repository when the read
-		// is made.
-		kept bool
+		// is made; keptPrivate is whether it holds a kept private answer inside the bound.
+		kept        bool
+		keptPrivate bool
 		// want is what legion gh prints, empty where it answers nothing and exits 1; reads is
 		// the reads the stand-ins recorded, in order.
 		want  string
@@ -1383,6 +1557,7 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 		{name: "REST answers public", rest: rest("public"), want: "public\n", reads: "rest\n"},
 		{name: "REST answers private", rest: rest("private"), want: "private\n", reads: "rest\n"},
 		{name: "a kept public, and REST answers private", kept: true, rest: rest("private"), want: "private\n", reads: "rest\n"},
+		{name: "a kept private inside the bound, and REST answers public", keptPrivate: true, rest: rest("public"), want: "public\n", reads: "rest\n"},
 		{
 			name: "a kept public, and REST is limited and GraphQL answers private", kept: true,
 			rest: restSpent, graphql: answers("PRIVATE"), want: "private\n", reads: "rest\ngraphql\n",
@@ -1401,11 +1576,14 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := cmp.Or(tc.slug, slug)
-			bin, record, state := t.TempDir(), filepath.Join(t.TempDir(), "reads"), t.TempDir()
+			bin, record, state, roleState := t.TempDir(), filepath.Join(t.TempDir(), "reads"), t.TempDir(), t.TempDir()
 			if tc.kept {
-				keepPublic(t, state)
+				keep(t, state, roleState, state, `{"visibility":"public"}`, leakguard.Public)
 			}
-			kept := keptFiles(t, state)
+			if tc.keptPrivate {
+				keep(t, state, roleState, roleState, fmt.Sprintf(`{"visibility":"private","read_at":%q}`, time.Now().UTC().Format(time.RFC3339Nano)), leakguard.Private)
+			}
+			kept, keptRole := keptFiles(t, state), keptFiles(t, roleState)
 			stub := filepath.Join(bin, "real-gh")
 			script := "#!/bin/sh\nfor last; do :; done\n" +
 				"if [ \"$last\" = --help ]; then\n" +
@@ -1429,7 +1607,7 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 			code, stdout, stderr := legionGh(t, map[string]string{
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 				"PATH": wrappers + ":" + bin + ":" + os.Getenv("PATH"), "GH_STANDIN_RECORD": record,
-				"XDG_STATE_HOME": state, leakguard.VisibilityReadVar: repo, testCurlEnv: curl,
+				"XDG_STATE_HOME": state, testRoleStateEnv: roleState, leakguard.VisibilityReadVar: repo, testCurlEnv: curl,
 			}, leakguard.VisibilityReadArgs(repo)...)
 			switch {
 			case tc.want != "" && (code != 0 || stdout != tc.want):
@@ -1441,7 +1619,10 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 				t.Errorf("the stand-ins recorded the reads %q, want %q", got, tc.reads)
 			}
 			if got := keptFiles(t, state); !maps.Equal(got, kept) {
-				t.Errorf("the guard's kept answers are %q after the read, want %q: the read keeps none", got, kept)
+				t.Errorf("the guard's kept answers under XDG_STATE_HOME are %q after the read, want %q: the read keeps none", got, kept)
+			}
+			if got := keptFiles(t, roleState); !maps.Equal(got, keptRole) {
+				t.Errorf("the guard's kept answers under RoleState are %q after the read, want %q: the read keeps none", got, keptRole)
 			}
 			for _, refusal := range []string{"cannot read the visibility", "nothing is pushed"} {
 				if strings.Contains(stdout+stderr, refusal) {
@@ -1452,9 +1633,319 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 	}
 }
 
-// Two wrapped calls to one repository reuse its public visibility answer, and their audit entries
-// identify the call without preserving the text that the command would send. The deployment
-// names a rule file (the fixture's), without which the guard reads no visibility at all
+// `legion gh` answers the shared check's fork-parent lookup itself, with one run of the real gh
+// handed the call's own argv: no shared check, no visibility read and no private-name pass. The
+// stand-in gh answers gh's help from the saved walk, records the guard's `--include` visibility
+// reads apart, and records each other call with the gh directory it was routed to
+// (LEGION_GH_ROUTED_DIR, beside the relay's GH_CONFIG_DIR), the pager and the tokens it ran with
+// and the names of its environment, answering with the bytes and the status the row names;
+// the stand-in check records each of its runs in the same record, so the record reads in the order
+// the two ran. Every run names the fixture rules (leakguardtest.WriteRules). The exact lookups of
+// an acme and an octo repository name the repository leakguardtest.Word, which the fixture's word
+// rule matches, so a private-name pass, had one run, would refuse them; each near miss that should
+// reach gh names acme/widgets, which no fixture rule matches, so the guard clears it. Each run has
+// a state directory of its own, so no kept visibility answers it.
+//
+// The exact lookup exits 0 with gh's line byte for byte; the check never runs; gh runs once, under
+// the owner's directory, with no GH_HOST and GH_PAGER=cat; and the call log holds no line. gh's
+// output passes as gh wrote it, with gh's status: fields all empty, two lines, no final newline,
+// and an exit 4 with text on both streams. Where the configured check cannot run
+// (its manifest digest is not the one the role is told), the lookup still answers, and its near
+// miss `--jq .fork` is refused, exit 2, with the guard's setup failure. gh's directory is the one
+// the bundle routes the repository to — a configured rename's `to` owner's for the repository it
+// moved, and its own owner's for a sibling — or the caller's GH_CONFIG_DIR under a GH_TOKEN or a
+// GITHUB_TOKEN; a repository whose owner the bundle holds no directory for, with no caller token,
+// is refused, exit 1, with ghroute.DirFor's refusal, and no gh runs.
+//
+// Each near miss takes the path a call takes with no lookup to answer, never the answer: `--jq
+// .fork`, no GH_HOST, and each of the three variables the check takes out, set empty or to a
+// value, are run by the check, then read by the guard's visibility read of the repository, then
+// run by gh once; `--jq .fork` of the repository the word names is run by the check, then refused
+// by the private-name pass with the word rule's class, and gh never runs it;
+// GH_HOST=api.github.com and an owner that is no GitHub login are refused by ghroute.TargetOf
+// before the guard, and gh runs no lookup.
+func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
+	t.Parallel()
+	help, err := filepath.Abs(ghHelpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(t.TempDir(), "gh")
+	script := ghStandInPrefix(help) +
+		"printf 'gh %s\\n' \"$*\" >>\"$GH_STANDIN_RECORD\"\n" +
+		"printf 'in routed=%s GH_PAGER=%s GH_TOKEN=%s GITHUB_TOKEN=%s names=%s\\n' \"$LEGION_GH_ROUTED_DIR\" \"${GH_PAGER-unset}\" \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\" " +
+		"\"$(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')\" >>\"$GH_STANDIN_RECORD\"\n" +
+		"if [ -n \"$GH_STANDIN_STDOUT\" ]; then cat \"$GH_STANDIN_STDOUT\"; fi\n" +
+		"if [ -n \"$GH_STANDIN_STDERR\" ]; then cat \"$GH_STANDIN_STDERR\" >&2; fi\n" +
+		"exit \"${GH_STANDIN_STATUS:-0}\"\n"
+	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check := ghCheckAt(t, ghCheckPasses)
+	manifest := ghManifestOf(t, check)
+	rules := leakguardtest.WriteRules(t, t.TempDir())
+	// pane is the environment of a call made in a pane over the bundle at root, whose GH_CONFIG_DIR
+	// is configDir, under the fixture rules: the stand-in gh, the stand-in check as the
+	// deployment's own, which the role is told the manifest digest of, and GH_HOST=github.com, as
+	// the check sets it for its lookup.
+	pane := func(root, configDir string) map[string]string {
+		return map[string]string{
+			"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": configDir, "LEGION_GH_OWNERS_DIR": root,
+			"PUBLIC_LEAK_CHECK": check, leakguard.CheckerVar: manifest, testProvenCheckEnv: ghProvenProgramSHA256,
+			leakguard.RulesFileVar: rules, "GH_HOST": "github.com",
+		}
+	}
+	// lookupRun is what one `legion gh` run left: its status and streams, the record the stand-in
+	// gh and the stand-in check wrote together, and the call log.
+	type lookupRun struct {
+		code                        int
+		stdout, stderr, record, log string
+	}
+	// run runs `legion gh args…` under env, with a record and a state directory of its own, and
+	// with gh answering a call with stdout and stderr and exiting status.
+	run := func(t *testing.T, env map[string]string, args []string, stdout, stderr string, status int) lookupRun {
+		t.Helper()
+		dir := t.TempDir()
+		record, state := filepath.Join(dir, "record"), filepath.Join(dir, "state")
+		out, errOut := filepath.Join(dir, "stdout"), filepath.Join(dir, "stderr")
+		for path, text := range map[string]string{out: stdout, errOut: stderr} {
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env = maps.Clone(env)
+		maps.Copy(env, map[string]string{
+			"GH_STANDIN_RECORD": record, "LEAK_CHECK_RECORD": record, "XDG_STATE_HOME": state,
+			"GH_STANDIN_STDOUT": out, "GH_STANDIN_STDERR": errOut, "GH_STANDIN_STATUS": strconv.Itoa(status),
+		})
+		code, gotOut, gotErr := legionGh(t, env, args...)
+		return lookupRun{code, gotOut, gotErr, readRecord(t, record), readRecord(t, filepath.Join(state, "legion-gh", "calls.log"))}
+	}
+	// linesOf is each line of record that begins with prefix, with the prefix taken off.
+	linesOf := func(record, prefix string) []string {
+		var lines []string
+		for line := range strings.SplitSeq(record, "\n") {
+			if rest, ok := strings.CutPrefix(line, prefix); ok {
+				lines = append(lines, rest)
+			}
+		}
+		return lines
+	}
+	const noTokens = "GH_TOKEN=unset GITHUB_TOKEN=unset"
+	// answered fails t unless got is args answered with one run of gh and nothing else: no run of
+	// the check, no visibility read, and args reaching gh once, under the gh directory dir with the
+	// tokens tokens and GH_PAGER=cat, with no GH_HOST, which the caller set, and no GH_DEBUG in its
+	// environment; and no line of the call log.
+	answered := func(t *testing.T, got lookupRun, args []string, dir, tokens string) {
+		t.Helper()
+		if checked := linesOf(got.record, "checked "); len(checked) != 0 {
+			t.Errorf("the stand-in check recorded a run for the lookup, %q: legion gh guarded the lookup rather than answering it", checked)
+		}
+		if reads := linesOf(got.record, "visibility "); len(reads) != 0 {
+			t.Errorf("gh was asked the visibility %q for the lookup; want no read", reads)
+		}
+		if calls := linesOf(got.record, "gh "); !slices.Equal(calls, []string{strings.Join(args, " ")}) {
+			t.Errorf("gh ran %q, want the lookup %q once", calls, strings.Join(args, " "))
+		}
+		for _, in := range linesOf(got.record, "in ") {
+			setting, names, _ := strings.Cut(in, " names=")
+			if want := "routed=" + dir + " GH_PAGER=cat " + tokens; setting != want {
+				t.Errorf("gh ran the lookup with %q, want %q", setting, want)
+			}
+			for _, name := range []string{"GH_HOST", "GH_DEBUG"} {
+				if slices.Contains(strings.Fields(names), name) {
+					t.Errorf("gh ran the lookup with %s in its environment, whose names are %s", name, names)
+				}
+			}
+		}
+		if got.log != "" {
+			t.Errorf("the call log reads %q after the lookup, want no line", got.log)
+		}
+	}
+	// guarded fails t unless got is args run as a call with no lookup to answer is, and cleared:
+	// the check's run of args, then the guard's read of acme/widgets's visibility, then args
+	// reaching gh once, and gh's status 0.
+	guarded := func(t *testing.T, got lookupRun, args []string) {
+		t.Helper()
+		var ran []string
+		for line := range strings.SplitSeq(strings.TrimSuffix(got.record, "\n"), "\n") {
+			if !strings.HasPrefix(line, "in ") {
+				ran = append(ran, line)
+			}
+		}
+		want := []string{
+			strings.TrimSuffix(ghGuardRun(args), "\n"),
+			"visibility " + strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " "),
+			"gh " + strings.Join(args, " "),
+		}
+		if got.code != 0 || !slices.Equal(ran, want) {
+			t.Errorf("legion gh %q = exit %d, stderr %q, and the stand-ins recorded\n%q\nwant exit 0 and\n%q", args, got.code, got.stderr, ran, want)
+		}
+	}
+	// refusedBeforeGh fails t unless got is a refusal, exit code, containing refusal, after which gh
+	// ran no call of any argv.
+	refusedBeforeGh := func(t *testing.T, got lookupRun, args []string, code int, refusal string) {
+		t.Helper()
+		if got.code != code || got.stdout != "" || !strings.Contains(got.stderr, refusal) {
+			t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit %d, nothing on standard output and %q", args, got.code, got.stdout, got.stderr, code, refusal)
+		}
+		if calls := linesOf(got.record, "gh "); len(calls) != 0 {
+			t.Errorf("gh ran %q after the refusal, want no call", calls)
+		}
+	}
+
+	root, defaultDir := gitCredentialBundle(t)
+	// named is a repository of acme's whose name the fixture's word rule matches, so a private-name
+	// pass would refuse its lookup; no fixture rule matches slug. nearLookup is slug's lookup, which
+	// the near misses change by one word or one variable; fork and namedFork ask for .fork in place
+	// of the parent.
+	const named, slug = "acme/" + leakguardtest.Word, "acme/widgets"
+	lookup, nearLookup := leakguard.ParentLookupArgs(named), leakguard.ParentLookupArgs(slug)
+	fork, namedFork := slices.Clone(nearLookup), slices.Clone(lookup)
+	fork[5], namedFork[5] = ".fork", ".fork"
+	const answer = named + "\ttrue\tupstream/widgets\tpublic\n"
+
+	t.Run("the exact lookup", func(t *testing.T) {
+		got := run(t, pane(root, defaultDir), lookup, answer, "", 0)
+		if got.code != 0 || got.stdout != answer || got.stderr != "" {
+			t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0, gh's %q and nothing on standard error", lookup, got.code, got.stdout, got.stderr, answer)
+		}
+		answered(t, got, lookup, defaultDir, noTokens)
+	})
+
+	for _, tc := range []struct {
+		name, stdout, stderr string
+		status               int
+	}{
+		{"fields all empty", "\t\t\t\n", "", 0},
+		{"two lines", answer + "acme/widgets\tfalse\t\t\n", "", 0},
+		{"no final newline", strings.TrimSuffix(answer, "\n"), "", 0},
+		{"exit 4 with text on both streams", "a partial line\n", "gh: Not Found (HTTP 404)\n", 4},
+	} {
+		t.Run("gh's output passes: "+tc.name, func(t *testing.T) {
+			got := run(t, pane(root, defaultDir), lookup, tc.stdout, tc.stderr, tc.status)
+			if got.code != tc.status || got.stdout != tc.stdout || got.stderr != tc.stderr {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want gh's own exit %d, stdout %q and stderr %q", lookup, got.code, got.stdout, got.stderr, tc.status, tc.stdout, tc.stderr)
+			}
+			answered(t, got, lookup, defaultDir, noTokens)
+		})
+	}
+
+	t.Run("a configured check that cannot run", func(t *testing.T) {
+		another := strings.Repeat("0", 64)
+		env := pane(root, defaultDir)
+		env[leakguard.CheckerVar] = another
+		got := run(t, env, lookup, answer, "", 0)
+		if got.code != 0 || got.stdout != answer {
+			t.Errorf("legion gh %q under a check that cannot run = exit %d, stdout %q, stderr %q; want exit 0 and gh's %q", lookup, got.code, got.stdout, got.stderr, answer)
+		}
+		answered(t, got, lookup, defaultDir, noTokens)
+		refusedBeforeGh(t, run(t, env, fork, "", "", 0), fork, 2, "LEAK CHECK SETUP ERROR")
+	})
+
+	pairRoot := pairRoutedBundle(t)
+	pairDefault := ghconfig.Dir(pairRoot, "cybermonklabs")
+	for _, tc := range []struct {
+		name, root, configDir, slug, dir string
+	}{
+		{"an owner the bundle serves", root, defaultDir, "sjawhar/legion", ghconfig.Dir(root, "sjawhar")},
+		{"the repository a configured rename moved", pairRoot, pairDefault, "sjawhar/legion", ghconfig.Dir(pairRoot, "cybermonklabs")},
+		{"a sibling the rename did not move", pairRoot, pairDefault, "sjawhar/legion-smoke", ghconfig.Dir(pairRoot, "sjawhar")},
+	} {
+		t.Run("routed: "+tc.name, func(t *testing.T) {
+			args := leakguard.ParentLookupArgs(tc.slug)
+			got := run(t, pane(tc.root, tc.configDir), args, answer, "", 0)
+			if got.code != 0 || got.stdout != answer {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0 and gh's %q", args, got.code, got.stdout, got.stderr, answer)
+			}
+			answered(t, got, args, tc.dir, noTokens)
+		})
+	}
+	unheld := leakguard.ParentLookupArgs("octo/" + leakguardtest.Word)
+	t.Run("routed: an owner the bundle holds no directory for", func(t *testing.T) {
+		got := run(t, pane(root, defaultDir), unheld, answer, "", 0)
+		refusedBeforeGh(t, got, unheld, 1, `the role's GitHub App is not installed on "octo"`)
+		if checked := linesOf(got.record, "checked "); len(checked) != 0 {
+			t.Errorf("the stand-in check recorded a run for the lookup, %q; want none", checked)
+		}
+	})
+	for _, token := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		t.Run("routed: an owner the bundle holds no directory for, under "+token, func(t *testing.T) {
+			env := pane(root, defaultDir)
+			env[token] = "ghs_caller"
+			tokens := map[string]string{"GH_TOKEN": "unset", "GITHUB_TOKEN": "unset"}
+			tokens[token] = "ghs_caller"
+			got := run(t, env, unheld, answer, "", 0)
+			if got.code != 0 || got.stdout != answer {
+				t.Errorf("legion gh %q under %s = exit %d, stdout %q, stderr %q; want exit 0 and gh's %q", unheld, token, got.code, got.stdout, got.stderr, answer)
+			}
+			answered(t, got, unheld, defaultDir, "GH_TOKEN="+tokens["GH_TOKEN"]+" GITHUB_TOKEN="+tokens["GITHUB_TOKEN"])
+		})
+	}
+
+	// nearMiss is a call that differs from the lookup by one word or one variable: args, under the
+	// pane's environment with set added and unset taken out.
+	type nearMiss struct {
+		name  string
+		args  []string
+		set   map[string]string
+		unset string
+	}
+	nearMisses := []nearMiss{
+		{name: "--jq .fork", args: fork},
+		{name: "no GH_HOST", args: nearLookup, unset: "GH_HOST"},
+	}
+	for _, name := range []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", leakguard.VisibilityReadVar} {
+		value := "ghe_invented"
+		if name == leakguard.VisibilityReadVar {
+			value = slug
+		}
+		for _, set := range []string{"", value} {
+			nearMisses = append(nearMisses, nearMiss{name: fmt.Sprintf("%s=%q", name, set), args: nearLookup, set: map[string]string{name: set}})
+		}
+	}
+	for _, tc := range nearMisses {
+		t.Run("a near miss: "+tc.name, func(t *testing.T) {
+			env := pane(root, defaultDir)
+			maps.Copy(env, tc.set)
+			delete(env, tc.unset)
+			guarded(t, run(t, env, tc.args, "", "", 0), tc.args)
+		})
+	}
+	t.Run("a near miss: --jq .fork of a name the fixture rules match", func(t *testing.T) {
+		got := run(t, pane(root, defaultDir), namedFork, "", "", 0)
+		refusedBeforeGh(t, got, namedFork, 2, "the deployment's private-name rules match it")
+		if !strings.Contains(got.stderr, leakguardtest.WordClass) {
+			t.Errorf("legion gh %q printed %q, want the refusal naming the rule %q", namedFork, got.stderr, leakguardtest.WordClass)
+		}
+		if checked, want := linesOf(got.record, "checked "), strings.TrimPrefix(strings.TrimSuffix(ghGuardRun(namedFork), "\n"), "checked "); !slices.Equal(checked, []string{want}) {
+			t.Errorf("the stand-in check recorded %q, want its one run of the call, %q", checked, want)
+		}
+	})
+	for _, tc := range []struct {
+		name, refusal string
+		args          []string
+		host          string
+	}{
+		{"GH_HOST=api.github.com", "GH_HOST names another host than github.com", nearLookup, "api.github.com"},
+		{"an owner that is no GitHub login", "an owner that is not a GitHub login", leakguard.ParentLookupArgs("-acme/widgets"), "github.com"},
+	} {
+		t.Run("a near miss: "+tc.name, func(t *testing.T) {
+			env := pane(root, defaultDir)
+			env["GH_HOST"] = tc.host
+			got := run(t, env, tc.args, "", "", 0)
+			refusedBeforeGh(t, got, tc.args, 2, tc.refusal)
+			if checked := linesOf(got.record, "checked "); len(checked) != 0 {
+				t.Errorf("the stand-in check recorded %q, want no run: ghroute.TargetOf refuses the call before the guard", checked)
+			}
+		})
+	}
+}
+
+// Two wrapped calls to one repository reuse its kept visibility answer — public from
+// $XDG_STATE_HOME, private from the role's own state volume inside the 2-minute bound — and their
+// audit entries identify the call without preserving the text that the command would send. The
+// deployment names a rule file (the fixture's), without which the guard reads no visibility at all
 // (TestLegionGhRunsAWriteWithNoRuleFile).
 func TestLegionGhKeepsVisibilityAndLogsCalls(t *testing.T) {
 	t.Parallel()
@@ -1463,55 +1954,69 @@ func TestLegionGhKeepsVisibilityAndLogsCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := t.TempDir()
-	record := filepath.Join(t.TempDir(), "gh")
-	stub := filepath.Join(t.TempDir(), "gh")
-	if err := execfile.Write(stub, []byte(ghStandInPrefix(help)+"exit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	env := map[string]string{
-		"GH_CONFIG_DIR":        defaultDir,
-		"GH_STANDIN_RECORD":    record,
-		"LEGION_GH_OWNERS_DIR": root,
-		"LEGION_GH_PATH":       stub,
-		"LEGION_ISSUE":         "issue-9",
-		"LEGION_ROLE":          "tester",
-		"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
-		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
-		"XDG_STATE_HOME":       state,
-	}
-	args := []string{"pr", "create", "-R", "acme/widgets", "--title", "argument text must not be logged"}
-	for range 2 {
-		if code, _, stderr := legionGhIn(t, t.TempDir(), env, "", args...); code != 0 {
-			t.Fatalf("legion gh %q = exit %d, stderr %q; want success", args, code, stderr)
-		}
-	}
-	if got := strings.Count(readRecord(t, record), "visibility "); got != 1 {
-		t.Errorf("the visibility read reached gh %d times, want once", got)
-	}
-	log, err := os.ReadFile(filepath.Join(state, "legion-gh", "calls.log"))
-	if err != nil {
-		t.Fatalf("read the call log: %v", err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
-	if len(lines) != 2 {
-		t.Errorf("the call log has %d lines, want two: %q", len(lines), log)
-	}
-	for i, line := range lines {
-		wants := []string{"tester", "issue-9", "acme/widgets", "pr create", "status=0"}
-		if i == 0 {
-			wants = append(wants, `visibility="github"`)
-		} else {
-			wants = append(wants, `visibility="kept"`)
-		}
-		for _, want := range wants {
-			if !strings.Contains(line, want) {
-				t.Errorf("the call log line %q does not name %q", line, want)
+	for _, visibility := range []string{"public", "private"} {
+		t.Run(visibility, func(t *testing.T) {
+			state, roleState := t.TempDir(), t.TempDir()
+			record := filepath.Join(t.TempDir(), "gh")
+			stub := filepath.Join(t.TempDir(), "gh")
+			if err := execfile.Write(stub, []byte(ghStandInPrefix(help)+"exit 0\n"), 0o700); err != nil {
+				t.Fatal(err)
 			}
-		}
-	}
-	if strings.Contains(string(log), "argument text must not be logged") {
-		t.Errorf("the call log holds command argument text: %q", log)
+			env := map[string]string{
+				"GH_CONFIG_DIR":         defaultDir,
+				"GH_STANDIN_RECORD":     record,
+				"GH_STANDIN_VISIBILITY": visibility,
+				"LEGION_GH_OWNERS_DIR":  root,
+				"LEGION_GH_PATH":        stub,
+				"LEGION_ISSUE":          "issue-9",
+				"LEGION_ROLE":           "tester",
+				"PUBLIC_LEAK_CHECK":     leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
+				leakguard.RulesFileVar:  leakguardtest.WriteRules(t, t.TempDir()),
+				"XDG_STATE_HOME":        state,
+				testRoleStateEnv:        roleState,
+			}
+			args := []string{"pr", "create", "-R", "acme/widgets", "--title", "argument text must not be logged"}
+			for range 2 {
+				if code, _, stderr := legionGhIn(t, t.TempDir(), env, "", args...); code != 0 {
+					t.Fatalf("legion gh %q = exit %d, stderr %q; want success", args, code, stderr)
+				}
+			}
+			if got := strings.Count(readRecord(t, record), "visibility "); got != 1 {
+				t.Errorf("the visibility read reached gh %d times, want once", got)
+			}
+			log, err := os.ReadFile(filepath.Join(state, "legion-gh", "calls.log"))
+			if err != nil {
+				t.Fatalf("read the call log: %v", err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(log)), "\n")
+			if len(lines) != 2 {
+				t.Errorf("the call log has %d lines, want two: %q", len(lines), log)
+			}
+			for i, line := range lines {
+				wants := []string{"tester", "issue-9", "acme/widgets", "pr create", "status=0"}
+				if i == 0 {
+					wants = append(wants, `visibility="github"`)
+				} else {
+					wants = append(wants, `visibility="kept"`)
+				}
+				for _, want := range wants {
+					if !strings.Contains(line, want) {
+						t.Errorf("the call log line %q does not name %q", line, want)
+					}
+				}
+			}
+			if strings.Contains(string(log), "argument text must not be logged") {
+				t.Errorf("the call log holds command argument text: %q", log)
+			}
+			if visibility == "private" {
+				if _, err := os.Stat(filepath.Join(state, "legion-gh", "visibility")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("XDG_STATE_HOME/legion-gh/visibility stat = %v, want not exist for private", err)
+				}
+				if entries, err := os.ReadDir(filepath.Join(roleState, "legion-gh", "visibility")); err != nil || len(entries) != 1 {
+					t.Errorf("RoleState/legion-gh/visibility entries = %v, %v; want 1 private entry", entries, err)
+				}
+			}
+		})
 	}
 }
 
@@ -1973,8 +2478,10 @@ func statusSignalMask(t *testing.T, status []byte, name string) (uint64, bool) {
 	return 0, false
 }
 
-// A signal that reaches `legion gh` before it has armed its own forwarding ends the command
-// there, with the status a shell reads a death by that signal as, and gh is never started.
+// A signal that reaches `legion gh` before it has armed its own forwarding stops the guard's read
+// of the repository's visibility, whose real gh this test starts on purpose, before that read
+// answers, and ends the command there, with the status a shell reads a death by that signal as,
+// 128+<signal>.
 // Until that arming the signal's reader is main's own signal.NotifyContext for a SIGINT or a
 // SIGTERM, and hangupCancels for a SIGHUP: each cancels the command's context with a cause naming
 // the signal and raises it no further, and the context the child is given has that cancellation
@@ -1982,22 +2489,26 @@ func statusSignalMask(t *testing.T, status []byte, name string) (uint64, bool) {
 // been sent, and `legion gh` would answer with gh's own status.
 //
 // The window is everything this command does before the child, and here it is held open in the
-// guard's read of the repository's visibility, which this command makes through PATH's gh before
-// it answers: the `gh` first on PATH is a pane's wrapper whose legion is a script that records
-// that it is holding and waits for GH_STANDIN_RELEASE, up to ten seconds, and a tick more once
-// that file is there, before it runs `legion gh`. That read reads no gh help of its own
-// (TestLegionGhReadsNoHelpForTheGuardsVisibilityReads), so the hold is in the wrapper rather than
-// in a help the stand-in answers. The signal lands inside the hold rather than in a race. The
-// call is the shared check's own visibility read, the one call the guard never sees, so the
-// whole of the held work is this command's own: the check of these runs refuses everything, and
-// a run that reached it would exit 2 rather than on the signal.
+// guard's read of the repository's visibility, which this command makes before it answers: its
+// guard runs that read with the real gh itself (ghGuardRead), and the stand-in real gh records
+// that it is holding and waits for GH_STANDIN_RELEASE, up to ten seconds, and then two seconds
+// more before it answers the read and records it. That read reads no gh help of its own
+// (TestLegionGhReadsNoHelpForTheGuardsVisibilityReads), so the hold is in the read itself rather
+// than in a help the stand-in answers. The signal lands inside the hold rather than in a race,
+// and stops the read's gh with the guard's other children. The release comes after the signal: a
+// run that took the signal stops the stand-in in far less than those two seconds, which cost such
+// a run nothing, while a run that did not take it still has the read answered and recorded and
+// exits 0 on the visibility it read, and both fail it. The call is the shared check's own
+// visibility read, the one call the guard never sees, so the whole of the held work is this
+// command's own: the check of these runs refuses everything, and a run that reached it would exit
+// 2 rather than on the signal.
 //
 // Each `legion gh` here is this test binary run as `legion`, through main and its cobra command
 // line (run, passThrough), so the context runGh is handed is the one main's signal.NotifyContext
 // cancels, which endedBySignal reads the cause of. A command line that handed runGh another
 // context fails the SIGINT and the SIGTERM rows: they answer the visibility, exit 0, with gh run
 // for the read.
-func TestLegionGhStartsNoGhForASignalThatCameBeforeTheForwarding(t *testing.T) {
+func TestLegionGhStopsTheGuardsReadAndEndsOnASignalThatCameBeforeTheForwarding(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
 	help, err := filepath.Abs(ghHelpDir)
@@ -2017,27 +2528,20 @@ func TestLegionGhStartsNoGhForASignalThatCameBeforeTheForwarding(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			records := t.TempDir()
 			ghRecord, release := filepath.Join(records, "gh"), filepath.Join(records, "release")
-			// The stand-in is the prefix alone: it records the visibility read it would answer
-			// if it were ever started as gh.
+			// The stand-in holds its visibility read, which the guard runs, and then answers it as
+			// the prefix does, recording the read: a record of it is a read the signal did not
+			// stop. After the release it sleeps two seconds before it answers, far longer than a
+			// run that took the signal needs to stop it.
 			stub := filepath.Join(t.TempDir(), "gh")
-			if err := execfile.Write(stub, []byte(ghStandInPrefix(help)), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			bin := t.TempDir()
-			hold := filepath.Join(bin, "legion")
-			holding := "#!/bin/sh\nprintf 'legion gh held\\n' >>\"$GH_STANDIN_RECORD\"\nticks=0\n" +
-				"while [ ! -f \"$GH_STANDIN_RELEASE\" ] && [ \"$ticks\" -lt 200 ]; do sleep 0.05; ticks=$((ticks+1)); done\n" +
-				"sleep 0.05\nexec '" + legionCopy(t) + "' \"$@\"\n"
-			if err := execfile.Write(hold, []byte(holding), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			wrappers := t.TempDir()
-			if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec '"+hold+"' gh \"$@\"\n"), 0o700); err != nil {
+			holding := "#!/bin/sh\ncase \" $* \" in\n" + ghVisibilityReadArgv + ")\n" +
+				"  printf 'gh held\\n' >>\"$GH_STANDIN_RECORD\"\n  ticks=0\n" +
+				"  while [ ! -f \"$GH_STANDIN_RELEASE\" ] && [ \"$ticks\" -lt 200 ]; do sleep 0.05; ticks=$((ticks+1)); done\n" +
+				"  sleep 2;;\nesac\n" + strings.TrimPrefix(ghStandInPrefix(help), "#!/bin/sh\n")
+			if err := execfile.Write(stub, []byte(holding), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			command := legionGhCommand(t, t.TempDir(), map[string]string{
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-				"PATH":                      wrappers + ":" + os.Getenv("PATH"),
 				"PUBLIC_LEAK_CHECK":         leakguardtest.Write(t, t.TempDir(), ghCheckRefuses),
 				leakguard.VisibilityReadVar: "sjawhar/legion",
 				"GH_STANDIN_RECORD":         ghRecord, "GH_STANDIN_RELEASE": release,
@@ -2052,11 +2556,11 @@ func TestLegionGhStartsNoGhForASignalThatCameBeforeTheForwarding(t *testing.T) {
 				t.Fatal(err)
 			}
 			testwait.Eventually(t, "the guard's visibility read to be holding", func() bool {
-				return strings.Contains(readRecord(t, ghRecord), "legion gh held\n")
+				return strings.Contains(readRecord(t, ghRecord), "gh held\n")
 			})
 			// The signal goes to this one pid, as the forwarding test's does, and the hold is
-			// released after it: the hold waits a tick of its own once the file is there, so
-			// the signal is taken while the run is still inside the window.
+			// released after it: the hold sleeps two seconds of its own once the file is there,
+			// so the signal is taken while the run is still inside the window.
 			if err := command.Process.Signal(tc.signal); err != nil {
 				t.Fatal(err)
 			}
@@ -2071,11 +2575,160 @@ func TestLegionGhStartsNoGhForASignalThatCameBeforeTheForwarding(t *testing.T) {
 			if exit.ExitCode() != tc.code {
 				t.Errorf("legion gh under %s exited %d, want %d: %s", tc.name, exit.ExitCode(), tc.code, readRecord(t, printed.Name()))
 			}
-			if want := "legion gh held\n"; readRecord(t, ghRecord) != want {
-				t.Errorf("gh recorded %q, want %q: gh was started for a signal that came before it", readRecord(t, ghRecord), want)
+			if want := "gh held\n"; readRecord(t, ghRecord) != want {
+				t.Errorf("gh recorded %q, want %q: the read went on after a signal that came during it", readRecord(t, ghRecord), want)
 			}
 		})
 	}
+}
+
+// A SIGTERM or a SIGHUP that reaches `legion gh` while the gh of the shared check's fork-parent
+// lookup runs stops that gh's process group, which none of the terminal's signals reach
+// (answerParentLookup), and ends `legion gh` with 128+<signal>: 143 and 129. The signal goes to
+// `legion gh`'s own group, as a terminal sends it (signalWhileHeld). The stand-in gh holds the
+// lookup alone, after it starts a helper that records its pid, and records its own; neither is
+// running afterwards, and `legion gh` printed nothing.
+func TestLegionGhEndsTheParentLookupOnASignal(t *testing.T) {
+	t.Parallel()
+	root, defaultDir := gitCredentialBundle(t)
+	help, err := filepath.Abs(ghHelpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := leakguard.ParentLookupArgs("acme/widgets")
+	for _, tc := range []struct {
+		name   string
+		signal syscall.Signal
+		// seconds and helperSeconds are the sleeps of gh and of its helper, one per row
+		// (ghroutetest.HoldsStandIn).
+		seconds, helperSeconds string
+	}{
+		{"SIGTERM", syscall.SIGTERM, "86374", "86375"},
+		{"SIGHUP", syscall.SIGHUP, "86376", "86377"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pidFile, helperFile := filepath.Join(dir, "gh.pid"), filepath.Join(dir, "helper.pid")
+			ghroutetest.KillRecordedHelper(t, helperFile, tc.helperSeconds)
+			stub := filepath.Join(dir, "gh")
+			script := ghStandInPrefix(help) +
+				"if [ \"$*\" = " + shellprefix.Literal(strings.Join(lookup, " ")) + " ]; then\n" +
+				recordsChild(helperFile, tc.helperSeconds) + "\n" + ghroutetest.HoldsStandIn(pidFile, tc.seconds) + "fi\nexit 0\n"
+			if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			command := legionGhCommand(t, t.TempDir(), map[string]string{
+				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "GH_HOST": "github.com",
+			}, lookup...)
+			signalWhileHeld(t, command, "legion gh", pidFile, tc.seconds, "the parent lookup's gh", tc.signal)
+			if pid, running := ghroutetest.RecordedHelper(helperFile, tc.helperSeconds); pid == 0 || running {
+				t.Errorf("the helper the lookup's gh started recorded the pid %d and is running %v after %s; want it recorded and stopped with gh's group", pid, running, tc.name)
+			}
+		})
+	}
+}
+
+// The gh of the shared check's fork-parent lookup is stopped at visibilityAnswerBound, counted from
+// the start of the call. The product's bound is 15 s, under the 20 s the check gives each try of
+// its lookup; each row then sets it to 1 s, long enough that a stand-in gh on a loaded machine has
+// written its output and its pid before the stop. A call whose setup took the whole bound starts no
+// gh, and exits 1 naming the bound with nothing on standard output. Where the bound passes while
+// gh runs, gh's process group is stopped: what gh wrote before the stop reaches the caller as gh
+// wrote it, the line naming the bound comes after it on standard error, nothing is added to
+// standard output, and the answer is exit 1, no sooner than the bound and within 10 s, since the
+// stand-ins end on the stop's SIGTERM and procgroup's grace is not spent; neither gh nor the
+// process it started is running afterwards. answerParentLookup runs in this process so that each
+// row can shorten visibilityAnswerBound: a run of the built binary keeps either the product's 15 s
+// (legionWithTheProductsBounds) or the test binary's deadline (boundByTheEnvironment), and a row
+// can shorten neither.
+func TestTheParentLookupIsStoppedAtItsBound(t *testing.T) {
+	// Not parallel: it sets the package variable visibilityAnswerBound.
+	if visibilityAnswerBound != 15*time.Second {
+		t.Fatalf("visibilityAnswerBound is %v, want 15s: the lookup's gh must stop well inside the 20 s the check gives each try", visibilityAnswerBound)
+	}
+	previous := visibilityAnswerBound
+	t.Cleanup(func() { visibilityAnswerBound = previous })
+	const bound = time.Second
+	visibilityAnswerBound = bound
+	root, defaultDir := gitCredentialBundle(t)
+	wrapper := filepath.Join(ghWrapperDir(t), "gh")
+	repo := ghrepo.MustParse("acme/widgets")
+	argv := leakguard.ParentLookupArgs(repo.String())
+	// answer runs answerParentLookup in this process for a call that started at started, with
+	// script as the real gh, and answers its status, standard output and standard error.
+	answer := func(t *testing.T, script string, started time.Time) (code int, stdout, stderr string) {
+		t.Helper()
+		stub := filepath.Join(t.TempDir(), "gh")
+		if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		environ := []string{"LEGION_GH_PATH=" + stub, "GH_CONFIG_DIR=" + defaultDir, "LEGION_GH_OWNERS_DIR=" + root}
+		var out, errOut bytes.Buffer
+		call := ghCallForTest(t, environmentOf(environ))
+		code = answerParentLookup(context.Background(), started, environ, wrapper, argv, repo, &out, &errOut, call)
+		call.end(code)
+		return code, out.String(), errOut.String()
+	}
+	// namesTheBound is whether text is one line of `legion gh`'s own that names the bound.
+	namesTheBound := func(text string) bool {
+		return strings.HasPrefix(text, "legion gh: ") && strings.Count(text, "\n") == 1 && strings.HasSuffix(text, "\n") && strings.Contains(text, fmt.Sprintf("bound of %d ms", bound.Milliseconds()))
+	}
+
+	t.Run("the bound passed before gh would start", func(t *testing.T) {
+		pidFile := filepath.Join(t.TempDir(), "gh.pid")
+		const seconds = "86378"
+		ghroutetest.KillRecordedHelper(t, pidFile, seconds)
+		code, stdout, stderr := answer(t, "#!/bin/sh\n"+ghroutetest.HoldsStandIn(pidFile, seconds), time.Now().Add(-bound))
+		if code != 1 || stdout != "" || !namesTheBound(stderr) {
+			t.Errorf("answerParentLookup for a call that started %v ago = exit %d, stdout %q, stderr %q; want exit 1, nothing on standard output and one line naming the bound", bound, code, stdout, stderr)
+		}
+		if recorded := readRecord(t, pidFile); recorded != "" {
+			t.Errorf("gh started and recorded its pid %q; want no gh started once the bound had passed", recorded)
+		}
+	})
+
+	t.Run("what gh wrote before the stop", func(t *testing.T) {
+		pidFile := filepath.Join(t.TempDir(), "gh.pid")
+		const seconds = "86379"
+		ghroutetest.KillRecordedHelper(t, pidFile, seconds)
+		code, stdout, stderr := answer(t, "#!/bin/sh\nprintf prefix-out\nprintf 'prefix-err\\n' >&2\n"+ghroutetest.HoldsStandIn(pidFile, seconds), time.Now())
+		line, after := strings.CutPrefix(stderr, "prefix-err\n")
+		if code != 1 || stdout != "prefix-out" || !after || !namesTheBound(line) {
+			t.Errorf("answerParentLookup over a gh that holds = exit %d, stdout %q, stderr %q; want exit 1, gh's %q alone on standard output, and gh's %q then one line naming the bound on standard error", code, stdout, stderr, "prefix-out", "prefix-err\n")
+		}
+		pid, running := ghroutetest.RecordedHelper(pidFile, seconds)
+		if pid == 0 {
+			t.Errorf("gh recorded no pid: the bound of %v passed before gh held its work, which this row reads", bound)
+		}
+		if running {
+			t.Errorf("gh (pid %d) is still running after the stop", pid)
+		}
+	})
+
+	t.Run("gh and the process it started", func(t *testing.T) {
+		dir := t.TempDir()
+		pidFile, helperFile := filepath.Join(dir, "gh.pid"), filepath.Join(dir, "helper.pid")
+		const seconds, helperSeconds = "86380", "86381"
+		ghroutetest.KillRecordedHelper(t, pidFile, seconds)
+		ghroutetest.KillRecordedHelper(t, helperFile, helperSeconds)
+		started := time.Now()
+		code, stdout, stderr := answer(t, "#!/bin/sh\n"+recordsChild(helperFile, helperSeconds)+"\n"+ghroutetest.HoldsStandIn(pidFile, seconds), started)
+		took := time.Since(started)
+		if code != 1 || stdout != "" || !namesTheBound(stderr) {
+			t.Errorf("answerParentLookup over a gh that holds with a helper = exit %d, stdout %q, stderr %q; want exit 1, nothing on standard output and one line naming the bound", code, stdout, stderr)
+		}
+		if took < bound || took >= 10*time.Second {
+			t.Errorf("answerParentLookup answered after %v; want no sooner than the bound of %v and within 10 s", took, bound)
+		}
+		for _, held := range []struct{ name, file, seconds string }{
+			{"gh", pidFile, seconds},
+			{"the helper gh started", helperFile, helperSeconds},
+		} {
+			if pid, running := ghroutetest.RecordedHelper(held.file, held.seconds); pid == 0 || running {
+				t.Errorf("%s recorded the pid %d and is running %v after the stop; want it recorded and stopped with gh's group", held.name, pid, running)
+			}
+		}
+	})
 }
 
 // ghHelpStandIn is a stand-in gh that answers a help read of the resolver's, `[<command>]
@@ -2211,6 +2864,7 @@ func TestGhGuardHandlesAReleaseAssetAsMainDoes(t *testing.T) {
 		guard := leakguard.New(leakguard.Options{
 			Check:      leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 			Visibility: func(context.Context, string) (leakguard.Visibility, error) { return leakguard.Public, nil },
+			RoleState:  t.TempDir(),
 			Env:        append(fixtureenv.Isolated(t.TempDir()), leakguard.RulesFileVar+"="+rules),
 		})
 		_, err = guard.GhCall(context.Background(), leakguard.GhRequest{Args: args, Repo: target.Owner + "/" + target.Repo, Sent: target.Sent})
@@ -2354,21 +3008,24 @@ func TestGhConfigShapeRefusesADirectoryThatSendsElsewhere(t *testing.T) {
 }
 
 // The git gh runs for a push makes the pre-push hook, whose guard resolves the check from
-// PUBLIC_LEAK_CHECK and holds it to the deployment's checker (leakguard.CheckerVar), so gh's
-// environment keeps both of its caller's: without the checker, that guard would run a check whose
-// program hashes otherwise, which the role's own guard refuses.
+// PUBLIC_LEAK_CHECK and holds it to the deployment's checker (leakguard.CheckerVar) and to the
+// bytecode pair the pod's launcher built (leakguard.BytecodeCheckerVar), so gh's environment keeps
+// all three of its caller's: without the checker, that guard would run a check whose program
+// hashes otherwise, which the role's own guard refuses, and without the pair it would run the
+// module from source where the role's own guard runs the pair it verified.
 func TestGhsChildEnvironmentKeepsTheLeakCheckAndItsChecker(t *testing.T) {
 	t.Parallel()
 	checker := strings.Repeat("5e", 32)
+	bytecode := "cpython-313:" + strings.Repeat("6f", 32)
 	caller := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(),
-		leakguard.CheckVar + "=/opt/check/public-leak-check.sh", leakguard.CheckerVar + "=" + checker}
+		leakguard.CheckVar + "=/opt/check/public-leak-check.sh", leakguard.CheckerVar + "=" + checker, leakguard.BytecodeCheckerVar + "=" + bytecode}
 	kept := map[string]string{}
 	for _, entry := range ghChildEnviron(caller, nil) {
-		if name, value, ok := strings.Cut(entry, "="); ok && (name == leakguard.CheckVar || name == leakguard.CheckerVar) {
+		if name, value, ok := strings.Cut(entry, "="); ok && (name == leakguard.CheckVar || name == leakguard.CheckerVar || name == leakguard.BytecodeCheckerVar) {
 			kept[name] = value
 		}
 	}
-	if kept[leakguard.CheckVar] != "/opt/check/public-leak-check.sh" || kept[leakguard.CheckerVar] != checker {
-		t.Fatalf("gh's environment kept %v of the leak check, want both of its caller's", kept)
+	if kept[leakguard.CheckVar] != "/opt/check/public-leak-check.sh" || kept[leakguard.CheckerVar] != checker || kept[leakguard.BytecodeCheckerVar] != bytecode {
+		t.Fatalf("gh's environment kept %v of the leak check, want all three of its caller's", kept)
 	}
 }

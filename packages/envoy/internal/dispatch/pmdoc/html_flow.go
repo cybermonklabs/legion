@@ -54,9 +54,6 @@ func recordHTMLFlowLine(kind ast.HTMLBlockType, continued bool, start int, pc pa
 	recorded[start] = kind
 }
 
-// htmlFlowLines is which kind of block of HTML the browser editor's parser opens on each paragraph
-// line it reads as opening one, by where that line starts, recorded on the document node stands in
-// (htmlFlowLinesAttr), or nil where the document holds none.
 func htmlFlowLines(node ast.Node) map[int]ast.HTMLBlockType {
 	for node.Parent() != nil {
 		node = node.Parent()
@@ -178,8 +175,6 @@ func readAloneBeforeABlankLine(node ast.Node) bool {
 func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 	indent, position := 0, 0
 	for ; position < len(line); position++ {
-		// A tab spans the columns to the next multiple of four from where it stands, which is
-		// goldmark's util.IndentWidth over the bytes a caller holds.
 		if line[position] == ' ' {
 			indent++
 		} else if line[position] == '\t' {
@@ -231,8 +226,6 @@ func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 	for char := next(); isASCIILetter(char) || char >= '0' && char <= '9' || char == '-'; char = next() {
 		index++
 	}
-	// The name ends at the line's end, a slash, a `>`, a space or a tab, and ends the tag
-	// nowhere else.
 	if char := next(); char != 0 && char != '/' && char != '>' && !htmlSpace(char) {
 		return 0
 	}
@@ -308,7 +301,6 @@ func completeAttributes[T string | []byte](line T, at *int) bool {
 		case nameBefore:
 			switch {
 			case current == '/':
-				// The tag's own closing slash: only a `>` may follow it.
 				*at++
 				return true
 			case nameStart(current):
@@ -384,7 +376,6 @@ func htmlLineEnd[T string | []byte](line T) int {
 	return -1
 }
 
-// htmlOpensWith reports whether line opens with prefix.
 func htmlOpensWith[T string | []byte](line T, prefix string) bool {
 	if len(line) < len(prefix) {
 		return false
@@ -397,7 +388,6 @@ func htmlOpensWith[T string | []byte](line T, prefix string) bool {
 	return true
 }
 
-// htmlIndexByte is where char first stands in line, or -1 where it stands nowhere in it.
 func htmlIndexByte[T string | []byte](line T, char byte) int {
 	for index := range len(line) {
 		if line[index] == char {

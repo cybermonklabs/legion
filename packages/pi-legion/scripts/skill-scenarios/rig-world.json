@@ -1,0 +1,5 @@
+{
+  "repository": "example/widgets",
+  "defaultBranch": "trunk",
+  "project": { "key": "ORBIT", "name": "Orbit" }
+}

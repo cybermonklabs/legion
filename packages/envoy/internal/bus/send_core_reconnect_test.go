@@ -34,6 +34,7 @@ import (
 // The two tests after this one place a change of session inside a send that began on a connected
 // connection, with the hooks around sendCore's flush.
 func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "send-core-reconnect"
@@ -146,6 +147,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 // must end with errSendSuperseded and leave both messages to the handler: an unsubscribe would drop
 // the second.
 func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "send-core-reconnected"
@@ -239,6 +241,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 // restarts again. Once the client has reconnected, the server must hold no subscription in the
 // attempt's queue group.
 func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "send-core-drain-reconnect"
@@ -309,12 +312,12 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 }
 
 // A released attempt's drain is not cut by the late callback of the reconnect it began after.
-// nats.go queues a reconnect's callback (onReconnect, which reports the connection event) under the
-// connection's lock, and the PONG of a flush needs that lock too, so the flush can return, sendCore
-// release its attempt and the drain begin on the reconnected session before that callback has run.
-// The event the callback then reports wakes the drain's watch (watchDrain), whose channel was taken
-// before it, but the session it reports is the one the drain began in: an unsubscribe there would
-// drop what that session delivered to the attempt.
+// nats.go queues a reconnect's callback (queueReconnect, which reports the connection event) under
+// the connection's lock, and the PONG of a flush needs that lock too, so the flush can return,
+// sendCore release its attempt and the drain begin on the reconnected session before that callback
+// has run. The event the callback then reports wakes the drain's watch (watchDrain), whose channel
+// was taken before it, but the session it reports is the one the drain began in: an unsubscribe
+// there would drop what that session delivered to the attempt.
 //
 // As in TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder, a restart inside the
 // send leaves the attempt with two messages, the handler holding the first, and sendCore drains it.
@@ -322,6 +325,7 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 // returned, so the reconnect's callback runs after the drain began. Once it has run, the handler
 // is let go and must be handed both messages.
 func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "send-core-late-callback"
@@ -362,14 +366,18 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	t.Cleanup(client.Close)
 	conn = client.Conn
 	// nats.go runs its callbacks on one goroutine, in order, so the reconnect's callback waits
-	// behind the restart's disconnect callback, which this hook holds until unhold.
+	// behind the restart's disconnect callback, which this hook holds until unhold. It holds for no
+	// span of its own, only until unhold or the end of the test's waits (testwait.Context): the
+	// restart, the reconnect and the send can take longer on a loaded machine with nothing wrong, and
+	// a hook that let go first would let the reconnect's callback begin before sendCore returned.
 	held := make(chan struct{})
 	unhold := sync.OnceFunc(func() { close(held) })
 	t.Cleanup(unhold)
+	holdEnds := testwait.Context(t)
 	client.AddDisconnectHook(func() {
 		select {
 		case <-held:
-		case <-time.After(30 * time.Second):
+		case <-holdEnds.Done():
 		}
 	})
 	var callbackBegan atomic.Bool
@@ -429,6 +437,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 // subscription, and once the client has reconnected the server must have received no subscription
 // in the send's queue group.
 func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const (
 		subject = "notifications.>"
 		queue   = "send-core-dropped"

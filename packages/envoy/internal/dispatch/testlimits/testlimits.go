@@ -30,7 +30,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // Two runs each at 4, 6 and 8, interleaved in one 4-CPU pod with Postgres in it, CI's service
 // flags and no test failing: package 243.6/291.3 s, 251.0/226.7 s and 236.9/237.8 s, using 8-19%
 // of the CPUs. The server cost is connections: 8 x ConnectionsPerProcess + SuiteHeadroom + 3
-// reserved = 983, under the 1000 every CI lane's service allows
+// reserved = 1015, the 1015 every CI lane's service allows
 // (.github/scripts/postgres-service-settings.sh).
 //
 // The peak of each binary of cmd/dispatch with a tag: 3 with multiprocess
@@ -43,8 +43,11 @@ const MaxProcessesAtOnce = 8
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each
-// package's own pool and the harness's reads. Nothing counts these at run time. A lane whose
-// Postgres log shows a 53300 refusal that no guard refused first needs more.
+// package's own pool and the harness's reads. Among those reads, each storetest test binary, a
+// copy of itself that a test starts included, holds one connection for its whole run: its
+// template connection, on which it keeps its hold on the server's template (storetest's
+// templateConn). Nothing counts these at run time. A lane whose Postgres log shows a 53300 refusal
+// that no guard refused first needs more.
 const SuiteHeadroom = 20
 
 // ServerConnections is what a test server must allow beyond its superuser reserve

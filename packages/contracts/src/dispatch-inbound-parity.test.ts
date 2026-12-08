@@ -323,7 +323,6 @@ const OldAskFollowerEventPayloadSchema = z.object({
   by: z.object({ kind: z.string(), id: z.string().optional() }).passthrough().optional(),
 });
 
-/** The parsers as they stood when the payload types were hand-written beside them. */
 const OLD = {
   artifactCreated: OldArtifactCreatedEventPayloadSchema,
   artifactHumanEdited: OldArtifactHumanEditedEventPayloadSchema,
@@ -345,7 +344,6 @@ const OLD = {
   targetedMessage: OldDispatchTargetedMessagePayloadSchema,
 } as const;
 
-/** The readings the package exports today, each beside the exact schema it is derived from. */
 const NEW: Readonly<Record<keyof typeof OLD, z.ZodType>> = {
   artifactCreated: ArtifactCreatedEventPayloadSchema,
   artifactHumanEdited: ArtifactHumanEditedEventPayloadSchema,
@@ -1166,20 +1164,11 @@ const WHOLE: Readonly<Record<ParserName, Frame>> = {
   },
 };
 
-/** A frame like `frame` without `key`. */
 function without(frame: Frame, key: string): Frame {
   const { [key]: _dropped, ...rest } = frame;
   return rest;
 }
 
-/**
- * Every generated sample: for each field of each parser, the frame without it and the frame
- * carrying a value of the wrong shape in it (an object where a scalar belongs, and a boolean,
- * which is the wrong shape for every field no parser declares as a boolean); for each object a
- * frame carrying a field no parser declares; and, for the fields the parsers deliberately read
- * more loosely than the payload's own type, a frame whose value the parser takes and the exact
- * type refuses.
- */
 function generated(): Sample[] {
   const samples: Sample[] = [];
   for (const parser of Object.keys(WHOLE) as ParserName[]) {
@@ -1323,5 +1312,21 @@ describe("the inbound parsers read every recorded frame as they did", () => {
       expect(samples.length).toBeGreaterThan(0);
       expect(samples.map(disagreement).filter((found) => found !== null)).toEqual([]);
     });
+  }
+});
+
+test("released and current bus readers take a message whose delivery carries withdrawn_at", () => {
+  const frame = {
+    id: "11111111-1111-4111-8111-111111111111",
+    issue_key: null,
+    author: USER,
+    body: "Can this ship?",
+    target: "session:ses_target",
+    in_reply_to: null,
+    created_at: "2026-12-01T00:00:00Z",
+    deliveries: [{ attempt: 1, state: "queued", withdrawn_at: "2026-12-01T00:00:01Z" }],
+  };
+  for (const name of ["message", "targetedMessage"] as const) {
+    expect(NEW[name].parse(frame)).toEqual(OLD[name].parse(frame));
   }
 });

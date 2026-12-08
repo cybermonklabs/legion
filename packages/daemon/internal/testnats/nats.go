@@ -53,10 +53,10 @@ import (
 )
 
 // Image is the NATS server image the daemon's NATS tests use: ghcr.io/cybermonklabs/legion/ci, the
-// copy of nats:2.15.1-alpine (.github/ci-images.yaml), the server the hub runs. The daemon refuses
-// a server that can skip a message on a consumer filtering on a wildcard and a literal at the same
-// token (envoy's natsversion.Refusal, intake.OpenConsumers), which nats:2.10 is.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
+// copy of nats:2.15.3-alpine (.github/ci-images.yaml), the server the clustered hub runs. The
+// daemon refuses a server that can skip a message on a consumer filtering on a wildcard and a
+// literal at the same token (envoy's natsversion.Refusal, intake.OpenConsumers), which nats:2.10 is.
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
 
 // SkippingImage is ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml),
 // whose v2.10.29 is such a server: the one test that shows the daemon refusing it starts it.
@@ -112,9 +112,11 @@ var (
 // server these helpers start has no users unless a test configures some, and nats.go refuses an
 // nkey when the server sends no nonce ("nats: nkeys not supported by the server"), so an
 // operator's NATS_NKEY_SEED, NATS_DAEMON_NKEY_SEED, or either's _FILE pointer never reaches the
-// tests' clients. A test that means to pass a seed sets it itself.
+// tests' clients. Nor does an operator's NATS_DAEMON_SERVICE_TOKEN_FILE, which would make a daemon
+// test's boot present that file's token in place of the seed or no credential the test set up, or
+// refuse the boot beside a daemon seed. A test that means to pass a seed or a token sets it itself.
 func init() {
-	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE"} {
+	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE", "NATS_DAEMON_SERVICE_TOKEN_FILE"} {
 		os.Unsetenv(name)
 	}
 }
@@ -255,7 +257,8 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 		// every message the test published before creating it: the "1 messages of history
 		// pending, want 0" of intake's TestAFreshConsumerStartsAtTheNextMessage, run after a test
 		// that made the same durables. nats-server 2.10.29 does the same (consumer.go:962-965,
-		// 4945-4947, 5280-5281).
+		// 4945-4947, 5280-5281), and v2.15.3, which Image runs, holds each function cited here
+		// unchanged from v2.15.1, at other lines.
 		//
 		// A consumer delete removes the consumer's directory before it answers (jetstream_api.go:
 		// 5835 answers after obs.delete(), which reaches consumer.go:6887's store.Delete(),

@@ -13,7 +13,6 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-// inlineContext is where one run of inline nodes is written.
 type inlineContext struct {
 	// tableCell reports whether the run is a table cell, whose pipes are syntax.
 	tableCell bool
@@ -25,7 +24,6 @@ type inlineContext struct {
 	heading bool
 }
 
-// inline writes a paragraph's children, which begin their own markdown line.
 func (r *renderer) inline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
 }
@@ -36,12 +34,10 @@ func (r *renderer) headingInline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true})
 }
 
-// tableCellInline writes one cell, which sits after a `|` on a line the table owns.
 func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{tableCell: true})
 }
 
-// inlinePosition is where the inline writer stands inside one textblock.
 type inlinePosition struct {
 	// atLineStart reports whether the next text character is the first on a markdown line of its
 	// own, after any mark's marker, so that the line may read as a block. A heading's or a table
@@ -64,7 +60,6 @@ type inlinePosition struct {
 // only the whole line decides: the writer writes it unescaped, finishes the line, and then asks
 // the parser (endLine).
 type lineCandidate struct {
-	// at is where the character is written in the markdown.
 	at int
 	// char is the character.
 	char rune
@@ -248,10 +243,9 @@ const (
 // first of its closer (`-->`, `?>`, `>`, `]]>`) after its `<`, which is searched for out to the
 // run's end, so one is asked only where the last of its kind asked does not answer for it: a
 // later `<` of that kind before the end of the construct that one found ends at the same closer,
-// and none after one that found no closer finds one. That record of its own asks (ends) is the
-// one that answers for a run, so the parser is given no context and keeps none for the scan
-// (unclosedRawHTMLOf). Each byte is so read for at most one of each kind, and the run's scan is
-// linear.
+// and none after one that found no closer finds one. The scan passes its own counted reader to
+// parseWalk so the parser does not have to allocate one for each ask. Each byte is read for at
+// most one of each kind, and the run's scan is linear.
 type rawHTMLScan struct {
 	written []byte
 	from    int
@@ -259,7 +253,7 @@ type rawHTMLScan struct {
 	// lines are the run's lines the reader reads, made at the first ask, the run's lines being
 	// one block to the parser; line is the one the last `<` asked about is on.
 	lines  text.Segments
-	reader text.BlockReader
+	reader walkedLines
 	line   int
 	// ends is, for each kind rawHTMLCloser tells apart, where the construct its last ask found
 	// ends, htmlEndNone where that ask found none, and htmlEndUnasked before any ask.
@@ -272,14 +266,14 @@ func (s *rawHTMLScan) opensAt(at int) bool {
 	if at+1 >= len(s.written) || !opensAngleConstruct(s.written[at+1]) {
 		return false
 	}
-	if s.reader == nil {
+	if s.reader.Reader == nil {
 		s.readLines()
 	}
 	for s.lines.At(s.line).Stop <= at {
 		s.line++
 	}
 	s.reader.SetPosition(s.line, text.NewSegment(at, s.lines.At(s.line).Stop))
-	line, _ := s.reader.PeekLine()
+	line, _ := s.reader.Reader.PeekLine()
 	kind := rawHTMLCloser(line)
 	if kind != htmlNoCloser {
 		switch end := s.ends[kind]; {
@@ -293,9 +287,7 @@ func (s *rawHTMLScan) opensAt(at int) bool {
 	if isASCIILetter(s.written[at+1]) {
 		return s.reader.Match(openTagPattern)
 	}
-	// The parser is asked for the lines of this one run, whose asks the scan records itself, so
-	// it is given neither a parent nor a context to record them in.
-	html := rawHTMLParser.Parse(nil, s.reader, nil)
+	html := rawHTMLParser.parseWalk(nil, &s.reader, nil, kind)
 	if kind != htmlNoCloser {
 		s.ends[kind] = htmlEndNone
 		if html != nil {
@@ -313,7 +305,7 @@ func (s *rawHTMLScan) readLines() {
 		s.lines.Append(text.NewSegment(start, stop))
 		start = next
 	}
-	s.reader = text.NewBlockReader(s.written, &s.lines)
+	s.reader.Reader = text.NewBlockReader(s.written, &s.lines)
 }
 
 // blockLine is the line of written that starts at start: where it stops, after its line feed or
@@ -456,21 +448,20 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 		case "image":
 			r.closeMarks(active, escapePipes)
 			active = nil
-			src, _ := n.Attrs["src"].(string)
-			alt, _ := n.Attrs["alt"].(string)
-			title, _ := n.Attrs["title"].(string)
+			image := attrsOf[ImageAttrs](n.Attrs.Core)
+			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
 			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			r.closeMarks(active, escapePipes)
 			active = nil
-			value, _ := n.Attrs["value"].(string)
+			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
 			r.writeSyntax(escapeTableHTMLPipes(value, escapePipes))
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, escapePipes)
 			active = nil
-			label, _ := n.Attrs["label"].(string)
+			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
 			position.atLineStart, position.atTextStart = false, false
 		default:
@@ -635,7 +626,6 @@ func (r *renderer) writeSyntax(value string) {
 	r.b.WriteString(value)
 }
 
-// endsWith reports whether the markdown written so far ends with char.
 func (r *renderer) endsWith(char byte) bool {
 	rendered := r.b.Bytes()
 	return len(rendered) > 0 && rendered[len(rendered)-1] == char
@@ -676,9 +666,6 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	value := node.Text
 	context.scan = newForwardScan(value)
 	segmentStart := 0
-	// Where the current line's text begins inside this node, or -1 when it began in an earlier
-	// one: lineStart for a line of its own whose first character is yet to be judged, and
-	// textLineStart for the writer's long-standing escapes.
 	lineStart, textLineStart := -1, -1
 	if position.atLineStart {
 		lineStart = 0
@@ -738,8 +725,6 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	r.writeText(value[segmentStart:])
 }
 
-// markdownLineStart is where the markdown line holding offset begins in written: after the last
-// line feed before it.
 func markdownLineStart(written []byte, offset int) int {
 	for index := offset - 1; index >= 0; index-- {
 		if written[index] == '\n' {
@@ -749,9 +734,6 @@ func markdownLineStart(written []byte, offset int) int {
 	return 0
 }
 
-// holdLineStart writes the text before a line's first character and holds that character for
-// endLine to judge once the line is written. first reports whether no text of the line comes before
-// it.
 func (r *renderer) holdLineStart(before string, char rune, position *inlinePosition, prefix string, first bool) {
 	r.writeText(before)
 	typed := r.scope().typed

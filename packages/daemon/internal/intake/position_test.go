@@ -27,8 +27,8 @@ import (
 // What the consumer's own ack floor reads there is the server's business and not the daemon's,
 // and the two servers this repository runs answer differently for exactly this consumer: on
 // nats-server 2.10.22, which `.github/ci-images.yaml` pins for CI, it stands at 0, behind the two
-// messages the consumer can never deliver; on 2.15.1, which `skill://legion-worker/references/
-// tools.md` tells a pod to run, it is initialised at the stream's last sequence, 2, level with the
+// messages the consumer can never deliver; on 2.15.1, which the root README.md ("Development")
+// tells a Legion pod to run, it is initialised at the stream's last sequence, 2, level with the
 // target. Both readings carry the same facts — nothing pending and nothing awaiting an ack — so a
 // test that asserted the floor stood short of the target measured the server rather than this
 // code, and was red on the documented pod route while green in CI (dispatch://INFRA-3027).
@@ -307,8 +307,8 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 // which reads the handle's cached info. nats.go's Info writes the cached info of the handle it is
 // called on under no lock, so the race detector fails this test on a read of the stream's info on
 // the shared handle: createConsumer's beside Lag's GetMsg, and DispatchTarget's beside the other
-// goroutine's and Lag's. CI's daemon-go job runs this package under -race (ci_job_reads.py's
-// DAEMON_RACE_PACKAGES).
+// goroutine's and Lag's. CI's daemon-go job runs this package under -race (its race unit,
+// --config=race).
 func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {
 	// Not parallel: each Lag it reads has to answer within consumerOldestBound, 1 s, and consumerLagBound, 2 s, wall-clock bounds the load of tests beside it can cross.
 	ctx := context.Background()
@@ -491,7 +491,7 @@ func factMarks() Handler {
 func pullRequestOpenedEnvelope(t *testing.T, number int) []byte {
 	t.Helper()
 	return envelopeJSON(t, fmt.Sprintf("pr-opened-%d", number), "github", fmt.Sprintf(`{"action":"opened","author":"author","base_ref":"main",`+
-		`"body":"Dispatch: LEGION-208","head_ref":"legion/LEGION-208","head_sha":"head-%d","kind":"pr","merged":"false","number":"%d",`+
+		`"body":"Dispatch: LEGION-208","head_ref":"legion/LEGION-208","head_repo":"sjawhar/legion","head_sha":"head-%d","kind":"pr","merged":"false","number":"%d",`+
 		`"repo":"sjawhar/legion","title":"a pull request","updated_at":"2026-09-23T00:00:00Z","url":"https://github.com/sjawhar/legion/pull/%d"}`,
 		number, number, number))
 }

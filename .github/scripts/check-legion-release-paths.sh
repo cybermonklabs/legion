@@ -59,8 +59,8 @@
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.sh
 # CI runs it in ci.yaml's lint job, which holds no credential, after setup-go and the go-notices
-# restore, which it must not run before, when the go_notices filter matches; its tests run in
-# ci.yaml's test job.
+# restore, which it must not run before, when the changes job's go_notices output is true; its
+# tests run in ci.yaml's test job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -72,7 +72,6 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 release=.github/workflows/release.yaml
 
-# The targets the release builds legion for, one <os>/<arch> a line.
 if ! .github/scripts/release-push.sh legion-targets >"$work/targets" 2>"$work/errors"; then
   echo "::error file=.github/go-release-targets.json::could not read the legion targets of .github/go-release-targets.json (release-push.sh legion-targets), so the packages the legion binary links are unknown:" >&2
   cat "$work/errors" >&2
@@ -110,8 +109,6 @@ for target in "${targets[@]}"; do
   fi
 done
 
-# LEGION_VERSION_ARGS as release.yaml's workflow env holds it, and the step that reads it, which
-# must read it as this script does (the header's first point).
 if ! arguments=$(python3 - "$release" <<'PY'
 import sys
 from pathlib import Path

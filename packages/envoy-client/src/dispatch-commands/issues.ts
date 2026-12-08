@@ -24,8 +24,12 @@ import {
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { relatedCheckLines } from "../related-check";
+import { printableJson, printableLine, printableStrings } from "../runner-log";
 import { pageSummaryText, searchAnswer } from "../search-answer";
 import { otherAdviceLines, renderAdvice } from "./advice";
+import { printsJson } from "./as-of";
+import { formatCheckResults, recorderPhrase } from "./check-results";
+
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -46,10 +50,17 @@ import {
   closeAccount,
   dispatchAnswered,
   refusalWithCode,
+  unsettledWithAccount,
   withAccount,
   writeMayHaveLanded,
 } from "./failures";
 import { linkFor } from "./links";
+import {
+  refuseServerWithoutAdvances,
+  refuseServerWithoutDueDate,
+  refuseUnsavedDueDate,
+  refuseUnsavedRepository,
+} from "./older-server";
 import {
   claimText,
   holdsSession,
@@ -59,7 +70,6 @@ import {
   progressText,
   routeText,
 } from "./render-issue";
-import { formatCheckResults } from "./render-results";
 import { notSubscribed } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
@@ -131,30 +141,6 @@ function duplicateCandidates(error: DispatchServiceError): DuplicateCandidate[] 
   if (error.candidates === undefined || !error.candidates.every(isDuplicateCandidate)) throw error;
   return error.candidates;
 }
-/** A Dispatch server from before the repository fields that takes a write naming `repo` answers
- *  without the field: it did not save the repository, and that must not pass as a success. The
- *  error says what the server did do, so the agent does not repeat the rest of the write. */
-function refuseUnsavedRepository(
-  verb: "created" | "updated" | "already holds",
-  issue: { readonly key: string; readonly repo?: string | null },
-  repo: string | undefined
-): void {
-  if (repo === undefined || issue.repo !== undefined) return;
-  const lost = repo === "" ? "the repository was not cleared" : `${repo} was not saved`;
-  throw new Error(
-    `Dispatch ${verb} ${issue.key} without its repository: this Dispatch server predates repository fields, so ${lost}; upgrade the server`
-  );
-}
-
-/** A Dispatch server from before priorities answers a read without `advances_revision` and
- *  refuses a write naming `advances`, so a call that names `advances` says so and sends nothing,
- *  the closing reason included. */
-function refuseServerWithoutAdvances(issue: IssueDetails): void {
-  if (issue.advances_revision !== undefined) return;
-  throw new Error(
-    `Dispatch read ${issue.key} without its advances: this Dispatch server predates priorities, so nothing was sent; upgrade the server`
-  );
-}
 
 /** The clause a 409 ADVANCES_REVISION adds to the refusal: how the caller answers it, since the
  *  server's sentence speaks of the API's field and not of this command's flags. In both of the
@@ -180,6 +166,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
   const assignee = optionalString(args, "assignee");
   const components = optionalComponents(args, "components");
   const repo = optionalString(args, "repo");
+  const dueDate = optionalNullableString(args, "due_date");
   const labels = args.labels;
   const blockedBy = args.blocked_by;
   const advances = optionalStringArray(args, "advances");
@@ -197,10 +184,12 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       ...(assignee === undefined ? {} : { assignee }),
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo }),
+      ...(dueDate === undefined ? {} : { due_date: dueDate }),
       ...(Array.isArray(labels) ? { labels: labels as string[] } : {}),
       actor,
     });
     refuseUnsavedRepository(created.created ? "created" : "already holds", created, repo);
+    refuseUnsavedDueDate(created.created ? "created" : "already holds", created, dueDate);
     const adviceLines = await otherAdviceLines(async () => {
       const componentGuidance = await architectureGuidance(
         client,
@@ -278,9 +267,10 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const reason = optionalString(args, "reason");
   const title = optionalString(args, "title");
   const route = optionalString(args, "route");
-  const parent = optionalString(args, "parent");
+  const parent = optionalNullableString(args, "parent");
   const components = optionalComponents(args, "components");
   const repo = optionalString(args, "repo");
+  const dueDate = optionalNullableString(args, "due_date");
   const rankBefore = optionalString(args, "before");
   const rankAfter = optionalString(args, "after");
   const priority = optionalPriority(args, "priority");
@@ -290,11 +280,15 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const blockedBy = Array.isArray(args.blocked_by) ? (args.blocked_by as string[]) : undefined;
   const advances = optionalStringArray(args, "advances");
   const advancesRevision = optionalNumber(args, "advances_revision");
+  // The sequence is the caller's own read of the issue, never this command's: the read below comes
+  // after the caller decided, so a write fenced on it would still replace a blocked_by list another
+  // session changed in between.
+  const expectedSequence = optionalNumber(args, "expected_sequence");
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]
     : undefined;
-  // The schema refused an option beside any field but status and reason, include_children beside
-  // unlink_children, and include_children with done.
+  // The schema refused an option beside any field but status, reason and expected_sequence,
+  // include_children beside unlink_children, and include_children with done.
   const options = issueStatusOptionsOf(args);
   let before: IssueDetails;
   try {
@@ -303,6 +297,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     throw refusalWithCode(error);
   }
   if (advances !== undefined) refuseServerWithoutAdvances(before);
+  if (dueDate !== undefined) refuseServerWithoutDueDate(before);
   // The command replaces the issue's own set. The revision it carries is the caller's alone: a
   // revision says which read the whole set answers, and only a read the caller saw can be that
   // read. The revision of this command's own read would let the set retract a relation another
@@ -342,11 +337,13 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
         );
       }
       // The close's PATCH below follows the same rule: only an answer sent before the reason
-      // could be stored proves it was not posted.
+      // could be stored proves it was not posted. An unsettled post is told in these words alone,
+      // which say what it was.
       const told = writeMayHaveLanded(error)
         ? "the reason may or may not have been posted, and the close was not sent: read the issue's messages before retrying, since retrying this call posts its reason again"
         : "the reason was not posted, so the close was not sent";
       if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
+      if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
       throw withAccount(error, told);
     }
   }
@@ -386,13 +383,20 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
       ...(route === undefined ? {} : { route }),
+      // `--parent ''` clears as `--clear-parent` does: the server clears a parent on JSON null and
+      // refuses a blank one (400 PARENT_INPUT), so an empty value goes out as null. The tool's
+      // description names only null, since the going catalogue sends `""` as given.
       ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
       ...(blockedBy === undefined ? {} : { blocked_by: blockedBy }),
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
+      // `--due-date ''` clears as `--clear-due-date` does, as an empty `--parent` does: the server
+      // clears the day on JSON null and refuses a blank one (400 DUE_DATE_INPUT).
+      ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
       ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
+      ...defined("expected_sequence", expectedSequence),
       actor,
     });
   } catch (error) {
@@ -422,9 +426,13 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     if (error instanceof DispatchServiceError) {
       throw refusalWithCode(error, taken, revisionClause, landed);
     }
+    if (error instanceof DispatchWriteUnsettledError) {
+      throw unsettledWithAccount(error, taken, landed);
+    }
     throw withAccount(error, [taken, landed].filter((clause) => clause !== "").join("; "));
   }
   refuseUnsavedRepository("updated", after, repo);
+  refuseUnsavedDueDate("updated", after, dueDate);
   const links = after.external_links ?? [];
   const linkCount = `(${links.length} ${links.length === 1 ? "link" : "links"})`;
   // What the issue states itself after the write: the answer carries the inherited ones beside
@@ -494,6 +502,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
             ? `repo cleared (resolves to ${after.resolved_repo ?? "none"})`
             : `repo -> ${after.repo}`,
         ]),
+    ...(dueDate === undefined
+      ? []
+      : [after.due_date === null ? "due date cleared" : `due date -> ${after.due_date}`]),
   ];
   const adviceLines = renderAdvice(input.tool, after.key, after.advice, {
     setsStatus: status !== undefined,
@@ -733,18 +744,10 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
   );
 }
 
-/** Whether the whole output of a call is one JSON object a program reads: `dispatch issues
- *  --json`. The CLI prints such an output whole, also on a host that cuts long output, since a cut
- *  object is no JSON object, and prints its own notes on standard error. */
-export function printsJson(tool: string, args: Readonly<Record<string, unknown>>): boolean {
-  const { json } = args;
-  return tool === "dispatch_issues" && json === true;
-}
-
 /** `dispatch issues`: one project's issues, filtered and paged as the arguments ask, as lines or,
  *  with `--json`, as one JSON object. */
 export async function issuesCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, input } = context;
+  const { args, client } = context;
   const project = stringArg(args, "project");
   const status = optionalString(args, "status");
   const parent = optionalString(args, "parent");
@@ -794,7 +797,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
     offset,
     limit,
   };
-  if (printsJson(input.tool, args)) {
+  if (printsJson(args)) {
     return { text: JSON.stringify(listing), details: listing };
   }
   const agents = await liveAgents(
@@ -836,7 +839,11 @@ export function dryRunAsksDispatch(tool: string, args: Readonly<Record<string, u
 
 /** `dispatch result`: record one result of one check of an issue's Verification document, or,
  *  with `project`, a CI job's result of a check of the spec files; or, as the CLI's dry run of
- *  an issue's record, ask Dispatch for the pull-request body line the record would print. */
+ *  an issue's record, ask Dispatch for the pull-request body line the record would print. It
+ *  prints the recorded result's id as `dispatch results` prints it, `Result <id>`, which
+ *  `--retract` takes. What it prints back of the answer is text a session wrote (a retraction's
+ *  reason, a check's words in the pull request line), so it prints by the runner log's one-line
+ *  rule (runner-log.ts): no line break of it starts a line. */
 export async function resultCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor } = context;
   if (optionalString(args, "project") !== undefined) {
@@ -848,8 +855,9 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
       actor,
       reason: stringArg(args, "reason"),
     });
+    const shown = printableStrings(retraction);
     return {
-      text: `Retracted result ${retraction.result_id}. ${actorText(retraction.actor)} retracted it at ${retraction.created_at}. The reason: ${retraction.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
+      text: `Retracted result ${shown.result_id}. ${actorText(shown.actor)} retracted it at ${shown.created_at}. The reason: ${shown.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
       details: {
         result: retraction.result_id,
         reason: retraction.reason,
@@ -904,21 +912,35 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     }
     throw error;
   }
+  // Dispatch records the role the session holds on the issue, never one the call names. The
+  // recorder is named as `dispatch results` names it (recorderPhrase). `role_notice` stands as its
+  // own paragraph: it says what became of a role the call named, and why a session's result was
+  // stored with no role and what to do about it. Every string the server sent is printed as
+  // printable text (printableStrings, printableLine).
+  const stored = recorded.result;
+  const shown = printableStrings(stored);
+  const recorder = `as ${recorderPhrase(shown)}.`;
+  const notice =
+    recorded.role_notice === undefined || recorded.role_notice === ""
+      ? ""
+      : `\n\n${printableLine(recorded.role_notice)}`;
   return {
-    text: `Recorded ${recorded.result.verdict} for check ${recorded.result.check_block_id} of ${recorded.result.check_issue_key} at ${recorded.result.commit_sha}, as ${recorded.result.role}.\n\nPull request body line:\n${recorded.line}`,
+    text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, ${recorder} Result ${shown.id}.${notice}\n\nPull request body line:\n${printableLine(recorded.line)}`,
     details: {
       issue,
-      result: recorded.result.id,
-      check: recorded.result.check_block_id,
-      verdict: recorded.result.verdict,
+      result: stored.id,
+      check: stored.check_block_id,
+      verdict: stored.verdict,
       line: recorded.line,
     },
   };
 }
 
 /** `dispatch results`: each check of an issue's Verification document with every result recorded
- *  against it, and at a cut the checks and results recorded by then; or, with `project`, the
- *  results CI jobs stored for checks of the spec files, of which Dispatch keeps no history, so
+ *  against it, and at a cut the checks and results recorded by then, or the route's answer whole
+ *  as JSON with `json`, which at a cut is still the JSON alone, the cut's `Left out at` line going
+ *  to stderr (`withLeftOut`); or, with `project`, the results CI jobs and Dispatch's own reads of
+ *  CI-results runs stored for checks of the spec files, of which Dispatch keeps no history, so
  *  `--as-of` with `project` is refused before any request (`resultsProblem`). `--at` is refused
  *  with a cut before this runs: beside `--as-of` before any request (`check.ts`), and under a
  *  token's cut right after whoami (`readAtCut`). */
@@ -931,9 +953,18 @@ export async function resultsCommand(
   }
   const issue = stringArg(args, "issue");
   const at = optionalString(args, "at");
-  const brief = optionalBoolean(args, "brief") === true;
   const results = await client.issueResults(issue, at, reading.cut);
   const checks = results.checks ?? [];
+  const details = {
+    issue,
+    checks: checks.length,
+    results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
+  };
+  // `--json` prints the route's answer whole, which names no repository it does not hold.
+  if (printsJson(args)) {
+    return { text: printableJson(JSON.stringify(results, null, 2)), details };
+  }
+  const brief = optionalBoolean(args, "brief") === true;
   // A basis omits the issue's own repository. Resolve it only for the two answers that name
   // that repository, once per check owner, including a check inherited from an ancestor.
   const repositories: Record<string, string> = {};
@@ -953,11 +984,7 @@ export async function resultsCommand(
     })
   );
   return {
-    text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf }),
-    details: {
-      issue,
-      checks: checks.length,
-      results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
-    },
+    text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf, at }),
+    details,
   };
 }

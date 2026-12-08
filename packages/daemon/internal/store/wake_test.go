@@ -15,6 +15,12 @@ import (
 // releasedToken is the implementer claim of the released pod these tests read.
 const releasedToken = claim.Token("legion-legion-legion-208-implementer")
 
+// rootToken is the claim token the released pod's role holds, for the store tests whose pod is
+// rootIssue's: `legion-<project>-<issue, lowercased>-<role>`, as claim.NewToken builds it.
+func rootToken(role claim.Role) claim.Token {
+	return claim.Token("legion-legion-legion-208-" + string(role))
+}
+
 // seedReleasedPod is one issue pod as a release leaves it: the running tree, and the
 // implementer's claim suspended with the source `released`, its session kept.
 func seedReleasedPod(t *testing.T, store *Store, session string) {
@@ -119,15 +125,15 @@ func TestARoleTakesOneWakeWhileItsPodIsComingBack(t *testing.T) {
 	records := podRecords(t, store)
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	inTx(t, store, func(tx pgx.Tx) error {
-		first, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeChecks, at, 0)
+		first, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, at, 0)
 		if err != nil || !first {
 			t.Fatalf("the implementer's first wake = %t, %v; want it taken", first, err)
 		}
-		again, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeRoleMessage, at, 0)
+		again, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeRoleMessage, at, 0)
 		if err != nil || again {
 			t.Fatalf("a second wake of the implementer = %t, %v; want it refused: its pod is coming back", again, err)
 		}
-		other, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleArchitect, pods.WakeRoleMessage, at, 0)
+		other, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleArchitect, "legion-legion-legion-208-architect", pods.WakeRoleMessage, at, 0)
 		if err != nil || !other {
 			t.Fatalf("the architect's wake = %t, %v; want it taken: a wake resumes one claim", other, err)
 		}
@@ -138,7 +144,7 @@ func TestARoleTakesOneWakeWhileItsPodIsComingBack(t *testing.T) {
 		t.Fatalf("stamp the implementer's first turn: %v", err)
 	}
 	inTx(t, store, func(tx pgx.Tx) error {
-		next, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeChecks, at, 0)
+		next, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, at, 0)
 		if err != nil || !next {
 			t.Fatalf("a wake after the first turn = %t, %v; want it taken: that resume is closed", next, err)
 		}
@@ -157,7 +163,7 @@ func TestTwoWakesOfOneRoleInSeparateTransactionsTakeOnce(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	taken := 0
 	for _, kind := range []string{pods.WakeChecks, pods.WakeDelivery} {
-		got, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, kind, at, 0)
+		got, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, kind, at, 0)
 		if err != nil {
 			t.Fatalf("take the %s wake: %v", kind, err)
 		}
@@ -179,8 +185,9 @@ func TestTwoWakesOfOneRoleInSeparateTransactionsTakeOnce(t *testing.T) {
 }
 
 // R5: the backstop is a stored row with a due time, so it survives the daemon that armed it. A
-// store opened again over the same database reads the same row due, and the conditional fire is
-// what makes a backstop two passes read wake its pod once.
+// store opened again over the same database reads the same row due, with the moment it was armed
+// (dispatch://INFRA-2746 R9, which measures a waiting issue's backstop from it), and the
+// conditional fire is what makes a backstop two passes read wake its pod once.
 func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -188,12 +195,12 @@ func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 	armed := time.Now().UTC().Truncate(time.Millisecond)
 	due := armed.Add(time.Hour)
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Role: claim.RoleImplementer, DueAt: due}); err != nil {
+		Role: claim.RoleImplementer, ArmedAt: armed, DueAt: due}); err != nil {
 		t.Fatalf("arm the backstop: %v", err)
 	}
 	// A release retried after a failure arms the one backstop, not two.
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Role: claim.RoleImplementer, DueAt: due.Add(time.Minute)}); err != nil {
+		Role: claim.RoleImplementer, ArmedAt: armed.Add(time.Minute), DueAt: due.Add(time.Minute)}); err != nil {
 		t.Fatalf("arm the backstop again: %v", err)
 	}
 	if open, err := store.DuePodBackstops(ctx, "legion", due.Add(-time.Minute)); err != nil || len(open) != 0 {
@@ -211,6 +218,9 @@ func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 	}
 	if !due2[0].DueAt.UTC().Equal(due) {
 		t.Fatalf("the backstop is due at %s, want the time the first arming set, %s", due2[0].DueAt.UTC(), due)
+	}
+	if !due2[0].ArmedAt.UTC().Equal(armed) {
+		t.Fatalf("the backstop was armed at %s, want the moment the first arming wrote, %s", due2[0].ArmedAt.UTC(), armed)
 	}
 
 	records := podRecords(t, restarted)
@@ -230,6 +240,23 @@ func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 	}
 }
 
+// An arming that names no arm time is refused and writes no row, as one that names no due time
+// is: the zero time would be the year 1, which reads as armed a day and more ago, and would wake
+// the pod of an issue waiting on another issue at its first due tick (dispatch://INFRA-2746 R9).
+func TestAnArmedBackstopWithNoArmTimeIsRefused(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	due := time.Now().UTC().Add(-time.Minute)
+	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
+		Role: claim.RoleImplementer, DueAt: due}); err == nil {
+		t.Fatalf("arming a backstop with no arm time answered no error, want it refused")
+	}
+	if open, err := store.DuePodBackstops(ctx, "legion", due.Add(time.Hour)); err != nil || len(open) != 0 {
+		t.Fatalf("backstops after the refused arming = %+v, %v; want none", open, err)
+	}
+}
+
 // A path that takes a released claim over forgets the pod's wake marks and its open backstops,
 // so no later backstop acts on it.
 func TestTakingAReleasedPodOverCancelsItsBackstops(t *testing.T) {
@@ -238,7 +265,7 @@ func TestTakingAReleasedPodOverCancelsItsBackstops(t *testing.T) {
 	ctx := context.Background()
 	at := time.Now().UTC()
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Role: claim.RoleImplementer, DueAt: at}); err != nil {
+		Role: claim.RoleImplementer, ArmedAt: at, DueAt: at}); err != nil {
 		t.Fatalf("arm the backstop: %v", err)
 	}
 	if err := store.CancelPodBackstopsOf(ctx, "legion", rootIssue, ""); err != nil {
@@ -305,14 +332,14 @@ func TestTakingAWakeRecordsItAgainstTheNewestReleaseOnce(t *testing.T) {
 		t.Fatalf("record the release: %v", err)
 	}
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Role: claim.RoleImplementer, DueAt: at}); err != nil {
+		Role: claim.RoleImplementer, ArmedAt: at.Add(-time.Hour), DueAt: at}); err != nil {
 		t.Fatalf("arm the backstop: %v", err)
 	}
-	taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, pods.WakeDelivery, at, 0)
+	taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeDelivery, at, 0)
 	if err != nil || !taken {
 		t.Fatalf("TakePodWake = %t, %v; want the wake taken", taken, err)
 	}
-	again, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, pods.WakeDelivery, at, 0)
+	again, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeDelivery, at, 0)
 	if err != nil || again {
 		t.Fatalf("a second delivery wake = %t, %v; want it refused: the role's resume is still open", again, err)
 	}
@@ -328,7 +355,7 @@ func TestTakingAWakeRecordsItAgainstTheNewestReleaseOnce(t *testing.T) {
 	}
 	// The resume is the one a pod-ready and a first-turn observation stamp, and it is no longer
 	// open once its first turn is in.
-	id, pause, found, err := store.OpenPodResume(ctx, "legion", rootIssue, claim.RoleImplementer)
+	id, pause, found, err := store.OpenPodResume(ctx, "legion", rootIssue, releasedToken)
 	if err != nil || !found || id != records.Resumes[0].ID || pause != 0 {
 		t.Fatalf("OpenPodResume = %d, pause %d, %t, %v; want the resume the wake recorded, %d, which no pause held",
 			id, pause, found, err, records.Resumes[0].ID)
@@ -336,7 +363,7 @@ func TestTakingAWakeRecordsItAgainstTheNewestReleaseOnce(t *testing.T) {
 	if err := store.MarkPodResumeFirstTurn(ctx, id, at.Add(time.Minute)); err != nil {
 		t.Fatalf("stamp the first turn: %v", err)
 	}
-	if _, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, claim.RoleImplementer); err != nil || found {
+	if _, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, releasedToken); err != nil || found {
 		t.Fatalf("OpenPodResume after the first turn = %t, %v; want none", found, err)
 	}
 }
@@ -364,10 +391,10 @@ func TestARecordedReleasePointsTheWakeTakenUnderItsMarkAtItself(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if taken, err := store.TakePodWake(ctx, "legion", rootIssue, token, pods.WakeAgentMessage, when, 0); err != nil || !taken {
+		if taken, err := store.TakePodWake(ctx, "legion", rootIssue, token, role, pods.WakeAgentMessage, when, 0); err != nil || !taken {
 			t.Fatalf("take the %s's wake = %t, %v; want it taken", role, taken, err)
 		}
-		id, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, role)
+		id, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, token)
 		if err != nil || !found {
 			t.Fatalf("the %s's open resume = %t, %v; want the one its wake recorded", role, found, err)
 		}
@@ -434,7 +461,7 @@ func TestClosingAResumeWritesNoFirstTurnAndFreesTheRole(t *testing.T) {
 		Generation: 1, Roles: []string{"implementer"}, At: at.Add(-time.Hour)}); err != nil {
 		t.Fatalf("record the release: %v", err)
 	}
-	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, pods.WakeDelivery, at, 0); err != nil || !taken {
+	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeDelivery, at, 0); err != nil || !taken {
 		t.Fatalf("TakePodWake = %t, %v; want the wake taken", taken, err)
 	}
 
@@ -442,10 +469,10 @@ func TestClosingAResumeWritesNoFirstTurnAndFreesTheRole(t *testing.T) {
 		return CloseOpenResumes(ctx, tx, "legion", rootIssue)
 	})
 
-	if _, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, claim.RoleImplementer); err != nil || found {
+	if _, _, found, err := store.OpenPodResume(ctx, "legion", rootIssue, releasedToken); err != nil || found {
 		t.Fatalf("OpenPodResume after the close = %t, %v; want none", found, err)
 	}
-	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, pods.WakeBackstop, at.Add(time.Hour), 0); err != nil || !taken {
+	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeBackstop, at.Add(time.Hour), 0); err != nil || !taken {
 		t.Fatalf("the wake after the close = %t, %v; want it taken: the closed resume holds nothing back", taken, err)
 	}
 	records, err := store.PodReleaseRecords(ctx, "legion", at.Add(-2*time.Hour))
@@ -486,11 +513,11 @@ func TestAWakeCancelsTheWokenRolesBackstopAlone(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-			Role: role, DueAt: at.Add(time.Hour)}); err != nil {
+			Role: role, ArmedAt: at, DueAt: at.Add(time.Hour)}); err != nil {
 			t.Fatalf("arm the %s backstop: %v", role, err)
 		}
 	}
-	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, pods.WakeRoleMessage, at, 0); err != nil || !taken {
+	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeRoleMessage, at, 0); err != nil || !taken {
 		t.Fatalf("TakePodWake = %t, %v; want the implementer's wake taken", taken, err)
 	}
 

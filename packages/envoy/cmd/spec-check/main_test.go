@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/specgraph/testdata/** fixture joins ../../internal/dispatch/specgraph/testdata, which TestTheBuiltBinary lists and its built binary reads
-
 import (
 	"encoding/json"
 	"errors"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
@@ -68,6 +67,14 @@ func TestTheBuiltBinary(t *testing.T) {
 		return "spec-check: " + dir + ": 3 statements, 4 checks, 2 components, 1 interface, 1 term; the tree is valid\n"
 	}
 
+	// The fill of a directory runs first and in the slot of TestTheBuiltBinary, not as a parallel
+	// subtest: its 80 processes in series make it the longest subtest of the package, and a parallel
+	// subtest waits for a slot behind each parallel test that asked for one before it, the seeds of
+	// TestPrintKeepsTheInvariant among them, so it ran last and the package waited on it alone. The
+	// subtests below start when it ends.
+	t.Run("print keeps each file within the bound as it fills a directory", func(t *testing.T) {
+		testFormFill(t, binary)
+	})
 	t.Run("tree names each planted fault with its file, line, node and rule", func(t *testing.T) {
 		t.Parallel()
 		entries, err := os.ReadDir(fixture(t, "trees"))
@@ -475,14 +482,11 @@ func expect(t *testing.T, got, want result) {
 }
 
 // fixture is the absolute path of internal/dispatch/specgraph/testdata/<parts>, the fixture trees
-// specgraph's own tests read.
+// specgraph's own tests read: the checkout's copy, since under Bazel each file of the runfiles
+// tree is a link, which the importer passes over as no spec file.
 func fixture(t *testing.T, parts ...string) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join(append([]string{"..", "..", "internal", "dispatch", "specgraph", "testdata"}, parts...)...))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join(append([]string{"..", "..", "internal", "dispatch", "specgraph", "testdata"}, parts...)...))
 }
 
 // readDir reads each file directly in dir, by name, as specgraph.Parse takes them.

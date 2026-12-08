@@ -1,3 +1,5 @@
+/** @stack real margin comment on the live document, plus the fake registry; lands on the live view,
+ *  whose frames come from the relay; a registry change after load must reach the open page */
 import {
   agentIn,
   expectAgent,

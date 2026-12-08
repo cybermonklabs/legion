@@ -665,6 +665,22 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	}
 }
 
+// A create at more copies than the cluster has servers fails the start, and the error names the
+// replica setting, as a refused raise to the same count does (TestARefusedRaiseNamesTheReplicaSetting).
+func TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(5))
+	if err == nil {
+		client.Close()
+		t.Fatal("a start created the stream at five copies on three servers")
+	}
+	var apiErr *nats.APIError
+	if !strings.HasPrefix(err.Error(), ReplicasEnvVar+"=5: ") || !errors.As(err, &apiErr) {
+		t.Fatalf("start error = %q, want the server's refusal naming %s=5", err, ReplicasEnvVar)
+	}
+}
+
 // A server's refusal of the stream names each setting the refused create or update carried, with
 // its value, and wraps the server's error (single server). A single nats-server v2.15.1 refuses a
 // create at more than one copy but takes an update to more, recording the count while it holds one
@@ -792,7 +808,7 @@ func TestOwnedStreamRaisesTheConsumerCapWhereItBindsAndKeepsAHigherDeployedOne(t
 		version  string
 		want     int
 	}{
-		{"a stream with no cap, which the server answers as -1, on the hub's 2.15.1", -1, "2.15.1", streamMaxConsumers},
+		{"a stream with no cap, which the server answers as -1, on the VM hub's 2.15.1", -1, "2.15.1", streamMaxConsumers},
 		{"the same stream on 2.10.29, which caps no stream that sets none", -1, "2.10.29", -1},
 		{"a stream whose cap is 0, which the server reads as none too, on 2.15.1", 0, "2.15.1", streamMaxConsumers},
 		{"a stream whose cap is 0 on 2.10.29", 0, "2.10.29", 0},

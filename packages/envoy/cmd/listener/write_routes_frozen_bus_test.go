@@ -8,35 +8,34 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-// writeRoutesWithin is how long a write route may take to answer a bus that stopped answering: its
-// sendRequestBudget (3.5 s) and a margin, inside the HTTP client's 5 s attempt.
-const writeRoutesWithin = 4 * time.Second
 
 // writeRouteRig is a listener's stores and /v1 routes on a bus reached through the relay
 // TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget freezes.
 type writeRouteRig struct {
-	relay    *listenerRelay
-	registry *store.Registry
-	sessions *session.SessionRegistry
-	mux      *http.ServeMux
+	relay     *listenerRelay
+	registry  *store.Registry
+	sessions  *session.SessionRegistry
+	consumers *sessionDelivery
+	mux       *http.ServeMux
 }
 
-func newWriteRouteRig(t *testing.T) *writeRouteRig {
+func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	t.Helper()
 	relay := startListenerRelay(t, testnats.URL(t))
 	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
@@ -44,20 +43,49 @@ func newWriteRouteRig(t *testing.T) *writeRouteRig {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("open the interest registry: %v", err)
-	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
+	stores := openStampRig(t, client)
 	mux := http.NewServeMux()
 	// The session consumers connect to the server directly, not through the relay: the freeze
 	// under test is the store's, and a registration reaches the store only once it has its
 	// consumer.
-	registerV1Routes(mux, withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}), "test-machine", logging.New("test"))
-	return &writeRouteRig{relay: relay, registry: registry, sessions: sessions, mux: mux}
+	consumers := setupSessionConsumers(t, client)
+	consumers.clock = clk
+	registerV1Routes(mux, withRoleClaimDrain(t, &listenerDeps{
+		client: client, registry: stores.registry, sessions: stores.sessions, consumers: consumers, clock: clk,
+	}), "test-machine", logging.New("test"))
+	return &writeRouteRig{relay: relay, registry: stores.registry, sessions: stores.sessions, consumers: consumers, mux: mux}
+}
+
+// observedSessionLeaderRead delegates to the real bucket through the frozen relay.
+// That read can make its own deadline when it receives no deadline from the route.
+// The 503 alone cannot distinguish those two DeadlineExceeded errors.
+type observedSessionLeaderRead struct {
+	nats.KeyValue
+	leader  bus.KeyValue
+	key     string
+	started chan<- context.Context
+}
+
+func (kv observedSessionLeaderRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if key == kv.key {
+		select {
+		case kv.started <- ctx:
+		default:
+		}
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+// observeSessionLeaderRead returns the context of a leader read of key through sessions' bucket
+// handle as that read starts; a read that starts while an earlier one is still unread is not
+// reported. delivery is as swapSessionHandle takes it.
+func observeSessionLeaderRead(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, key string) <-chan context.Context {
+	t.Helper()
+	started := make(chan context.Context, 1)
+	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(observedSessionLeaderRead{old.Legacy(), old, key, started}, old.WatchHandle(), old.Streams())
+	})
+	return started
 }
 
 func (rig *writeRouteRig) register(t *testing.T, ids ...string) {
@@ -72,30 +100,80 @@ func (rig *writeRouteRig) register(t *testing.T, ids ...string) {
 	}
 }
 
-func (rig *writeRouteRig) serve(method, path, body string) (*httptest.ResponseRecorder, time.Duration) {
-	recorder := httptest.NewRecorder()
-	started := time.Now()
-	rig.mux.ServeHTTP(recorder, httptest.NewRequest(method, path, strings.NewReader(body)))
-	return recorder, time.Since(started)
-}
-
-// wantWriteBusUnansweredWithin asserts the named 503 with Retry-After: 1 (wantWriteBusUnanswered),
-// answered inside writeRoutesWithin.
-func wantWriteBusUnansweredWithin(t *testing.T, route string, recorder *httptest.ResponseRecorder, elapsed time.Duration) {
+func (rig *writeRouteRig) answer(t *testing.T, method, path, body string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	if elapsed >= writeRoutesWithin {
-		t.Fatalf("%s answered after %s (status %d, body %s), want inside %s - a bus that stopped answering must be refused inside the caller's 5 s attempt, not left to its timeout",
-			route, elapsed, recorder.Code, recorder.Body.String(), writeRoutesWithin)
-	}
-	wantWriteBusUnanswered(t, route, recorder)
-	t.Logf("%s with the bus silent: answered in %s", route, elapsed)
+	return routeAnswer(t, rig.mux.ServeHTTP, httptest.NewRequest(method, path, strings.NewReader(body)))
 }
 
-// wantWriteBusUnanswered asserts the named 503 with Retry-After: 1.
-func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.ResponseRecorder) {
+// startBudgetAnswer records when the handler writes its response, not when the test reads it.
+func startBudgetAnswer(fake *clocktest.Fake, handler http.HandlerFunc, req *http.Request) <-chan *roleBudgetResponse {
+	answered := make(chan *roleBudgetResponse, 1)
+	go func() {
+		recorder := &roleBudgetResponse{ResponseRecorder: httptest.NewRecorder(), now: fake.Now}
+		handler.ServeHTTP(recorder, req)
+		answered <- recorder
+	}()
+	return answered
+}
+
+func markBeforeBudget(t *testing.T, fake *clocktest.Fake, what string, deadline time.Time) {
+	t.Helper()
+	before := deadline.Add(-time.Nanosecond)
+	marker := fake.After(before.Sub(fake.Now()))
+	fake.Set(before)
+	testwait.Receive(t, "the marker just before "+what+" expires", marker)
+}
+
+func wantAnswerAtBudget(t *testing.T, what string, deadline time.Time, answer *roleBudgetResponse) {
+	t.Helper()
+	if !answer.writtenAt.Equal(deadline) {
+		t.Fatalf("%s wrote status %d at %s, want %s: %s", what, answer.Code, answer.writtenAt, deadline, answer.Body)
+	}
+}
+
+// Expire only after the relay has swallowed this request's bus call.
+func expireFrozenRoute(t *testing.T, fake *clocktest.Fake, relay *listenerRelay, route string, deadline time.Time) {
+	t.Helper()
+	fake.AwaitArmedAt(t, route+" budget", deadline)
+	testwait.Receive(t, "the relay to swallow the bus call for "+route, relay.swallowed)
+	fake.Set(deadline)
+}
+
+// The caller has no deadline. Cancel it only after the fake has ended the route's
+// budget. Expiry reaches a correctly bounded store call first, so its error is
+// DeadlineExceeded. A call on the caller's context gets Canceled instead. Where
+// JetStream can return DeadlineExceeded itself, the row also checks the source.
+func answerFrozenRouteAtBudget(t *testing.T, fake *clocktest.Fake, relay *listenerRelay, handler http.HandlerFunc, req *http.Request, budget time.Duration, alsoArmed ...time.Time) string {
+	t.Helper()
+	route := req.Method + " " + req.URL.Path
+	// Keep the original 4 s ceiling without measuring any wall-clock time.
+	if limit := min(4*time.Second, contracts.ListenerCallTimeout); budget <= 0 || budget >= limit {
+		t.Fatalf("%s budget = %s, want a positive budget below %s", route, budget, limit)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	deadline := fake.Now().Add(budget)
+	answered := startBudgetAnswer(fake, handler, req.WithContext(ctx))
+	for _, at := range alsoArmed {
+		fake.AwaitArmedAt(t, route+" request budget", at)
+	}
+	expireFrozenRoute(t, fake, relay, route, deadline)
+	cancel()
+	answer := testwait.Receive(t, route+" to refuse the silent bus at its budget", answered)
+	wantAnswerAtBudget(t, route, deadline, answer)
+	refusal := wantWriteBusUnanswered(t, route+" with the bus silent", answer.ResponseRecorder)
+	if !strings.HasSuffix(refusal, ": "+context.DeadlineExceeded.Error()) {
+		t.Fatalf("%s refusal = %q, want the route's deadline (%s) to end the frozen store call", route, refusal, context.DeadlineExceeded)
+	}
+	return refusal
+}
+
+// wantWriteBusUnanswered asserts the named 503 with Retry-After: 1. route names the request and
+// the outage it met.
+func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.ResponseRecorder) string {
 	t.Helper()
 	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("%s with the bus silent: status %d, body %s; want 503", route, recorder.Code, recorder.Body.String())
+		t.Fatalf("%s: status %d, body %s; want 503", route, recorder.Code, recorder.Body.String())
 	}
 	var refusal listenerwire.APIError
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
@@ -107,12 +185,10 @@ func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.Respo
 	if got := recorder.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("Retry-After = %q, want 1", got)
 	}
-	t.Logf("%s with the bus silent: 503 once its budget was spent: %s", route, refusal.Error)
+	t.Logf("%s: 503: %s", route, refusal.Error)
+	return refusal.Error
 }
 
-// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
-// waits for: each answer inside 4 s, from a route whose budget is 3.5 s (writeRoutesWithin).
-//
 // Every /v1 route that writes - subscribe, unsubscribe, DELETE /v1/interests/<session_id>, POST
 // /v1/roles/set and DELETE /v1/sessions/<session_id> - does its store work within
 // sendRequestBudget of the request's own context. nats.go's KV reads and writes take no context
@@ -125,34 +201,17 @@ func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.Respo
 // is cached, so the plan or the unsubscribe's first read is answered from memory and the write's
 // own work is what meets the silent bus - the row read a registration's compare-and-swap is built
 // from and fenced on (store.Registry.UpsertPlanned), and the unsubscribe's write itself. POST
-// /v1/roles/set's first bucket call is the read the claimant's registration write is built from
-// (store.Registry.UpsertWithin), and DELETE /v1/sessions/<session_id>'s the session bucket's
-// read-then-delete. The negative control is each route asked before the freeze, on the same rig,
-// for a session of its own: each is served.
+// /v1/roles/set first reads the claimant's session from the bucket, and DELETE
+// /v1/sessions/<session_id> reads before it deletes. Each row controls for a bad request by
+// serving the same route before the freeze for a session of its own.
 func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.T) {
-	// Not parallel: it requires each 503 within writeRoutesWithin (4 s), 0.5 s past
-	// sendRequestBudget (3.5 s) (wantWriteBusUnanswered).
+	t.Parallel()
 	const (
-		topic         = "notifications.team.write-routes"
-		otherTopic    = "notifications.team.write-routes-other"
-		control       = "ses_write_routes_control"
-		controlLeaver = "ses_write_routes_control_leaving"
-		subscriber    = "ses_write_routes_subscriber_with_no_record"
-		unsubscriber  = "ses_write_routes_unsubscriber_with_no_record"
-		removed       = "ses_write_routes_removed_with_no_record"
-		cachedSub     = "ses_write_routes_cached_subscriber"
-		cachedUnsub   = "ses_write_routes_cached_unsubscriber"
-		claimant      = "ses_write_routes_claimant"
-		leaver        = "ses_write_routes_leaving"
+		topic      = "notifications.team.write-routes"
+		otherTopic = "notifications.team.write-routes-other"
+		control    = "ses_write_routes_control"
+		target     = "ses_write_routes_frozen"
 	)
-	rig := newWriteRouteRig(t)
-	rig.register(t, control, controlLeaver, claimant, leaver)
-	for _, id := range []string{cachedSub, cachedUnsub} {
-		if _, err := rig.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/test/" + id},
-			[]string{contracts.LegacyAgentSubject(id), topic, otherTopic}); err != nil {
-			t.Fatalf("write %s's interest record: %v", id, err)
-		}
-	}
 	subscribe := func(id, topic string) string {
 		return `{"session_id":"` + id + `","topics":["` + topic + `"],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"e"}}`
 	}
@@ -160,101 +219,164 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 		return `{"session_id":"` + id + `","topics":["` + topic + `"]}`
 	}
 
-	// The control: with the bus answering, every route is served.
-	for _, request := range []struct {
-		method, path, body string
-		want               int
-	}{
-		{http.MethodPost, "/v1/interests/subscribe", subscribe(control, topic), http.StatusOK},
-		{http.MethodPost, "/v1/interests/unsubscribe", unsubscribe(control, topic), http.StatusOK},
-		{http.MethodDelete, "/v1/interests/" + control, "", http.StatusNoContent},
-		{http.MethodPost, "/v1/roles/set", `{"session_id":"` + control + `","role":"write-routes-control"}`, http.StatusOK},
-		{http.MethodDelete, "/v1/sessions/" + controlLeaver, "", http.StatusOK},
-	} {
-		if recorder, _ := rig.serve(request.method, request.path, request.body); recorder.Code != request.want {
-			t.Fatalf("%s %s with the bus answering: status %d, body %s; want %d", request.method, request.path, recorder.Code, recorder.Body.String(), request.want)
-		}
-	}
-	listed, err := rig.registry.List()
-	if err != nil {
-		t.Fatalf("list the interest cache: %v", err)
-	}
-	var cachedIDs []string
-	for _, item := range listed {
-		cachedIDs = append(cachedIDs, item.SessionID)
-	}
-	for _, id := range []string{subscriber, unsubscriber, removed} {
-		if slices.Contains(cachedIDs, id) {
-			t.Fatalf("the interest cache holds %s (%v), want it read from the bucket", id, cachedIDs)
-		}
-	}
-	for _, id := range []string{cachedSub, cachedUnsub} {
-		if !slices.Contains(cachedIDs, id) {
-			t.Fatalf("the interest cache does not hold %s (%v): its write would not be what meets the silent bus", id, cachedIDs)
-		}
-	}
-
-	// The next protocol line the client writes arms the swallow; every byte after it is discarded
-	// and the connection stays open, so the client still reports itself connected.
-	rig.relay.arm("\r\n", 1)
-
+	interest := func(id string) string { return "/v1/interests/" + id }
+	sessionPath := func(id string) string { return "/v1/sessions/" + id }
+	claim := func(id string) string { return `{"session_id":"` + id + `","role":"write-routes"}` }
 	t.Run("frozen", func(t *testing.T) {
-		for _, request := range []struct {
-			name, method, path, body string
+		for _, row := range []struct {
+			name, method string
+			path, body   func(string) string
+			want         int
+			registered   bool
+			cached       bool
 		}{
-			{"subscribe", http.MethodPost, "/v1/interests/subscribe", subscribe(subscriber, topic)},
-			{"subscribe a cached session", http.MethodPost, "/v1/interests/subscribe", subscribe(cachedSub, "notifications.team.write-routes-new")},
-			{"unsubscribe", http.MethodPost, "/v1/interests/unsubscribe", unsubscribe(unsubscriber, topic)},
-			{"unsubscribe a cached session", http.MethodPost, "/v1/interests/unsubscribe", unsubscribe(cachedUnsub, otherTopic)},
-			{"delete interests", http.MethodDelete, "/v1/interests/" + removed, ""},
-			{"claim a role", http.MethodPost, "/v1/roles/set", `{"session_id":"` + claimant + `","role":"write-routes"}`},
-			{"delete a session", http.MethodDelete, "/v1/sessions/" + leaver, ""},
+			{"subscribe", http.MethodPost, func(string) string { return "/v1/interests/subscribe" }, func(id string) string { return subscribe(id, topic) }, http.StatusOK, false, false},
+			{"subscribe a cached session", http.MethodPost, func(string) string { return "/v1/interests/subscribe" }, func(id string) string { return subscribe(id, "notifications.team.write-routes-new") }, http.StatusOK, false, true},
+			{"unsubscribe", http.MethodPost, func(string) string { return "/v1/interests/unsubscribe" }, func(id string) string { return unsubscribe(id, topic) }, http.StatusOK, false, false},
+			{"unsubscribe a cached session", http.MethodPost, func(string) string { return "/v1/interests/unsubscribe" }, func(id string) string { return unsubscribe(id, otherTopic) }, http.StatusOK, false, true},
+			{"delete interests", http.MethodDelete, interest, func(string) string { return "" }, http.StatusNoContent, false, false},
+			{"claim a role", http.MethodPost, func(string) string { return "/v1/roles/set" }, claim, http.StatusOK, true, false},
+			{"delete a session", http.MethodDelete, sessionPath, func(string) string { return "" }, http.StatusOK, true, false},
 		} {
-			t.Run(request.name, func(t *testing.T) {
+			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				recorder, elapsed := rig.serve(request.method, request.path, request.body)
-				wantWriteBusUnansweredWithin(t, request.method+" "+request.path, recorder, elapsed)
+				fake := clocktest.New(time.Unix(0, 0))
+				rig := newWriteRouteRig(t, fake)
+				rig.register(t, control)
+				if row.registered {
+					rig.register(t, target)
+				}
+				seed := func(id string) {
+					t.Helper()
+					if _, err := rig.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/test/" + id},
+						[]string{contracts.LegacyAgentSubject(id), topic, otherTopic}); err != nil {
+						t.Fatalf("write %s's interest record: %v", id, err)
+					}
+				}
+				seed(control)
+				if row.cached {
+					seed(target)
+				}
+				// Install the observer before the control, whose consumer delete reads the
+				// bucket in the background after the handler answers.
+				var leaderRead <-chan context.Context
+				if row.method == http.MethodDelete && row.path(target) == sessionPath(target) {
+					leaderRead = observeSessionLeaderRead(t, rig.consumers, rig.sessions, target)
+				}
+				if recorder := testwait.Receive(t, "the control "+row.name+" to answer", rig.answer(t, row.method, row.path(control), row.body(control))); recorder.Code != row.want {
+					t.Fatalf("%s %s with the bus answering: status %d, body %s; want %d", row.method, row.path(control), recorder.Code, recorder.Body.String(), row.want)
+				}
+				if _, cached := rig.registry.Cached(target); cached != row.cached {
+					t.Fatalf("%s's interest record cached = %t, want %t", target, cached, row.cached)
+				}
+				// The control DELETE of a session answers before its consumer delete runs
+				// (deleteAfterAnswer), and that delete's calls go through the relay with a bound
+				// on fake, so one still running at the freeze would stall until the rig's cleanup
+				// waits it out (awaitConsumerDeletesAtEnd). It ends here, on the bus that answers.
+				awaitConsumerDeletes(t, rig.consumers, "the relay freezes")
+
+				rig.relay.arm(target, 1)
+				req := httptest.NewRequest(row.method, row.path(target), strings.NewReader(row.body(target)))
+				answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, req, sendRequestBudget)
+				if leaderRead != nil {
+					readCtx := testwait.Receive(t, "the frozen session leader read's context", leaderRead)
+					if err := readCtx.Err(); err != context.DeadlineExceeded {
+						t.Fatalf("the frozen session leader read's context ended with %v, want the route's deadline (%v), not the leader read's own wait", err, context.DeadlineExceeded)
+					}
+				}
 			})
 		}
 	})
 }
 
-// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
-// waits for: each answer inside 4 s, from a route whose budget is 3.5 s (writeRoutesWithin).
-//
 // POST /v1/roles/set's claim (store.Registry.SetRoleWithPrevious) and a soft claim's read of the
 // role's holder are role-bucket calls the claimant's registration write does not reach, so each
 // is frozen on its own here: the relay passes everything up to the first protocol line naming the
 // role bucket and swallows that line and every one after it. For the claim's read that is the
 // direct get of the claim, published to $JS.API.DIRECT.GET; for the claim's write it is the
-// hard claim's unconditional publish of the claim to its own subject, which nats.go sends after
+// hard claim's conditional publish of the claim to its own subject, which nats.go sends after
 // the read and the claimant's interest write have answered, so the write itself is what meets the
 // silent bus, and the rollback that follows a write that did not answer must not take the request
 // past its budget either. The negative control is a hard claim of another role
 // (role-store-control) by the same claimant on the same rig before the freeze: it is served.
 func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.T) {
-	// Not parallel: it requires each 503 within writeRoutesWithin (4 s), 0.5 s past
-	// sendRequestBudget (3.5 s) (wantWriteBusUnanswered).
-	const claimant = "ses_role_store_claimant"
+	t.Parallel()
+	const (
+		claimant     = "ses_role_store_claimant"
+		path         = "/v1/roles/set"
+		callerBudget = 500 * time.Millisecond
+		writeTrigger = "PUB $KV." + bus.RoleClaimBucket + ".role-store-write"
+		writeBody    = `{"session_id":"` + claimant + `","role":"role-store-write"}`
+		route        = "POST " + path
+	)
+	newRig := func(t *testing.T, clk clock.Clock) *writeRouteRig {
+		t.Helper()
+		rig := newWriteRouteRig(t, clk)
+		rig.register(t, claimant)
+		if recorder := testwait.Receive(t, "the control role claim to answer", rig.answer(t, http.MethodPost, path, `{"session_id":"`+claimant+`","role":"role-store-control"}`)); recorder.Code != http.StatusOK {
+			t.Fatalf("POST /v1/roles/set with the bus answering: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
+		}
+		return rig
+	}
 	for _, freeze := range []struct {
 		name, trigger, body string
+		callerEndsWrite     bool
 	}{
-		{"the claim's read", "KV_" + bus.RoleClaimBucket, `{"session_id":"` + claimant + `","role":"role-store-read"}`},
-		{"a soft claim's read", "KV_" + bus.RoleClaimBucket, `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`},
-		{"the claim's write", "PUB $KV." + bus.RoleClaimBucket + ".", `{"session_id":"` + claimant + `","role":"role-store-write"}`},
+		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false},
+		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, false},
+		{"the claim's write", writeTrigger, writeBody, true},
 	} {
 		t.Run(freeze.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newWriteRouteRig(t)
-			rig.register(t, claimant)
-			if recorder, _ := rig.serve(http.MethodPost, "/v1/roles/set", `{"session_id":"`+claimant+`","role":"role-store-control"}`); recorder.Code != http.StatusOK {
-				t.Fatalf("POST /v1/roles/set with the bus answering: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
+			fake := clocktest.New(time.Unix(0, 0))
+			var clk clock.Clock = fake
+			if freeze.callerEndsWrite {
+				// The store's claimCleanupContext detaches cancellation and uses a wall-clock
+				// timer at the caller's deadline (or claimCleanupWindow without a deadline).
+				// The 500 ms deadline is allowed because every placement gives the same named 503.
+				// The caller may expire before the write. Check the response first and log
+				// whether the relay swallowed the write without waiting for that event.
+				clk = clock.Real()
 			}
+			rig := newRig(t, clk)
 			rig.relay.arm(freeze.trigger, 1)
-			recorder, elapsed := rig.serve(http.MethodPost, "/v1/roles/set", freeze.body)
-			wantWriteBusUnansweredWithin(t, "POST /v1/roles/set", recorder, elapsed)
+			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
+			if !freeze.callerEndsWrite {
+				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
+				// A JetStream timeout lacks the store's diagnostic for abandoning the claim read.
+				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
+				if !strings.HasSuffix(refusal, want) {
+					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+				}
+				return
+			}
+			answered := routeAnswer(t, func(w http.ResponseWriter, r *http.Request) {
+				ctx, cancel := clock.WithShownTimeout(clk, r.Context(), callerBudget)
+				defer cancel()
+				rig.mux.ServeHTTP(w, r.WithContext(ctx))
+			}, request)
+			recorder := testwait.Receive(t, "the hard claim to refuse the unanswered role store", answered)
+			wantWriteBusUnanswered(t, route+" with the role store silent", recorder)
+			select {
+			case <-rig.relay.swallowed:
+				t.Logf("%s: the relay swallowed the write", freeze.name)
+			default:
+				t.Logf("%s: the caller deadline expired before the relay reported swallowing the write", freeze.name)
+			}
 		})
 	}
+	t.Run("the claim's write, with the caller's deadline gone before it", func(t *testing.T) {
+		t.Parallel()
+		rig := newRig(t, clock.Real())
+		rig.relay.arm(writeTrigger, 1)
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(writeBody))
+		answered := routeAnswer(t, func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithDeadline(r.Context(), time.Unix(0, 0))
+			defer cancel()
+			rig.mux.ServeHTTP(w, r.WithContext(ctx))
+		}, request)
+		wantWriteBusUnanswered(t, route+" with the role store silent", testwait.Receive(t, "the claim with an already expired caller deadline to answer", answered))
+	})
 }
 
 // store.Registry.SetRoleWithPrevious joins a claim that lost its conditional write

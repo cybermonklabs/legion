@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,12 +8,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // healthzRoleViewRig is a listener's /healthz over a live bus, a complete role claim view and a
@@ -24,22 +24,21 @@ func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]
 	t.Helper()
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	ctx := testwait.Context(t)
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	readyCtx, readyCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer readyCancel()
-	if err := registry.WaitForCacheReady(readyCtx); err != nil {
+	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
-	if err := sessions.WaitForCacheReady(readyCtx); err != nil {
+	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
 	var state atomic.Pointer[listenerDeps]
@@ -108,7 +107,9 @@ func TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete(t *tes
 	const consumer = "listener-healthz-role-view-durable"
 	get, registry, client := healthzRoleViewRig(t, consumer)
 	breakRoleClaimView(t, registry)
-	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	if err := client.JS().DeleteConsumer(bus.Stream, consumer, natsgo.Context(ctx)); err != nil {
 		t.Fatalf("delete the durable: %v", err)
 	}
 

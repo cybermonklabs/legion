@@ -65,6 +65,9 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 
 - `scripts/e2e/`: the end-to-end tests; `scripts/e2e/README.md` says how each one runs.
 
+- `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
+  `tools/moves/README.md` says how to make a move and how to carry a branch.
+
 - `.github/workflows/ci.yaml`: the CI router; its header says how a job joins it.
 
 ## Pull requests and merging
@@ -76,9 +79,8 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 - This repository is public: no name of the private infrastructure it deploys into (a hostname, tailnet machine, account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
   Use placeholders (`<name>.internal.example`, `<name>.<tailnet>.ts.net`, `example/<service>/<name>`), and make a value a live script needs a required input.
 
-- Name neither the repository Legion is deployed from, nor the company that runs it, nor its Dispatch keys:
-  write "the deployment repository" and a neutral key such as `ACME`.
-  Legion's own names and `LEGION-<n>` keys are fine.
+- A comment, a document or a commit message says what the code does and why.
+  It quotes no Dispatch issue and keeps no history of incidents.
 
 - A skill, a role prompt and an `AGENTS.md` name no person: write "a person", "the operator" or "the human".
   A login or a path that holds a name is fine.
@@ -88,6 +90,8 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 
 - Guides keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a guide and fixes it.
   Add an item next to the one it belongs with, so two pull requests that edit one guide do not conflict.
+
+- After you add, move or delete a Go file or package, or change a Go file's imports, run `bazel run //:gazelle` from the repository root and commit the `BUILD.bazel` files it writes: the `lint` job refuses a `BUILD.bazel` that is not the one Gazelle writes (`docs/testing.md`).
 
 - Version control is jj (Jujutsu).
 

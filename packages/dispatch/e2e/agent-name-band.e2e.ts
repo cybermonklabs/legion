@@ -1,3 +1,7 @@
+/** @stack real writes the session's two replies, one carrying a title and one carrying none, and
+ *  then reads the name the server resolves from them (`delivery.ResolveSessionTitles`); the fake
+ *  registry must drop the session before the page loads, or the roster names it and the read proves
+ *  nothing */
 import { expect, test } from "@playwright/test";
 
 import { type FakeSession, setLiveSessions, setSessionLive } from "./agents";

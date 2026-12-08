@@ -49,10 +49,11 @@ export function answerSends(): SendAnswers {
   const real = api.send.bind(api);
   const spy = spyOn(api, "send").mockImplementation(((
     request: WriteRequest,
-    bounds: WriteBounds
+    bounds: WriteBounds,
+    timingRoute?: Parameters<typeof api.send>[2]
   ) => {
     const answer = answers.get(request);
-    if (answer === undefined) return real(request, bounds);
+    if (answer === undefined) return real(request, bounds, timingRoute);
     calls.push(request);
     bounds.sent?.(request);
     return answer(bounds);
@@ -114,7 +115,8 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
     const real = api.send.bind(api);
     const spy = spyOn(api, "send").mockImplementation(((
       request: WriteRequest,
-      bounds: WriteBounds
+      bounds: WriteBounds,
+      timingRoute?: Parameters<typeof api.send>[2]
     ) => {
       for (const { answer: answered, method: on, path: at } of routes) {
         const matched = request.method === on ? at.exec(request.path) : null;
@@ -122,7 +124,7 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
         bounds.sent?.(request);
         return answered(...matched.slice(1).map(decodeURIComponent), request.body, bounds);
       }
-      return real(request, bounds);
+      return real(request, bounds, timingRoute);
     }) as typeof api.send);
     routing = { restore: () => spy.mockRestore() };
   }
@@ -160,6 +162,17 @@ export const PRIORITY_DESCRIPTION_CHANGED = new ApiError(409, {
   code: "PRIORITY_CHANGED",
   error: "the description was written meanwhile",
 });
+
+/** Whether a priority write's `expected` for one attribute - the text its edit began from, or a
+ *  list of the texts it may go over - names `stored`, so Dispatch takes it (`expectedValues` in
+ *  envoy's `internal/dispatch/api/priorities.go`). A stand-in for Dispatch refuses one that does
+ *  not with `PRIORITY_TITLE_CHANGED` or `PRIORITY_DESCRIPTION_CHANGED`. */
+export function namesStored(
+  expected: string | readonly string[] | null | undefined,
+  stored: string
+): boolean {
+  return Array.isArray(expected) ? expected.includes(stored) : expected === stored;
+}
 
 /** `PUT /api/v1/me/issues/{key}/state` (`issueStateRequest`). */
 export const answerIssueStates = () =>

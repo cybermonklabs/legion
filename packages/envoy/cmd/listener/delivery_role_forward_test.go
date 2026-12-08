@@ -6,12 +6,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// The role lane forwards an envelope to its holder with StartRequestStoredTo, under
+// The role lane forwards an envelope to its holder with StartRequestStoredWithin, under
 // contracts.RoleForwardDedupePrefix and the envelope's own dedupe key, to the holder's agent
 // subject, which the stream captures, and chooses the forward's MsgId from the envelope before the
 // prefix is added (roleForward.msgID). A forward of an envelope whose key names its event -
@@ -51,7 +52,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 				t.Fatalf("claim the role: %v", err)
 			}
 			subject := contracts.LegacyAgentSubject(tc.holder)
-			forwardThrough := startRoleForward(harness.client)
+			forwardThrough := startRoleForward(harness.client, clock.Real())
 
 			for index, item := range tc.sends {
 				cfg := harness.config

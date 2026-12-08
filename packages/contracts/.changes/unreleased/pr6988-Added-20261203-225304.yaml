@@ -1,0 +1,5 @@
+kind: Added
+body: Defines the optional shell-input session capability in the agent capability list. It is not a message delivery mode.
+time: 2026-12-03T22:53:04.759033489Z
+custom:
+    Issue: pr6988

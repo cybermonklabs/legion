@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // senderLimit is the operator's limit: perMinute messages a minute for each agent session, burst
@@ -100,17 +101,23 @@ func describeSenderLimit(l *senderLimit) string {
 //
 // The sender is the session a secrets-broker token proved, else the request's trimmed
 // source_session: sessionNotBound has already refused a body that names a session the token does
-// not, so a token's session is the sender whether the body names it or not. Two messages are not
-// counted, and both answer nil and nil, as no limit does. One is a message with no sender, which is
-// how the Legion daemon sends its notices (packages/daemon/internal/notify). The other is a message
-// whose source is not agent (contracts.MessageEnvelope writes agent for an absent one), whatever
-// credential the request presented: a secrets-broker token names the sender and does not make the
-// message count. Such a message is another system's delivery, Dispatch's or Envoy's own among
-// them, or a request its caller wrote itself. The Envoy tools send the source agent and give an
-// agent no argument for it, so the limit counts each of their messages that has a sender and is
+// not, so a token's session is the sender whether the body names it or not. Three messages are not
+// counted, and each answers nil and nil, as no limit does. One is a message with no sender, which is
+// how the Legion daemon sends its notices (packages/daemon/internal/notify) under its bearer. One is
+// a message under a Legion daemon's own broker token (daemonCaller): the same notices, whose sender
+// the token would otherwise name, and which the operator's limit on each agent session would
+// otherwise hold back, the daemon's whole outbox counted as one session's sends. The other is a
+// message whose source is not agent (contracts.MessageEnvelope writes agent for an absent one),
+// whatever credential the request presented: a secrets-broker token names the sender and does not
+// make the message count. Such a message is another system's delivery, Dispatch's or Envoy's own
+// among them, or a request its caller wrote itself. The Envoy tools send the source agent and give
+// an agent no argument for it, so the limit counts each of their messages that has a sender and is
 // not a security boundary.
 func (l *senderLimit) take(r *http.Request, item contracts.Envelope) (*senderCharge, *senderRefusal) {
 	if l == nil || item.Source != "agent" {
+		return nil, nil
+	}
+	if daemonCaller(r) {
 		return nil, nil
 	}
 	sender := strings.TrimSpace(item.SourceSession)
@@ -151,12 +158,16 @@ func (l *senderLimit) admit(w http.ResponseWriter, r *http.Request, record *requ
 }
 
 // senderCharge is one message's take from its sender's count (senderLimit.take). The route marks
-// it as it goes, with two marks that a repeat verdict treats differently. woke marks a wake
-// reported for the message, and forgive, where the stream or the role's kept lane answers that the
-// message repeats one already stored, cancels it: such a repeat costs nothing, also after a wake
-// report. stored marks a message the route stored, may have stored, or answered 504 for, and
-// nothing cancels it, since a repeat verdict after a send that may have stored the message may
-// name that send's own copy. A message the route may have stored is a publish the stream did not
+// it as it goes, with two marks that forgive treats differently. woke marks a wake reported for
+// the message, and forgive cancels it, so the message costs nothing, also after a wake report: a
+// repeat of one already stored that the stream or the role's kept lane answers (published,
+// roleSend.kept, keepRoleSend), a publish the bus refused before it sent anything because the
+// deployed stream does not capture its topic (published, bus.ErrSubjectNotDeployed), and a keep
+// for the role's next holder whose publish no JetStream answered (keepFailed, keepUnanswered).
+// stored marks a message the route stored, may have stored, or answered 504 for, and nothing
+// cancels it, forgive included, since a repeat verdict after a send that may have stored the
+// message may name that send's own copy, and a keep that stored nothing after such a send leaves
+// that copy where it is. A message the route may have stored is a publish the stream did not
 // acknowledge, a duplicate verdict that answers the bus's resend after a closed connection
 // (published), and a role forward that failed with no refusal (sendToRole).
 //
@@ -195,8 +206,11 @@ func (c *senderCharge) stored() {
 	}
 }
 
-// forgive marks the message as a repeat of one already stored, which costs nothing, also after a
-// wake report (woke). It leaves a stored mark standing.
+// forgive marks the message as one that costs nothing, also after a wake report (woke): a repeat
+// of one already stored that the stream or the role's kept lane answers, a publish the bus refused
+// before it sent anything (published, bus.ErrSubjectNotDeployed), and a keep for the role's next
+// holder whose publish no JetStream answered (keepFailed, keepUnanswered). It leaves a stored mark
+// standing, so a message the route stored or may have stored still costs one.
 func (c *senderCharge) forgive() {
 	if c != nil {
 		c.forgiven = true
@@ -204,9 +218,12 @@ func (c *senderCharge) forgive() {
 }
 
 // published marks the charge by the stream's answer to the route's publish of the message
-// (bus.Client.PublishAckWithin, through publishPastInProcess), the one rule the send route and the
-// topic publish share. A role-marked send's keep that failed is charged by it too (keepRoleSend),
-// and so is the publish route's keep the bus refused before it sent anything (roleSend.noHolder).
+// (bus.Client.PublishAckWithin for the send route and bus.Client.PublishAckOn for the topic
+// publish, through publishPastInProcess), the one rule the send route and the topic publish
+// share. A keep for the role's next holder that failed is charged by it too, through keepFailed:
+// every failed keep of a role-marked send (keepRoleSend), and on the publish route only a keep the
+// bus refused before it sent anything or one no JetStream answered (roleSend.noHolder), since
+// every other failed keep there is the 404, whose wake costs one.
 // A publish that may have stored the message (mayHaveStored) costs one whatever the route answers.
 // A publish the bus refused because the deployed stream does not capture a topic this build stores
 // (bus.ErrSubjectNotDeployed) sent nothing and costs nothing, a wake reported for it included: the
@@ -238,6 +255,22 @@ func (c *senderCharge) published(ack bus.StoredAck, err error) {
 	}
 }
 
+// keepFailed marks the charge for a keep for the role's next holder (keepForNextHolder) that
+// failed with err: every failure of a role-marked send's keep (keepRoleSend), and the publish
+// route's keep the bus refused before it sent anything or no JetStream answered
+// (roleSend.noHolder). The keep's publish is charged by the rule every publish is (published):
+// one that may have stored the copy costs one, one the bus refused before it sent anything
+// (bus.ErrSubjectNotDeployed) is forgiven, and any other marks nothing, which leaves the wake
+// reported before the keep to cost one. A publish no JetStream answered (keepUnanswered) stored
+// nothing, so it is forgiven too. A forgiven keep costs nothing, the wake included, unless a
+// stored mark stands (forgive).
+func (c *senderCharge) keepFailed(err error) {
+	c.published(bus.StoredAck{}, err)
+	if keepUnanswered(err) {
+		c.forgive()
+	}
+}
+
 // counted is the sender the message has cost one so far, which the request's log line names, and
 // empty while it costs nothing: a message marked stored costs one, and one a wake was reported for
 // costs one unless it was forgiven.
@@ -266,27 +299,17 @@ type senderRefusal struct {
 	retryAfterSeconds int
 }
 
-// senderRateLimitedAnswer is the 429's body. Error is what the agent reads: each client shows a
-// refusal's error as it is written and does not send the request again on a 429
-// (packages/envoy-client/src/transport.ts sends a request again only on a 5xx or a 408), so the
-// sentence alone tells the agent that its sending is limited, that this message went nowhere, and
-// when to send it again. Reason is the outcome the request's log line records, and not
-// apiauth.go's rate_limited, which refuses a broker token's check rather than a session's sending.
-type senderRateLimitedAnswer struct {
-	Error             string         `json:"error"`
-	Reason            requestOutcome `json:"reason"`
-	RetryAfterSeconds int            `json:"retry_after_seconds"`
-	MessagesPerMinute int            `json:"messages_per_minute"`
-	Burst             int            `json:"burst"`
-}
-
-// answer is the 429 body that names r's limit and wait. Where a value of the sentence is 1 its noun
-// is singular, `1 message a minute` and `after 1 second`; the burst's `<burst> at once` has none.
-func (r *senderRefusal) answer() senderRateLimitedAnswer {
-	return senderRateLimitedAnswer{
+// answer is the 429 body that names r's limit and wait (listenerwire.SenderRateLimited). Its Error
+// is what the agent reads, so the sentence alone says that its sending is limited, that this
+// message went nowhere, and when to send it again; where a value of the sentence is 1 its noun is
+// singular, `1 message a minute` and `after 1 second`, and the burst's `<burst> at once` has none.
+// Its Reason is the outcome the request's log line records, and not apiauth.go's rate_limited,
+// which refuses a broker token's check rather than a session's sending.
+func (r *senderRefusal) answer() listenerwire.SenderRateLimited {
+	return listenerwire.SenderRateLimited{
 		Error: fmt.Sprintf("Your sending is rate limited. This message was not sent. This listener lets one session send %s a minute and %d at once. You can send it again after %s.",
 			quantity(r.perMinute, "message", "messages"), r.burst, quantity(r.retryAfterSeconds, "second", "seconds")),
-		Reason:            outcomeSenderRateLimited,
+		Reason:            string(outcomeSenderRateLimited),
 		RetryAfterSeconds: r.retryAfterSeconds,
 		MessagesPerMinute: r.perMinute,
 		Burst:             r.burst,

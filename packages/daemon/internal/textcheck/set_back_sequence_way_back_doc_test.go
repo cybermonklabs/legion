@@ -8,8 +8,7 @@ import "testing"
 // owning architect's status stand", where an operator reads it at a rollback.
 // internal/store's TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads runs the header's
 // block over pending rows and reads what it leaves. This test holds the guide's block to that one,
-// so the block an operator runs is the block that test proves. The split keeps the guide out of
-// the store's CI filter, as the plan ratings' way back does (plan_ratings_way_back_doc_test.go).
+// so the block an operator runs is the block that test proves.
 const (
 	// setBackSequenceVersion is the version of the migration whose header carries the block.
 	setBackSequenceVersion = 20261120012547
@@ -39,7 +38,7 @@ func TestTheSetBackSequenceWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) 
 // below this release would then have the phase entry's block alone.
 func TestTheSetBackSequenceMigrationsEntryLinksItsWayBack(t *testing.T) {
 	migration := migrationNames(t, setBackSequenceVersion)[0]
-	if err := entryLinkIn(shippedText(t, wayBackGuide), migration, setBackSequenceWayBackSection); err != nil {
+	if err := entryLinkIn(shippedPages(t), migration, setBackSequenceWayBackSection); err != nil {
 		t.Errorf("%s's list of the migrations recorded above %s: %v: give the entry the link [%s](#%s), since "+
 			"a rollback to a release before %s takes that section's steps with the phase entry's block",
 			wayBackGuide, phaseEntryMigration, err, setBackSequenceWayBackSection,

@@ -15,14 +15,19 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { useLocation } from "react-router-dom";
 
 import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { usePageAddress } from "../../lib/page-address";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
-import { buildIssuePath, buildProjectPath, parseIssuePath, unknownToShell } from "../refs/routes";
+import {
+  buildIssuePath,
+  buildProjectPath,
+  documentRouteOf,
+  parseIssuePath,
+  unknownToShell,
+} from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { documentRouteOf } from "./bar-scope";
 
 /** How many recent items the browser keeps, which is also how many the bar lists: enough to hold
  *  a morning's work, short enough that the list a person opens is still one glance. */
@@ -98,15 +103,15 @@ export function recordRecent(login: string | undefined, item: RecentItem): void 
  */
 export function useRecordRecents(): void {
   const login = useQuery(whoAmIQuery()).data?.login;
-  const location = useLocation();
+  const address = usePageAddress();
   // Where the reader draws today's page, an address of the new issue page alone is no issue's,
   // so a visit there records nothing, as on `main` (`unknownToShell`).
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(location.pathname, newPage)
+  const issueRoute = unknownToShell(address.pathname, newPage)
     ? undefined
-    : parseIssuePath(location.pathname, location.search);
+    : parseIssuePath(address.pathname, address.search);
   const issueKey = issueRoute?.key;
-  const documentRoute = documentRouteOf(location.pathname, location.search);
+  const documentRoute = documentRouteOf(address.pathname, address.search);
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   const artifact = useProjectArtifact(documentRoute);
   const issueTitle = issue.data?.title;

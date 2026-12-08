@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // loopbackSendsFor sends loopback datagrams from this thread until it has run cpu of CPU time
@@ -51,7 +52,8 @@ func TestXidWindowRigNeverExcusesASleepForSoftirqs(t *testing.T) {
 	report := tracer.Measure(t, database.Pool, func() {
 		runRigTransactionDoing(t, database, func() {
 			loopbackSendsFor(t, xidSleptGapSends)
-			time.Sleep(xidSleptGap)
+			testwait.Span(t, xidSleptGap, "the span is the gap the code under the rig sleeps, the subject the rig judges, not a wait for a fact, "+
+				"so no state, synctest.Wait or later action stands in for it")
 		})
 	})
 	if len(report.Problems) > 0 || len(report.Windows) != 1 {

@@ -129,6 +129,7 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 // reads back whole; a second write of the handover record, a claim made again, lands nothing over
 // the first; a takeover record of a claim that named no session it replaces names no successor.
 func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
 	if err != nil {
@@ -191,6 +192,7 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 // session, name none. Each successor is named by records of one form alone, so a read that misses
 // either form misses a successor. A session id no record can be written under answers none.
 func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
 	if err != nil {

@@ -241,10 +241,12 @@ func TestAFileOfNoKindsHoldsItsProxyBlocksToTheirRules(t *testing.T) {
 // TestEachBlockOfAFileOfNoKindsIsBehindAKindOfItsOwn: the kind a block is served behind is named
 // for its profile, one for each name, so two profiles whose names a reading that dropped
 // underscores, digits or letters' cases would run together (AB and A_B, TOKEN_2 and TOKENQC, AX_B
-// and A_XB, X1 and X_1) are each behind a kind of their own, holding their own block's host,
-// never the other's. The rules are valid: each name is one lowercase word, held once.
+// and A_XB, X1 and X_1), and a dotted name beside the names a reading that dropped its dot or its
+// hyphen, or took its dot for an underscore, would run it together with (github.a-b, github.ab and
+// GITHUB_AB), are each behind a kind of their own, holding their own block's host, never the
+// other's. The rules are valid: each name is one lowercase word, held once.
 func TestEachBlockOfAFileOfNoKindsIsBehindAKindOfItsOwn(t *testing.T) {
-	names := []string{"AB", "A_B", "TOKEN_2", "TOKENQC", "AX_B", "A_XB", "X1", "X_1"}
+	names := []string{"AB", "A_B", "TOKEN_2", "TOKENQC", "AX_B", "A_XB", "X1", "X_1", "github.a-b", "github.ab", "GITHUB_AB"}
 	entries := make([]string, len(names))
 	for i, name := range names {
 		entries[i] = `{"name": "` + name + `", "proxy": {"hosts": ["h` + strconv.Itoa(i) + `.example.com"]}}`

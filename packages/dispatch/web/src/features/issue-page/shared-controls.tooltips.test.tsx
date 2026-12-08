@@ -20,13 +20,18 @@ import type {
   Priorities,
   Subscriber,
 } from "../../api/types";
+import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill, Pill, StatusPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
+import { SearchBox } from "../../components/SearchBox";
 import { withoutEllipsis } from "../../components/tooltips";
-import * as theme from "../../theme/classes";
+import * as classes from "../../theme/classes";
+import { PAGE_COLORS, pageStateText, pageWaitingChip } from "../../theme/classes";
+import { isRawColorUtility } from "../../theme/raw-color-pattern";
+import * as shellClasses from "../../theme/shell-classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
@@ -34,13 +39,10 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  PAGE_COLORS,
   pageInkText,
-  pageStateText,
-  pageWaitingChip,
   secondaryButtonCompact,
   textMutedOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
@@ -64,7 +66,8 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { relativeTimeLabel, Timestamp } from "../refs/Timestamp";
+import { relativeTimeLabel } from "../refs/relative-time";
+import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import {
@@ -72,13 +75,13 @@ import {
   CLAIMED_AT,
   classOf,
   colourOf,
-  DECISIONS_ID,
   doc,
   draw,
   FOCUS_VARIANTS,
   GONE_SESSION,
   holdsItsLine,
   idlePriorityWrite,
+  isDashboardColour,
   LIVE_SESSION,
   listed,
   minutesFromNow,
@@ -86,7 +89,6 @@ import {
   openAsk,
   priorities,
   proofDocument,
-  RAW_COLOR_PATTERN,
   SPEC_ID,
   STALLED_SESSION,
   type Surface,
@@ -96,7 +98,12 @@ import {
   threadOf,
   tokens,
   undraw,
+  VERIFICATION_ID,
 } from "./shared-controls-fixture";
+
+/** Every export of the theme's two modules of classes, by name: a class string a file names is
+ *  in `classes.ts`, or in `shell-classes.ts` for the shell and the strings it shares. */
+const theme: Readonly<Record<string, unknown>> = { ...classes, ...shellClasses };
 
 /**
  * The shared controls on the new issue page's surface: inside `NoTooltips` each shared control
@@ -280,13 +287,19 @@ function answerDefaults(): void {
     markdown: "The live document",
     token: "sha256:spec-text",
     version: null,
+    unsettled: true,
   });
   stubs.getDocumentRead.mockImplementation(async (id) => ({
     artifact_id: id,
     read_at: null,
     version: null,
   }));
-  stubs.getIssueDecisions.mockResolvedValue({ decisions: [], document: null, open_questions: [] });
+  stubs.getIssueDecisions.mockResolvedValue({
+    decisions: [],
+    document: null,
+    entries: [],
+    open_questions: [],
+  });
   stubs.getIssueSubscribers.mockResolvedValue([]);
   stubs.getReferences.mockResolvedValue({
     edges: [],
@@ -343,14 +356,16 @@ function notesWith(approval: ArtifactApproval): Artifact {
   return { ...notes, approval };
 }
 
-/** The gate's steps as Details draws them: the spec waits on a request for its version 1, the
- *  decisions were sent back with a reason, and the verification has no document yet. `values`
- *  names the two documents and gives the reason, which the wrap case makes long. */
+/** The gate's two steps as Details draws them: the spec waits on a request for its version 1,
+ *  and the verification was `sent back` with a reason or is `not requested`, with no document
+ *  yet. A gate has two steps, so the mounts draw a gate for each. `values` names the two
+ *  documents and gives the reason, which the wrap case makes long. */
 function stepEntries(
+  verification: "not requested" | "sent back",
   values = {
-    decisions: "decisions.md",
-    reason: "The second decision cites no evidence.",
+    reason: "The checks name no command.",
     spec: "spec.md",
+    verification: "verification.md",
   }
 ): StepEntry[] {
   return [
@@ -363,18 +378,19 @@ function stepEntries(
       label: "Spec",
       step: "spec",
     },
-    {
-      document: doc(DECISIONS_ID, values.decisions, {
-        by: { id: "bob", kind: "user" },
-        latest_version: 3,
-        reason: values.reason,
-        state: "changes_requested",
-        version: 3,
-      }),
-      label: "Decisions",
-      step: "decisions",
-    },
-    { document: undefined, label: "Verification", step: "criteria" },
+    verification === "sent back"
+      ? {
+          document: doc(VERIFICATION_ID, values.verification, {
+            by: { id: "bob", kind: "user" },
+            latest_version: 3,
+            reason: values.reason,
+            state: "changes_requested",
+            version: 3,
+          }),
+          label: "Verification",
+          step: "criteria",
+        }
+      : { document: undefined, label: "Verification", step: "criteria" },
   ];
 }
 
@@ -772,7 +788,17 @@ const MOUNTS: readonly Mount[] = [
     name: "ApprovalSteps, Details' size with versions and reasons",
     node: () => (
       <ApprovalSteps
-        entries={stepEntries()}
+        entries={stepEntries("sent back")}
+        primaryArtifactId={SPEC_ID}
+        versions={{ asks: [specRequest], issueKey: "CORE-1" }}
+      />
+    ),
+  },
+  {
+    name: "ApprovalSteps, Details' size with versions and a step not requested",
+    node: () => (
+      <ApprovalSteps
+        entries={stepEntries("not requested")}
         primaryArtifactId={SPEC_ID}
         versions={{ asks: [specRequest], issueKey: "CORE-1" }}
       />
@@ -782,7 +808,18 @@ const MOUNTS: readonly Mount[] = [
     name: "ApprovalSteps, the header's compact size",
     node: () => (
       <ApprovalSteps
-        entries={stepEntries()}
+        entries={stepEntries("not requested")}
+        primaryArtifactId={SPEC_ID}
+        reasons={false}
+        size="compact"
+      />
+    ),
+  },
+  {
+    name: "ApprovalSteps, the header's compact size with a step sent back",
+    node: () => (
+      <ApprovalSteps
+        entries={stepEntries("sent back")}
         primaryArtifactId={SPEC_ID}
         reasons={false}
         size="compact"
@@ -931,6 +968,7 @@ const MOUNTS: readonly Mount[] = [
     node: () => (
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={["api", "frontend"]}
         onSave={async () => undefined}
@@ -1226,7 +1264,10 @@ const repoNothingResolved: Mount = {
     return <RepoControl issueKey="CORE-5" project="CORE" repo={null} resolvedRepo={null} />;
   },
   settle: async (view) => {
-    await within(view.container).findByRole("combobox", { name: "Repository of CORE-5" });
+    // The mount is drawn on both surfaces: inside `NoTooltips` the repository is `main`'s box,
+    // labelled by the control's name, and outside it the shared list's trigger, whose name starts
+    // with the same words, its list's name.
+    await within(view.container).findByLabelText("Repository of CORE-5");
   },
 };
 
@@ -1236,6 +1277,7 @@ const labelsEmptyAndSaving: Mount = {
     <>
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={[]}
         onSave={async () => undefined}
@@ -1244,6 +1286,7 @@ const labelsEmptyAndSaving: Mount = {
       />
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         labels={["api"]}
         onSave={async () => undefined}
         project="CORE"
@@ -1375,6 +1418,38 @@ const EVERY_MOUNT: readonly Mount[] = [
   subscribersAtHeartbeat,
 ];
 
+/** These two states belong to the inside title and colour cases. `SearchBox.test.tsx` checks
+ *  the titles outside `NoTooltips`. */
+const searchBoxes: Mount = {
+  name: "SearchBox, empty and holding a query",
+  node: () => (
+    <>
+      <SearchBox label="Empty search" onChange={() => undefined} value="" />
+      <SearchBox label="Search holding a query" onChange={() => undefined} value="drift" />
+    </>
+  ),
+};
+
+const chips: Mount = {
+  name: "Chip, at rest and selected",
+  node: () => (
+    <>
+      <Chip onClick={() => undefined} selected={false} title="Mine">
+        Mine
+      </Chip>
+      <Chip onClick={() => undefined} selected title="All">
+        All
+      </Chip>
+    </>
+  ),
+  // Two chips draw at once, with no read to wait for.
+  settle: () => Promise.resolve(),
+};
+
+/** Every mount the inside cases for titles and colours read: each of `EVERY_MOUNT`, both search
+ *  boxes and the chips. */
+const INSIDE_READS: readonly Mount[] = [...EVERY_MOUNT, searchBoxes, chips];
+
 /** The mount of `MOUNTS` named `name`. */
 function mountNamed(name: string): Mount {
   const mount = MOUNTS.find((candidate) => candidate.name === name);
@@ -1423,7 +1498,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    ["Approved at version 3; the latest version is 5"],
+    // The dialog's Request changes is a `RefusableButton`, which carries
+    // its refusal of an empty reason as its `title` outside `NoTooltips`.
+    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
   ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
@@ -1447,7 +1524,13 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Implementer · session-live-0001",
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
+      // The ask's reference is the header's, at the end of the first line (`AskHeader`), and the
+      // session's handles open onto their own line under the ask body.
       "Copy reference dispatch://CORE-1/ask/ask-1",
+      // Answer and Ask back are `RefusableButton`s, which carry a refusal as their `title`
+      // outside `NoTooltips`.
+      "Pick an option or write an answer.",
+      "Write something first.",
       "Copy session ID session-live-0001",
       "Copy session title Implementer",
       "Copy tmux target legion:3",
@@ -1461,6 +1544,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
       "Copy reference dispatch://CORE-1/ask/ask-2",
+      // The compact card's box and its sends stand in place, and
+      // each refuses an empty draft with its reason.
+      "Pick an option or write an answer.",
+      "Write something first.",
     ],
   ],
   [
@@ -1468,9 +1555,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     [
       "alice",
       localTime("2026-10-08T00:00:00Z"),
-      // The card's reference stands under the ask body, after its submit (INFRA-5702 R16).
-      "Add a reason to send Request changes",
+      // The card's reference stands at the end of the ask body's first line, in its one header
+      // (`ask-body/AskHeader.tsx`).
       "Copy reference dispatch://CORE-1/ask/ask-2",
+      "Add a reason to send Request changes",
+      // Ask back's refusal of an empty box, its `RefusableButton`'s `title`.
+      "Write something first.",
     ],
   ],
   // The priorities' line draws each priority as its chip (`PriorityChip`), which carries the
@@ -1518,7 +1608,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   [mountNamed("Timestamp, exact"), [localTime(CLAIMED_AT)]],
   [mountNamed("ApprovalSteps, Details' size with versions and reasons"), []],
+  [mountNamed("ApprovalSteps, Details' size with versions and a step not requested"), []],
   [mountNamed("ApprovalSteps, the header's compact size"), []],
+  [mountNamed("ApprovalSteps, the header's compact size with a step sent back"), []],
   [mountNamed("AssigneeControl, both variants, assigned and not"), []],
   [mountNamed("PriorityControl and PriorityEditor, both variants, set and not"), []],
   [
@@ -1568,13 +1660,27 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     mountNamed(
       "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one"
     ),
-    // Outside `NoTooltips` a row of Details draws `main`'s box, its clear control with it.
+    // The default is now the shared list's, from #3729: outside `NoTooltips` each repository,
+    // in a row of Details or not, is the list's badge, whose `title` says what it shows - the
+    // issue's own repository, that an inherited one is inherited or the project's default, and
+    // an empty one where no repository resolves - and no clear control is drawn. The badge's
+    // name ends in an ellipsis where its row is too narrow for it, so the badge's own `title`
+    // gives back the whole name with what it means; "No repository" draws none.
     [
-      "Clear it, and the issue inherits a repository again",
-      "Clear it, and the issue inherits a repository again",
+      "acme/api",
+      "acme/api",
+      "Inherited or the project's default",
+      "acme/web, inherited or the project's default",
+      "",
+      "acme/app",
+      "acme/app",
+      "Inherited or the project's default",
+      "acme/site, inherited or the project's default",
     ],
   ],
-  [repoNothingResolved, []],
+  // The default is now the shared list's, from #3729: the badge of an issue with no repository
+  // carries an empty `title`.
+  [repoNothingResolved, [""]],
   [componentsWithPicker, []],
   [componentPickerSaving, []],
   [
@@ -1600,6 +1706,8 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Subscribed only via notifications.dispatch.>, which also covers other issues and documents — cannot unsubscribe just this one",
     ],
   ],
+  // Outside `NoTooltips` a chip passes the whole of its words as `title`, as its host asks.
+  [chips, ["Mine", "All"]],
 ]);
 
 /** The mounts of `MOUNTS` whose instants move with the clock, which `MAIN_TITLES` reads through
@@ -1687,7 +1795,7 @@ const LONG = {
   liveTitle: "Implementer-of-the-new-issue-page-whose-title-runs-on-past-its-row",
   login: "a-person-whose-login-runs-on-past-the-row@example.com",
   question: "Should-we-ship-the-new-issue-page-before-its-header-is-done?",
-  reason: "The-second-decision-cites-no-evidence-for-its-claim-at-all.",
+  reason: "The-checks-name-no-command-to-run-and-no-result-to-read-at-all.",
   repository: "acme/the-repository-with-a-44-character-name",
   retired: "a-retired-component-whose-identifier-runs-on",
   route: "role:an-architect-role-whose-address-runs-on-past-its-row",
@@ -1831,10 +1939,10 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
   withLongValues(mountNamed("ApprovalSteps, Details' size with versions and reasons"), {
     node: () => (
       <ApprovalSteps
-        entries={stepEntries({
-          decisions: `decisions-${LONG.document}`,
+        entries={stepEntries("sent back", {
           reason: LONG.reason,
           spec: LONG.document,
+          verification: `verification-${LONG.document}`,
         })}
         primaryArtifactId={SPEC_ID}
         versions={{ asks: [specRequest], issueKey: "CORE-1" }}
@@ -1902,6 +2010,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
     node: () => (
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={[LONG.label, "api"]}
         onSave={async () => undefined}
@@ -1923,6 +2032,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
       <>
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           issueKey="CORE-1"
           labels={[]}
           onSave={async () => undefined}
@@ -1931,6 +2041,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         />
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={[LONG.label]}
           onSave={async () => undefined}
           project="CORE"
@@ -1938,6 +2049,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         />
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={[LONG.label]}
           onSave={async () => undefined}
           project="CORE"
@@ -2117,15 +2229,18 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
 /**
  * The files whose `ON_PAGE` table holds the page's colours for their elements inside
  * `NoTooltips`. `theme/text-on-background.test.ts` cannot pair those: it reads a class only where
- * it names an export of `classes.ts`, and `ON_PAGE.detail` names none. The case reads each file's
- * source, as that test does, rather than a list of pairs the file exports: which element draws an
- * entry, and on which ground, is a fact of the file's markup, and a list beside it could say other
- * than the markup draws.
+ * it names an export of `classes.ts` or `shell-classes.ts`, and `ON_PAGE.detail` names none. The
+ * case reads each file's source, as that test does, rather than a list of pairs the file exports:
+ * which element draws an entry, and on which ground, is a fact of the file's markup, and a list
+ * beside it could say other than the markup draws.
  */
 const ON_PAGE_FILES = [
   "components/MultiSelect.tsx",
   "features/ask-body/AskBody.tsx",
+  "features/ask-body/AskHeader.tsx",
+  "features/conversation/MentionField.tsx",
   "features/doc/ApprovalChip.tsx",
+  "features/inbox/AskAnswerArea.tsx",
   "features/inbox/AskCard.tsx",
   "features/inbox/AskThread.tsx",
   "features/issue-page/IssueFieldForms.tsx",
@@ -2193,7 +2308,8 @@ function returnedBy(node: ts.Expression): ts.Expression[] {
 }
 
 /** Each entry of the table `name` names: a table of the file (`ON_PAGE`, `PAGE_URGENCY_ACCENT`),
- *  else an object `classes.ts` exports (`pageStateText`), each entry as its class strings. */
+ *  else an object `classes.ts` or `shell-classes.ts` exports (`pageStateText`), each entry as its
+ *  class strings. */
 function tableEntries(
   name: string,
   file: ParsedSource,
@@ -2209,7 +2325,7 @@ function tableEntries(
       }
     }
   }
-  const exported: unknown = (theme as Readonly<Record<string, unknown>>)[name];
+  const exported: unknown = theme[name];
   if (entries.size === 0 && typeof exported === "object" && exported !== null) {
     for (const [key, value] of Object.entries(exported)) {
       if (typeof value === "string") entries.set(key, [value]);
@@ -2221,10 +2337,11 @@ function tableEntries(
 /**
  * Every class string `node` can make at run time, read from its file's source: a ternary, `??`
  * and `||` one for each side, a template one for each combination of its parts, a name what the
- * file's `const` of that name makes or the string `classes.ts` exports under it, `table.key` that
- * entry, `table[key]` each entry, and a call of the file's own function what it returns. Anything
- * else - a prop, a hook's answer, another module's function - makes the empty string, which names
- * no colour: only an element's page colours are read, and those are written in these forms.
+ * file's `const` of that name makes or the string `classes.ts` or `shell-classes.ts` exports
+ * under it, `table.key` that entry, `table[key]` each entry, and a call of the file's own function
+ * what it returns. Anything else - a prop, a hook's answer, another module's function - makes the
+ * empty string, which names no colour: only an element's page colours are read, and those are
+ * written in these forms.
  */
 function classStrings(node: ts.Expression, file: ParsedSource, depth = 0): string[] {
   if (depth > 24) return [""];
@@ -2258,7 +2375,7 @@ function classStrings(node: ts.Expression, file: ParsedSource, depth = 0): strin
   if (ts.isIdentifier(expression)) {
     const declared = file.declarations.get(expression.text);
     if (declared !== undefined) return [...new Set(declared.flatMap(made))];
-    const exported: unknown = (theme as Readonly<Record<string, unknown>>)[expression.text];
+    const exported: unknown = theme[expression.text];
     return typeof exported === "string" ? [exported] : [""];
   }
   if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.expression)) {
@@ -2308,15 +2425,19 @@ interface PageLook {
 }
 
 /** The page colours of `className`, or `undefined` for `main`'s look, a string with a colour of
- *  `main`'s, which is never drawn inside `NoTooltips` (the colour case holds that). The focus
- *  rule `main` keeps inside `NoTooltips` is no ground and no text. */
+ *  `main`'s: a raw colour, or a token of the dashboard's palette (`isDashboardColour`), which is
+ *  never drawn inside `NoTooltips` (the colour case holds that). The focus rule `main` keeps
+ *  inside `NoTooltips` is no ground and no text. */
 function pageLook(className: string): PageLook | undefined {
   const bg = new Map<string, string>();
   const text = new Map<string, string>();
   for (const token of tokens(className)) {
     const { utility, variants } = splitToken(token);
     if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-    if (RAW_COLOR_PATTERN.test(utility)) return undefined;
+    const named = colourOf(utility);
+    if (isRawColorUtility(utility) || (named !== undefined && isDashboardColour(named))) {
+      return undefined;
+    }
     const colour = /^(bg|text)-(.+)$/.exec(utility);
     if (colour?.[2] === undefined || !Object.hasOwn(PAGE_COLORS, colour[2])) continue;
     (colour[1] === "bg" ? bg : text).set(variants.join(":"), colour[2]);
@@ -2334,8 +2455,8 @@ interface DrawnPair {
 }
 
 /** Whether an attribute is a class an element is drawn with: its own `className`, or the class
- *  a component it mounts draws one of its parts with (the shared text field's `fieldClassName`,
- *  `labelClassName` and `hintClassName`), which is drawn where the component is. */
+ *  a component it mounts draws one of its parts with (the shared text field's `fieldClassName`
+ *  and `labelClassName`), which is drawn where the component is. */
 const CLASS_ATTRIBUTE = /^(?:className|[a-z][A-Za-z]*ClassName)$/;
 
 /** The expression an attribute's value is: what its braces hold, or its string. */
@@ -2439,10 +2560,10 @@ function groundsOf(
 /** Whether `CONTRAST_CHECKS` holds `text` on `ground` as words, at 4.5:1: a check of the same
  *  swatches at 3:1 is a shape's (a row's twisty), which no word may lean on. */
 function registeredAsText(text: string, ground: string): boolean {
-  const colours: Readonly<Partial<Record<string, theme.ColorPair>>> = PAGE_COLORS;
+  const colours: Readonly<Partial<Record<string, classes.ColorPair>>> = PAGE_COLORS;
   const foreground = colours[text];
   const background = colours[ground];
-  return theme.CONTRAST_CHECKS.some(
+  return classes.CONTRAST_CHECKS.some(
     (check) =>
       check.minRatio === 4.5 &&
       check.foreground.light.name === foreground?.light.name &&
@@ -2459,7 +2580,7 @@ function registeredAsText(text: string, ground: string): boolean {
 // Outside `NoTooltips` each shared control carries every `title` `main` gives it, in each state
 // that sets one, and no other.
 test("outside NoTooltips each shared control sets the title that main sets", async () => {
-  for (const mount of EVERY_MOUNT) {
+  for (const mount of [...EVERY_MOUNT, chips]) {
     if (MOVING_INSTANTS.includes(mount)) continue;
     const titles = MAIN_TITLES.get(mount);
     if (titles === undefined) throw new Error(`no titles of main recorded for ${mount.name}`);
@@ -2474,9 +2595,9 @@ test("outside NoTooltips each shared control sets the title that main sets", asy
 
 // Inside `NoTooltips` no shared control sets a `title` it sets on `main`,
 // the two the source kept (the stale chip and `AgentUnresponsiveNote`), an open
-// `MultiSelect`'s options and a repository row's "None" and its repository's text in Details among
-// them. `AskCard`'s own elements are read, the asker's name and the submit among them, and its
-// children of other files are not (`askCardChildren`).
+// `MultiSelect`'s options, a repository row's "None" and its repository's text in Details among
+// them. This case also reads both search boxes and chips. It reads `AskCard`'s own elements
+// but not its children from other files (`askCardChildren`).
 test("inside NoTooltips no shared control sets a title", async () => {
   const scope = (view: RenderResult) => within(view.baseElement);
   const named = new Map<Mount, (view: RenderResult) => readonly Element[]>([
@@ -2515,10 +2636,24 @@ test("inside NoTooltips no shared control sets a title", async () => {
         scope(view).getByRole("button", { name: "acme/site, Repository of CORE-5" }),
       ],
     ],
+    [
+      searchBoxes,
+      (view) => [
+        scope(view).getByRole("searchbox", { name: "Empty search" }),
+        scope(view).getByRole("searchbox", { name: "Search holding a query" }),
+      ],
+    ],
+    [
+      chips,
+      (view) => [
+        scope(view).getByRole("button", { name: "Mine", pressed: false }),
+        scope(view).getByRole("button", { name: "All", pressed: true }),
+      ],
+    ],
   ]);
   const titled: string[] = [];
   const unread: string[] = [];
-  for (const mount of EVERY_MOUNT) {
+  for (const mount of INSIDE_READS) {
     await readDrawn(mount, "inside", (view, elements) => {
       for (const element of elements) {
         const title = element.getAttribute("title");
@@ -2743,53 +2878,41 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
 // Inside `NoTooltips` the repository's clear control carries no `title`: its name stays `main`'s,
 // and its description, in the page's mark, says what the `title` said, that the issue then
 // inherits a repository. A value that is not owner/name, written with Enter, draws `main`'s
-// refusal in the page's failed red, with the page's mark. Outside, the control keeps `main`'s
-// `title` and no description, and the refusal `main`'s red and no mark.
+// refusal in the page's failed red, with the page's mark. Outside `NoTooltips` the repository is
+// the shared list (#3729), whose own behaviour `features/issue/RepoControl.test.tsx` holds.
 test("inside NoTooltips the repository's clear control is described by what its title said, and a refusal is the page's failed red", async () => {
   const user = userEvent.setup();
   const clearExplains = "Clear it, and the issue inherits a repository again";
-  for (const surface of ["inside", "outside"] as const) {
-    const view = draw(
-      <>
-        <RepoControl issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />
-        <RepoControl issueKey="CORE-2" project="CORE" repo={null} resolvedRepo="acme/web" />
-      </>,
-      surface
-    );
-    try {
-      const scope = within(view.container);
-      const clear = scope.getByRole("button", { name: "Clear the repository of CORE-1" });
-      const description = document.getElementById(clear.getAttribute("aria-describedby") ?? "");
-      if (surface === "inside") {
-        expect(clear.getAttribute("title")).toBeNull();
-        expect(
-          scope.getByRole("button", {
-            description: clearExplains,
-            name: "Clear the repository of CORE-1",
-          })
-        ).toBe(clear);
-        expect(description?.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
-      } else {
-        expect(clear.getAttribute("title")).toBe(clearExplains);
-        expect(description).toBeNull();
-      }
+  const view = draw(
+    <>
+      <RepoControl issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />
+      <RepoControl issueKey="CORE-2" project="CORE" repo={null} resolvedRepo="acme/web" />
+    </>,
+    "inside"
+  );
+  try {
+    const scope = within(view.container);
+    const clear = scope.getByRole("button", { name: "Clear the repository of CORE-1" });
+    const description = document.getElementById(clear.getAttribute("aria-describedby") ?? "");
+    expect(clear.getAttribute("title")).toBeNull();
+    expect(
+      scope.getByRole("button", {
+        description: clearExplains,
+        name: "Clear the repository of CORE-1",
+      })
+    ).toBe(clear);
+    expect(description?.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
 
-      await user.type(scope.getByRole("combobox", { name: "Repository of CORE-2" }), "nope{Enter}");
-      const refusal = scope.getByRole("alert");
-      expect(refusal.textContent).toBe("Write the repository as owner/name.");
-      if (surface === "inside") {
-        expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(theme.pageFailedText)));
-        expect(
-          classOf(refusal).filter((token) => tokens(theme.dangerText).includes(token))
-        ).toEqual([]);
-        expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
-      } else {
-        expect(refusal.getAttribute("class")).toBe(theme.dangerText);
-        expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(false);
-      }
-    } finally {
-      undraw(view);
-    }
+    await user.type(scope.getByRole("combobox", { name: "Repository of CORE-2" }), "nope{Enter}");
+    const refusal = scope.getByRole("alert");
+    expect(refusal.textContent).toBe("Write the repository as owner/name.");
+    expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(classes.pageFailedText)));
+    expect(
+      classOf(refusal).filter((token) => tokens(shellClasses.dangerText).includes(token))
+    ).toEqual([]);
+    expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
+  } finally {
+    undraw(view);
   }
 });
 
@@ -2824,17 +2947,16 @@ test("inside NoTooltips the words come from the page's word list and carry their
         [...root.querySelectorAll("[data-approval-artifact]")].map((chip) =>
           chip.getAttribute("data-approval-artifact")
         )
-      ).toEqual([SPEC_ID, DECISIONS_ID]);
+      ).toEqual([SPEC_ID, VERIFICATION_ID]);
       expectMarks(root, [
-        [CONTROL_LABELS.not_requested, "page-chrome"],
         // The line's own words, the step and the review, around the reviewer and the reason.
-        ["Decisions: requested changes on v3 ·", "page-chrome"],
+        ["Verification: requested changes on v3 ·", "page-chrome"],
         ["bob", "author-text"],
-        ["The second decision cites no evidence.", "author-text"],
+        ["The checks name no command.", "author-text"],
       ]);
       expect(
         root
-          .querySelector("[data-approval-step-reason='decisions']")
+          .querySelector("[data-approval-step-reason='criteria']")
           ?.hasAttribute(PAGE_CHROME_ATTRIBUTE)
       ).toBe(true);
       expectMarks(within(root).getByRole("link", { name: "spec.md, version 1" }), [
@@ -2842,6 +2964,14 @@ test("inside NoTooltips the words come from the page's word list and carry their
         [CONTROL_LABELS.version.toLowerCase(), "page-chrome"],
         ["1", "author-text"],
       ]);
+    }
+  );
+  // A gate has two steps, so the step with no request is read in the gates of its own.
+  await readDrawn(
+    mountNamed("ApprovalSteps, Details' size with versions and a step not requested"),
+    "inside",
+    (view) => {
+      expectMarks(view.container, [[CONTROL_LABELS.not_requested, "page-chrome"]]);
     }
   );
   await readDrawn(mountNamed("ApprovalSteps, the header's compact size"), "inside", (view) => {
@@ -3188,11 +3318,11 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
 });
 
 // Inside `NoTooltips` every colour a shared control draws is one of the page's colours in
-// `PAGE_COLORS`, the focus indicator excepted.
+// `PAGE_COLORS`, the focus indicator and a system colour under forced colours excepted.
 test("inside NoTooltips every colour is one of the page's colours", async () => {
   const offenders: string[] = [];
   const colourless: string[] = [];
-  for (const mount of EVERY_MOUNT) {
+  for (const mount of INSIDE_READS) {
     await readDrawn(mount, "inside", (_view, elements) => {
       const read = offPageColours(mount.name, elements);
       offenders.push(...read.offenders);
@@ -3202,6 +3332,47 @@ test("inside NoTooltips every colour is one of the page's colours", async () => 
   expect(offenders).toEqual([]);
   // A mount that drew nothing would pass the walk above with nothing read.
   expect(colourless).toEqual([]);
+});
+
+// The walk above reads a token of the dashboard's palette by its own name, as it reads a
+// palette shade: a planted `text-ink-muted`, `text-shadow-ink-muted` or `bg-surface`
+// (`THEME_COLORS` roles) or `bg-details-scrim` (a `THEME_TINTS` tint) on a shared control is no
+// page colour, beside a page colour that passes and the focus indicator, which is skipped.
+test("a dashboard token on an element is no page colour", () => {
+  const planted = document.createElement("span");
+  planted.className =
+    "text-page-ink text-ink-muted text-shadow-ink-muted bg-surface bg-details-scrim focus-visible:ring-focus";
+  expect(offPageColours("the planted span", [planted])).toEqual({
+    colours: 5,
+    offenders: [
+      "the planted span: <span> text-ink-muted: no page colour",
+      "the planted span: <span> text-shadow-ink-muted: no page colour",
+      "the planted span: <span> bg-surface: no page colour",
+      "the planted span: <span> bg-details-scrim: no page colour",
+    ],
+  });
+});
+
+// Under forced colours the system draws every colour, so the judge above passes over a
+// `forced-colors:` utility whose value is a CSS system colour, and over no other: a raw colour
+// there is refused as anywhere else, and a system colour outside `forced-colors:` is too.
+test("the colour judge passes a system colour under forced colours, and refuses any other colour there", () => {
+  const drawn = (className: string) => {
+    const element = document.createElement("span");
+    element.className = className;
+    return offPageColours("probe", [element]).offenders;
+  };
+  expect(drawn("forced-colors:outline-[CanvasText]")).toEqual([]);
+  expect(drawn("forced-colors:aria-pressed:outline-[CanvasText]")).toEqual([]);
+  expect(drawn("forced-colors:outline-[#000]")).toEqual([
+    "probe: <span> forced-colors:outline-[#000]: a raw colour",
+  ]);
+  expect(drawn("forced-colors:outline-sky-500")).toEqual([
+    "probe: <span> forced-colors:outline-sky-500: a raw colour",
+  ]);
+  expect(drawn("outline-[CanvasText]")).toEqual([
+    "probe: <span> outline-[CanvasText]: a raw colour",
+  ]);
 });
 
 // The page's typeface holds only the characters of `subset.sh`'s UNICODES, which the face's
@@ -3291,7 +3462,7 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
 // the claim chip's holder, is the page's link, in the ink with its underline, and keeps none of
 // `main`'s link blue; outside, each keeps `main`'s class.
 test("inside NoTooltips AgentName's link draws in the page's ink with its underline", async () => {
-  // `main`'s `LINK_CLASS`, as `main`'s `AgentName.tsx` builds it.
+  // `main`'s `LINK_CLASS`, as `main`'s `SessionName.tsx` builds it.
   const mainLink = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
   const mainsBlue = tokens(`${linkText} ${linkHoverText}`);
   // In document order: the link, the inline link, the control's live link, the holder's link.
@@ -3451,7 +3622,7 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
 test("inside NoTooltips ApprovalSteps' version link draws in the page's colours", async () => {
   const node = () => (
     <ApprovalSteps
-      entries={stepEntries()}
+      entries={stepEntries("sent back")}
       primaryArtifactId={SPEC_ID}
       versions={{ asks: [specRequest], issueKey: "CORE-1" }}
     />

@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -584,6 +588,7 @@ func (timedOutError) Temporary() bool { return true }
 func TestTimedOutIsADeadlineOrATimeoutWhileTheCallerWaits(t *testing.T) {
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
+	readTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	for _, tc := range []struct {
 		name string
 		ctx  context.Context
@@ -592,6 +597,7 @@ func TestTimedOutIsADeadlineOrATimeoutWhileTheCallerWaits(t *testing.T) {
 	}{
 		{"a deadline", context.Background(), fmt.Errorf("embed: azure embeddings: %w", context.DeadlineExceeded), true},
 		{"a network timeout", context.Background(), fmt.Errorf("embed: bedrock invoke model: %w", timedOutError{}), true},
+		{"a read timeout wrapped by the transport's read loop", context.Background(), &url.Error{Op: "Post", URL: "https://example.invalid/embeddings", Err: fmt.Errorf("readLoopPeekFailLocked: %w", readTimeout)}, true},
 		{"another failure", context.Background(), errors.New("embed: azure embeddings: connection refused"), false},
 		{"a cancellation", context.Background(), context.Canceled, false},
 		{"no failure", context.Background(), nil, false},

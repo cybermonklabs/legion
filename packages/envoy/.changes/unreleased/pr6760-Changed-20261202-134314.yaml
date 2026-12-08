@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  `infra/scripts/operator-token-minters.sh` starts fewer processes a run: its fixed rights come
+  from the jq that reads the broker's fence contract, each listed answer is held to its shape and
+  read in one jq, the RBAC renders are read once for the code step, the request to the reviews is
+  built with each right's attributes made once and written compact, the answer to the reviews is
+  read with less work, the permission names step reads every role's permissions in one jq, and the
+  GKE IAM and hold writers steps make their Policy Analyzer calls first and read the answers in one
+  jq. Each merged read falls back to the separate reads it replaces when it does not end whole, so
+  the check's findings, UNKNOWN lines, exit status and report are unchanged for each input. Its
+  harness, `operator-token-minters.test.sh`, judges each run in its own shell, builds its fence
+  and UID worlds once a part, and its fakes answer with fewer processes and the same bytes. Two
+  new rows hold an answer that is not JSON to its step's UNKNOWN: (dh) a role's description, in
+  the permission names, and (dj) a Policy Analyzer answer, in the steps that asked for it.
+time: 2026-12-02T13:43:14Z
+custom:
+    Issue: pr6760

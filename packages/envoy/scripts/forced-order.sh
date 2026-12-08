@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.10.29] [-drop <hold point>]... <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -10,13 +10,15 @@
 # package, and builds the tests against the copy through
 # a replace directive (go refuses an -overlay of a file in the module cache). A module of the
 # workspace (go.work) builds in a copy of the workspace file, with absolute `use` paths and the
-# replace added, so every other module version is the one CI's own build of it links, on either
-# nats-server (2.10.29 adds go.uber.org/automaxprocs, which it requires, and changes no other
-# version). A workspace that does not use the module, or that holds a replace, is refused, since
-# the build would then link other module versions than CI's, and so is a module whose go.mod
-# replaces nats-server, whose hooked copy would take the replacement's place. A module with no
-# workspace builds on a copy of its go.mod with the replace added (go test -modfile, which go
-# refuses in a workspace).
+# replace added, so every other module version is the one CI's own build of it links, except
+# where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs, and 2.15.3
+# raises github.com/antithesishq/antithesis-sdk-go, github.com/klauspost/compress,
+# github.com/nats-io/jwt/v2 and github.com/nats-io/nkeys to the releases its go.mod requires;
+# neither changes any other version. A workspace that does not use the module, or that holds a
+# replace, is refused, since the build would then link other module versions than CI's, and so is
+# a module whose go.mod replaces nats-server, whose hooked copy would take the replacement's place.
+# A module with no workspace builds on a copy of its go.mod with the replace added (go test
+# -modfile, which go refuses in a workspace).
 # The script reads go's JSON (go work edit -json, go list -m -json, go mod download -json) with jq. Nothing else of
 # nats-server changes, and no
 # build without this script sees a hook.
@@ -24,9 +26,10 @@
 #   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
 #                    directory); packages/envoy by default. The packages are relative to it.
 #   -server <v>      the nats-server the tests link; by default the version the build links
-#                    (2.15.1 today, the hub's), and 2.10.29 is the other hooked version. A version
-#                    testdata/hooked has no directory for is refused, so a module that moves to a
-#                    new nats-server fails here until its hooks are ported, and so is an empty one,
+#                    (2.15.1 today, the VM hub's), and 2.15.3, the clustered hub's, and
+#                    2.10.29 are the other hooked versions. A version testdata/hooked
+#                    has no directory for is refused, so a module that moves to a new
+#                    nats-server fails here until its hooks are ported, and so is an empty one,
 #                    so a step written `-server "$V"` with V unset does not test the default.
 #   -drop <point>    removes the hook calls naming that point, exactly, from the patched copy
 #                    before the build, so the point is never reached: the control that a test
@@ -41,6 +44,9 @@
 # CI jobs that run this script count in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
+# The log shows Go's verbose output. The script keeps stdout from go test -json in
+# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in its temporary
+# directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -54,7 +60,7 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.10.29] [-drop <hold point>]... <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... <package>..." >&2
   exit 2
 }
 
@@ -71,7 +77,7 @@ while [ $# -gt 0 ]; do
       ;;
     -server)
       [ $# -ge 2 ] || usage
-      [ -n "$2" ] || die "-server '' names no version: give 2.15.1 or 2.10.29, or leave -server out for the version the build links"
+      [ -n "$2" ] || die "-server '' names no version: give 2.15.1, 2.15.3 or 2.10.29, or leave -server out for the version the build links"
       server="$2"
       shift 2
       ;;
@@ -98,9 +104,10 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
-# a workspace that does not use it, or a workspace with a replace (whose relative path would mean
-# something else in the copy), is refused: either would build with other module versions than CI's
-# build of the module.
+# a workspace that does not use it, or a workspace that replaces a module with a directory (whose
+# relative path would mean something else in the copy), is refused: either would build with other
+# module versions than CI's build of the module. A replace with a module version (the root
+# go.work's gorilla/websocket hold) names the same module wherever the copy is, so it is copied.
 workspace="$(go env GOWORK)"
 uses=()
 in_workspace=""
@@ -114,9 +121,10 @@ if [ -n "$workspace" ] && [ "$workspace" != off ]; then
     [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module" ] || in_workspace=1
   done <"$work/uses"
   [ -n "$in_workspace" ] || die "$workspace names no use path that is $module"
-  replaces="$(jq '(.Replace // []) | length' "$work/workspace.json")" ||
+  path_replaces="$(jq '[(.Replace // [])[] | select(.New.Version == null)] | length' "$work/workspace.json")" ||
     die "jq could not read the replaces of $workspace"
-  [ "$replaces" = 0 ] || die "$workspace holds $replaces replace(s), which the copy of it cannot carry"
+  [ "$path_replaces" = 0 ] ||
+    die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
 fi
 
 # The copy every go command of this script reads and may write in place of the repository's own
@@ -171,9 +179,9 @@ done
 # directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
 # none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
 # their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
-# the zip on every run. It is the fallback, for a version no cache holds (-server 2.10.29, which
-# no build links). Both run from the work directory, where no go.mod is, so the module's own go.sum
-# is not touched.
+# the zip on every run. It is the fallback, for a version no cache holds (-server 2.15.3 or
+# -server 2.10.29, which no build links). Both run from the work directory, where no go.mod is,
+# so the module's own go.sum is not touched.
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""
 if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
@@ -232,26 +240,71 @@ empty="$(awk '
 ' "$work/list")"
 [ -z "$empty" ] || die "no TestForcedOrder test in: $empty"
 
-# Every package named must also run one. go test -v prints `--- PASS:` or `--- FAIL:` at the start
-# of a line for each top-level test that ran (`--- SKIP:` for one that skipped), and ends each
-# package's output, which it prints as one block, with that package's own `ok` or `FAIL` line. A
-# package whose every forced-order test skipped would end in `ok`: its line is printed as a FAIL
-# line instead, and the run fails. The go command stays a line of its own, the text
-# .github/scripts/ci_job_reads.py pins.
+# Every package named must also run one. A package whose forced-order tests all skip would end
+# in `ok`: the script prints a FAIL line instead and fails the run.
+events_dir="$work"
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  events_dir="$RUNNER_TEMP/go-test-events"
+  mkdir -p "$events_dir"
+fi
+# go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
+events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
-  "${go_cmd[@]}" test "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
-run_forced_order_tests "$@" 2>&1 | awk '
-  /^--- (PASS|FAIL): TestForcedOrder/ { ran++ }
-  /^(ok|FAIL)[ \t]+[^ \t]/ {
-    if ($1 == "ok" && ran == 0) {
-      print "FAIL\t" $2 "\t(forced-order.sh: every TestForcedOrder test of the package skipped, so none ran)"
-      fflush()
-      skipped = skipped " " $2
-      next
-    }
-    ran = 0
+
+# Follow each package's events independently: another package's output may interrupt a line.
+# Merge stderr into the log outside the pipeline so it never enters the events file.
+{
+  run_forced_order_tests "$@" |
+    tee --output-error=exit "$events" |
+    jq --unbuffered -nRj '
+      def start_line: if .open_source == null then "" else "\n" end;
+
+      # The output of a package (source "" for an event with no Package) can leave a line open, and
+      # text from another source then starts a new line. A non-JSON line (source false) and the
+      # verdict this script writes (source null) always end their line.
+      def emit($text; $source):
+        if $text == "" then .text = ""
+        else
+          .text = (if .open_source == $source then $text else start_line + $text end)
+          | .open_source = (if $text | endswith("\n") then null else $source end)
+        end;
+
+      # Raw inputs are strings. Null marks the end of the stream.
+      foreach (inputs, null) as $line (
+        {ran: {}, refused: [], text: "", open_source: null};
+        if $line == null then .
+        else
+          ($line | fromjson? // null) as $event
+          | if ($event | type) != "object" then emit($line + "\n"; false)
+            else
+              ($event.Package // "") as $package
+              | ($event.Output // "") as $output
+              | if $package == "" then emit($output; $package)
+                elif ($event.Action == "pass" or $event.Action == "fail")
+                  and ($event.Test // "" | test("^TestForcedOrder[^/]*$")) then
+                  .ran[$package] = true | emit($output; $package)
+                elif $event.Action == "output" and $event.Test == null
+                  and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
+                  .refused += [$package]
+                  | emit("FAIL\t\($package)\t(forced-order.sh: every TestForcedOrder test of the package skipped, so none ran)\n"; null)
+                else emit($output; $package) end
+            end
+        end;
+        if $line != null then .text
+        elif .refused != [] then
+          (start_line + "forced-order.sh: no TestForcedOrder test ran in: \(.refused | join(" "))\n"),
+          ("" | halt_error(1))
+        else empty end
+      )
+    ' || {
+    statuses=("${PIPESTATUS[@]}")
+    # Keep the first failure, in pipeline order: Go, tee, then jq.
+    for status in "${statuses[@]}"; do
+      if [ "$status" -ne 0 ]; then
+        exit "$status"
+      fi
+    done
   }
-  { print; fflush() }
-  END { if (skipped != "") { print "forced-order.sh: no TestForcedOrder test ran in:" skipped; exit 1 } }
-'
+} 2>&1

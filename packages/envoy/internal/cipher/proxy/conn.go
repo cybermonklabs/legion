@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // chanListener is how a connection the outer server hijacked reaches the inner one: a listener
@@ -81,30 +83,40 @@ func (c *prefixConn) Read(b []byte) (int, error) {
 // byte of a decrypted connection passes in both directions, so one wrapper bounds both: a read
 // is a byte from the command and a write is a byte on its way back to it.
 //
-// The clock is an atomic store per read and per write - no syscall, no lock, no deadline reset -
-// read by one timer that re-arms itself for what is left of the window. So a connection moving
+// A read takes the last byte's time as it returns, the first moment its bytes are known. A write
+// takes it as it starts, before it hands its bytes on: they can reach the command, and the command
+// can act on them, before the write returns, so a time taken at that return can come after a
+// moment the command has already reached. An upgrade's 101 is such a write: a time taken at its
+// return would start a quiet joined connection's window after the command had already read the
+// 101. A write that never returns, to a command that reads nothing, is still bounded by the time
+// it started at.
+//
+// The last byte's time is an atomic store per read and per write, taken from the server's clock
+// (Options.Clock) - on the real clock no syscall and no lock, and no deadline reset - read by one
+// timer on that clock that re-arms itself for what is left of the window. So a connection moving
 // bytes costs two atomic stores per buffer and at most two timer wakeups per idle window.
 type idleConn struct {
 	net.Conn
-	idle time.Duration
-	last atomic.Int64 // the last byte's time, UnixNano
+	idle  time.Duration
+	clock clock.Clock
+	last  atomic.Int64 // the last byte's time, UnixNano
 
 	// The timer and the closed flag are the one piece of shared state the timer's own
 	// goroutine and the connection's touch. The lock is held over the timer's first arming
 	// too, so the goroutine that fires it cannot read the field before it is written.
 	mu     sync.Mutex
-	timer  *time.Timer
+	timer  clock.Timer
 	closed bool
 }
 
-func newIdleConn(c net.Conn, idle time.Duration) net.Conn {
+func newIdleConn(c net.Conn, idle time.Duration, cl clock.Clock) net.Conn {
 	if idle <= 0 {
 		return c
 	}
-	ic := &idleConn{Conn: c, idle: idle}
-	ic.last.Store(time.Now().UnixNano())
+	ic := &idleConn{Conn: c, idle: idle, clock: cl}
+	ic.last.Store(cl.Now().UnixNano())
 	ic.mu.Lock()
-	ic.timer = time.AfterFunc(idle, ic.check)
+	ic.timer = cl.AfterFunc(idle, ic.check)
 	ic.mu.Unlock()
 	return ic
 }
@@ -118,7 +130,7 @@ func (c *idleConn) check() {
 		c.mu.Unlock()
 		return
 	}
-	if since := time.Since(time.Unix(0, c.last.Load())); since < c.idle {
+	if since := c.clock.Now().Sub(time.Unix(0, c.last.Load())); since < c.idle {
 		c.timer.Reset(c.idle - since)
 		c.mu.Unlock()
 		return
@@ -130,17 +142,16 @@ func (c *idleConn) check() {
 func (c *idleConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if n > 0 {
-		c.last.Store(time.Now().UnixNano())
+		c.last.Store(c.clock.Now().UnixNano())
 	}
 	return n, err
 }
 
 func (c *idleConn) Write(b []byte) (int, error) {
-	n, err := c.Conn.Write(b)
-	if n > 0 {
-		c.last.Store(time.Now().UnixNano())
+	if len(b) > 0 {
+		c.last.Store(c.clock.Now().UnixNano())
 	}
-	return n, err
+	return c.Conn.Write(b)
 }
 
 func (c *idleConn) Close() error {

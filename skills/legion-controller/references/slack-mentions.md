@@ -6,10 +6,10 @@ The delivery's `message` carries `channel_id`, `user_id`, `text` (the words, the
 
 ## Read the thread first
 
-Envoy delivers one message of a thread. For a mention with `thread_ts`, read the thread with the Legion bot token the secrets broker holds:
+Envoy delivers one message of a thread. For a mention with `thread_ts`, read the thread with the Legion bot token the secrets broker holds, `LEGION_SLACK_BOT_TOKEN`, with `--wait 0s` and `read the thread of a Slack mention` as its `--reason`, and this as the `<command>` of the run `agent-secrets --help` gives:
 
 ```sh
-agent-secrets LEGION_SLACK_BOT_TOKEN --reason 'read the thread of a Slack mention' --wait 0s -- bash -c '
+bash -c '
   curl -sS -G https://slack.com/api/conversations.replies \
     -H @<(printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN") \
     --data-urlencode channel=<channel_id> \
@@ -45,5 +45,5 @@ Read the mention and its thread, and `dispatch read` any issue key it names. A m
   ```
 
   Add `--label legion` only when the person asks Legion to do the work, and never outside the scope the deployment instructions state. Reply with the issue's key, title, link and assignee from the `Created` line, and whether Legion will take it.
-- **Something an issue's architect owns.** Follow `Links:` up through each `child_of` parent to an issue `read_state` records, then up its tree to the first architect: the first issue with an `issues.<ISSUE>.architect.locator.claim` gives the token, and with none, the root architect's token does (`skill://legion-controller/references/operations.md#a-request-to-another-session`). Post the person's words, the channel id and the `thread_ts` as a Dispatch comment on the owning issue with `--mention 'role:<that token>'`. Reply in the thread with that comment's link, and say that its architect answers on the issue, or that none is running.
+- **Something an issue's architect owns.** Follow `Links:` up through each `child_of` parent, and stop before the first parent of another project, to an issue `read_state` records, then up its tree to the first architect: the first issue with an `issues.<ISSUE>.architect.locator.claim` gives the token, and with none, the root architect's token does (`skill://legion-controller/references/operations.md#a-request-to-another-session`). Post the person's words, the channel id and the `thread_ts` as a Dispatch comment on the owning issue with `--mention 'role:<that token>'`. Reply in the thread with that comment's link, and say that its architect answers on the issue, or that none is running.
 - **Anything else**: answer briefly in the thread. A request to approve a design is answered as `skill://legion-controller/references/wakes.md#github-mentions` says.

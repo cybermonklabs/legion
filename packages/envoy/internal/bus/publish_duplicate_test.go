@@ -87,6 +87,7 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 // one copy of every publish under one MsgId, and refuses a subject the stream does not capture
 // rather than waiting out an acknowledgement JetStream never sends.
 func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
+	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)

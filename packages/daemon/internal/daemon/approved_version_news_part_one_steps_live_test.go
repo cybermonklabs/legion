@@ -216,7 +216,7 @@ func (r *versionNewsLive) a1() {
 	r.held("version 2 of the Verification document closed the criteria row, the spec row standing approved: %s", versionNewsSteps(views))
 }
 
-// Step A3. Two trees register both documents. An answer to the open decision block in the
+// Step A3. Two trees register both documents. An answer to the open ask block in the
 // implementing root's spec, the whole of its next version, which Dispatch approves by carrying the
 // person's approval to it, sends the implementer and the tree's architect nothing; in the same
 // window a checks-only version of the accepting root's Verification document, approved, reaches
@@ -243,7 +243,7 @@ func (r *versionNewsLive) a3() {
 		}
 	}
 	if wave == "" {
-		r.fail("Dispatch lists no ask of the decision block wave on %s: %+v", key, asks)
+		r.fail("Dispatch lists no ask of the ask block wave on %s: %+v", key, asks)
 	}
 	mark := time.Now()
 	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/asks/"+wave+"/answer", map[string]any{"selected": []string{"Two"}, "expected_edited_at": nil}, nil)
@@ -252,7 +252,7 @@ func (r *versionNewsLive) a3() {
 		view := views[record.DesignStepSpec]
 		return view.CurrentVersion == 2 && view.Status == api.GatedStepApproved
 	})
-	r.held("the answer to the decision block wrote version 2 of %s's spec, which Dispatch approved by carrying the person's approval, and the gate stands open at it", key)
+	r.held("the answer to the ask block wrote version 2 of %s's spec, which Dispatch approved by carrying the person's approval, and the gate stands open at it", key)
 
 	r.newVersion(accepting, record.DesignStepCriteria, versionNewsCheck, versionNewsCheckAgain, 2)
 	r.approve(accepting.verification, 2)
@@ -268,7 +268,7 @@ func (r *versionNewsLive) a3() {
 	r.holdPhase(accepting.root().key, phase.Accepting)
 	r.held("%s stays in accepting (%s)", accepting.root().key, liveSettle)
 	r.quiet(silent, mark, task.at.Add(liveSettle))
-	r.held("the decision-only version sent %s nothing, in the window the accepting root's task arrived in", versionNewsNames(silent))
+	r.held("the ask-only version sent %s nothing, in the window the accepting root's task arrived in", versionNewsNames(silent))
 
 	mark = time.Now()
 	r.newVersion(implementing, record.DesignStepCriteria, versionNewsCheck, versionNewsCheckAgain, 2)
@@ -378,10 +378,11 @@ func (r *versionNewsLive) writeHandoff(key, word, session string) (string, int) 
 	return latest.ID, latest.Version
 }
 
-// Step A6. A root in merging whose pull request GitHub reports merged, which waits there for its
-// child still in reviewing, is sent nothing for a spec change the person approves, and its
-// merger's request_backward_move is refused naming the merge; the unmerged child's reviewer is sent
-// the task, which is the delivery the root's window sees.
+// Step A6. A root in merging whose pull request GitHub reports merged moves to verifying, where its
+// close waits for its child still in reviewing. It is sent nothing for a spec change the person
+// approves, and its merger's request_backward_move is refused, since no role runs verifying and a
+// merged change never moves back; the unmerged child's reviewer is sent the task, which is the
+// delivery the root's window sees.
 func (r *versionNewsLive) a6() {
 	tree := r.trees["a6"]
 	root, child := tree.root(), tree.members[1]
@@ -396,8 +397,8 @@ func (r *versionNewsLive) a6() {
 		}
 		return issue.PullRequest.State == string(record.PullRequestMerged), "pull request " + issue.PullRequest.State + " in phase " + string(issue.Phase)
 	})
-	r.holdPhase(root.key, phase.Merging)
-	r.held("GitHub's merge of #%d is recorded and %s waits in merging for %s", root.pr, root.key, child.key)
+	r.holdPhase(root.key, phase.Verifying)
+	r.held("GitHub's merge of #%d is recorded and %s waits in verifying for %s", root.pr, root.key, child.key)
 	mark := time.Now()
 	r.newVersion(tree, record.DesignStepSpec, versionNewsDesign, versionNewsDesignAgain, 2)
 	r.approve(tree.spec, 2)
@@ -410,12 +411,12 @@ func (r *versionNewsLive) a6() {
 	r.quiet([]*versionNewsClaimant{merger}, mark, task.at.Add(liveSettle))
 	r.held("%s, on a merged pull request, was sent nothing in the window %s's task arrived in", merger.name(), child.key)
 	status, failure := merger.backward(phase.Implementing, "version 2 of the spec changed the Design section")
-	if status == http.StatusOK || failure.Code != "BACKWARD_REFUSED" || !strings.Contains(failure.Error, "merged") {
-		r.fail("%s's request_backward_move to implementing = %d %s: %s, want BACKWARD_REFUSED naming the merge", merger.name(), status, failure.Code, failure.Error)
+	if status == http.StatusOK || failure.Code != "BACKWARD_REFUSED" {
+		r.fail("%s's request_backward_move to implementing = %d %s: %s, want BACKWARD_REFUSED: no role runs verifying, and a merged change never moves back", merger.name(), status, failure.Code, failure.Error)
 	}
 	r.note("POST /legion/v1/phase/backward as %s: %d %s: %s", merger.name(), status, failure.Code, failure.Error)
-	r.holdPhase(root.key, phase.Merging)
-	r.held("%s's request_backward_move was refused %s naming the merge, and %s stays in merging", merger.name(), failure.Code, root.key)
+	r.holdPhase(root.key, phase.Verifying)
+	r.held("%s's request_backward_move was refused %s, and %s stays in verifying", merger.name(), failure.Code, root.key)
 }
 
 // publishMerged publishes GitHub's close of member's pull request as merged, as Envoy relays the
@@ -425,7 +426,7 @@ func (r *versionNewsLive) publishMerged(member *versionNewsIssue) {
 	payload, err := json.Marshal(map[string]string{
 		"action": "closed", "kind": "pr", "repo": r.repo, "number": strconv.Itoa(member.pr), "merged": "true",
 		"merge_commit_sha": "merge-" + strings.ToLower(member.key), "head_sha": versionNewsHead(member.key), "base_ref": "main",
-		"head_ref": "legion/" + member.key, "title": "Approved version news " + member.key,
+		"head_ref": "legion/" + member.key, "head_repo": r.repo, "title": "Approved version news " + member.key,
 		"url": "https://github.com/" + r.repo + "/pull/" + strconv.Itoa(member.pr), "updated_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {

@@ -33,9 +33,10 @@ import (
 // `implementer reviewer tester` launches its implementer, its reviewer and its tester in that order.
 // The tester fails the task through the completion route, and the implementer takes it again in
 // the session it registered, with no launch of its own, told the tester's handoff record and its
-// verdict. The reviewer and the tester then run again, the retro rates the plan, and the merge ends
-// the walk at done. The control is a second issue given the same steps as `implementer tester
-// reviewer`: it launches its tester before its reviewer, and the same check of the order must fail.
+// verdict. The reviewer and the tester then run again, the tester's pass moves the issue to merging
+// with the retro beside the merge, the retro rates the plan, and the merge ends the walk at done.
+// The control is a second issue given the same steps as `implementer tester reviewer`: it launches
+// its tester before its reviewer, and the same check of the order must fail.
 func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
@@ -48,7 +49,7 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	r.runStep("tester", answerFail, phase.Implementing)
 	r.implementAfterTheTestersFail()
 	r.runStep("reviewer", answerPass, phase.Testing)
-	r.runStep("tester", answerPass, phase.Retro)
+	r.runStep("tester", answerPass, phase.Merging)
 	r.retro()
 	r.merge()
 	if err := r.launchedInOrder(order); err != nil {
@@ -120,8 +121,8 @@ func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 // register_plan of `tester implementer` is refused (testerFirstRefused). register_plan of
 // `implementer planner` answers 200, and the issue walks it: no planner starts while the
 // implementer works, GitHub lists the pull request from the implementer's completion on, the
-// planner starts after that completion with the pull request recorded open, and the retro and the
-// merge end the walk at done.
+// planner starts after that completion with the pull request recorded open, and its pass moves the
+// issue to merging with the retro beside the merge; the retro and the merge end the walk at done.
 func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -144,14 +145,14 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 		pr := r.pullRequest()
 		return pr != nil && pr.Number == r.number && pr.State == record.PullRequestOpen
 	})
-	r.runStep("planner", answerPass, phase.Retro)
+	r.runStep("planner", answerPass, phase.Merging)
 	r.retro()
 	r.merge()
 }
 
 // testerFirstReason is the one reason register_plan gives the plan `tester implementer`: its
 // first step reads the pull request of an implementer no step before it names.
-const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads. This release of Legion does not carry it out yet."
+const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."
 
 // testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer`
 // (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for task a,
@@ -310,14 +311,14 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	status := workflow.PhaseStatus(phase.Reviewing)
 	// Two titles of the in-flight run, which Dispatch takes as two issues of no near-copy title.
 	for place, title := range []string{inFlightTitles[3], inFlightTitles[7]} {
-		var created createdIssue
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+		created, spec := r.approvedIssue(title)
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place},
+		// The seed writes no row of run_retros, so the run walks the line of the release before.
+		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place, retroBefore: true},
 			stands: phase.Reviewing, sessions: map[claim.Role]inFlightSession{}}
 		r.issues = append(r.issues, issue.walkIssue)
 		r.github.open("legion/"+issue.key, issue.number)
-		r.seedInFlight(issue, phase.Reviewing, status, created)
+		r.seedInFlight(issue, phase.Reviewing, status, created, spec)
 		r.seedPlanInReviewing(issue)
 		r.walks = append(r.walks, issue)
 	}

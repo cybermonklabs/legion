@@ -11,12 +11,17 @@
 # A fixture holds every file CI's reach names, because the check fails on a reach file that is
 # gone.
 #
-# NO CASE REACHES THE NETWORK. The check reads the package through CI_IMAGES_MANIFEST_HEAD:
-# when that variable is set, it runs the command it names once per row and reads what the
-# command prints — the HTTP status code of the manifest HEAD, and after it the
-# legion.browser-image.source-sha256 label of the image at that digest, where the stand-in
-# answers for one. Every case here sets it to `head.sh` below, which answers 200 for every
-# digest but the ones MISSING names, 404 for those, and the label LABELS pairs with a digest.
+# NO CASE REACHES THE NETWORK. Every case but one reads the package through
+# CI_IMAGES_MANIFEST_HEAD: when that variable is set, the check runs the command it names once
+# per try of each row's read and reads what the command prints — the HTTP status code of the
+# manifest HEAD, and after it the legion.browser-image.source-sha256 label of the image at that
+# digest, where the stand-in answers for one, or else a line naming the transport error that
+# try ended in. Most cases set it to `head.sh` below, which answers 200 for every digest but the
+# ones MISSING names, 404 for those, and the label LABELS pairs with a digest; the mode case and
+# the transport cases set it to `spy.sh`, which logs each digest it is asked about and answers
+# each try of a digest from a list where SPY_ANSWERS gives one. The proxy case leaves the
+# variable unset, so the check reads through urllib as it does in CI, behind an https_proxy
+# naming `proxy.py` below on 127.0.0.1, which answers for ghcr.io itself and forwards nothing.
 # So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
@@ -80,14 +85,24 @@ echo "$status$label"
 SH
 chmod +x "$head_script"
 
-# The spy the mode case drives the check with: it answers 200 for every digest and writes each
-# one it was asked about to $SPY_LOG. The check reads ghcr.io through this seam alone, so a run
-# that leaves the log empty made no network read.
+# The spy the mode case and the transport cases drive the check with. It writes each digest it
+# was asked about to $SPY_LOG, which is how a case counts the reads the check made: the check
+# reads ghcr.io through this seam alone, so a run that leaves the log empty made no network
+# read. It answers 200, unless $SPY_ANSWERS holds a file named for the digest: then the digest's
+# Nth try gets that file's Nth line, and every try after its last line gets the last line. A
+# line is what the seam reads: an HTTP status code, or the name of a transport error.
 spy_script="$work/spy.sh"
 cat > "$spy_script" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$1" >> "${SPY_LOG:?}"
-echo 200
+answers="${SPY_ANSWERS:-}/$1"
+if [ -z "${SPY_ANSWERS:-}" ] || [ ! -f "$answers" ]; then
+  echo 200
+  exit 0
+fi
+try=$(grep -cxF -- "$1" "$SPY_LOG")
+line=$(sed -n "${try}p" "$answers")
+echo "${line:-$(sed -n '$p' "$answers")}"
 SH
 chmod +x "$spy_script"
 
@@ -109,7 +124,8 @@ fixture() {
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
-    "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts"
+    "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
+    "$root/tools/quality/internal/tools"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
@@ -144,17 +160,19 @@ jobs:
       - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
 YAML
-  # The second shape IMAGE_FROM covers in the real tree, so this fixture holds its entries to a
-  # command each, as the check demands. It is outside ci.yaml: it lives in a called file of a
-  # job, where ci.yaml's job of that id holds the gate and the file the steps.
-  cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<YAML
+  # The stale-entry check rejects a fixture that leaves either smoke-job entry unused.
+  cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<'YAML'
 name: CI job envoy-smoke
 on: [workflow_call]
 jobs:
   envoy-smoke:
     runs-on: ubuntu-24.04
     steps:
-      - run: docker run --rm "\$ENVOY_SMOKE_IMAGE" ls
+      - run: docker run --rm "$ENVOY_SMOKE_IMAGE" ls
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: |
+            ${{ steps.base-images.outputs.images }}
 YAML
   cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
 name: Pull the images tests start
@@ -204,7 +222,8 @@ YAML
   for go_file in packages/daemon/internal/testnats/nats.go \
     packages/daemon/internal/ompsessions/searchpath_test.go \
     packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
-    packages/envoy/internal/tests3/seaweedfs.go; do
+    packages/envoy/internal/tests3/seaweedfs.go \
+    tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
 package testimage
 
@@ -214,8 +233,7 @@ YAML
   cat > "$root/packages/envoy-client/test/nats-server.ts" <<YAML
 const NATS_IMAGE = "$REGISTRY@$NATS";
 export { NATS_IMAGE };
-YAML
-  cat > "$root/scripts/e2e/lib/nats-stream.test.ts" <<YAML
+// The scanner also reads an image literal passed directly to a call.
 docker("run", "--rm", "$REGISTRY@$NATS", "-js");
 YAML
   cat > "$root/packages/dispatch/e2e/visual-run.sh" <<YAML
@@ -245,15 +263,25 @@ YAML
 compose_2_12_image=$REGISTRY@$NATS
 container=\$(docker create "\$compose_2_12_image")
 YAML
+  # The real lib's kind_sandbox_on_kind runs the kind proofs' driver containers on kind_busybox,
+  # which the same file assigns.
   cat > "$root/scripts/e2e/lib/kind-sandbox.sh" <<YAML
 # shellcheck shell=bash
 kind_busybox=$REGISTRY@$NATS
-YAML
-  # The shape IMAGE_FROM covers in the real shared-clone-kind.sh: its driver container's image,
-  # which scripts/e2e/lib/kind-sandbox.sh sets.
-  cat > "$root/scripts/e2e/shared-clone-kind.sh" <<YAML
-#!/usr/bin/env bash
 docker run --rm --network kind "\$kind_busybox" true
+YAML
+  # The shape IMAGE_FROM covers in the real issue-pod-start-kind.sh: its volume removal's image,
+  # which scripts/e2e/lib/kind-sandbox.sh sets.
+  cat > "$root/scripts/e2e/issue-pod-start-kind.sh" <<YAML
+#!/usr/bin/env bash
+docker run --rm --cpus 1 --memory 256m "\$kind_busybox" true
+YAML
+  # The shape of the real tar-pin.sh: each container's image is a variable the same file assigns
+  # a literal reference to.
+  cat > "$root/scripts/e2e/tar-pin.sh" <<YAML
+#!/usr/bin/env bash
+alpine_image=$REGISTRY@$NATS
+docker run --rm --cpus 1 --memory 1g "\$alpine_image" true
 YAML
   echo "$root"
 }
@@ -269,6 +297,25 @@ run_check() {
     "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
   status=$?
   set -e
+}
+
+# run_flaky <root> <digest> <answer>...: runs the package mode against that tree with spy.sh as
+# the stand-in, answering the digest's Nth try with the Nth answer and every try after them with
+# the last. Sets `out` and `status` as run_check does, and `tries` to how many times the check
+# asked the stand-in about the digest.
+run_flaky() {
+  local root=$1 digest=$2
+  shift 2
+  rm -rf "$work/answers"
+  mkdir "$work/answers"
+  printf '%s\n' "$@" > "$work/answers/$digest"
+  : > "$work/spy.log"
+  set +e
+  out=$(CI_IMAGES_MANIFEST_HEAD="$spy_script" SPY_ANSWERS="$work/answers" \
+    SPY_LOG="$work/spy.log" "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+  status=$?
+  set -e
+  tries=$(grep -cxF -- "$digest" "$work/spy.log" || true)
 }
 
 # golang_next_row <root>: appends the row a Go bump's first commit lands, the next release
@@ -337,9 +384,6 @@ check "the package mode exits 0" "$(is "$status" 0)"
 check "says what the package holds" "$(contains "$out" 'holds 4 row(s), 4 of them in the package')"
 
 echo "case: each mode runs its own half"
-# The tree mode's refusals read files, and the package mode's one refusal reads ghcr.io. This
-# tree carries a refusal of the tree half (a Go string on another registry, rule 4) and a package
-# that holds every row, so each mode answers for its half alone.
 root=$(fixture mode-halves)
 cat > "$root/packages/envoy/internal/testpg/testpg.go" <<'YAML'
 package testpg
@@ -539,8 +583,9 @@ echo "case: rule 10 — a built row whose image was built by another build workf
 # The half a hash of the Dockerfile alone left uncovered, and the reason this rule hashes the
 # recipe: the workflow's own `labels:`, `outputs:`, `platforms:`, `provenance:`, build-args and
 # action pin decide the bytes that get pushed, so a change to the build step with the
-# Dockerfile untouched is a change the published image does not carry. `.github/workflows/ci.yaml#browser_image` filter selects the build for it, and before this the build read the one
-# file's hash, found it unchanged and pushed nothing.
+# Dockerfile untouched is a change the published image does not carry. The
+# `.github/workflows/ci.yaml#browser_image` output selects the build for it, and a build that read
+# the one file's hash would find it unchanged and push nothing.
 root=$(fixture built-label-workflow-moved)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -701,6 +746,31 @@ check "a tagged reference fails" "$(is "$status" 1)"
 check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
 check "names the service and its line" "$(contains "$out" "ci.yaml${colon}8: the nats service")"
 
+root=$(fixture action-images-tag-not-digest)
+cat >> "$root/.github/workflows/ci.yaml" <<YAML
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: |
+            $REGISTRY@$NATS
+            $REGISTRY:nats-2.10-0a1b2c3d
+YAML
+run_check tree "$root"
+check "a tagged literal in the action's images input fails" "$(is "$status" 1)"
+check "names the action input and the unpinned line" \
+  "$(contains "$out" "ci.yaml${colon}16: this pull-test-images action's images input")"
+check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
+
+root=$(fixture action-images-unreadable)
+cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: ${{ vars.TEST_IMAGE }}
+YAML
+run_check tree "$root"
+check "an unreadable image supplied through an expression fails" "$(is "$status" 1)"
+check "names the action input and asks for a digest" \
+  "$(contains "$out" "ci.yaml${colon}14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
+
 echo "case: rule 6 — a reference whose digest no row holds"
 root=$(fixture digest-unknown)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
@@ -732,7 +802,6 @@ check "names the row and the Go it copies" \
 check "and the ARG it disagrees with" "$(contains "$out" 'pins ARG GO_VERSION=1.25.0')"
 check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile${colon}1:")"
 
-# The second commit of a bump: the ARG and every golang FROM move to the new row together.
 root=$(fixture golang-from-moved-with-the-arg)
 golang_next_row "$root"
 sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile"
@@ -773,6 +842,195 @@ root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
 check "a 404 on a digest no row holds changes nothing" "$(is "$status" 0)"
 
+echo "case: a matrix flag can select one literal service image or no service"
+for variant in pinned unpinned opaque; do
+  root=$(fixture "conditional-service-$variant")
+  case "$variant" in
+    pinned) expr="\${{ matrix.model.postgres && '$REGISTRY@$NATS' || '' }}" ;;
+    unpinned) expr="\${{ matrix.model.postgres && '$REGISTRY@$UNKNOWN' || '' }}" ;;
+    opaque) expr="\${{ matrix.model.postgres && matrix.model.image || '' }}" ;;
+  esac
+  sed -i "s~image: $REGISTRY@$NATS~image: ${expr//&/\\&}~" "$root/.github/workflows/ci.yaml"
+  run_check tree "$root"
+  case "$variant" in
+    pinned) check "the pinned literal passes" "$(is "$status" 0)" ;;
+    unpinned)
+      check "an unlisted digest fails" "$(is "$status" 1)"
+      check "the service literal is checked against the image rows" \
+        "$(contains "$out" "the nats service's image names a digest no row of .github/ci-images.yaml holds")"
+      ;;
+    opaque)
+      check "any other expression fails" "$(is "$status" 1)"
+      check "it names the unreadable service image" "$(contains "$out" "the nats service's image is .*which this check cannot read")"
+      ;;
+  esac
+done
+
+echo "case: rule 9 — a read that ends in a transport error is tried again"
+# A timeout, a refused or reset connection, an HTTP 429 or a 5xx says ghcr.io did not answer
+# that try, not what the package holds. The check tries such a read again, up to three tries,
+# and a row whose every try ended that way is refused as a row it could not read, never as one
+# the package lacks. A 404 is the package's answer, and is refused at the first try.
+root=$(fixture transport)
+run_flaky "$root" "$GOLANG" 'TimeoutError: The read operation timed out' 200
+check "a timeout and then 200 passes" "$(is "$status" 0)"
+check "at the second try" "$(is "$tries" 2)"
+check "with the row in the package" "$(contains "$out" 'holds 4 row(s), 4 of them in the package')"
+
+run_flaky "$root" "$GOLANG" 503 200
+check "an HTTP 503 and then 200 passes" "$(is "$status" 0)"
+check "at the second try" "$(is "$tries" 2)"
+
+run_flaky "$root" "$GOLANG" 'TimeoutError: The read operation timed out'
+check "a timeout at every try is refused" "$(is "$status" 1)"
+check "after three tries and no more" "$(is "$tries" 3)"
+check "naming the transport error and the tries" \
+  "$(contains "$out" "(golang-1.25.0-alpine-3d4e5f60) could not be read: a manifest HEAD ended in a transport error at each of its 3 tries (TimeoutError: The read operation timed out)")"
+check "and never as a row the package lacks" "$(is "$(contains "$out" 'is not in the package')" false)"
+
+run_flaky "$root" "$GOLANG" 404
+check "a 404 is refused" "$(is "$status" 1)"
+check "at the first try" "$(is "$tries" 1)"
+check "as a row the package lacks" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
+
+echo "case: rule 9 — every try of a read behind an HTTPS proxy goes through a TLS tunnel"
+# urllib's proxy handler rewrites the request object it is handed, so a try that reused the
+# object of an earlier try would reach the proxy as a plain request, its bearer token in
+# cleartext, and anyone on that path could answer 200 for the package. This case leaves
+# CI_IMAGES_MANIFEST_HEAD unset and sets https_proxy to proxy.py, which answers a CONNECT to
+# ghcr.io:443 with TLS under a certificate this case's own CA signs, the one CA SSL_CERT_FILE
+# lets the check trust. Inside the tunnel it gives out a token, answers 200 for every manifest
+# but the golang row's, and closes that one unanswered, so that HEAD is tried three times.
+root=$(fixture proxy)
+tls="$work/tls"
+mkdir "$tls"
+cat > "$tls/openssl.cnf" <<'CNF'
+[req]
+distinguished_name = name
+prompt = no
+[name]
+CN = check-ci-images.test.sh
+[ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign
+subjectKeyIdentifier = hash
+[ghcr]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:ghcr.io
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+CNF
+# openssl writes a line of dashes to stderr on success, so its stderr reaches the log only when
+# it fails.
+openssl req -x509 -config "$tls/openssl.cnf" -extensions ca -newkey ec \
+  -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 1 -subj '/CN=check-ci-images.test.sh CA' \
+  -keyout "$tls/ca.key" -out "$tls/ca.pem" 2> "$tls/openssl.err" \
+  || { cat "$tls/openssl.err" >&2; exit 1; }
+openssl req -x509 -config "$tls/openssl.cnf" -extensions ghcr -newkey ec \
+  -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 1 -subj /CN=ghcr.io \
+  -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -keyout "$tls/ghcr.key" -out "$tls/ghcr.pem" \
+  2> "$tls/openssl.err" || { cat "$tls/openssl.err" >&2; exit 1; }
+# proxy.py <check> <ca> <cert> <key> <log> <dropped digest>: runs the check's package mode
+# with that proxy on an ephemeral port of 127.0.0.1, prints what the check printed and exits
+# with its status. The proxy lives in this process, so it ends with the run. It appends to the
+# log each line it reads in the clear, and each request line it reads inside a TLS tunnel after
+# `tls `.
+cat > "$work/proxy.py" <<'PY'
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+
+check, ca, cert, key, log_path, dropped = sys.argv[1:]
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(cert, key)
+server = socket.create_server(("127.0.0.1", 0))
+written = threading.Lock()
+
+
+def log(line):
+    with written, open(log_path, "a") as out:
+        out.write(line + "\n")
+
+
+def request_line(stream):
+    line = stream.readline().decode("latin-1").rstrip("\r\n")
+    while stream.readline() not in (b"\r\n", b"\n", b""):
+        pass
+    return line
+
+
+def serve(conn):
+    conn.settimeout(10)
+    with conn:
+        first = request_line(conn.makefile("rb"))
+        log(first)
+        if not first.startswith("CONNECT "):
+            return
+        conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        if first.split()[1] != "ghcr.io:443":
+            # A tunnel to anything but ghcr.io's TLS port carries its request in the clear.
+            log(request_line(conn.makefile("rb")))
+            return
+        with context.wrap_socket(conn, server_side=True) as tls:
+            inner = request_line(tls.makefile("rb"))
+            log(f"tls {inner}")
+            if inner.startswith("GET /token"):
+                body = b'{"token":"fixture-token"}'
+                head = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+                tls.sendall(head.encode() + body)
+            elif dropped not in inner:
+                tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            # A close_notify, so the check reads the end of the answer rather than a cut TLS stream.
+            try:
+                tls.unwrap()
+            except OSError:
+                pass
+
+
+def accept():
+    while True:
+        conn, _ = server.accept()
+        threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+
+threading.Thread(target=accept, daemon=True).start()
+proxy = f"http://127.0.0.1:{server.getsockname()[1]}"
+env = {
+    name: value
+    for name, value in os.environ.items()
+    if not name.lower().endswith("_proxy")
+    and name not in ("CI_IMAGES_MANIFEST_HEAD", "SSL_CERT_DIR")
+}
+env.update(https_proxy=proxy, HTTPS_PROXY=proxy, SSL_CERT_FILE=ca)
+done = subprocess.run([check, "package"], env=env, capture_output=True, text=True, check=False)
+sys.stdout.write(done.stdout + done.stderr)
+sys.exit(done.returncode)
+PY
+proxy_log="$work/proxy.log"
+set +e
+out=$(python3 "$work/proxy.py" "$root/.github/scripts/check-ci-images.sh" "$tls/ca.pem" \
+  "$tls/ghcr.pem" "$tls/ghcr.key" "$proxy_log" "$GOLANG" 2>&1)
+status=$?
+set -e
+proxied=$(cat "$proxy_log")
+check "a HEAD whose every try ghcr.io leaves unanswered is refused" "$(is "$status" 1)"
+check "naming the transport error and the tries" \
+  "$(contains "$out" "(golang-1.25.0-alpine-3d4e5f60) could not be read: a manifest HEAD ended in a transport error at each of its 3 tries (RemoteDisconnected: Remote end closed connection without response)")"
+check "the token was read inside a TLS tunnel" "$(contains "$proxied" '^tls GET /token?')"
+check "each of the three tries of that HEAD was read inside a TLS tunnel" \
+  "$(is "$(grep -c "^tls HEAD .*$GOLANG" "$proxy_log" || true)" 3)"
+# The property and not the whole line: the HTTP version a CONNECT names is the client's own.
+check "every line the proxy read in the clear is a CONNECT to ghcr.io:443" \
+  "$(is "$(grep -vc -e '^tls ' -e '^CONNECT ghcr\.io:443 ' "$proxy_log" || true)" 0)"
+check "no plain HEAD or GET reached the proxy" \
+  "$(is "$(contains "$proxied" '^\(HEAD\|GET\) ')" false)"
+check "and no line names port 80" "$(is "$(contains "$proxied" ':80\([ /]\|$\)')" false)"
+
 echo "case: a docker command whose image this check cannot read"
 root=$(fixture opaque-docker)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
@@ -788,8 +1046,18 @@ root=$(fixture image-from-stale)
 rm -r "$root/.github/actions/pull-test-images"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the variable" "$(contains "$out" 'IMAGE_FROM names \$image here')"
+check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"
 check "says what to delete" "$(contains "$out" 'Delete the entry')"
+
+echo "case: an IMAGE_FROM expression is only part of the pull input"
+root=$(fixture image-from-step-input-stale)
+printf '            %s\n' "$REGISTRY@$NATS" >> "$root/.github/workflows/ci-job-envoy-smoke.yaml"
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "rejects the expression line as an unreadable image" \
+  "$(contains "$out" "this pull-test-images action's images input is .*steps\.base-images\.outputs\.images.*cannot read")"
+check "names the unused step input, its source, and what to delete" \
+  "$(contains "$out" "ci-job-envoy-smoke\.yaml${colon}1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
 
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)
@@ -816,8 +1084,8 @@ check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# scripts/e2e/stage3-devbox-workflow.sh may name mirror.gcr.io, because no CI job runs it. The
-# same line in stage1-skeleton.sh, which the test job runs, is refused.
+# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh,
+# which the test job runs, is refused.
 root=$(fixture mirror-in-reach-script)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
 #!/usr/bin/env bash
@@ -851,13 +1119,12 @@ check "says it is in neither list" "$(contains "$out" "in neither CI's reach nor
 check "and names both grounds" "$(contains "$out" 'no CI job runs it')"
 
 echo "case: an exception the tree outgrew"
-# scripts/e2e/README.md is in the exception list. A tree holding it without mirror.gcr.io in it
-# is a ground that holds nothing any more.
+# An exception for controller-sweep-kind.sh is stale if the file no longer names mirror.gcr.io.
 root=$(fixture exception-stale)
-printf 'The live proofs.\n' > "$root/scripts/e2e/README.md"
+printf '#!/usr/bin/env bash\n' > "$root/scripts/e2e/controller-sweep-kind.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "scripts/e2e/README.md${colon}1:")"
+check "names the file" "$(contains "$out" "scripts/e2e/controller-sweep-kind.sh${colon}1:")"
 check "says what to delete" "$(contains "$out" 'Delete its line from EXCEPTIONS')"
 
 echo "case: a file of CI's reach that is gone"
@@ -916,10 +1183,10 @@ check "naming them" "$(contains "$out" 'this check takes one mode')"
 # check a second time in the same CI run. The package mode runs in a CI run too: ci.yaml's
 # ci-images job runs `check-ci-images.sh package` (.github/workflows/ci-job-ci-images.yaml,
 # "Check the package holds every row of .github/ci-images.yaml") on every event ci.yaml runs
-# on - a pull request, a merge group and a dispatch - whenever the ci_images filter selects
-# it, and there it reads ghcr.io itself. This case runs that mode over this tree's rows against
-# a stand-in for the registry instead (CI_IMAGES_MANIFEST_HEAD and LABELS below), so the mode's
-# own reading of the rows is held in every run of this suite, which reaches no registry.
+# on, whenever the changes job selects it, and there it reads ghcr.io itself. This case runs
+# that mode over this tree's rows against a stand-in for the registry instead
+# (CI_IMAGES_MANIFEST_HEAD and LABELS below), so the mode's own reading of the rows is held in
+# every run of this suite, which reaches no registry.
 echo "case: the repository's own tree, in the package mode"
 
 # This tree's own `built` row carries the digest of an image this repository published, and

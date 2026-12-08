@@ -145,6 +145,62 @@ func TestDiscoverSpacesFailedAttemptsFiveSecondsApart(t *testing.T) {
 	}
 }
 
+// WithDiscoveryRetrySpacing ignores zero and negative values, keeping the 5 s spacing between
+// failed discovery attempts.
+func TestDiscoverKeepsDefaultSpacingWhenOptionIsNotPositive(t *testing.T) {
+	for _, spacing := range []time.Duration{0, -time.Second} {
+		t.Run(spacing.String(), func(t *testing.T) {
+			issuer := oidctest.New(t)
+			issuer.FailDiscovery(http.StatusServiceUnavailable)
+			verifier := NewLazyVerifier(issuer.URL(), "test-audience", WithDiscoveryRetrySpacing(spacing))
+			clock := newTestClock()
+			verifier.discovery.now = clock.Now
+			ctx := context.Background()
+
+			for _, step := range []struct {
+				advance time.Duration
+				reads   int
+			}{
+				{0, 1},
+				{time.Second, 1},
+				{discoveryRetrySpacing - time.Second - time.Millisecond, 1},
+				{time.Millisecond, 2},
+			} {
+				clock.advance(step.advance)
+				if err := verifier.Discover(ctx); !errors.Is(err, ErrIssuerUnavailable) {
+					t.Fatalf("Discover against a failing issuer: err = %v, want ErrIssuerUnavailable", err)
+				}
+				if got := issuer.DiscoveryRequests(); got != step.reads {
+					t.Fatalf("after advancing %v: %d discovery reads, want %d", step.advance, got, step.reads)
+				}
+			}
+		})
+	}
+}
+
+// WithDiscoveryRetryFirst ignores zero and negative values, keeping the background loop's 1 s
+// first wait after a failed attempt. The listener hands every verifier it builds
+// WithDiscoveryRetryFirst(0) where its build set no discovery timing (listenerDiscoveryOptions),
+// which every production build is: a verifier that took the zero would run Run's loop with no wait
+// at all, a wait that doubles to zero, round after round against an issuer that is down. A positive
+// value is taken, the control that the option reaches the loop.
+func TestRunKeepsDefaultFirstWaitWhenOptionIsNotPositive(t *testing.T) {
+	for _, c := range []struct {
+		first, want time.Duration
+	}{
+		{0, discoveryRetryFirst},
+		{-time.Second, discoveryRetryFirst},
+		{20 * time.Millisecond, 20 * time.Millisecond},
+	} {
+		t.Run(c.first.String(), func(t *testing.T) {
+			verifier := NewLazyVerifier("https://issuer.example", "test-audience", WithDiscoveryRetryFirst(c.first))
+			if got := verifier.discovery.retryFirst; got != c.want {
+				t.Fatalf("WithDiscoveryRetryFirst(%s): Run's first wait after a failed attempt is %s, want %s", c.first, got, c.want)
+			}
+		})
+	}
+}
+
 // Concurrent calls share one discovery read.
 func TestDiscoverIsOneReadForConcurrentCallers(t *testing.T) {
 	issuer := oidctest.New(t)

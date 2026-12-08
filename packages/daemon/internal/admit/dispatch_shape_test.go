@@ -1,8 +1,5 @@
 package admit
 
-//ci:reads packages/daemon/internal/intake/testdata/dispatch-resolved/* TestTheDispatchShapeReachesTheRecordFromBytes and TestAnOlderDispatchsPayloadPromotesNothing read the event logs through ../intake/testdata
-//ci:reads packages/daemon/internal/dispatch/testdata/resolved/* TestTheDispatchShapeReachesTheRecordFromBytes reads the listing, detail and PATCH bodies through ../dispatch/testdata
-
 import (
 	"context"
 	"encoding/json"
@@ -126,7 +123,7 @@ func shapeAdmission(t *testing.T, cap int) *Admission {
 
 // shapeRoot records root as the running root of its own tree in shapeProject at its own priority,
 // as p0Tree records a tree whose design gate is approved: its lifecycle open and the root in
-// accepting, which holds no slot.
+// accepting without a live binding, so it takes no slot.
 func shapeRoot(t *testing.T, pool *pgxpool.Pool, root string, priority record.Priority) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: shapeProject,
@@ -160,17 +157,18 @@ func resolvedName(resolved record.Resolved) string {
 // on, and the record stores the own priority, the resolved one and the issue it comes from
 // (`priority_from`) as the bytes give them: an issue event through intake.DecodeDispatchEvent and
 // the fact path; a boot-listing row through the real client's ListIssues, intake.ListedIssue and
-// the boot's reconcile; a detail read through GetIssue and intake.ObservedIssue, which records an
+// the boot's reconcile; a row read through IssueRow and intake.ObservedIssue, which records an
 // unrecorded child of a live tree (a view of a recorded issue applies nothing, intake's
 // settleObserved); and the issue a status write's PATCH answers through SetStatusAt and
 // intake.OwnStatusWrite. The issue is a child of a running tree's root. On every path but the
-// detail read, which records the child from nothing, its record held another own priority and a
+// row read, which records the child from nothing, its record held another own priority and a
 // known resolved P0 (P2 where the row's is P0), so a path that kept either reads it: the answer's
 // present null replaces a P0, and so does the older capture's missing field. The capture's issue
 // is closed, so the listing, the detail and the PATCH answer read it at the status each path
 // records a running child at. The updates Dispatch appends on a child for a write above it (J3)
 // reach the record one after the other.
 func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// log is the file of the event log, http the name the HTTP bodies share
@@ -233,11 +231,11 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 				reconcileWithPosition(t, pool, admission, listed, listed[0].LastSeq, listed[0].LastSeq, true)
 				check(t, pool, "the listing")
 			})
-			t.Run("a detail read", func(t *testing.T) {
+			t.Run("a row read", func(t *testing.T) {
 				pool := migratedPool(t)
 				admission := shapeAdmission(t, 1)
 				shapeRoot(t, pool, tc.root, record.P1)
-				detail, err := servingDispatch(t, shapeBody(t, "detail-"+tc.http+".json", todo...)).GetIssue(context.Background(), tc.key)
+				detail, err := servingDispatch(t, shapeBody(t, "detail-"+tc.http+".json", todo...)).IssueRow(context.Background(), tc.key)
 				if err != nil {
 					t.Fatalf("get %s: %v", tc.key, err)
 				}
@@ -260,7 +258,7 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 				if err != nil {
 					t.Fatalf("write the status of %s: %v", tc.key, err)
 				}
-				applyFact(t, pool, admission, "own-status-write", intake.OwnStatusWrite(written))
+				applyFact(t, pool, admission, "own-status-write", intake.OwnStatusWrite(written, "", ""))
 				check(t, pool, "the status write")
 			})
 		})
@@ -286,6 +284,7 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 // cap a holder below P0 fills: no Legion tree fallback makes it P0, and its record holds no
 // resolved priority. The same update carrying an own P0 starts it outside the cap.
 func TestAnOlderDispatchsPayloadPromotesNothing(t *testing.T) {
+	t.Parallel()
 	update := string(shapeUpdate(t, "acme-1549-after-0.json"))
 	for _, tc := range []struct {
 		name   string

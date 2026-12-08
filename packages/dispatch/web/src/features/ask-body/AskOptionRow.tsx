@@ -2,20 +2,16 @@ import type { ReactNode } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
 import {
-  borderDefault,
   cardHoverBorder,
-  linkText,
   pageHairBorder,
   pageInkBorder,
-  pageInkText,
   pageMarkBg,
-  pageMutedText,
   pageRowHoverBg,
   selectedCardBg,
-  selectedCardBorder,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
+import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
@@ -36,11 +32,11 @@ const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-2 t
 const TONES = {
   main: {
     choice: `${borderDefault} cursor-pointer ${cardHoverBorder}`,
-    chosen: `${borderDefault} cursor-pointer ${selectedCardBorder} ${selectedCardBg}`,
+    chosen: `${borderDefault} cursor-pointer ${selectedCardBg}`,
     description: textOptionDescription,
     label: textPrimaryOnSurface,
     record: borderDefault,
-    recorded: `${borderDefault} ${selectedCardBorder} ${selectedCardBg}`,
+    recorded: `${borderDefault} ${selectedCardBg}`,
     tick: linkText,
   },
   page: {
@@ -103,7 +99,6 @@ function OptionText({
 export function AskChoiceRow({
   checked,
   className = "",
-  disabled = false,
   hotkey = false,
   multiple,
   name,
@@ -115,7 +110,6 @@ export function AskChoiceRow({
 }: {
   checked: boolean;
   className?: string;
-  disabled?: boolean;
   hotkey?: boolean;
   multiple: boolean;
   name: string;
@@ -138,7 +132,6 @@ export function AskChoiceRow({
       <input
         checked={checked}
         data-ask-option={hotkey ? "" : undefined}
-        disabled={disabled}
         name={name}
         onChange={onChange}
         type={multiple ? "checkbox" : "radio"}

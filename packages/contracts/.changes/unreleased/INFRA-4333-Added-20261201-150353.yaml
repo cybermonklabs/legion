@@ -1,0 +1,5 @@
+kind: Added
+body: '`legion-api.ts`: each issue of the state and of the issue record has an optional `startWaitsForPod` at the daemon API contract entry 20261201150105 (start-waits-for-pod): the roles whose start waits because the issue''s pod was built before the deployment defined them. The daemon API fixtures hold the entry (`contracts/20261201150105_start-waits-for-pod.json`), and the populated state fixtures carry the key on LEGION-220.'
+time: 2026-12-01T15:03:53Z
+custom:
+    Issue: INFRA-4333

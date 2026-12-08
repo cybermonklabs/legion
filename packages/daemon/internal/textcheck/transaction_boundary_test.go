@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -76,6 +77,10 @@ var allowances = []allowance{
 	{"internal/store", "(*Store).apply", "R1", 1},
 	// DISCARD ALL and pgx's DeallocateAll on the migration's connection before it goes back.
 	{"internal/store", "releaseMigrationConn", "R3", 2},
+	// The merge read's slot: a session advisory lock, which lives on its connection outside any
+	// transaction, taken with pg_try_advisory_lock and given back with pg_advisory_unlock.
+	{"internal/store", "(*Pool).TakeMergeReadSlot", "R3", 1},
+	{"internal/store", "(*MergeReadSlot).Release", "R3", 1},
 }
 
 // excludedPackages are the packages the guard does not walk, each with its reason.
@@ -574,14 +579,11 @@ func relativePath(dir, file string) string {
 	return file
 }
 
-// moduleDir is the module this test belongs to, two directories above it.
+// moduleDir is the module this test belongs to, two directories above it (the checkout's copy
+// under Bazel, where runfiles are links and go refuses to embed an irregular file).
 func moduleDir(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("..", ".."))
 }
 
 // plantedTransaction is a file of package daemon that no build sees, which the guard loads in an

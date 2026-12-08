@@ -79,7 +79,7 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 			parse func(string, *WriteBudget) error
 		}{
 			{"document", func(markdown string, budget *WriteBudget) error {
-				_, err := parseForWrite(markdown, nil, true, budget)
+				_, err := parseForWrite(markdown, nil, true, "", budget)
 				return err
 			}},
 			{"fragment", func(markdown string, budget *WriteBudget) error {
@@ -182,13 +182,45 @@ func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 		{"tables with no body row", repeated("| a |\n| - |\n\n")},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
 			uploads := func(units int) bool {
 				_, err := ParseForWrite(shape.build(units), nil)
 				return !errors.Is(err, ErrTooManyElements)
 			}
-			low, high := 1, 1
-			for uploads(high) {
-				low, high = high, high*2
+			// Measure a few units to estimate the fixed cost and the cost per
+			// repeat. Only upload refusals decide the bracket and the boundary.
+			const sample = 4
+			a, b := MeasureDocument(shape.build(sample)), MeasureDocument(shape.build(2*sample))
+			if !a.Counted || !b.Counted || b.Elements <= a.Elements {
+				t.Fatalf("cannot estimate a repeat's weight from %d and %d units: %+v, %+v", sample, 2*sample, a, b)
+			}
+			const last = MaxDocumentElements + 1
+			guess := max(1, min(last-1, sample+(MaxDocumentElements-a.Elements)*sample/(b.Elements-a.Elements)))
+			var low, high int
+			if uploads(guess) {
+				low = guess
+				for step := 1; ; step *= 2 {
+					high = min(last, guess+step)
+					if !uploads(high) {
+						break
+					}
+					if high == last {
+						t.Fatalf("an upload of %d units still fits the element limit", high)
+					}
+					low = high
+				}
+			} else {
+				high = guess
+				for step := 1; ; step *= 2 {
+					low = max(1, guess-step)
+					if uploads(low) {
+						break
+					}
+					if low == 1 {
+						t.Fatal("an upload of one unit exceeds the element limit")
+					}
+					high = low
+				}
 			}
 			for high-low > 1 {
 				if middle := (low + high) / 2; uploads(middle) {
@@ -368,7 +400,10 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 		"ask":                 {numbered(":::ask{#ask-%d}\n:::\n\n"), numbered(":::ask{#ask-%d}\nq\n:::\n\n")},
 		"requirement":         {repeated(":::requirement{}\n:::\n\n"), repeated(":::requirement{}\nr\n:::\n\n")},
 		"plan_task":           {repeated(":::plan_task{}\n:::\n\n"), repeated(":::plan_task{}\nt\n:::\n\n")},
+		"plan_role":           {repeated(":::plan_role{}\n:::\n\n"), repeated(":::plan_role{}\np\n:::\n\n")},
 		"check":               {repeated(":::check{}\n:::\n\n"), repeated(":::check{}\nc\n:::\n\n")},
+		"decision":            {repeated(":::decision{}\n:::\n\n"), repeated(":::decision{}\nd\n:::\n\n")},
+		"reading":             {repeated("::::decision{}\nd\n\n:::reading{}\nr\n:::\n::::\n\n")},
 	}
 	oneADocument := map[string]bool{"doc": true, "frontmatter": true}
 	types := typedBlockNames()

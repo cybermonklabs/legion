@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, expect, jest, mock, test } from "bun:test";
-import { dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -18,6 +17,7 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "../refs/parse-worker-fixture";
+import type { WriteAnswer } from "./field-arrival";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 
@@ -45,8 +45,10 @@ afterEach(() => {
  * its parser takes the text whole (`description_tree_exact`), which `rerender` moves, and every
  * write lands in `onSave`, with the server's text the editor last took in, unanswered unless a
  * test gives `onSave` answers of its own; `madeOn` holds the text each write's edit was made on
- * (`onSave`'s `on`). `imports` is the length of each text the editor took in as markdown
- * (`setMarkdown`), its own parse of a text, which the browser spec counts as a parse of the page
+ * (`onSave`'s `on`). `pickers` holds each reference picker the page hands the editor
+ * (`setReferencePicker`): true for one it hosts, false for none. `imports` is the length of each
+ * text the editor took in as markdown (`setMarkdown`), its own parse of a text, which the browser
+ * spec counts as a parse of the page
  * (`e2e/parse-counting.ts`). A text a test puts in `undrawable` is one the editor cannot take in:
  * `setMarkdown` throws for it, as for a text holding what it may not create yet. `beforeEffects`
  * runs a step in the next commit `rerender` makes, before the editor's effects take in what it
@@ -56,6 +58,7 @@ afterEach(() => {
 function described(description: string, canWrite = true, tree?: DisplayTree, exact?: boolean) {
   const editors = recordedEditors();
   const imports: number[] = [];
+  const pickers: boolean[] = [];
   const undrawable = new Set<string>();
   const createEditor: CreateEditor = async (root, options) => {
     const handle = await editors.runtime.createEditor(root, options);
@@ -65,12 +68,17 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
       imports.push(markdown.length);
       setMarkdown.call(handle, markdown);
     };
+    const setReferencePicker = handle.setReferencePicker;
+    handle.setReferencePicker = (picker) => {
+      pickers.push(picker !== null);
+      setReferencePicker.call(handle, picker);
+    };
     return handle;
   };
   const runtime = { ...editors.runtime, createEditor };
   // Every write is out until a test answers it: the default answer never comes.
   const onSave = mock(
-    (_next: string, _from: string): Promise<boolean> => new Promise<boolean>(() => {})
+    (_next: string, _from: string): Promise<WriteAnswer> => new Promise<WriteAnswer>(() => {})
   );
   const madeOn: string[] = [];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -110,17 +118,18 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
   });
   return {
     /** Holds each write's answer for the test to give, and answers how it gives one: to the
-     *  `at`th write to go, landed or not, in an act that lets the editor follow it. */
+     *  `at`th write to go, how it ended (`WriteAnswer`), in an act that lets the editor follow
+     *  it. */
     answering: () => {
-      const answers: ((landed: boolean) => void)[] = [];
+      const answers: ((answer: WriteAnswer) => void)[] = [];
       onSave.mockImplementation(() => {
-        const answer = Promise.withResolvers<boolean>();
+        const answer = Promise.withResolvers<WriteAnswer>();
         answers.push(answer.resolve);
         return answer.promise;
       });
-      return (at: number, landed: boolean) =>
+      return (at: number, answer: WriteAnswer) =>
         act(async () => {
-          answers[at]?.(landed);
+          answers[at]?.(answer);
           await settle();
         });
     },
@@ -130,6 +139,7 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
     imports,
     madeOn,
     onSave,
+    pickers,
     rerender: (text: string, writer = canWrite, reading?: DisplayTree, readingExact?: boolean) =>
       view.rerender(page(text, writer, reading, readingExact)),
     scope: within(view.container),
@@ -154,6 +164,23 @@ test("the description is the documents' editor, named for it, drawn as the markd
   ).toEqual(["Every machine runs the daemon", "Nothing waits on the old build"]);
   const link = within(box).getByRole("link", { name: "the runbook" });
   expect(link.getAttribute("href")).toBe("https://example.com/rb");
+});
+
+// The coverage marks of a requirement are the Spec panel's alone: the description's editor, the
+// documents' own that `recordedEditors` records, draws a requirement it holds as the typed block's
+// own view draws it, with no slot for a mark.
+test("a requirement in the description is drawn with no slot", async () => {
+  const { editor } = described(":::requirement{#r1}\nEvery machine runs the daemon.\n:::");
+  const { handle } = await editor();
+  const requirement = await waitFor(() => {
+    const drawn = handle.view.dom.querySelector(
+      '[data-proof-block-type="requirement"][data-block-id="r1"]'
+    );
+    if (drawn === null) throw new Error("the editor drew no requirement r1");
+    return drawn;
+  });
+  expect(requirement.textContent).toContain("Every machine runs the daemon.");
+  expect(requirement.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
 });
 
 test("a selection in it offers no comment, suggestion or ask, and writes no mark", async () => {
@@ -314,7 +341,7 @@ test("the answer to an earlier write of the same text leaves Use my text's write
     "Speedruns run again. Mine.\n",
     "Speedruns run again. Mine. More.\n",
   ]);
-  await answer(0, false);
+  await answer(0, "refused");
   rerender("Speedruns run again. Mine.\n");
   expect(scope.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
   expect(box.textContent).toBe("Speedruns run again. Mine. More.");
@@ -361,9 +388,9 @@ test("each write hands on the text the editor held as its edit began, in the for
     act(() => handle.view.dom.blur());
   };
   writeAndLeave(" More.");
-  await answer(0, false);
+  await answer(0, "refused");
   writeAndLeave(" Again.");
-  await answer(1, false);
+  await answer(1, "refused");
   rerender("Written elsewhere.");
   writeAndLeave(" Mine.");
   rerender("Bob.");
@@ -396,11 +423,11 @@ test("a read that answers an earlier write while the reader's typing waits leave
   handle.view.focus();
   writeAtEnd(handle, " A");
   act(() => handle.view.dom.blur());
-  await answer(0, true);
+  await answer(0, "landed");
   handle.view.focus();
   writeAtEnd(handle, " B");
   act(() => handle.view.dom.blur());
-  await answer(1, false);
+  await answer(1, "refused");
   handle.view.focus();
   writeAtEnd(handle, " C");
   rerender("Speedruns run again. A\n");
@@ -465,6 +492,16 @@ test("an empty description says none is written: above the empty editor for a wr
   const reader = described("", false);
   expect(await reader.scope.findByText("No description is written.")).toBeDefined();
   expect(reader.scope.queryByRole("textbox")).toBeNull();
+});
+
+test("an empty description reveals the editor's root once the editor is built", async () => {
+  const { scope } = described("");
+  // `hidden: true` so a missing `reveal()` fails straight on the root's `display: none` rather
+  // than waiting out `findByRole`'s default visibility filter.
+  const box = await scope.findByRole("textbox", { hidden: true, name: "Description of P1" });
+  const root = box.closest<HTMLElement>(".proof-editor");
+  expect(root).not.toBeNull();
+  expect(root?.style.display).not.toBe("none");
 });
 
 test("the server's text in the editor's own reading of the text the edit started from is no change, and leaves the reader's typing", async () => {
@@ -769,7 +806,7 @@ test("a writer's editor draws the reading of a text the server cannot read as ma
 // once, rather than holding the writer's markdown until some other text arrives.
 test("a writer's write that ends without landing, after the server said it cannot read the stored text as markdown, leaves the editor on that text's reading", async () => {
   const { editor, onSave, rerender } = described(PLAN, true, displayTree(PLAN), true);
-  const answer = Promise.withResolvers<boolean>();
+  const answer = Promise.withResolvers<WriteAnswer>();
   onSave.mockImplementation(() => answer.promise);
   const { box, handle } = await editor();
   handle.view.focus();
@@ -780,7 +817,7 @@ test("a writer's write that ends without landing, after the server said it canno
     rerender(PLAN, true, PLAN_AS_TEXT, false);
     expect(box.textContent).toContain("check. Done.");
     await act(async () => {
-      answer.resolve(false);
+      answer.resolve("refused");
       await answer.promise;
     });
     drawsReading(box, PLAN);
@@ -929,7 +966,7 @@ test("a refused description stays the reader's text in the editor, and the next 
   writeAtEnd(handle, " More.");
   act(() => handle.view.dom.blur());
   expect(onSave.mock.calls).toEqual([["Speedruns run again. More.\n", "Speedruns run again."]]);
-  await answer(0, false);
+  await answer(0, "refused");
   expect(box.textContent).toBe("Speedruns run again. More.");
   handle.view.focus();
   act(() => handle.view.dom.blur());
@@ -979,16 +1016,15 @@ test("a description is drawn from the tree the priorities read sends", async () 
 });
 
 // A writer's editor hosts the reference picker every box has, under the writing list's row of a
-// priority's description, whose words stand under it; a reader who may not write it has nothing
-// to pick, and reads no such line.
+// priority's description; a reader who may not write it has nothing to pick, and the page hands
+// that reader's editor no picker.
 test("a writer's editor hosts the reference picker under the description's row of the writing list, and a reader's does not", async () => {
-  const hint = dispatchWritingBox("priority-description", "priority-description").hint;
   const writer = described("Speedruns run again.");
   await writer.editor();
-  expect(writer.scope.getByTestId("priority-description-hint").textContent).toBe(hint);
+  await waitFor(() => expect(writer.pickers).toEqual([true]));
   writer.view.unmount();
 
   const reader = described("Speedruns run again.", false);
   await reader.editor();
-  expect(reader.scope.queryByTestId("priority-description-hint")).toBeNull();
+  expect(reader.pickers).toEqual([]);
 });

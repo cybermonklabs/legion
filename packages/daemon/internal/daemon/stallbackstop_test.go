@@ -503,7 +503,7 @@ func TestTheStallBackstopKeepsTheNewerNoticeOwedWhileTheSweepRetriedTheOlder(t *
 	newer := stopAt("toolu_newer", time.Now().Add(-backstopBound-time.Hour))
 	for _, tc := range []struct {
 		name      string
-		newerOwed string // "during" the refused retry, "after" it, or "never"
+		newerOwed string
 		told      supervise.StallBackstopStop
 		untold    supervise.StallBackstopStop
 	}{

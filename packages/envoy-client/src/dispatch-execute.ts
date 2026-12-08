@@ -1,5 +1,5 @@
 import type { WhoamiResponse } from "@legion/contracts";
-import { readAtCut, withLeftOut } from "./dispatch-commands/as-of";
+import { printsJson, readAtCut, withLeftOut } from "./dispatch-commands/as-of";
 import { checkDispatchCall, dispatchServerUrls } from "./dispatch-commands/check";
 import { commandContext } from "./dispatch-commands/command-context";
 import {
@@ -26,6 +26,12 @@ export type {
   ExecuteDispatchToolInput,
 } from "./dispatch-commands/context";
 export { asObject } from "./dispatch-commands/context";
+export {
+  OPEN_BLOCK_ASK_THE_HUMAN,
+  OPEN_BLOCK_SETTLES,
+  OPEN_BLOCK_WAIVED,
+  refuseOpenDecisionBlocks,
+} from "./dispatch-commands/decision-blocks";
 export type {
   DocumentBlock,
   DocumentBlocks,
@@ -38,11 +44,6 @@ export {
   resolveIssueDocumentId,
 } from "./dispatch-commands/document-targets";
 export { dispatchRefFromUrl, linkBaseOf } from "./dispatch-commands/links";
-export {
-  OPEN_BLOCK_ASK_THE_HUMAN,
-  OPEN_BLOCK_WAIVED,
-  refuseOpenDecisionBlocks,
-} from "./dispatch-commands/open-decision-blocks";
 export { formatOpenAsksSummary, positionText } from "./dispatch-commands/render-item";
 // The reader of a `dispatch://` reference the commands read theirs with, for a host that takes one
 // of its own: the `legion` tool's register_gate basis names its issue's document by one.
@@ -101,5 +102,7 @@ export async function executeDispatchTool(
     command.origin === "none"
       ? await command.run({ ...session, reading })
       : await command.run({ ...(await commandContext(session, reading.cut)), reading });
-  return withLeftOut(result, reading.cut);
+  // A call whose whole output is one JSON object (`printsJson`) carries the cut's line as a
+  // warning, so a program parses its text whole at a cut too.
+  return withLeftOut(result, reading.cut, printsJson(checked.args));
 }

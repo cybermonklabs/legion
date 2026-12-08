@@ -117,3 +117,26 @@ func TestSessionWindowsReadsTheTwoWindowsBothProgramsCarry(t *testing.T) {
 		})
 	}
 }
+
+// A renamed setting is read under its current name when that holds a value that is not blank,
+// else under its former name when that does, else under its current name, so the current name
+// wins when both are set and a missing value is named by it.
+func TestRenamedReadsTheFormerNameWhileTheCurrentOneIsBlank(t *testing.T) {
+	const current, former = "ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID"
+	for _, c := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{name: "the former name alone", env: map[string]string{former: " 5341243 "}, want: former},
+		{name: "both names", env: map[string]string{current: "5341240", former: "5341243"}, want: current},
+		{name: "the current name alone", env: map[string]string{current: "5341240"}, want: current},
+		{name: "a blank current name beside the former", env: map[string]string{current: "  ", former: "5341243"}, want: former},
+		{name: "a blank former name alone", env: map[string]string{former: "  "}, want: current},
+		{name: "neither name", env: map[string]string{}, want: current},
+	} {
+		if got := envconf.Renamed(environment(c.env), current, former); got != c.want {
+			t.Errorf("%s: Renamed = %s, want %s", c.name, got, c.want)
+		}
+	}
+}

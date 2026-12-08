@@ -8,10 +8,17 @@
  *  what only a browser against a server can say: that a write lands in the store and comes back
  *  after a reload, that a count moves with no reload at all, and that two pages agree about one
  *  relation.
+ *
+ *  @stack real every row reads what the server decides about a priority: the two faults are its own
+ *  queries over statuses and the `advances` tuples, a priority a child inherits is its walk down
+ *  the parent chain, each write is read back out of the store after a reload, the margin is the
+ *  history the server answers, the rail's count falls under an open page with no reload, and
+ *  another person's write of a priority reaches that open page as the server's event
  */
 import { readFileSync } from "node:fs";
 
 import { PRIORITY_ID_MAX } from "@legion/contracts";
+import { devices } from "@playwright/test";
 
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 
@@ -29,10 +36,12 @@ import {
   patchPriority,
 } from "./api";
 import { actionBar, placeCaretAtEnd } from "./editor";
+import { barAction, controlRow } from "./filters";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
 import { settledValue } from "./settled";
+import { expectControlSizes, readBar } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -279,8 +288,10 @@ async function chooseTab(page: Page, tab: keyof typeof TABS): Promise<void> {
  *  where that table is the last thing on the page and its box takes the window rather than
  *  standing under another table below the fold. */
 function pagerBelowWindow(page: Page): Promise<number> {
+  // The pager of the tab's one table, by its component's own test identifier, as
+  // `tablesOverflow` finds its box: `priorities-table-pager` or `issues-table-pager`.
   return page
-    .getByTestId("issues-table-pager")
+    .locator('[data-testid$="-table-pager"]')
     .evaluate((pager) => pager.getBoundingClientRect().bottom - window.innerHeight);
 }
 
@@ -352,11 +363,12 @@ async function expectNoForecast(page: Page): Promise<void> {
   expect(drawn).not.toMatch(/\b(on track|at risk|off track|behind schedule|ahead of schedule)\b/i);
 }
 
-/** Every row of a table, by the name a reader hears: `#1 <title>` on the priorities table and
- *  `<KEY> <title>` on a fault list. */
+/** Every row of a table, by the name a reader hears: `#1 <title>` on the priorities table, whose
+ *  rows carry `data-priority-row`, and `<KEY> <title>` on a fault list, whose carry
+ *  `data-issue-row`. */
 function rowNames(scope: Locator): Promise<string[]> {
   return scope
-    .locator("tr[data-issue-row]")
+    .locator("tr[data-issue-row], tr[data-priority-row]")
     .evaluateAll((rows) => rows.map((row) => row.getAttribute("aria-label") ?? ""));
 }
 
@@ -395,7 +407,7 @@ async function cellUnder(table: Locator, row: Locator, header: string): Promise<
 async function columnTexts(table: Locator, header: string): Promise<string[]> {
   const at = await columnIndex(table, header);
   return table
-    .locator("tr[data-issue-row]")
+    .locator("tr[data-issue-row], tr[data-priority-row]")
     .evaluateAll(
       (rows, index) =>
         rows.map((row) => row.querySelectorAll("td")[index]?.textContent?.trim() ?? ""),
@@ -535,8 +547,14 @@ test("the priorities page opens on the order, and each fault list is a tab of it
     await expect.poll(() => documentOverflow(page)).toBeLessThanOrEqual(0);
     await expect.poll(() => pagerBelowWindow(page)).toBeLessThanOrEqual(0);
 
-    // The grouping control reads "Group by".
-    await expect(priorities.getByRole("combobox", { exact: true, name: "Group by" })).toBeVisible();
+    // The grouping control reads "Group by", inside the View display menu (INFRA-3135, R2).
+    await priorities.getByRole("button", { exact: true, name: "View" }).click();
+    await expect(
+      page
+        .getByRole("dialog", { name: "View" })
+        .getByRole("group", { exact: true, name: "Group by" })
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
 
     // The count closed in the last 7 days is hidden until the column control turns it on.
     const closed = prioritiesTable.getByRole("columnheader", { name: /^Closed, 7 days/ });
@@ -583,7 +601,7 @@ test("the priorities page opens on the order, and each fault list is a tab of it
     await expect
       .poll(() =>
         page.getByTestId("priorities-table-scroll").evaluate((box) => {
-          const last = [...box.querySelectorAll("tr[data-issue-row]")].at(-1);
+          const last = [...box.querySelectorAll("tr[data-priority-row]")].at(-1);
           if (last === undefined) return Number.NaN;
           return box.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom;
         })
@@ -1001,9 +1019,9 @@ test("a priority row opens its description, its title its page, and what is writ
     ).toBeVisible();
     await expect(page.getByRole("table")).toHaveCount(1);
     await expect(page.locator('section[aria-label^="Work advancing"]')).toHaveCount(0);
-    await page.locator(`tr[data-issue-row="${seed.ids[1]}"]`).focus();
+    await page.locator(`tr[data-priority-row="${seed.ids[1]}"]`).focus();
     await page.keyboard.press("j");
-    await expect(page.locator(`tr[data-issue-row="${seed.ids[2]}"]`)).toBeFocused();
+    await expect(page.locator(`tr[data-priority-row="${seed.ids[2]}"]`)).toBeFocused();
     await page.getByRole("button", { name: `Close #3 ${seed.titles[2]}` }).click();
 
     // The work is on the priority's own page, which the title opens: there the work table is
@@ -1169,7 +1187,7 @@ test("a priority added through the form and a row dragged write the order, which
       name: `Move #3 ${seed.titles[2]}: drag it, or press the up and down arrows`,
     });
     await expect(handle).toBeVisible();
-    await handle.dragTo(page.locator(`tr[data-issue-row="${seed.ids[1]}"]`));
+    await handle.dragTo(page.locator(`tr[data-priority-row="${seed.ids[1]}"]`));
     await expect(page.getByRole("row", { name: `#2 ${seed.titles[2]}` })).toBeVisible();
 
     // Both are the store's now, not the page's: read back from the server, and then from a page
@@ -1488,7 +1506,7 @@ test("a priority's own page writes its title and description and lists only its 
 // width the key, the project and the status leave, so no space stands empty at the table's
 // right: the last column that draws anything ends at the box's right edge, less the room a
 // filling column leaves there for the box's borders and a scrollbar (`EDGE_ROOM`, 20 px,
-// `features/project/issues-table-layout.ts`). An issue title of 190 characters reads whole there
+// `components/table-layout.ts`). An issue title of 190 characters reads whole there
 // and on each fault tab: no ellipsis, no clamp, nothing of it past its box. One of 900, as long
 // as production's longest run, is drawn in eight lines ending in '…', its whole text in its
 // tooltip.
@@ -1728,14 +1746,15 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
           })
         )
       );
-    // Each toolbar's controls by their heights: the row the table's search box stands in, and
-    // every input, select and button drawn in it.
+    // Each toolbar's controls by their heights: each shared control row a table of the page draws
+    // its search box in (`data-control="control-row"`), and every input, select and button drawn
+    // in it.
     const toolbarHeights = () =>
-      page.locator('input[type="search"]').evaluateAll((boxes) =>
-        boxes
-          .filter((box) => box.getBoundingClientRect().height > 0)
-          .map((box) =>
-            [...(box.parentElement?.querySelectorAll("input, select, button") ?? [])]
+      page.locator('[data-control="control-row"]').evaluateAll((rows) =>
+        rows
+          .filter((row) => row.getBoundingClientRect().height > 0)
+          .map((row) =>
+            [...row.querySelectorAll("input, select, button")]
               .filter((control) => control.getBoundingClientRect().height > 0)
               .map((control) => ({
                 height: control.getBoundingClientRect().height,
@@ -1785,7 +1804,7 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
     // The description, closed: its start, the paragraphs run together, in at most two lines
     // ending in '…' where it runs on - a clamp of two lines whose text holds more than it shows,
     // or a text cut and ended in '…' - with the reference read as its short name, the issue's key
-    // or its title, and never as its `dispatch://` address.
+    // alone, and never as its `dispatch://` address or with the issue's title.
     const summary = (await cellUnder(table, row, "Priority")).getByText(/^Start with/).first();
     await expect(summary).toBeVisible();
     const closed = await settledValue("the closed row's excerpt", () =>
@@ -1811,11 +1830,11 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
     soft(
       {
         address: closed.text.includes("dispatch://"),
-        shortName:
-          closed.text.includes(seed.rollout) || closed.text.includes("Daemon rollout to the fleet"),
+        key: closed.text.includes(seed.rollout),
+        title: closed.text.includes("Daemon rollout to the fleet"),
       },
-      `a closed row reads the reference by its short name (${closed.text.slice(0, 80)})`
-    ).toEqual({ address: false, shortName: true });
+      `a closed row reads the reference by its short name, its key alone (${closed.text.slice(0, 80)})`
+    ).toEqual({ address: false, key: true, title: false });
     // Open, the row draws the whole of it: both paragraphs.
     await row.getByRole("button", { name: new RegExp(`^Open #4 ${long.title}$`) }).click();
     const opened = page.getByRole("textbox", { exact: true, name: "Description of #4" });
@@ -1861,6 +1880,169 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
   }
 });
 
+// The New priority form stands under the priorities table's control row (R8). At each size
+// neither scrolls sideways, and Cancel stays within the bar's horizontal edges.
+// SLOW(>=2s): two priorities written, and the page loaded and its form opened at three sizes.
+test("with the New priority form below the priorities control row neither scrolls sideways at 700, 720 and 1280 px, and Cancel fits the same width", async ({
+  browser,
+}) => {
+  const first = await createPriority({ owner: "alice", title: "Ship the daemon everywhere" });
+  const second = await createPriority({ owner: "bob", title: "Cut the review queue" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const soft = expect.configure({ soft: true });
+    const cancel = page
+      .locator('form[aria-label="New priority"]')
+      .getByRole("button", { exact: true, name: "Cancel" });
+    // Check the form's new place, both scroll widths, and Cancel within half a pixel of the
+    // row's horizontal edges.
+    const fit = () =>
+      cancel.evaluate((button) => {
+        const form = button.closest("form");
+        const row = form?.previousElementSibling;
+        if (form === null || !row?.matches('[data-control="control-row"]')) {
+          throw new Error("The form does not stand immediately below the control row");
+        }
+        const box = row.getBoundingClientRect();
+        const own = button.getBoundingClientRect();
+        return {
+          cancelInside: own.left >= box.left - 0.5 && own.right <= box.right + 0.5,
+          formBelow: form.getBoundingClientRect().top >= box.bottom - 0.5,
+          formPast: form.scrollWidth - form.clientWidth,
+          past: row.scrollWidth - row.clientWidth,
+        };
+      });
+    for (const size of [{ height: 900, width: 700 }, { height: 900, width: 720 }, DESKTOP]) {
+      await page.setViewportSize(size);
+      await page.goto(PRIORITIES_PATH);
+      await expectRowOrder(page.getByRole("table", { exact: true, name: "Priorities table" }), [
+        `#1 ${first.title}`,
+        `#2 ${second.title}`,
+      ]);
+      await (await barAction(page, "New priority")).click();
+      await expect(cancel).toBeVisible();
+      soft(
+        await settledValue(`at ${size.width} px: the control row with the form open`, fit),
+        `at ${size.width} px the form stands below the bar, neither scrolls sideways, and Cancel fits`
+      ).toEqual({ cancelInside: true, formBelow: true, formPast: 0, past: 0 });
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// Cancel and Add priority of the New priority form, pressed from the keyboard, put the focus back
+// on New priority, the button that opened the form, at every width (`NewPriority`). Left to the
+// control row's hand-off (`ControlRow`), the focus went where that rule found a control at the
+// window's width: in Chromium it missed New priority at 390, 600, 640 and 720 px after Cancel, and
+// at 390 and 600 px after Enter added a priority. The row starts on the empty page, and at the
+// first size its form writes the first priority by Enter in the title box: the read that brings
+// the priority takes the empty state away with its New priority, which held the focus, and the
+// focus is on the New priority of the table's control row once the priority is listed, where it
+// fell to the page's body before the page handed it on (`PrioritiesPage`). A second priority is
+// written through the API. Then at each size the form is opened with New priority, Cancel takes
+// the focus and Enter presses it, and the focus is on New priority; then the form is opened again,
+// a title of that size's own is typed and Enter in the title box adds it, and the focus is on New
+// priority once the form goes and still there once the new priority is listed.
+// Where the bar moves New priority into More, the closed More trigger is the return stop.
+// SLOW(>=2s): the first priority written through the empty page and a second through the API, and
+// the page loaded and its form opened and cancelled, and opened again and a priority added through
+// it, at six sizes.
+test("the empty page's first Add puts the keyboard focus on the table's New priority or More, and Cancel and Add priority return it there at 390, 600, 640, 680, 720 and 1280 px", async ({
+  browser,
+}) => {
+  // The row starts from the emptied database (`e2e/test.ts`), which holds no priority, so the
+  // page it opens on is the empty one.
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const soft = expect.configure({ soft: true });
+    const opener = page.getByRole("button", { exact: true, name: "New priority" });
+    const form = page.locator('form[aria-label="New priority"]');
+    const cancel = form.getByRole("button", { exact: true, name: "Cancel" });
+    const title = form.getByRole("textbox", { exact: true, name: "Title of the new priority" });
+    const table = page.getByRole("table", { exact: true, name: "Priorities table" });
+    const bar = controlRow(section(page, "Priorities"));
+    const more = bar.getByRole("button", { exact: true, name: "More" });
+    const inline = bar.getByRole("button", { exact: true, name: "New priority" });
+    const inMenu = page.getByRole("menuitem", { exact: true, name: "New priority" });
+    const expectedOpener = async () => {
+      await expect(bar).toBeVisible();
+      const width = await bar.evaluate((node) => node.getBoundingClientRect().width);
+      // R8 puts this action in More below 640 px of the bar, not the viewport.
+      const narrow = width < 640;
+      await expect(inline, `New priority in the line of the ${width}px bar`).toHaveCount(
+        narrow ? 0 : 1
+      );
+      return narrow ? more : inline;
+    };
+    const openForm = async () => {
+      const returnTo = await expectedOpener();
+      await returnTo.click();
+      if (returnTo === more) await inMenu.click();
+      return returnTo;
+    };
+
+    const first = "Ship the daemon everywhere";
+    await page.setViewportSize(PHONE);
+    await page.goto(PRIORITIES_PATH);
+    await expect(page.getByText(NONE_LIVE, { exact: true })).toBeVisible();
+    await opener.click();
+    await title.fill(first);
+    await title.press("Enter");
+    await expectRowOrder(table, [`#1 ${first}`]);
+    await soft(
+      await expectedOpener(),
+      `at ${PHONE.width} px the empty page's first Add puts focus on the table's More trigger`
+    ).toBeFocused();
+
+    const second = await createPriority({ owner: "bob", title: "Cut the review queue" });
+    // The table's rows in its order. A priority added takes the last place of the order, so each
+    // size reads the two written above and, under them, the one each earlier size added.
+    const listed = [`#1 ${first}`, `#2 ${second.title}`];
+    for (const size of [
+      PHONE,
+      { height: 900, width: 600 },
+      { height: 900, width: 640 },
+      { height: 900, width: 680 },
+      { height: 900, width: 720 },
+      DESKTOP,
+    ]) {
+      await page.setViewportSize(size);
+      await page.goto(PRIORITIES_PATH);
+      await expectRowOrder(table, listed);
+      const afterCancel = await openForm();
+      await cancel.focus();
+      await expect(cancel).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(form).toHaveCount(0);
+      await soft(
+        afterCancel,
+        `at ${size.width} px Cancel returns focus to New priority or its More trigger`
+      ).toBeFocused();
+
+      const added = `Added at ${size.width} px`;
+      const afterAdd = await openForm();
+      await title.fill(added);
+      await title.press("Enter");
+      await expect(form).toHaveCount(0);
+      await soft(
+        afterAdd,
+        `at ${size.width} px Add priority returns focus to New priority or its More trigger`
+      ).toBeFocused();
+      listed.push(`#${listed.length + 1} ${added}`);
+      await expectRowOrder(table, listed);
+      await soft(
+        afterAdd,
+        `at ${size.width} px the keyboard focus is still on New priority or its More trigger once the added priority is listed`
+      ).toBeFocused();
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 // INFRA-2947 R7 (spec v83 to v85) and check 138e9e4d (Verification v60 to v62), read on a phone,
 // 390 by 844: the priorities tab draws each priority as its place beside one cell, which holds
 // its title, the start of its description, its owner, its three counts under their column names
@@ -1875,7 +2057,8 @@ test("on a phone the priorities tab keeps each place and title together as wide 
   browser,
 }) => {
   const seed = await seedPriorities();
-  const context = await asUser(browser, "alice");
+  // With touch on, as on a phone: below 1280 px the 44 px floor holds only for a coarse pointer.
+  const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
     await page.setViewportSize(PHONE);
@@ -1953,7 +2136,7 @@ test("on a phone the priorities tab keeps each place and title together as wide 
           const style = getComputedStyle(node);
           return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden";
         };
-        return [...element.querySelectorAll("tbody tr[data-issue-row]")].map((row, at) => {
+        return [...element.querySelectorAll("tbody tr[data-priority-row]")].map((row, at) => {
           const leaves = [...row.querySelectorAll("*")].filter(
             (node) =>
               shown(node) && node.children.length === 0 && (node.textContent ?? "").trim() !== ""
@@ -2547,22 +2730,27 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
   }
 });
 
-// INFRA-2947 R15 and check 0abe1d81 (Verification v69): a project's Issues tab, the one page
-// outside the priorities pages this change reaches. At 1280 by 800 the search box, each select,
-// Columns, Needs you and Unread each stand 34 px high; at 900 px wide the search box takes a row
-// of its own above the other controls; and at 390 by 844 each of those controls is at least
-// 44 px high.
+// R8: the project List draws 28 px controls with a fine pointer and 36 px controls with a
+// coarse pointer, each with a 44×44 px touch area. At 900 px the search box still shares the
+// toolbar's one line, rather than taking a row of its own.
 // SLOW(>=2s): a project and one issue written, and the tab read at three sizes.
-test("a project's Issues tab draws its toolbar 34 px high at 1280, its search box on a row of its own at 900, and each control 44 px or more on a phone", async ({
+test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 36 px controls with 44×44 px touch areas on a phone", async ({
   browser,
 }) => {
   await createProject({ key: "TOOLS", name: "Tools" });
   await createIssue({ project: "TOOLS", title: "An issue the table draws" });
-  // Each control of the toolbar the search box stands in, by its name and its box: the box
-  // itself, the select by the words of the label it stands in (`Group by`), and each button.
+  // Each control of the toolbar the search box stands in, by its name and its box: the shared
+  // control row (`data-control="control-row"`), the search box itself and each button in it.
+  // Group by is a section of the row's display menu, so its control is that menu's trigger,
+  // `View`; Needs you and Unread are in the row's filter panel, so their control is that panel's
+  // trigger, `Filters` (dispatch://INFRA-3135, R2).
   const toolbar = (page: Page) =>
     page.getByRole("searchbox", { exact: true, name: "Search issues" }).evaluate((box) =>
-      [...(box.parentElement?.querySelectorAll("input, select, button") ?? [])]
+      [
+        ...(box
+          .closest('[data-control="control-row"]')
+          ?.querySelectorAll("input, select, button") ?? []),
+      ]
         .filter((control) => control.getBoundingClientRect().height > 0)
         .map((control) => {
           const rect = control.getBoundingClientRect();
@@ -2580,57 +2768,66 @@ test("a project's Issues tab draws its toolbar 34 px high at 1280, its search bo
           };
         })
     );
-  const named = ["Search issues", "Group by", "Columns", "Needs you", "Unread"];
+  const named = ["Search issues", "View", "Columns", "Filters"];
+  const soft = expect.configure({ soft: true });
+  const assertNamed = (controls: readonly { name: string }[], where: string) => {
+    // Each control the check names is drawn, so no clause below passes on a missing one.
+    soft(
+      named.filter((name) => !controls.some((control) => control.name.startsWith(name))),
+      `${where}: the toolbar draws ${named.join(", ")}`
+    ).toEqual([]);
+  };
+  const open = async (page: Page, size: { height: number; width: number }) => {
+    await page.setViewportSize(size);
+    await page.goto("/projects/TOOLS/issues");
+    await expect(page.getByRole("searchbox", { exact: true, name: "Search issues" })).toBeVisible();
+  };
+  const readSizes = async (page: Page, where: string, coarse: boolean) => {
+    const pointer = coarse ? "coarse" : "fine";
+    expect(
+      await page.evaluate((kind) => matchMedia(`(pointer: ${kind})`).matches, pointer),
+      `${where}: primary pointer is not ${pointer}`
+    ).toBe(true);
+    const bar = controlRow(page.getByTestId("main-content")).filter({
+      has: page.getByRole("searchbox", { exact: true, name: "Search issues" }),
+    });
+    const controls = await settledValue(
+      `${where}: the Issues tab's controls`,
+      async () => (await readBar(bar, coarse)).controls
+    );
+    assertNamed(controls, where);
+    expectControlSizes(controls, `${where}: the Issues tab's toolbar`, coarse);
+  };
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const soft = expect.configure({ soft: true });
-    const search = page.getByRole("searchbox", { exact: true, name: "Search issues" });
-    const read = async (size: { height: number; width: number }, where: string) => {
-      await page.setViewportSize(size);
-      await page.goto("/projects/TOOLS/issues");
-      await expect(search).toBeVisible();
-      const controls = await settledValue(`${where}: the Issues tab's toolbar`, () =>
-        toolbar(page)
-      );
-      // Each control the check names is drawn, so no clause below passes on a missing one.
-      soft(
-        named.filter((name) => !controls.some((control) => control.name.startsWith(name))),
-        `${where}: the toolbar draws ${named.join(", ")}`
-      ).toEqual([]);
-      return controls;
-    };
+    await open(page, DESKTOP);
+    await readSizes(page, "at 1280", false);
 
-    // At 1280 by 800, each control 34 px high, to within half a pixel of rounding.
-    const desktop = await read(DESKTOP, "at 1280");
-    soft(
-      desktop
-        .filter((control) => Math.abs(control.height - 34) > 0.5)
-        .map((control) => `${control.name.slice(0, 20)} ${Math.round(control.height)}`),
-      "at 1280 every control of the Issues tab's toolbar is 34 px high"
-    ).toEqual([]);
-
-    // At 900 px wide, the search box on a row of its own, above every other control.
-    const narrow = await read({ height: 800, width: 900 }, "at 900");
+    await open(page, { height: 800, width: 900 });
+    const narrow = await settledValue("at 900: the Issues tab's toolbar", () => toolbar(page));
+    assertNamed(narrow, "at 900");
     const box = narrow.find((control) => control.name === "Search issues");
     if (box === undefined) throw new Error("at 900 the toolbar draws no search box");
+    const centre = (box.top + box.bottom) / 2;
     soft(
       narrow
-        .filter((control) => control !== box && control.top < box.bottom - 0.5)
+        .filter((control) => Math.abs((control.top + control.bottom) / 2 - centre) > 1)
         .map((control) => control.name.slice(0, 20)),
-      "at 900 the search box takes a row of its own above the other controls"
-    ).toEqual([]);
-
-    // At 390 by 844, each control at least 44 px high.
-    const phone = await read(PHONE, "at 390");
-    soft(
-      phone
-        .filter((control) => control.height < 43.5)
-        .map((control) => `${control.name.slice(0, 20)} ${Math.round(control.height)}`),
-      "at 390 every control of the Issues tab's toolbar is at least 44 px high"
+      "at 900 every control shares the search box's line"
     ).toEqual([]);
   } finally {
     await context.close();
+  }
+
+  // Use a phone touch context: a narrow mouse viewport does not enable the 44 px floor.
+  const phoneContext = await asUser(browser, "alice", devices["iPhone 13"]);
+  try {
+    const page = await phoneContext.newPage();
+    await open(page, PHONE);
+    await readSizes(page, "at 390", true);
+  } finally {
+    await phoneContext.close();
   }
 });
 
@@ -3464,7 +3661,9 @@ type TableField = "description" | "title";
 
 /** One write of the field the page sent, with its answer once it came. */
 interface LoggedWrite {
-  readonly expected: string | undefined;
+  /** The texts the write named as the ones it may go over: its `expected`, one string or a list
+   *  of them, as a list; empty where it named none. */
+  readonly expected: readonly string[];
   readonly text: string | undefined;
   /** Whether the reader's press of Use my text made it. */
   readonly use: boolean;
@@ -3526,9 +3725,9 @@ async function tableCell(page: Page, field: TableField, title: string): Promise<
     if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v1/priorities/${made.id}`))
       return;
     const body = request.postDataJSON() as Record<string, unknown>;
-    const expected = (body.expected as Record<string, string> | undefined)?.[field];
+    const named = (body.expected as Record<string, string | string[]> | undefined)?.[field];
     const write: LoggedWrite = {
-      expected,
+      expected: named === undefined ? [] : typeof named === "string" ? [named] : named,
       text: body[field] as string | undefined,
       use: cell.using,
     };
@@ -3616,7 +3815,7 @@ async function useMyText(cell: TableCell): Promise<void> {
 }
 
 /** Rule 1 and rule 5 over every write the page sent: a write the server took that named another
- *  person's text as the one it replaced was Use my text's, or named a text the field had taken as
+ *  person's text as one it may replace was Use my text's, or named a text the field had taken as
  *  its start, and no write carries the escapes a reading written back as markdown leaves. */
 function checkWrites(cell: TableCell): void {
   const soft = expect.configure({ soft: true });
@@ -3624,9 +3823,7 @@ function checkWrites(cell: TableCell): void {
     (write) =>
       write.status === 200 &&
       !write.use &&
-      write.expected !== undefined &&
-      cell.others.includes(write.expected) &&
-      !cell.taken.includes(write.expected)
+      write.expected.some((text) => cell.others.includes(text) && !cell.taken.includes(text))
   );
   soft(overwrote, "no write of hers but Use my text replaced another person's text").toEqual([]);
   soft(
@@ -3777,22 +3974,26 @@ async function holdTableWrites(cell: TableCell) {
 
 /** Answers each write of the field 503, with a second's Retry-After, until `stop` presses the
  *  shell's Stop trying for it: the write ends with no answer. Where `reaches` is set, the first
- *  try reaches the server, which takes it, and only its answer is lost. Set before she types. */
+ *  try reaches the server, which takes it, and only its answer is lost. Set before she types. A
+ *  try is counted (`tried`) once its 503 is sent: `stop` goes on, and unroutes, only then. An
+ *  unroute while a try's handler still waits on the server's answer hands that route on
+ *  (Playwright continues a route in flight whose handler is removed), and the handler's
+ *  `route.fulfill` then throws "Route is already handled!". */
 async function refuseTableWrites(cell: TableCell, reaches: boolean) {
   let first = true;
   let tried = 0;
   await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
     if (route.request().method() !== "PATCH") return route.fallback();
-    tried += 1;
     if (first && reaches) {
       first = false;
       await route.fetch();
     }
-    return route.fulfill({
+    await route.fulfill({
       headers: { "Retry-After": "1" },
       json: { code: "DATABASE_BUSY", error: "the database is too busy to take this request" },
       status: 503,
     });
+    tried += 1;
   });
   return {
     stop: async () => {
@@ -3810,6 +4011,83 @@ async function lateThenStop(cell: TableCell, tried: () => number): Promise<void>
   const stop = pendingWrites(cell.page).getByRole("button", { exact: true, name: "Stop trying" });
   await expect(stop.first()).toBeVisible();
   await stop.first().click();
+}
+
+/** Holds each read of the priorities the page sends, `GET /api/v1/priorities` with no query,
+ *  from her first write of the field until her next one leaves after `stopped`: the first write
+ *  of the field the page sends once the row has said her write stopped. It stands for a live feed
+ *  slow to tell the page of her stopped write, so her next write goes before the page has read
+ *  what that write left on the server. A read with a query, as the rail's counts
+ *  (`?summary=true`), and a read of one priority's history go on unheld. The page closes at the
+ *  end of every row, failed or not, and its close lets the held reads go too, so a row that fails
+ *  leaves none held. Set before she types. */
+async function holdTableReads(cell: TableCell) {
+  let armed = false;
+  let stopped = false;
+  const release = Promise.withResolvers<void>();
+  await cell.page.route("**/api/v1/priorities", async (route) => {
+    if (armed && route.request().method() === "GET") await release.promise;
+    return route.fallback();
+  });
+  cell.page.on("request", (request) => {
+    if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v1/priorities/${cell.id}`))
+      return;
+    if (stopped) release.resolve();
+    else armed = true;
+  });
+  cell.page.once("close", () => release.resolve());
+  return {
+    stopped: () => {
+      stopped = true;
+    },
+  };
+}
+
+/** Answers each write of the field that names a list of texts it may go over as a build of
+ *  Dispatch from before the list does, while a deploy rolls out: `400 INVALID_JSON`, writing
+ *  nothing (the answer is that build's own, read from it at main fe4c8f97). A write naming one
+ *  text goes on to the server. Matched by a predicate, so `refuseTableWrites`' unroute of the
+ *  field's path leaves it standing. Set before she types. */
+async function olderDispatch(cell: TableCell): Promise<void> {
+  await cell.page.route(
+    (url) => url.pathname === `/api/v1/priorities/${cell.id}`,
+    async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      const named = (body.expected as Record<string, unknown> | undefined)?.[cell.field];
+      if (!Array.isArray(named)) return route.fallback();
+      return route.fulfill({
+        json: {
+          code: "INVALID_JSON",
+          error: `invalid JSON body: json: cannot unmarshal array into Go struct field patchPriorityInput.expected.${cell.field} of type string`,
+        },
+        status: 400,
+      });
+    }
+  );
+}
+
+/** Presses each Retry the shell offers, newest line first, at most `most` times, waiting after
+ *  each press for that write's answer. */
+async function retryEach(cell: TableCell, most: number): Promise<void> {
+  const retry = pendingWrites(cell.page).getByRole("button", { exact: true, name: "Retry" });
+  for (let pressed = 0; pressed < most; pressed++) {
+    // Read once the shell's line has come to rest: right after a Stop, the stopped line may not
+    // show its Retry yet.
+    const offered = await settledValue("the Retries the shell offers", () => retry.count());
+    if (offered === 0) break;
+    const answered = cell.writes.filter((write) => write.status !== undefined).length;
+    await retry.last().click();
+    // The Retry's write is answered, or the shell lets it go and its line leaves.
+    await expect
+      .poll(
+        async () =>
+          cell.writes.filter((write) => write.status !== undefined).length > answered ||
+          (await retry.count()) < offered,
+        { message: "the Retry's write was answered or let go", timeout: 15_000 }
+      )
+      .toBe(true);
+  }
 }
 
 const tableCells: {
@@ -4094,6 +4372,26 @@ const tableCells: {
     },
   },
   {
+    field: "description",
+    name: "a write whose answer was lost stopped, she edits again before the page reads the priorities",
+    slow: true,
+    run: async (cell) => {
+      const busy = await refuseTableWrites(cell, true);
+      // The server takes her first write, and the page's reads of the priorities wait from then
+      // until her next write leaves, as they would behind a live feed slow to tell the page of
+      // the write: her next write goes before the page has read the text the stopped one left
+      // on the server. Had it named only the text the field last read, it would name the one
+      // from before her stopped write, which the server no longer holds, and be refused 409 as
+      // another person's change; it names her texts whose end is unknown too (rule 1), and lands.
+      const reads = await holdTableReads(cell);
+      await typeAndLeave(cell, " five-j");
+      await busy.stop();
+      reads.stopped();
+      await typeAndLeave(cell, " five-k");
+      await checkClean(cell, " five-j five-k");
+    },
+  },
+  {
     field: "title",
     name: "a title write that never reached the server stopped, she edits again",
     slow: true,
@@ -4350,6 +4648,96 @@ const tableCells: {
       await cell.page.unroute(`**/api/v1/priorities/${cell.id}`);
       await typeAndLeave(cell, " five-h");
       await checkClean(cell, " five-g five-h");
+    },
+  },
+  {
+    field: "description",
+    name: "a write stopped while out lands late, she edits again before the page reads the priorities",
+    slow: true,
+    run: async (cell) => {
+      const late = Promise.withResolvers<void>();
+      let tried = 0;
+      await cell.page.route(`**/api/v1/priorities/${cell.id}`, async (route) => {
+        if (route.request().method() !== "PATCH") return route.fallback();
+        tried += 1;
+        await late.promise;
+        // The page gave the write up; it reaches the server all the same, as a slow network's
+        // would, and its answer goes nowhere.
+        await route.fetch().catch(() => undefined);
+        await route.abort().catch(() => undefined);
+      });
+      // Her stopped write lands late, and the page's reads of the priorities wait from her first
+      // write until her next one leaves, as they would behind a live feed slow to tell the page
+      // of the landing: her next write goes before the page has read her late text. Had it named
+      // only the text the field last read, it would name the one from before her stopped write,
+      // which the server no longer holds, and be refused 409 as another person's change; it
+      // names her texts whose end is unknown too (rule 1), and lands.
+      const reads = await holdTableReads(cell);
+      await typeAndLeave(cell, " five-l");
+      await lateThenStop(cell, () => tried);
+      late.resolve();
+      await expect.poll(() => tableStored(cell), { timeout: 15_000 }).toContain(" five-l");
+      await cell.page.unroute(`**/api/v1/priorities/${cell.id}`);
+      reads.stopped();
+      await typeAndLeave(cell, " five-m");
+      await checkClean(cell, " five-l five-m");
+    },
+  },
+  // A rolling deploy (R5): an older Dispatch takes only one text. A write that names a list and
+  // stopped is sent again by its Retry, or by her Retry after a reload, and lands as a fresh write
+  // that names a list does: the older build's refusal of the list writes nothing, and the write
+  // goes once more naming one text.
+  {
+    field: "description",
+    name: "an older Dispatch serves: her second write names a list and stops, then she presses its Retry",
+    slow: true,
+    run: async (cell) => {
+      await olderDispatch(cell);
+      const first = await refuseTableWrites(cell, false);
+      await typeAndLeave(cell, " six-a");
+      await first.stop();
+      const second = await refuseTableWrites(cell, false);
+      await typeAndLeave(cell, " six-b");
+      await second.stop();
+      expect(
+        cell.writes.some(
+          (write) => write.expected.length > 1 && (write.text ?? "").includes(" six-b")
+        ),
+        "her second write named a list"
+      ).toBe(true);
+      await expect(
+        pendingWrites(cell.page).getByRole("button", { exact: true, name: "Retry" }).first(),
+        "the shell offers her stopped writes' Retry"
+      ).toBeVisible();
+      await retryEach(cell, 4);
+      await expect
+        .poll(() => tableStored(cell), { message: "her last text landed", timeout: 15_000 })
+        .toContain(" six-a six-b");
+      checkWrites(cell);
+    },
+  },
+  {
+    field: "description",
+    name: "an older Dispatch serves: her second write names a list and stops, she reloads and presses its Retry",
+    slow: true,
+    run: async (cell) => {
+      await olderDispatch(cell);
+      const first = await refuseTableWrites(cell, false);
+      await typeAndLeave(cell, " six-c");
+      await first.stop();
+      const second = await refuseTableWrites(cell, false);
+      await typeAndLeave(cell, " six-d");
+      await second.stop();
+      await cell.page.reload();
+      await expect(
+        pendingWrites(cell.page).getByRole("button", { exact: true, name: "Retry" }).first(),
+        "the shell offers her stopped writes' Retry after a reload"
+      ).toBeVisible();
+      await retryEach(cell, 4);
+      await expect
+        .poll(() => tableStored(cell), { message: "her last text landed", timeout: 15_000 })
+        .toContain(" six-c six-d");
+      checkWrites(cell);
     },
   },
 ];

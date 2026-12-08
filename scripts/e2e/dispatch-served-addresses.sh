@@ -20,21 +20,23 @@
 # drop them when they end. It needs the vector extension in the databases it makes, as every
 # Postgres-backed Dispatch test does.
 # DISPATCH_BIN names the envoy-dispatch every server but c-l-served (6)'s base one runs; unset, the
-# script builds ./cmd/dispatch from this checkout. The negative control names the base commit's
-# build here.
+# script builds ./cmd/dispatch from this checkout. The negative control names here the build of the
+# commit before INFRA-5491 that scripts/e2e/README.md names.
 # BASE_BIN names the base commit's envoy-dispatch, the build c-l-served (6) holds this build's
 # answers with no list equal to; unset, the script builds it from BASE_COMMIT, whose tree it takes
 # with `git archive` into its work directory, so the checkout is never touched and its history must
 # hold that commit.
 # BASE_COMMIT defaults to the commit of main that the branch's latest merge of main took (the
-# default below), which is the base the change sits on. A later merge of main into the branch
-# moves the base: set the default below to the main commit that merge took (the merge commit's
-# second parent, `git rev-parse <merge>^2`); scripts/e2e/README.md and .github/e2e-scripts.json
-# name the default and repeat no commit.
+# default below): c-l-served (6) holds this build's answers with no list equal to that build's, so
+# the default answers what main answers, the code ORIGIN_REFUSED among them. It already serves the
+# address lists, so the negative control builds the earlier commit that scripts/e2e/README.md
+# names. A later merge of main into the branch moves the base: set the default below to the main
+# commit that merge took (the merge commit's second parent, `git rev-parse <merge>^2`);
+# scripts/e2e/README.md and .github/e2e-scripts.json name the default and repeat no commit.
 # ISSUER_BIN names dev-oidc-issuer; unset, the script builds ./cmd/dev-oidc-issuer.
 # DISPATCH_CLI names the bin/dispatch.ts c-l-cli runs, in a tree whose Bun dependencies are
 # installed; unset, it is this checkout's packages/envoy-client/bin/dispatch.ts. The command's
-# negative control names the base commit's here.
+# negative control names here the command of the commit before INFRA-5491.
 #
 # Needs go, bun, python3 (lib/loopback-dsn.py) and, to build the base, git and tar; it starts no
 # container. The work directory, under TMPDIR, holds the binaries, the base commit's tree, the
@@ -42,14 +44,16 @@
 # binaries and the base tree, and printed, when it fails. The last line is the verdict, read from
 # the tests' own `--- PASS`, `--- FAIL` and `--- SKIP` lines and never from go test's exit status
 # alone: PASS names how many subtests passed, FAIL names every subtest that failed or was skipped,
-# since a skipped subtest is a step this run did not prove.
+# since a skipped subtest is a step this run did not prove. lib/go-tests-passed.sh reads the two
+# tests' own `--- PASS` lines, so a run where either printed none fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 started=$SECONDS
 check=setup
 # The two tests this proof runs, and go test's -run for them.
-tests='^(TestServedAddressesLive|TestTrustedProxyLive)'
+tests=(TestServedAddressesLive TestTrustedProxyLive)
+run="^($(IFS='|'; echo "${tests[*]}"))\$"
 
 begin() {
   check=$1
@@ -63,6 +67,8 @@ fail() {
 }
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
@@ -70,7 +76,7 @@ fail() {
 dsn=${LEGION_TEST_PG_DSN:-}
 dispatch_bin=${DISPATCH_BIN:-}
 base_bin=${BASE_BIN:-}
-base_commit=${BASE_COMMIT:-d871b84a1739ae79852f93b22ccc839883846d89}
+base_commit=${BASE_COMMIT:-0efdc26b5f217c6b1f0ffd29f46bc5181f6f24b1}
 issuer_bin=${ISSUER_BIN:-}
 dispatch_cli=${DISPATCH_CLI:-}
 
@@ -192,7 +198,7 @@ env DISPATCH_TEST_DATABASE_URL="$dsn" \
   SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
   SERVED_ADDRESSES_E2E_DISPATCH_CLI="$dispatch_cli" \
   TMPDIR="$work/tmp" \
-  go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$tests" ./cmd/dispatch 2>&1 | tee "$log" || status=$?
+  go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$run" ./cmd/dispatch 2>&1 | tee "$log" || status=$?
 # The verdict is the tests' own lines: a subtest that failed or was skipped is named, and a run
 # whose two tests did not each print `--- PASS` fails whatever go test exited with.
 failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
@@ -201,9 +207,7 @@ skipped=$(sed -n 's/^ *--- SKIP: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
 passed_count=$(grep -c '^  *--- PASS: ' "$log" || true)
 [ -z "$failed" ] || fail "the tests failed (go test exited $status)"
 [ -z "$skipped" ] || fail "subtests were skipped, so their steps were not run"
-for test in TestServedAddressesLive TestTrustedProxyLive; do
-  grep -q "^--- PASS: $test " "$log" || fail "$test printed no --- PASS line (go test exited $status)"
-done
+missing=$(go_tests_passed "$log" "${tests[@]}") || fail "$missing printed no --- PASS line (go test exited $status)"
 [ "$status" -eq 0 ] || fail "go test exited $status with no subtest failed"
 pass
 run_end

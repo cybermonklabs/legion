@@ -48,7 +48,6 @@ type Running = {
   process: Bun.Subprocess<"ignore" | "pipe", "pipe", "pipe">;
   output: () => string;
   exited: () => boolean;
-  // logged resolves once the output matches pattern, and rejects when the process ended first.
   logged: (pattern: RegExp) => Promise<void>;
 };
 
@@ -416,9 +415,6 @@ gated("held-port.py keep", () => {
 // --pass needs neither /proc nor the listener: the command is env(1), which prints the environment
 // it was executed with and exits.
 describe("held-port.py exec --pass", () => {
-  // passExec runs held-port.py exec with environment as its own, each name in names given to
-  // --pass, executing env(1), and answers env's exit code, its lines sorted, the helper's stderr
-  // and the port file's path.
   function passExec(label: string, names: string[], environment: Record<string, string>) {
     const portFile = join(work, `${label}.port`);
     const run = Bun.spawnSync(

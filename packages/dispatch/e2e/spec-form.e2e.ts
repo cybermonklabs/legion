@@ -1,22 +1,29 @@
+/** @stack real the server's refusal of an approval for the form of The Spec is the assertion, read
+ *  through the real `dispatch` command and the page */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
   createIssue,
+  createIssueArtifact,
   createProject,
   editArtifact,
+  getArtifact,
   getAsk,
   listIssueAsks,
   patchIssue,
   requestApproval,
+  reviewArtifact,
   withOpenedAsk,
 } from "./api";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { inboxRow } from "./inbox-pane";
+import { askControls, inboxPane, inboxRow } from "./inbox-pane";
+import { inboxAt } from "./inbox-pane-scroll";
+import { watchWrites } from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
 
 /**
  * The form of The Spec, end to end: Dispatch refuses an approval request, and a person's approval,
@@ -25,12 +32,17 @@ import { expect, test } from "./test";
  * the real server, whose root is `STE-1`: `e2e/run-server.sh` names it in `DISPATCH_SPEC_ROOTS`
  * unless the caller's `DISPATCH_E2E_SPEC_ROOTS` names another root.
  *
- * Every row seeds the same tree in the project STE. The root, an issue outside it, and four issues
- * whose spec holds one statement of three sentences. Three of them are under the issue outside the
- * root when the agent asks for their approval, so Dispatch opens those requests, which is the
- * control of the gate's scope. Then two of them move under the root, so the person's approval of
- * them is judged; the third stays outside until the reopen row moves it. The fourth is under the
- * root from the start, and the agent's request of it is refused.
+ * The first four rows seed the same tree in the project STE. The root, an issue outside it, and
+ * four issues whose spec holds one statement of three sentences. Three of them are under the issue
+ * outside the root when the agent asks for their approval, so Dispatch opens those requests, which
+ * is the control of the gate's scope. Then two of them move under the root, so the person's
+ * approval of them is judged; the third stays outside until the reopen row moves it. The fourth is
+ * under the root from the start, and the agent's request of it is refused.
+ *
+ * The last two rows seed the list of terms instead: the root's terms.md defines `session`, the
+ * agent asks for its approval, and the person approves it in the Inbox. One issue under the root
+ * then defines `session` again, or a term that only the agent's unapproved version of terms.md
+ * defines.
  */
 
 /** The root of The Spec that `e2e/run-server.sh` names for every harness server. */
@@ -55,6 +67,8 @@ const changesReason = [
   findingLine,
   "Fix each text, then request approval again.",
 ].join("\n");
+const approvalRefusal =
+  "Dispatch refused this approval, because 1 text breaks the form of The Spec.";
 /** A width under the Inbox's reading column, where the Inbox draws an approval as its own card
  *  with the two options and Answer (`e2e/inbox-pane.ts`). */
 const CARD_WIDTH = READING_PANE_WIDTH - 180;
@@ -154,6 +168,63 @@ function reasonFit(field: HTMLTextAreaElement) {
     tall: field.getBoundingClientRect().height,
     window: window.innerHeight,
   };
+}
+
+/** The definition of `session` that the person approves in the root's terms.md. */
+const sessionDefinition =
+  "One conversation of an agent, with its id, in which the agent does its work.";
+/** A second definition of `session`, which the form refuses under the root. */
+const otherSession = "The record of one agent process in Envoy.";
+/** The definition of a term that the approved list does not hold. */
+const leaseDefinition = "The time for which a session holds an issue.";
+/** The one statement of a spec that defines terms, which breaks no rule. */
+const oneSentence = "Dispatch keeps each message for 72 hours.";
+/** The line `spec-form --terms` prints for the approved `session`. */
+const sessionListLine = `session: ${sessionDefinition} (terms.md version 1 of ${ROOT})`;
+
+/** A term line as the form reads one under a `Terms` heading, without its list marker: an edit
+ *  replaces the text of a list item and keeps its marker. */
+function termLine(term: string, definition: string): string {
+  return `**${term}**: ${definition}`;
+}
+
+/** A spec of one statement and a `## Terms` list that defines each of `lines`. */
+function specWithTerms(...lines: string[]): string {
+  const items = lines.map((line) => `- ${line}`).join("\n");
+  return `# Spec\n\n:::requirement{#${node}}\n${oneSentence}\n:::\n\n## Terms\n\n${items}\n`;
+}
+
+/**
+ * The root of The Spec with its terms.md, which defines `session`. The agent asks for its approval
+ * through the real command, and the signed-in person approves it in the Inbox: only a version that
+ * a person approved counts for the list of terms.
+ */
+async function seedApprovedTerms(page: Page, home: string): Promise<{ terms: string }> {
+  await createProject({ key: "STE", name: "The Spec" });
+  const root = await createIssue({ project: "STE", title: "The Spec" });
+  // e2e/run-server.sh names this key, so the seed must make it.
+  expect(root.key).toBe(ROOT);
+  const terms = await createIssueArtifact(
+    ROOT,
+    { content: `# Terms\n\n- ${termLine("session", sessionDefinition)}\n`, name: "terms.md" },
+    agent
+  );
+  const requested = await runDispatch(
+    ["request-approval", "--issue", ROOT, "--artifact", "terms.md", "--summary", "The terms."],
+    home
+  );
+  // The root's terms.md is judged too, and its one definition of one sentence breaks no rule.
+  expect(requested.code, printed(requested)).toBe(0);
+  expect(requested.stdout).toContain(
+    "Dispatch read the form of 0 statements, 0 claims, 0 purposes and 1 definition: no text breaks it."
+  );
+  await page.goto("/");
+  const head = await askControls(page, await theOpenRequest(ROOT));
+  await head.getByRole("button", { exact: true, name: "Approve" }).click();
+  await expect
+    .poll(async () => (await getArtifact(terms.artifact.id)).approval?.state)
+    .toBe("approved");
+  return { terms: terms.artifact.id };
 }
 
 // SLOW(>=2s): eight cold `bun` starts of the real `dispatch` command around one Inbox page load.
@@ -322,6 +393,127 @@ test("the person's Approve on the Inbox card of a broken statement under the roo
   });
 });
 
+// SLOW(>=2s): three cold `bun` starts to seed requests, then an Inbox approval and change request.
+test("the person's Approve in the Inbox's reading column of a broken statement under the root shows Dispatch's refusal, and Request changes sends the findings to the author", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    const askId = tree.asks.header;
+    const specId = tree.header.primary_artifact_id;
+    await expect
+      .poll(async () => (await getArtifact(specId, { login: "alice" })).approval)
+      .toMatchObject({ ask_id: askId, state: "awaiting" });
+
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${askId}/answer`);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(inboxAt(askId));
+    const pane = inboxPane(page);
+    await pane.getByRole("button", { exact: true, name: "Approve" }).click();
+
+    const alert = pane.getByRole("alert");
+    await expect(alert).toHaveCount(1);
+    await expect(alert).toContainText(approvalRefusal);
+    await expect(alert).toContainText(findingLine);
+    await pane.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await expect(dialog.getByLabel("Reason")).toHaveValue(changesReason);
+    expect(sent.map(({ input }) => input)).toEqual([
+      expect.objectContaining({ selected: ["Approve"] }),
+    ]);
+
+    await dialog.getByRole("button", { exact: true, name: "Request changes" }).click();
+    await expect
+      .poll(async () => (await getAsk(askId, { login: "alice" })).ask)
+      .toMatchObject({
+        answer: { selected: ["Request changes"], text: changesReason },
+        state: "answered",
+      });
+  });
+});
+
+// SLOW(>=2s): a pair of documents seeded, reviewed and revised before a refused answer in the Inbox.
+test("the person's Approve in the Inbox's reading column of a request whose approved spec stands beside a broken Verification text shows Dispatch's refusal", async ({
+  page,
+}) => {
+  const alice = { login: "alice" };
+  await createProject({ key: "STE", name: "The Spec" });
+  const root = await createIssue({ project: "STE", title: "The Spec" });
+  expect(root.key).toBe(ROOT);
+  const issue = await createIssue({
+    parent: root.key,
+    project: "STE",
+    spec: spec(oneSentence),
+    title: "A spec with Verification",
+  });
+  const specId = issue.primary_artifact_id;
+  const claim = "Dispatch shows the approval request.";
+  const verificationId = (
+    await createIssueArtifact(
+      issue.key,
+      {
+        content: `# Verification\n\n:::check{#shows-request}\n${claim}\n:::\n`,
+        name: "verification.md",
+      },
+      agent
+    )
+  ).artifact.id;
+  const priorReview = await reviewArtifact(specId, { state: "approved" }, alice);
+  const { ask } = withOpenedAsk(
+    await requestApproval(specId, { include_verification: true }, agent)
+  );
+  await editArtifact(
+    verificationId,
+    {
+      ops: [
+        { find: claim, op: "replace", with: "Dispatch shows the request; it names the author." },
+      ],
+    },
+    agent
+  );
+  await expect
+    .poll(async () => (await getAsk(ask.id, alice)).ask)
+    .toMatchObject({
+      approval: {
+        documents: [
+          { artifact_id: specId, version: 1 },
+          { artifact_id: verificationId, version: 2 },
+        ],
+      },
+      state: "open",
+    });
+  await expect
+    .poll(async () => (await getArtifact(specId, alice)).approval)
+    .toMatchObject({ state: "approved", version: 1 });
+  await expect
+    .poll(async () => (await getArtifact(verificationId, alice)).approval)
+    .toMatchObject({ ask_id: ask.id, latest_version: 2, state: "awaiting" });
+
+  const sent = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(inboxAt(ask.id));
+  const pane = inboxPane(page);
+  await pane.locator("[data-approval-request-approve]").click();
+
+  const alert = pane.getByRole("alert");
+  await expect(alert).toHaveCount(1);
+  await expect(alert).toContainText(approvalRefusal);
+  await expect(alert).toContainText(
+    '- claim shows-request in verification.md version 2: ASD-STE100 does not permit a semicolon: ";".'
+  );
+  expect(sent.map(({ input }) => input)).toEqual([
+    expect.objectContaining({ selected: ["Approve"] }),
+  ]);
+  expect((await getAsk(ask.id, alice)).ask.state).toBe("open");
+  const specReviews = await page.request.get(`/api/v1/artifacts/${specId}/reviews`);
+  await expect(specReviews).toBeOK();
+  expect(await specReviews.json()).toEqual([expect.objectContaining({ id: priorReview.id })]);
+  const verificationReviews = await page.request.get(`/api/v1/artifacts/${verificationId}/reviews`);
+  await expect(verificationReviews).toBeOK();
+  expect(await verificationReviews.json()).toEqual([]);
+});
+
 // SLOW(>=2s): six cold `bun` starts of the real `dispatch` command, a close and a reopen, then the Inbox.
 test("a reopen leaves a broken request under the root resolved with its finding, and the person's Inbox shows no card for it", async ({
   page,
@@ -356,6 +548,99 @@ test("a reopen leaves a broken request under the root resolved with its finding,
     await page.goto("/");
     await expect(inboxRow(page, tree.asks.card)).toBeVisible();
     await expect(inboxRow(page, tree.asks.reopened)).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): four cold `bun` starts of the real `dispatch` command around the person's Approve in the Inbox.
+test("an agent's second definition of a term that the person approved under the root is refused with the term and the document that defines it, and spec-form --terms shows the definition to use", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    await seedApprovedTerms(page, home);
+    const change = await createIssue({
+      parent: ROOT,
+      project: "STE",
+      spec: specWithTerms(termLine("lease", leaseDefinition), termLine("session", otherSession)),
+      title: "Defines session again",
+    });
+    const request = ["request-approval", "--issue", change.key, "--summary", "The message."];
+
+    // The request is refused: the finding names the term and the document that defines it.
+    const refused = await runDispatch(request, home);
+    expect.soft(refused.code, printed(refused)).toBe(1);
+    expect
+      .soft(printed(refused))
+      .toContain(
+        "SPEC_FORM: Dispatch refused this approval request, because 1 text breaks the form of The Spec."
+      );
+    expect
+      .soft(printed(refused))
+      .toContain(
+        `- definition session in spec.md version 1: terms.md version 1 of ${ROOT} already defines this term. Use that definition, or change it there and request approval of that document. When that issue has the status done, reopen it first.`
+      );
+    expect.soft(await openRequests(change.key)).toEqual([]);
+
+    // The list of terms shows the definition to use, with the document that defines it.
+    const list = await runDispatch(["spec-form", "--issue", change.key, "--terms"], home);
+    expect.soft(list.code, printed(list)).toBe(0);
+    expect.soft(list.stdout).toContain(sessionListLine);
+
+    // The agent removes the second definition, and the request opens.
+    await editArtifact(
+      change.primary_artifact_id,
+      { ops: [{ find: termLine("session", otherSession), op: "delete" }] },
+      agent
+    );
+    const opened = await runDispatch(request, home);
+    expect(opened.code, printed(opened)).toBe(0);
+    expect(opened.stdout).toContain(
+      "Dispatch read the form of 1 statement, 0 claims, 0 purposes and 1 definition: no text breaks it."
+    );
+  });
+});
+
+// SLOW(>=2s): three cold `bun` starts of the real `dispatch` command around the person's Approve in the Inbox.
+test("spec-form --terms lists only what the person approved: the agent's later version of terms.md changes nothing in the list, and its new term is no second definition", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const { terms } = await seedApprovedTerms(page, home);
+    // The agent's version 2 replaces `session` with `lease`, and no person approves it.
+    await editArtifact(
+      terms,
+      {
+        ops: [
+          {
+            find: termLine("session", sessionDefinition),
+            op: "replace",
+            with: termLine("lease", leaseDefinition),
+          },
+        ],
+      },
+      agent
+    );
+    await expect.poll(async () => ((await getArtifact(terms)).versions ?? []).length).toBe(2);
+    const change = await createIssue({
+      parent: ROOT,
+      project: "STE",
+      spec: specWithTerms(termLine("lease", leaseDefinition)),
+      title: "Defines lease",
+    });
+
+    const list = await runDispatch(["spec-form", "--issue", change.key, "--terms"], home);
+    expect.soft(list.code, printed(list)).toBe(0);
+    expect
+      .soft(list.stdout)
+      .toBe(`The list of terms of ${ROOT} holds 1 term:\n${sessionListLine}\n`);
+
+    const request = ["request-approval", "--issue", change.key, "--summary", "The lease."];
+    const opened = await runDispatch(request, home);
+    expect(opened.code, printed(opened)).toBe(0);
+    expect(opened.stdout).toContain(
+      "Dispatch read the form of 1 statement, 0 claims, 0 purposes and 1 definition: no text breaks it."
+    );
   });
 });
 

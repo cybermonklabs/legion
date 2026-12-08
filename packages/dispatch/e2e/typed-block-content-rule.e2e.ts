@@ -1,3 +1,4 @@
+/** @stack real pastes into the live document editor */
 import { getArtifactText, getIssue } from "./api";
 import { documentEditor, openWithCaret, paste } from "./editor";
 import { type Browser, expect, test } from "./test";

@@ -49,11 +49,11 @@ type issueLogEntry struct {
 	changed []string
 }
 
-// issueLogDispatch is the child as Dispatch shows it, from one event log. GetIssue answers the
+// issueLogDispatch is the child as Dispatch shows it, from one event log. IssueRow answers the
 // status of the last event and its sequence. SetStatusAt writes only at the sequence of the read it
 // is given, and refuses a write at any other sequence with ISSUE_CHANGED, as Dispatch does.
 // EventsAfter serves the log after a sequence in Dispatch's own shape. Each write the daemon makes
-// is an event of its own session. onRead runs once, before the first GetIssue answers, and onWrite
+// is an event of its own session. onRead runs once, before the first IssueRow answers, and onWrite
 // once, before the first SetStatusAt reads its sequence. A row sets one of them to add the owner's
 // events while a set-back is in flight, its lease taken: before its read, or between its read and
 // its write.
@@ -107,7 +107,7 @@ func (d *issueLogDispatch) raw(entry issueLogEntry) json.RawMessage {
 	return raw
 }
 
-func (d *issueLogDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *issueLogDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	if read := d.onRead; read != nil {
 		d.onRead = nil
 		read()
@@ -127,7 +127,7 @@ func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, s
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
 	}
 	d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status)
-	return d.GetIssue(context.Background(), ownerMoveChild)
+	return d.IssueRow(context.Background(), ownerMoveChild)
 }
 
 func (d *issueLogDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {

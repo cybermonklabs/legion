@@ -68,23 +68,31 @@ func TestARemovedDocumentsNodeIsGoneAndItsAddressIsTakenAgain(t *testing.T) {
 // The removal reads the time of its gone statement before its first write, so before the first
 // node it writes, which is dated at the row's created_at. A row of an earlier build dated past the
 // database's clock - a clock that stepped back, or a created_at the row was given - runs too: the
-// gone statement is dated past the live one all the same. Its control is the removal's own date
-// of the gone statement taken alone, which then states the node gone an hour before it was live.
+// gone statement is dated past the live one all the same. That row is dated an hour past the
+// database's own clock, the one the removal dates its gone statement by, and not past the test
+// process's, which may stand apart from it. Its control is the removal's own date of the gone
+// statement taken alone, which then states the node gone an hour before it was live.
 func TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
-		created func() time.Time
+		created func(t *testing.T, database *store.Store) time.Time
 	}{
-		{"a row of the past", func() time.Time { return time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC) }},
-		{"a row dated past the database's clock", func() time.Time { return time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond) }},
+		{"a row of the past", func(*testing.T, *store.Store) time.Time { return time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC) }},
+		{"a row dated past the database's clock", func(t *testing.T, database *store.Store) time.Time {
+			var ahead time.Time
+			if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp() + interval '1 hour'`).Scan(&ahead); err != nil {
+				t.Fatalf("read the database's clock an hour on: %v", err)
+			}
+			return ahead.UTC().Truncate(time.Microsecond)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			handler, database := newTestHandlerWithStore(t)
 			ctx := context.Background()
 			issue := createInteractionIssue(t, handler, "RMN", "A document an earlier build made", "The spec.\n")
 			document := emptyDocument(t, handler, issue.Key, "Scratch.md")
-			created := row.created()
+			created := row.created(t, database)
 			// The row a build before this one wrote: made by bob at created, with no node.
 			if _, err := database.Pool.Exec(ctx, `
 				with tuples as (delete from graph_tuples where (from_kind = 'artifact' and from_id = $1) or (to_kind = 'artifact' and to_id = $1))

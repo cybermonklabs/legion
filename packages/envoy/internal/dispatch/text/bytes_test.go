@@ -34,3 +34,29 @@ func TestHeadBytesCutsBeforeTheCharacterTheLimitLandsIn(t *testing.T) {
 		t.Errorf("HeadBytes(%q, %d) = %q, %v; want its first %d bytes, cut", "abcdefghij", limit, got, cut, limit)
 	}
 }
+
+// HeadUnits16 keeps a text at or under the limit in UTF-16 code units whole and uncut, and cuts a
+// longer one before the character the limit lands in: a character whose UTF-16 form is a
+// surrogate pair is left out whole where it would straddle the limit and kept where it ends at
+// it, and a byte that is not valid UTF-8 counts as the one unit of U+FFFD.
+func TestHeadUnits16CutsBeforeTheCharacterTheUnitLimitLandsIn(t *testing.T) {
+	const limit = 4
+	for _, test := range []struct {
+		name, value, head string
+		cut               bool
+	}{
+		{"within the limit in bytes", "abc", "abc", false},
+		{"within the limit in units, past it in bytes", "aé€", "aé€", false},
+		{"at the limit in units, past it in bytes", "€€€€", "€€€€", false},
+		{"a surrogate pair across the limit", strings.Repeat("a", 3) + "😀", "aaa", true},
+		{"a surrogate pair ending at the limit", "aa😀b", "aa😀", true},
+		{"past the limit in ASCII", "abcdef", "abcd", true},
+		{"bytes that are not UTF-8", "\xe9\xe9\xe9\xe9b", "\xe9\xe9\xe9\xe9", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got, cut := HeadUnits16(test.value, limit); got != test.head || cut != test.cut {
+				t.Fatalf("HeadUnits16(%q, %d) = %q, %v; want %q, %v", test.value, limit, got, cut, test.head, test.cut)
+			}
+		})
+	}
+}

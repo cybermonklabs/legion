@@ -225,9 +225,6 @@ func (r *roomServer) closeOwned(room string, owns func() bool, after func(error)
 	})
 }
 
-// holdOpen holds doc's room open while a repair commits into it, until release. It refuses,
-// holding nothing, while a close is under way or waiting, or when room has retired or replaced doc:
-// a repair never waits for a close.
 func (r *roomServer) holdOpen(room string, doc *crdt.Doc) (release func(), open bool) {
 	gate := r.acquireGate(room)
 	if !gate.TryRLock() {

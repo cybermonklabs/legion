@@ -55,7 +55,7 @@ func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnect
 // HookedConnectionEvents counts no connection event before an owning client that connects in the
 // background has connected, and at least one as soon as that client's first reconcile has
 // succeeded. The count rises only after a run of the hooks returned (rewatch), and the reconcile
-// is the first hook of such a client (ensureStreamOnce). A test that waits for this count waits
+// is the first hook of such a client (startKeeperOnce). A test that waits for this count waits
 // for this client's own work. The stream alone proves less: another writer can leave it holding
 // what the test asks of it.
 func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *testing.T) {
@@ -155,6 +155,7 @@ func (c shortAcknowledgementClock) WithTimeout(parent context.Context, _ time.Du
 // A publish before the client's first connection waits within its own deadline and then fails, as
 // one does while the client reconnects; the same client publishes once its server answers.
 func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T) {
+	t.Parallel()
 	srv, uri := stoppedNATS(t)
 	client, err := bus.ConnectOwningStream([]string{uri},
 		bus.WithConnectInBackground(),
@@ -220,6 +221,8 @@ func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testi
 // dial: a seed that is not one, a server that is not this machine's, a SOCKS5 setting that is not
 // an address. Only an unreachable or refusing server waits for the background.
 func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
+	// seed variables, in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	local := []string{"nats://127.0.0.1:1"}
 	cases := []struct {
@@ -275,6 +278,8 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 // attempt. nats.go reports no refusal before a connection has first connected, so without the
 // client's own report the process would sit refused with nothing in its log.
 func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
+	// seed variables, in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	_, allowed := testnats.User(t)
 	refused, _ := testnats.User(t)
@@ -318,6 +323,7 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 // moves again. With nats.go's defaults (a ping every two minutes, two outstanding) the client
 // would read connected for minutes into the cut.
 func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
 	client, err := bus.Connect([]string{uri}, bus.WithSilentCutDetection())
 	if err != nil {

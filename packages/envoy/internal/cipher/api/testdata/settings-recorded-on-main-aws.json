@@ -13,6 +13,39 @@
       "seconds": 300
     }
   },
+  "kinds": [
+    {
+      "name": "example",
+      "variables": []
+    },
+    {
+      "name": "github",
+      "variables": [
+        "GH_TOKEN",
+        "GITHUB_TOKEN"
+      ]
+    },
+    {
+      "name": "gcp",
+      "variables": []
+    },
+    {
+      "name": "slack",
+      "variables": [
+        "SLACK_BOT_TOKEN"
+      ]
+    },
+    {
+      "name": "aws",
+      "variables": []
+    },
+    {
+      "name": "anthropic",
+      "variables": [
+        "ANTHROPIC_ADMIN_TOKEN"
+      ]
+    }
+  ],
   "kms_key_arn": "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
   "secret_type_tag": true,
   "secrets_prefix": "example/agent-secrets/",

@@ -19,7 +19,7 @@ import (
 // stream.
 func proberOptions() Options {
 	opts := testOptions()
-	opts.Tokens, opts.GitHubCredential, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
+	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
 	return opts
 }
 
@@ -27,7 +27,7 @@ func proberOptions() Options {
 func asProber() rigOption {
 	return func(g *rig, o *Options) {
 		g.prober = true
-		o.Tokens, o.GitHubCredential, o.Store, o.Conns, o.StreamURL = nil, nil, nil, nil, ""
+		o.Tokens, o.GitHubBundles, o.Store, o.Conns, o.StreamURL = nil, nil, nil, nil, ""
 	}
 }
 
@@ -82,7 +82,7 @@ func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := goldenOptions()
-	opts.Tokens, opts.GitHubCredential, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
+	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
 	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts)
 	if err != nil {
 		t.Fatal(err)

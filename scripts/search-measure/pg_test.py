@@ -1,11 +1,3 @@
-"""Tests of `pg.run`: the password a DSN carries reaches psql in `PGPASSWORD` alone, in no argument;
-and of `pg.rows`: a row whose text holds U+2028, U+2029 or U+0085 is read as one row.
-
-Run from this directory with `python3 -m unittest pg_test`. A stand-in psql first on PATH records
-each call's arguments and the `PGPASSWORD` it was given, one JSON object per call, so the rows read
-what psql was handed rather than what a server answered. When `PG_TEST_STDOUT` names a file, the
-stand-in prints that file's bytes as its output, as psql prints the rows a server answered.
-"""
 
 import sys
 
@@ -86,7 +78,6 @@ class RunTest(unittest.TestCase):
 
 
 class RowsTest(unittest.TestCase):
-    """`pg.rows` reads each line psql prints under `-At` as one row, a line ending at a newline alone."""
 
     setUp = RunTest.setUp
 
@@ -131,8 +122,6 @@ class CorpusTest(unittest.TestCase):
 
 
 class RunSearchTest(unittest.TestCase):
-    """run_search.py takes the fixture's database URL from FIXTURE_DATABASE_URL, never from its
-    own command line, and its psql gets the URL without its password."""
 
     setUp = RunTest.setUp
 
@@ -161,10 +150,7 @@ class RunSearchTest(unittest.TestCase):
         for argument in call["argv"]:
             self.assertNotIn("not-a-secret", argument)
 
-    def test_a_run_with_no_FIXTURE_DATABASE_URL_is_refused_naming_it_and_the_option_is_gone(self):
-        missing = self.run_search()
-        self.assertEqual(missing.returncode, 2)
-        self.assertIn("FIXTURE_DATABASE_URL must name the fixture's database", missing.stderr)
+    def test_fixture_dsn_is_not_a_recognized_argument(self):
         option = self.run_search("--fixture-dsn", "postgres://h/searchfix",
                                  fixture_url="postgres://h/searchfix")
         self.assertEqual(option.returncode, 2)

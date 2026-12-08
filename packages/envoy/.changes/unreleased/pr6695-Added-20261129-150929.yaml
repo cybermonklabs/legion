@@ -1,0 +1,39 @@
+kind: Added
+body: |-
+  Dispatch posts the merge window's `merge-window` check run, through its App, to the head of each
+  open pull request of `DISPATCH_MERGE_WINDOW_REPOS` that is approved at any commit or queued: a
+  failure, `Held by #<n>`, while its merge would add a conflict to a ready pull request of higher
+  delivery rank (the issue's resolved priority, then its board rank), and `Not judged: <fact>`
+  while a fact the verdict needs was not read. A check shared with a queued pull request stays
+  successful until that request leaves the queue. A failed queue read can update an existing
+  summary, but cannot post a new success. If the last read confirmed the same head and base,
+  including a layer in a stack that targets the default branch, the published result stays
+  while no move is pending. The summary still reports a hold or unread fact for another
+  request at that head. A merge group's commit passes. A head several pull requests share is
+  judged at its highest-ranked ready pull request. A ready upper layer lends its rank
+  to each lower layer it still needs, even when someone requests the lower layer alone. If GitHub
+  reports that a lower layer closed or merged, it no longer counts as part of the stack, even
+  when Dispatch cannot refresh its attribution. The evaluator runs under the lease `merge-window` when the
+  window's facts or any Dispatch event change, and every five minutes; it asks the conflict worker
+  at `DISPATCH_MERGE_WINDOW_WORKER_URL` (required beside `DISPATCH_MERGE_WINDOW_REPOS`), keeps
+  what it posted in `merge_window_verdicts`, creates a run only when the conclusion or title
+  changes, and patches the summary otherwise. A temporary patch refusal retains the run. Pass
+  completion is shared in Postgres and invalidated before posting changed inputs, so an
+  incomplete pass cannot preserve a stale success across replicas. A completed pass stands only
+  for the build that made it, so a new release judges each repository once again and writes only
+  the verdicts that change; a conflict answer of another method counts as unanswered, and before
+  a repository's first complete read the worker is asked nothing. Writes share rolling limits
+  of 60 attempts a minute and 400 an hour per App installation, including refused attempts but
+  excluding requests held locally before sending. Worker reads use a separate token restricted
+  to one repository and Contents read, share a five-minute deadline, and reuse answered work.
+  The evaluator requests Checks write for only the configured repository. If it cannot mint
+  that token, it logs the error and posts nothing. Ordinary Dispatch tokens stay read-only.
+  The lease pool grows from 32 to 33 connections, so a process opens at most 124, and
+  envoy-infra's `dispatchConnectionsPerPod` is 124 to match.
+
+  The window stays off when `DISPATCH_MERGE_WINDOW_REPOS` is empty. The App manifest and
+  repository rules do not change. Production use requires a Checks write grant. Merge-group
+  deliveries also need Merge queues read and the `merge_group` event.
+time: 2026-11-29T15:09:29Z
+custom:
+    Issue: pr6695

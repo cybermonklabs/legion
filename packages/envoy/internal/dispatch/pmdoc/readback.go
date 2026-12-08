@@ -5,21 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
 )
 
-// skip names what a comparison leaves aside: the attributes it names, or all of them, and with
-// text a textblock's inline content.
 type skip struct {
 	names map[string]bool
 	all   bool
 	text  bool
 }
 
-// shapeOnly compares blocks alone, their kinds and how they nest.
 var shapeOnly = skip{all: true, text: true}
 
 func (s skip) has(name string) bool { return s.all || s.names[name] }
@@ -43,7 +39,6 @@ type WrittenReadBack struct {
 	Tree     *Node
 }
 
-// ReadBack is what doc's markdown reads back as.
 func ReadBack(doc *Node) (*Node, error) {
 	written, err := readBackWritten(doc, maxSpanCells)
 	return written.Tree, err
@@ -70,15 +65,10 @@ func SameRendering(a, b string) bool {
 	return withoutFinalLineFeeds(a) == withoutFinalLineFeeds(b)
 }
 
-// RenderingSum is the sha256 of what SameRendering compares of rendering (withoutFinalLineFeeds),
-// so two renderings have one sum where they are one rendering. A caller that holds a rendering to
-// compare later keeps its sum rather than its text.
 func RenderingSum(rendering string) [sha256.Size]byte {
 	return sha256.Sum256([]byte(withoutFinalLineFeeds(rendering)))
 }
 
-// withoutFinalLineFeeds is what SameRendering compares of a rendering and RenderingSum sums: the
-// rendering without the line feeds it ends in.
 func withoutFinalLineFeeds(rendering string) string {
 	return strings.TrimRight(rendering, "\n")
 }
@@ -146,8 +136,6 @@ func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
 }
 
-// readBack is what doc's markdown, its tables' spans adding at most spanCells cells (render),
-// reads back as (ParseRendering).
 func readBack(doc *Node, spanCells int) (*Node, error) {
 	written, err := readBackWritten(doc, spanCells)
 	return written.Tree, err
@@ -264,12 +252,13 @@ func RefuseMisreadDocument(doc *Node) error {
 // documents back as renderSpanless writes them. An insert checks its write with it once for each
 // operation of a batch, and a batch holds as many as a request carries, where a budget of span
 // cells for each read-back would let one batch spend two for every operation. An insert writes
-// markdown, which carries no span, between document-level blocks, so it changes no table, and every
-// table reads back the same way before and after it under the same block ids: a table that reads
-// back otherwise does so in both, and NewMisread's filter of misreads before already held, which
-// keys on the block id, sets it aside either way. Spanless, a render writes no more than the cells
-// the tables hold, and its parse pads the rows a span leaves short on the read-back's own budget
-// (ParseRendering).
+// markdown, which carries no span, between blocks no table holds - the document's, a typed
+// block's, a list item's, a blockquote's or a list's children (ValidDocument.BlockBoundary,
+// ValidDocument.ListBoundary) - so it changes no table, and every table reads back the same way
+// before and after it under the same block ids: a table that reads back otherwise does so in
+// both, and NewMisread's filter of misreads before already held, which keys on the block id, sets
+// it aside either way. Spanless, a render writes no more than the cells the tables hold, and its
+// parse pads the rows a span leaves short on the read-back's own budget (ParseRendering).
 func RefuseMisreadWrite(before, after *Node) error {
 	misread, err := newMisread(before, after, 0)
 	return refuseMisread(misread, nil, err)
@@ -324,14 +313,14 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	own := selfDifference(want, got, ignore)
 	switch {
 	case own.kind != "":
-		add(blockIDOf(want), want.Type+" as "+got.Type, own.kind)
+		add(want.ID(), want.Type+" as "+got.Type, own.kind)
 		return
 	case own.attribute != "":
-		add(blockIDOf(want), want.Type+" "+own.attribute, own.attribute)
+		add(want.ID(), want.Type+" "+own.attribute, own.attribute)
 	}
 	if isTextblock(want.Type) {
 		if own.text != "" {
-			add(blockIDOf(want), want.Type+" text "+own.textDiffers, own.text)
+			add(want.ID(), want.Type+" text "+own.textDiffers, own.text)
 		}
 		return
 	}
@@ -347,7 +336,7 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	sort.Ints(indexes)
 	for _, index := range indexes {
 		child := written[index]
-		add(blockIDOf(child), child.Type+" unpaired", unpaired[index])
+		add(child.ID(), child.Type+" unpaired", unpaired[index])
 	}
 }
 
@@ -384,7 +373,6 @@ func selfDifference(want, got *Node, ignore skip) ownDifference {
 	return own
 }
 
-// differingSpan is what wanted and read hold between the text they start and end with alike.
 func differingSpan(wanted, read string) string {
 	w, r := []rune(wanted), []rune(read)
 	prefix := 0
@@ -423,7 +411,7 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 			if changed {
 				dropUnwrittenHalves(child)
 			}
-			if changed && !slices.Contains(written, child) && blockIDOf(child) == "" {
+			if changed && !slices.Contains(written, child) && child.ID() == "" {
 				dropped++
 				continue
 			}
@@ -438,27 +426,22 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 	}
 	held := map[string]*Node{}
 	Walk(before, func(node *Node) bool {
-		if id := blockIDOf(node); id != "" {
+		if id := node.ID(); id != "" {
 			held[id] = node
 		}
 		return true
 	})
 	stale, known := staleSpreads(before)
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
-		id := blockIDOf(node)
+		id := node.ID()
 		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
 			return
 		}
-		if node.Attrs == nil {
-			node.Attrs = Attrs{}
-		}
-		node.Attrs["spread"] = read.Attrs["spread"]
+		setListSpread(node, listSpread(read))
 	})
 	return out
 }
 
-// staleSpreads is the block ids of before's lists and list items whose spread its markdown already
-// reads back otherwise, and false when before does not read back.
 func staleSpreads(before *Node) (map[string]bool, bool) {
 	back, err := ReadBack(before)
 	if err != nil {
@@ -466,7 +449,7 @@ func staleSpreads(before *Node) (map[string]bool, bool) {
 	}
 	stale := map[string]bool{}
 	spreadDifferences(before, back, 0, len(before.Children)-1, func(node, _ *Node) {
-		stale[blockIDOf(node)] = true
+		stale[node.ID()] = true
 	})
 	return stale, true
 }
@@ -484,7 +467,6 @@ func spreadDifferences(doc, back *Node, first, last int, visit func(node, read *
 	}
 }
 
-// spreadAside compares blocks leaving their spread aside.
 var spreadAside = skip{names: map[string]bool{"spread": true}}
 
 func dropUnwrittenHalves(node *Node) {
@@ -494,7 +476,7 @@ func dropUnwrittenHalves(node *Node) {
 	written := writtenChildren(node)
 	kept := node.Children[:0]
 	for _, child := range node.Children {
-		if !slices.Contains(written, child) && blockIDOf(child) == "" {
+		if !slices.Contains(written, child) && child.ID() == "" {
 			continue
 		}
 		dropUnwrittenHalves(child)
@@ -509,7 +491,7 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 	if node.Type != back.Type || isTextblock(node.Type) {
 		return
 	}
-	if (node.Type == "bullet_list" || node.Type == "ordered_list" || node.Type == "list_item") && node.Attrs["spread"] != back.Attrs["spread"] {
+	if (node.Type == "bullet_list" || node.Type == "ordered_list" || node.Type == "list_item") && !equalAttr(listSpread(node), listSpread(back)) {
 		visit(node, back)
 	}
 	written := writtenChildren(node)
@@ -517,11 +499,6 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 	for _, pair := range pairs {
 		blockSpreadDifferences(written[pair[0]], back.Children[pair[1]], visit)
 	}
-}
-
-func blockIDOf(node *Node) string {
-	id, _ := node.Attrs[BlockIDAttr].(string)
-	return id
 }
 
 // writtenChildren is node's children as its markdown writes them: an empty paragraph is not
@@ -554,13 +531,8 @@ func writtenIndexes(doc *Node) []int {
 	return indexes
 }
 
-// resyncWindow bounds how far alignBlocks looks past a block that reads back otherwise for the next
-// pair that reads back as written.
 const resyncWindow = 8
 
-// alignBlocks pairs doc's written document-level blocks, anchor marks stripped, with back's, what
-// its markdown reads back as (alignChildren), naming each block that reads back otherwise by its
-// index in doc.
 func alignBlocks(doc, back *Node, ignore skip) ([][2]int, map[int]string) {
 	indexes := writtenIndexes(doc)
 	pairs, unpaired := alignChildren(doc.Type, writtenChildren(doc), back.Children, ignore)
@@ -571,12 +543,6 @@ func alignBlocks(doc, back *Node, ignore skip) ([][2]int, map[int]string) {
 	return pairs, misread
 }
 
-// alignChildren pairs written blocks, a parent's children, with back's in order: each pair reads
-// back as written
-// (what ignore names aside), and each written block that does not is named by its index with how
-// it reads back. Past a block that reads back otherwise the pairing resumes at the nearest pair
-// that reads back as written, so two lists that meet are both named and the blocks after them pair
-// again.
 func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
 	var pairs [][2]int
 	misread := map[int]string{}
@@ -614,8 +580,6 @@ func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
 	return pairs, misread
 }
 
-// resync finds the nearest blocks past written[i] and back[j] that read back as written, nearest by
-// how many blocks it skips on both sides.
 func resync(written, back []*Node, i, j int, ignore skip) (int, int, bool) {
 	for distance := 1; distance <= 2*resyncWindow; distance++ {
 		for di := range distance + 1 {
@@ -666,9 +630,6 @@ func collectDrift(node, back *Node, drift map[string]bool) {
 	}
 }
 
-// readDifference names how got, what a block's markdown reads back as, differs from want, the
-// block as written: its kind, its blocks, its text or an attribute; "" when it reads back as
-// written. Attributes ignore names are not compared.
 func readDifference(want, got *Node, ignore skip) string {
 	own := selfDifference(want, got, ignore)
 	if own.kind != "" {
@@ -722,8 +683,6 @@ func orNone(value any) any {
 	return value
 }
 
-// attributeDifference is the first attribute, by name, that want and got hold with different
-// values, block ids, server-owned attributes (tokenAttrs) and those ignore names aside.
 func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) {
 	if ignore.all {
 		return "", nil, nil, false
@@ -744,7 +703,7 @@ func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) 
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		if !ignore.has(key) && !reflect.DeepEqual(wanted[key], read[key]) {
+		if !ignore.has(key) && !sameRawAttrValue(wanted[key], read[key]) {
 			return key, wanted[key], read[key], true
 		}
 	}
@@ -754,7 +713,7 @@ func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) 
 // writtenAttrs is the attributes node's markdown writes: tokenAttrs, with a table column that has
 // no alignment - null, or the "none" this parser once stored - written unaligned (tableAlignment),
 // which reads back with none.
-func writtenAttrs(node *Node) Attrs {
+func writtenAttrs(node *Node) map[string]any {
 	attrs := tokenAttrs(node.Type, node.Attrs)
 	if node.Type == "table_header" || node.Type == "table_cell" {
 		switch attrs["alignment"] {
@@ -774,7 +733,7 @@ func inlineEqual(want, got []*Node) bool {
 	}
 	for index := range want {
 		w, g := want[index], got[index]
-		if w.Type != g.Type || w.Text != g.Text || !reflect.DeepEqual(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !marksEqual(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
+		if w.Type != g.Type || w.Text != g.Text || !sameRawAttrMap(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !marksEqual(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
 			return false
 		}
 	}

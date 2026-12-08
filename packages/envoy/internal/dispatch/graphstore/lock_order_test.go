@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -18,18 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // deadlockDetected is the SQLSTATE Postgres answers the transaction it killed to break a lock
 // cycle. Nothing this store does may ever produce one.
 const deadlockDetected = "40P01"
 
-// lockWait bounds how long a step of this test waits for a backend to queue behind a holder, and
-// unblockedWait how long an unblocked statement is given to finish. Both are far above what the
-// work takes; a step that passes either is the lock order being wrong, not a slow machine.
+// racingRounds is how many times requireNoDeadlockBetweenOppositeOrders races two writes over one
+// pair, and lockOrderIssue and lockOrderProj are the issue and the project every write of this
+// test belongs to.
 const (
-	lockWait       = 20 * time.Second
-	unblockedWait  = 20 * time.Second
 	racingRounds   = 25
 	lockOrderIssue = "GRAPH-1"
 	lockOrderProj  = "GRAPH"
@@ -102,6 +102,9 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	})
 	t.Run("the foreign key check takes no row lock", func(t *testing.T) {
 		requireTheForeignKeyTakesNoRowLock(t, ctx, fixture)
+	})
+	t.Run("two writes of one node for one run name it once, ordered by its row", func(t *testing.T) {
+		requireOneChangedByRunBehindTheNodeRow(t, ctx, fixture)
 	})
 	storetest.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
 }
@@ -236,7 +239,7 @@ func requireNoDeadlockBetweenOppositeOrders(t *testing.T, ctx context.Context, f
 		}
 		close(start)
 		for range 2 {
-			if err := <-answers; err != nil {
+			if err := testwait.Receive(t, fmt.Sprintf("round %d of the race over %s to commit", round+1, pair.name), answers); err != nil {
 				t.Fatalf("round %d of the race over %s: %v%s", round+1, pair.name, err, deadlockNote(err))
 			}
 		}
@@ -253,18 +256,14 @@ func requireNoDeadlockBetweenOppositeOrders(t *testing.T, ctx context.Context, f
 	requireCommitted(t, secondDone, "the write given the upper of "+pair.name+" first")
 }
 
-// writeNodesInOneTransaction is one Write of nodes alone, committed: the bare call the race
-// above puts against itself.
-func writeNodesInOneTransaction(ctx context.Context, pool *store.Pool, nodes []Node) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := Write(ctx, tx, nodes, nil); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+// writeNodesInOneTransaction is one Write of nodes alone, in a transaction it begins on db (the
+// pool, or a connection the caller holds) and commits (pgx.BeginFunc): the bare call the race
+// above puts against itself, and each write requireOneChangedByRunBehindTheNodeRow makes for its
+// run.
+func writeNodesInOneTransaction(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, nodes []Node) error {
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error { return Write(ctx, tx, nodes, nil) })
 }
 
 // requireTheLowestNodeIsTakenFirst holds a write over several nodes to taking them in ascending
@@ -301,17 +300,22 @@ func requireTheLowestNodeIsTakenFirst(t *testing.T, ctx context.Context, f *lock
 // waitForTheHolderItWaitsOn waits for the write's own backend to queue behind one of two
 // holders and answers which. Watching both rather than only the one the order names is what
 // turns a write that takes the wrong row first into a failure that says so, instead of into a
-// wait that runs out.
+// wait that runs out. A write that answers before it queues behind either fails at once: it never
+// waited at the step under test. The wait ends on the queue or the answer (testwait.Until), so a
+// write that does neither fails at the shared wait's give-up, which names the locks its backend
+// waited for at the last read.
 func waitForTheHolderItWaitsOn(
 	t *testing.T, ctx context.Context, first, second pgx.Tx, conn *pgxpool.Conn, done chan error, what string,
 ) (behindFirst, behindSecond bool) {
 	t.Helper()
 	pid := conn.Conn().PgConn().PID()
-	deadline := time.Now().Add(lockWait)
-	for {
+	var answer error
+	answered := false
+	testwait.Until(t, what+" to queue behind either holder, or to answer", func() (string, bool) {
 		select {
-		case answer := <-done:
-			t.Fatalf("%s finished without waiting for either holder: %v%s", what, answer, deadlockNote(answer))
+		case answer = <-done:
+			answered = true
+			return "answered", true
 		default:
 		}
 		var err error
@@ -322,13 +326,18 @@ func waitForTheHolderItWaitsOn(
 			t.Fatalf("inspect the locks %s waits on: %v", what, err)
 		}
 		if behindFirst || behindSecond {
-			return behindFirst, behindSecond
+			return fmt.Sprintf("behind the first holder %t, behind the second %t", behindFirst, behindSecond), true
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s queued behind neither holder within %s", what, lockWait)
+		waits, err := storetest.LockWaitsOf(ctx, first, pid)
+		if err != nil {
+			t.Fatalf("read the locks %s waits on: %v", what, err)
 		}
-		time.Sleep(2 * time.Millisecond)
+		return fmt.Sprintf("behind neither holder; backend %d waits for: %s", pid, waits), false
+	})
+	if answered {
+		t.Fatalf("%s finished without waiting for either holder: %v%s", what, answer, deadlockNote(answer))
 	}
+	return behindFirst, behindSecond
 }
 
 // --- each step of the order ------------------------------------------------------------
@@ -611,26 +620,73 @@ func insertTupleRow(t *testing.T, ctx context.Context, holder pgx.Tx, tuple Tupl
 // requireTheForeignKeyTakesNoRowLock holds a graph_nodes row in another transaction and writes a
 // projection row naming it. The foreign key reads the node under `for key share`, which conflicts
 // with nothing the store takes, so the projection write is unblocked: the node's row and the
-// projection row are ordered by the store's own invariant, not by the constraint. The same
-// holder is shown to block a writer that takes the node's row the way the store takes it, so the
-// unblocked write is the foreign key not ordering rather than the holder not holding.
+// projection row are ordered by the store's own invariant, not by the constraint. The projection
+// write runs on a connection of its own, and the test reads where its backend is until it commits
+// (requireUnblockedBy), so a write that queues behind the holder fails at once, naming the
+// statement it waits at. The same holder is shown to block a writer that takes the node's row the
+// way the store takes it, so the unblocked write is the foreign key not ordering rather than the
+// holder not holding.
 func requireTheForeignKeyTakesNoRowLock(t *testing.T, ctx context.Context, f *lockOrderFixture) {
 	t.Helper()
 	holder, release := beginHolder(t, ctx, f.database)
 	defer release()
 	lockNodeRow(t, ctx, holder, nodeProjected)
 
-	writing, cancel := context.WithTimeout(ctx, unblockedWait)
-	defer cancel()
-	if _, err := f.database.Pool.Exec(writing, projectionStatement,
-		f.comment, nodeProjected.Kind, nodeProjected.ID); err != nil {
-		t.Fatalf("write the projection row while another transaction holds its node: %v", err)
-	}
+	_, pid, wrote := startPeopleWrite(t, ctx, f.database, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, projectionStatement, f.comment, nodeProjected.Kind, nodeProjected.ID)
+		return err
+	})
+	requireUnblockedBy(t, ctx, f.database, holder, pid, wrote, "the projection row's write while another transaction holds its node",
+		"its foreign key reads the node under `for key share`, which conflicts with nothing the store takes, so the constraint orders nothing")
 
 	conn, done := startStoreWrite(t, ctx, f, []Node{nodeProjected})
 	requireQueued(t, holder, conn, done, "a write that takes the node's row as the store takes it")
 	release()
 	requireCommitted(t, done, "a write that takes the node's row as the store takes it")
+}
+
+// --- a write made for a run ----------------------------------------------------------------
+
+// requireOneChangedByRunBehindTheNodeRow holds the row of a node two writes made for one run both
+// mark changed, so both queue at the node step. Once the holder lets go both commit, and the node
+// holds one changed_by_run tuple to the run: the second reads, behind the first's hold on the row,
+// the tuple the first committed, and appends none. A write that read what the node holds before
+// it took the node's row would read nothing, as the first did, and append a second.
+func requireOneChangedByRunBehindTheNodeRow(t *testing.T, ctx context.Context, f *lockOrderFixture) {
+	t.Helper()
+	const run = "44444444-4444-4444-8444-444444444444"
+	marked := nodeUpper
+	marked.Changed = true
+	holder, release := beginHolder(t, ctx, f.database)
+	lockNodeRow(t, ctx, holder, marked)
+	var writes []chan error
+	for _, name := range []string{"the first write for the run", "the second write for the run"} {
+		conn, err := f.database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire a connection for %s: %v", name, err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			defer conn.Release()
+			done <- writeNodesInOneTransaction(store.WithRun(ctx, run), conn, []Node{marked})
+		}()
+		requireQueued(t, holder, conn, done, name)
+		writes = append(writes, done)
+	}
+	release()
+	requireCommitted(t, writes[0], "the first write for the run")
+	requireCommitted(t, writes[1], "the second write for the run")
+	var named int
+	if err := f.database.Pool.QueryRow(ctx, `
+		select count(*) from graph_tuples
+		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5 and asserted
+	`, marked.Kind, marked.ID, TupleChangedByRun, KindInteraction, run).Scan(&named); err != nil {
+		t.Fatalf("count the node's changed_by_run tuples: %v", err)
+	}
+	if named != 1 {
+		t.Fatalf("two writes of %s/%s for run %s appended %d changed_by_run tuples, want 1: the second reads what the node holds once it holds the node's row",
+			marked.Kind, marked.ID, run, named)
+	}
 }
 
 // --- the written order -------------------------------------------------------------------
@@ -643,12 +699,14 @@ const lockOrderComment = "../api/inbox_read.go"
 const lockOrderFunction = "func (s *server) markInboxReadThreads("
 
 // storeLockOrderClauses are this store's five invariants as that comment has to state them, plus
-// the two things it has to say beside them. A phrase missing is the order being written in two
+// the three things it has to say beside them. A phrase missing is the order being written in two
 // places, or in none: a writer that reads the comment would not find this store's steps in it.
 // The revision fence's step is two phrases, the step named and its two locks in their order,
 // because the order of the two is the step: a pass that took the document_block_versions row
 // before its owner would hold the fence while it waited for a writer that holds the owner and
-// waits for the fence.
+// waits for the fence. A frame of a run of the command bar takes a node's own row first, in place
+// of the owner row a run does not have. A write made for a run reads the changed_by_run its nodes
+// hold only behind the rows that order it (requireOneChangedByRunBehindTheNodeRow).
 var storeLockOrderClauses = []string{
 	"the owner's lock comes first, through store.lockowner (store/ownerlock.go) or lockartifactowner (docs/service.go)",
 	"a node's graph_nodes row is written before any projection row whose foreign key names it",
@@ -658,6 +716,8 @@ var storeLockOrderClauses = []string{
 	"takes the document's owner lock, through lockartifactowner or events.lockownerrows, then the document's document_block_versions row `for no key update`",
 	"appending a tuple locks no row of another table",
 	"takes no owner lock at all",
+	"a frame of a run takes the run's interaction graph_nodes row `for no key update` first",
+	"two writes of one node for one run are ordered by what each holds before it reads",
 }
 
 // requireTheWrittenLockOrder reads the lock order off markInboxReadThreads' own doc comment and
@@ -758,16 +818,13 @@ func requireQueued(t *testing.T, holder pgx.Tx, conn *pgxpool.Conn, done chan er
 	}
 }
 
-// requireCommitted holds a write to finishing, and to finishing without a deadlock.
+// requireCommitted holds a write to finishing, and to finishing without a deadlock. It waits for
+// the write's answer (testwait.Receive), so a write that never answers fails at the shared wait's
+// give-up, which names the write.
 func requireCommitted(t *testing.T, done chan error, what string) {
 	t.Helper()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("%s: %v%s", what, err, deadlockNote(err))
-		}
-	case <-time.After(unblockedWait):
-		t.Fatalf("%s did not finish within %s after the holder let go", what, unblockedWait)
+	if err := testwait.Receive(t, what+" to commit", done); err != nil {
+		t.Fatalf("%s: %v%s", what, err, deadlockNote(err))
 	}
 }
 

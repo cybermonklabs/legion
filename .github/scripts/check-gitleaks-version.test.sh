@@ -24,8 +24,6 @@ source "$script_dir/test-lib.sh"
 # ci_citations.py refuses wherever it stands under .github.
 colon=':'
 
-# fixture <name>: a tree that passes — a go.mod requiring gitleaks 8.30.1 and a release script
-# fetching that release's Linux asset. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then

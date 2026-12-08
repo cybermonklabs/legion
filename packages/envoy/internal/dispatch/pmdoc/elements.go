@@ -41,13 +41,7 @@ const nodeGuard = 2
 // (MaxDocumentElements). It is not ErrSchema: the markdown is well formed, and too large to store.
 var ErrTooManyElements = errors.New("document too large to store")
 
-// elementCount is what the markdown one caller write sends makes, across every parse of it. A
-// write's WriteBudget carries it, so every parse of that write's markdown spends it; a limit of
-// zero counts nothing, as a read-back's does. It holds only the write's totals: what one parse
-// tracks while it runs is that parse's parseCount, which goes with the parse.
 type elementCount struct {
-	// limit is the most elements the write may make, and made the elements its parses have made
-	// (weigh).
 	limit, made int
 	// nodes is what goldmark has made while parsing the write's markdown, counted as it goes:
 	// every block it opens and every line a block reads (elementBlockCounter), every node a
@@ -80,11 +74,8 @@ type parseCount struct {
 	children int
 }
 
-// elementCountKey is the context key of a counting parse's parseCount.
 var elementCountKey = parser.NewContextKey()
 
-// countParse starts the count of one parse of the write's markdown in pc, whose source opens with
-// server bytes the server wrote, or returns nil for a budget that counts no elements.
 func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	if c.limit == 0 {
 		return nil
@@ -94,8 +85,6 @@ func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	return count
 }
 
-// charge counts n nodes goldmark made at offset in the parsed source and reports whether the
-// count has passed the guard. Nodes in the server's own prefix charge nothing.
 func (p *parseCount) charge(n, offset int) bool {
 	if p.passed() || offset < p.server {
 		return p.passed()
@@ -108,12 +97,10 @@ func (p *parseCount) charge(n, offset int) bool {
 	return false
 }
 
-// passed reports whether the parse has passed its write's limit.
 func (p *parseCount) passed() bool {
 	return p.at >= 0
 }
 
-// countedElements is the count of the parse pc belongs to, or nil for a parse that counts none.
 func countedElements(pc parser.Context) *parseCount {
 	count, _ := pc.Get(elementCountKey).(*parseCount)
 	return count
@@ -126,7 +113,6 @@ func countedElements(pc parser.Context) *parseCount {
 // (TestEveryNodeOfTheSchemaWeighsWhatItMakes): each node class weighed below that let the heaviest
 // document of it the limit admitted pass the 256 MiB a request may hold.
 const (
-	// inlineWeight is a piece of inline syntax, a mark or a line of text.
 	inlineWeight = 1
 	// autolinkWeight is an autolink: the text and the link mark the Proof tree makes of it, where
 	// goldmark keeps no text node.
@@ -176,8 +162,6 @@ const (
 	escapeWeight = 1
 )
 
-// nodeWeight is what one node of goldmark's tree, read from source, weighs: elementWeight, and
-// escapeWeight for each escape a text node outside a code span carries.
 func nodeWeight(node ast.Node, source []byte) int {
 	weight := elementWeight(node)
 	if text, ok := node.(*ast.Text); ok && node.Parent().Kind() != ast.KindCodeSpan {
@@ -186,8 +170,6 @@ func nodeWeight(node ast.Node, source []byte) int {
 	return weight
 }
 
-// escapes is how many backslash escapes of punctuation and runs shaped as character references
-// (characterReferenceLength), decoded or not, value holds.
 func escapes(value []byte) int {
 	count := 0
 	for index := 0; index < len(value); index++ {
@@ -207,8 +189,6 @@ func escapes(value []byte) int {
 	return count
 }
 
-// elementWeight is what one node of goldmark's tree weighs, the blocks the Proof tree makes of it
-// that goldmark's tree has no node for included.
 func elementWeight(node ast.Node) int {
 	switch {
 	case node.Kind() == ast.KindDocument:
@@ -272,7 +252,6 @@ var weighed = []struct {
 	{"each piece of inline syntax, mark and line of text", inlineWeight},
 }
 
-// weights is how a refusal of a write's elements names the weights (weighed).
 var weights = func() string {
 	named := make([]string, len(weighed))
 	for index, entry := range weighed {
@@ -294,9 +273,6 @@ var weights = func() string {
 // inline text to before it sends.
 const MaxDocumentBytes = contracts.MarkdownDocumentMaxBytes
 
-// DocumentSize is what markdown measures as an upload of it is measured (ParseForWrite): its bytes,
-// against MaxDocumentBytes, and the elements the upload's parse makes of it - elementWeight over the
-// tree goldmark builds, front matter apart - against MaxDocumentElements.
 type DocumentSize struct {
 	Bytes int
 	// Elements is the markdown's weight when Counted. Goldmark stops building the tree once it has
@@ -306,10 +282,8 @@ type DocumentSize struct {
 	Counted  bool
 }
 
-// TooLong reports whether the markdown is past MaxDocumentBytes.
 func (s DocumentSize) TooLong() bool { return s.Bytes > MaxDocumentBytes }
 
-// TooHeavy reports whether the markdown makes more than MaxDocumentElements.
 func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDocumentElements }
 
 // MeasureDocument is the DocumentSize of markdown, a whole document. Its elements are counted
@@ -417,7 +391,6 @@ func (b *WriteBudget) RefusePlainText(texts ...string) error {
 		ErrTooManyElements, weight, plainTextSyntax, b.elements.limit, weights)
 }
 
-// nextInTree is the node after node in a walk of root's tree in document order.
 func nextInTree(root, node ast.Node) ast.Node {
 	if child := node.FirstChild(); child != nil {
 		return child
@@ -431,8 +404,6 @@ func nextInTree(root, node ast.Node) ast.Node {
 	return nil
 }
 
-// nodeOffset is where node starts in the parsed source, or where the nearest ancestor that records
-// one starts.
 func nodeOffset(node ast.Node) int {
 	for ; node != nil; node = node.Parent() {
 		if text, ok := node.(*ast.Text); ok {
@@ -481,7 +452,6 @@ func (elementBlockCounter) Open(parent ast.Node, reader gmtext.Reader, pc parser
 	return ast.NewCodeBlock(), parser.NoChildren
 }
 
-// Continue keeps the raw block a passed limit opens to the end of what it is in, reading nothing.
 func (elementBlockCounter) Continue(ast.Node, gmtext.Reader, parser.Context) parser.State {
 	return parser.Continue | parser.NoChildren
 }
