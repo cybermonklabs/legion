@@ -1,14 +1,17 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
 import type { Agent, InboxRow, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
+import { CONTROL } from "../components/control-names";
+import { controlBar } from "./chips-line";
 import { jump, onFakeClock } from "./fake-clock";
 import { answerAgentStates } from "./send-answers";
+import { installResizeObserver } from "./scroll-box";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
 // route). A module's first compile is not what a wait is for, and a load a row starts and ends
@@ -92,11 +95,13 @@ const originalApi = {
   getCredentialPending: api.getCredentialPending,
   getInbox: api.getInbox,
   getIssue: api.getIssue,
+  getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
   listAgents: api.listAgents,
+  listArtifacts: api.listArtifacts,
   listComments: api.listComments,
   listIssueAsks: api.listIssueAsks,
   listIssues: api.listIssues,
@@ -530,4 +535,43 @@ test("the desktop collapse control paints a rail and reserves its own gutter", a
   expect(screen.getByTestId("main-content")).toHaveClass("xl:pr-20");
   await user.click(within(rail).getByRole("button", { name: "Expand open agents" }));
   expect(screen.getByTestId("main-content")).not.toHaveClass("xl:pr-20");
+});
+
+// Shift+S, the reader's own key in this tab, shows the sidebar at the same viewport while Upload,
+// an action of the Artifacts tab's bar, holds the focus: the shell arms the bar's hand-off for that
+// key (`armBarFor`), so the bar it narrows past 640 px hands the focus to More, where Upload now
+// is. happy-dom lays out nothing, so the bar is drawn as wide as the sidebar's rail or the sidebar
+// leaves it, and its observers are told it resized, as a browser tells them in the next frame.
+test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focused Upload hands the focus to More", async () => {
+  const sidebar = "dispatch.shell.sidebar:alice";
+  window.localStorage.setItem(sidebar, "hidden");
+  const sizes = installResizeObserver();
+  const original = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.getAttribute("data-control") !== CONTROL.controlRow) return original.call(this);
+    return new DOMRect(0, 0, screen.queryByTestId("sidebar-rail") === null ? 600 : 800, 44);
+  });
+  api.listArtifacts = async () => [];
+  api.getIssueReferences = () => Promise.reject(new ApiError(503, { error: "unavailable" }));
+  try {
+    const queryClient = renderShellAt(1280, [], 0, [], "/issues/CORE-1/artifacts");
+    const bar = await waitFor(() => controlBar("the Artifacts tab"));
+    const upload = await within(bar).findByRole("button", { name: "Upload" });
+    expect(screen.getByTestId("sidebar-rail")).toBeTruthy();
+    act(() => upload.focus());
+    expect(upload).toHaveFocus();
+    fireEvent.keyDown(upload, { key: "S", shiftKey: true });
+    expect(screen.queryByTestId("sidebar-rail")).toBeNull();
+    sizes.resize();
+    expect(within(bar).queryByRole("button", { name: "Upload" })).toBeNull();
+    expect(within(bar).getByRole("button", { name: "More" })).toHaveFocus();
+    // The sidebar Shift+S showed reads what it lists; its answers land inside the row.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  } finally {
+    boxes.mockRestore();
+    sizes.restore();
+    window.localStorage.removeItem(sidebar);
+  }
 });

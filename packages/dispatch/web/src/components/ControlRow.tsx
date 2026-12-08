@@ -27,7 +27,7 @@ import {
 } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { type FilterChip, filterChips } from "./filter-chips";
-import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, armHandOff, landWhole, pressMadeIn, useFocusPlace } from "./focus-place";
 import { MoreMenu } from "./MoreMenu";
 import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
@@ -255,24 +255,81 @@ function PanelChips({
   );
 }
 
-/** Whether the bar's laid-out width is below 640 px. A bar with no layout (as in a test DOM)
- *  is not narrow. */
-function useNarrowBar(ref: RefObject<HTMLElement | null>): boolean {
+/** Whether the bar's laid-out width is below 640 px, and whether the read that last found it turn
+ *  narrow found that narrowing this tab's reader's own act (`narrowedByReader`), by the test the
+ *  agent workspace reads of a loss (`lossCaused` in `features/agent-view/workspace-focus.ts`): a
+ *  press or a key of theirs still armed in the bar (`pressMadeIn`), as a key that folds a column
+ *  beside the bar arms one there (`armBarFor`), or the window answering an actual viewport
+ *  resize, as a window resized or a device turned gives one. A viewport other than the one the
+ *  `resize` listener last answered is a resize whose event is still to come. From that event on,
+ *  the resize lasts until the bar is laid out at the new size, which a new observation of the bar
+ *  reports even where the bar kept its width: a narrowing after that is no longer the window's.
+ *  A box that changed size alone proves nothing: a sidebar another tab stores, or a live update,
+ *  narrows the bar at the same viewport. A bar with no layout (as in a test DOM) is not narrow. */
+function useNarrowBar(ref: RefObject<HTMLElement | null>): readonly [boolean, RefObject<boolean>] {
   const [narrow, setNarrow] = useState(false);
+  const narrowedByReader = useRef(false);
   useLayoutEffect(() => {
     const bar = ref.current;
     if (bar === null) return;
+    let wasNarrow = false;
+    // The viewport the `resize` listener last answered.
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    // The resize being answered: its watch on the bar (`onResize`), until it ends.
+    let resizing: ResizeObserver | null = null;
     const read = () => {
-      const { width } = bar.getBoundingClientRect();
-      setNarrow(width > 0 && width < NARROW_BELOW);
+      const drawn = bar.getBoundingClientRect().width;
+      const next = drawn > 0 && drawn < NARROW_BELOW;
+      if (next === wasNarrow) return;
+      wasNarrow = next;
+      if (next) {
+        narrowedByReader.current =
+          pressMadeIn(bar) ||
+          resizing !== null ||
+          window.innerWidth !== width ||
+          window.innerHeight !== height;
+      }
+      setNarrow(next);
+    };
+    const finishResize = () => {
+      resizing?.disconnect();
+      resizing = null;
+    };
+    const onResize = () => {
+      if (window.innerWidth === width && window.innerHeight === height) return;
+      width = window.innerWidth;
+      height = window.innerHeight;
+      finishResize();
+      if (typeof ResizeObserver === "undefined") return;
+      const watch = new ResizeObserver(() => {
+        read();
+        if (resizing === watch) finishResize();
+      });
+      resizing = watch;
+      watch.observe(bar);
     };
     read();
-    if (typeof ResizeObserver === "undefined") return;
-    const sizes = new ResizeObserver(read);
-    sizes.observe(bar);
-    return () => sizes.disconnect();
+    window.addEventListener("resize", onResize);
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(read);
+    sizes?.observe(bar);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      finishResize();
+      sizes?.disconnect();
+    };
   }, [ref]);
-  return narrow;
+  return [narrow, narrowedByReader];
+}
+
+/** Arms the bar's hand-off (`armHandOff`) at the bar that holds `focused`, for a key of the
+ *  reader's that folds a column beside the bar while one of its controls holds the focus: the
+ *  shell's Shift+S and Shift+M (`app.tsx`). The narrowing that key makes is then their own act
+ *  (`useNarrowBar`), and the action it moves into **More** hands its focus there. A focus outside
+ *  every bar arms nothing. */
+export function armBarFor(focused: Element | null): void {
+  const bar = focused?.closest(`[data-control="${CONTROL.controlRow}"]`) ?? null;
+  if (focused !== null && bar !== null) armHandOff(focused, bar);
 }
 
 /** Whether `action` stands in **More** at every width: kept there by the page, or a check item. */
@@ -478,17 +535,20 @@ export interface ControlRowProps<TData = unknown> {
  * there (`MoreMenu`). A control a live update or a refetch takes away, with nothing armed, leaves
  * the focus on the page with no scroll. An action of the line that holds the focus as the bar
  * narrows past 640 px, and so moves into **More**, hands the focus to **More**'s trigger, where
- * that action now is, whatever narrowed the bar, a window resized, a device turned or a column
- * the reader folded: the focus follows the action and lands on no other control. So does an open
- * display menu that moves into **More** (`narrowDisplayInMore`) while the focus is on its trigger
- * or in its panel. Neither moves a focus that is elsewhere as the bar narrows: one the reader
- * moved off the bar stays where they put it, and one a live update left on the body stays there,
- * whether the update took away the control outside the bar that held it or the action itself
- * while the bar kept its width. **Clear filters**' own rule, the trigger, comes first wherever it
- * sits. A control of a dialog, a panel or a selection bar a page draws in a slot is that region's
- * and none of the bar's, so the bar hands its focus nowhere, and never to a control of the bar
- * outside that region. In a selection bar, the bar's own hand-off (`SelectionBar`) answers a loss
- * the reader caused.
+ * that action now is, where that narrowing was this tab's reader's own act (`useNarrowBar`): a
+ * window resized, a device turned, or a press or a key of theirs in this tab, such as the key
+ * that folds a column beside the bar (`armBarFor`). The focus follows the action and lands on no
+ * other control. So does an open display menu that moves into **More** (`narrowDisplayInMore`)
+ * while the focus is on its trigger or in its panel. A sidebar another tab stores, or a live
+ * update, narrows the bar at the same viewport, and the focus stays on the body with nothing
+ * scrolled; the module doc of `components/focus-place.ts` states the rule. Neither moves a focus
+ * that is elsewhere as the bar narrows: one the reader moved off the bar stays where they put
+ * it, and one a live update left on the body stays there, whether the update took away the
+ * control outside the bar that held it or the action itself while the bar kept its width.
+ * **Clear filters**' own rule, the trigger, comes first wherever it sits. A control of a dialog, a
+ * panel or a selection bar a page draws in a slot is that region's and none of the bar's, so the
+ * bar hands its focus nowhere, and never to a control of the bar outside that region. In a
+ * selection bar, the bar's own hand-off (`SelectionBar`) answers a loss the reader caused.
  */
 export function ControlRow<TData = unknown>({
   actions = NO_ACTIONS,
@@ -524,7 +584,7 @@ export function ControlRow<TData = unknown>({
   // forgotten as the action is, for the same hand-off where the menu moves into **More**.
   const focusedDisplay = useRef<Element | null>(null);
 
-  const narrowBar = useNarrowBar(rowRef);
+  const [narrowBar, narrowedByReader] = useNarrowBar(rowRef);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
 
@@ -623,8 +683,10 @@ export function ControlRow<TData = unknown>({
     if (next !== null) landWhole(next);
   });
   // An action of the line that held the focus as the bar narrowed has moved into **More**: the
-  // focus goes to **More**'s trigger, where the action now is. The hand-off follows an action the
-  // focus is on as the bar narrows, and moves no other focus: a blur forgets the action as the
+  // focus goes to **More**'s trigger, where the action now is, only where that narrowing was this
+  // tab's reader's own act (`narrowedByReader`); after any other narrowing it stays on the body.
+  // The module doc of `components/focus-place.ts` states the rule. The hand-off follows an action
+  // the focus is on as the bar narrows, and moves no other focus: a blur forgets the action as the
   // reader moves the focus off it (`forgetOnBlur`), and a commit that takes the action away while
   // the bar keeps its width - a live update's, which no blur tells of - forgets it here, so a
   // focus such an update left on the body stays there when the bar narrows later. So it reads
@@ -636,16 +698,19 @@ export function ControlRow<TData = unknown>({
     const held = focusedAction.current;
     if (held === null || held.isConnected) return;
     focusedAction.current = null;
-    if (!narrowed || !focusOnDocument() || rowRef.current === null) return;
+    if (!narrowed || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null) {
+      return;
+    }
     controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
   });
   // An open display menu whose trigger moves into **More** as the bar narrows closes with it -
   // its panel hung off a trigger that is gone, and opened again it would stand over **More**
   // unasked. The focus goes to **More**'s trigger, where the menu now is, only where the menu held
-  // it as the bar narrowed, on its trigger or in its panel (`focusedDisplay`), by the action's rule
-  // above: a blur forgets the menu's control as the reader moves the focus off it, and a commit
-  // that takes that control away while the menu stays in the bar - a live update's - forgets it
-  // here, so a focus such an update left on the body stays there as the menu moves.
+  // it as the bar narrowed, on its trigger or in its panel (`focusedDisplay`), and that narrowing
+  // was this tab's reader's own act (`narrowedByReader`), by the action's rule above: a blur
+  // forgets the menu's control as the reader moves the focus off it, and a commit that takes that
+  // control away while the menu stays in the bar - a live update's - forgets it here, so a focus
+  // such an update left on the body stays there as the menu moves.
   const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
     const moved = displayInMore && !displayWasInMore.current;
@@ -656,7 +721,7 @@ export function ControlRow<TData = unknown>({
     const menu = displayNow.current;
     if (!moved || menu === undefined || !menu.open) return;
     menu.onOpenChange(false);
-    if (taken && focusOnDocument() && rowRef.current !== null) {
+    if (taken && narrowedByReader.current && focusOnDocument() && rowRef.current !== null) {
       controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
     }
   });

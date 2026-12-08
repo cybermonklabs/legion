@@ -1591,3 +1591,37 @@ test("an answer to an ask block outside an Inbox hands the focus to the form's n
     view.unmount();
   }
 });
+
+// Ask back instead, pressed by the reader outside an Inbox, sends their question back, and the
+// choice leaves with the button once it lands: that going is the reader's own act, so the focus
+// the button held lands on the form's nearest focusable ancestor, here the shell's main content,
+// as an answer of theirs does (`askedBack`; the module doc of `components/focus-place.ts` states
+// the rule).
+test("Ask back instead outside an Inbox, pressed by the reader, hands the focus to the form's nearest focusable ancestor once their question back lands", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const sent: [string, CreateCommentInput][] = [];
+  const { view } = renderCard(
+    <main data-testid="main-content" tabIndex={-1}>
+      <AskCard
+        ask={open}
+        createReply={recordingReply(sent)}
+        getAskThread={async () => thread(open)}
+        initialThread={thread(open)}
+      />
+    </main>
+  );
+  try {
+    await user.click(await view.findByLabelText("Your answer"));
+    await user.paste("How does this fit our release plan?");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    const instead = await view.findByRole("button", { name: "Ask back instead" });
+    expect(instead).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(instead).not.toBeInTheDocument());
+    expect(sent).toHaveLength(1);
+    expect(view.getByTestId("main-content")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});

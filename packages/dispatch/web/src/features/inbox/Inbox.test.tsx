@@ -9210,6 +9210,121 @@ test("in the reading column, a question withdrawn under the reader's focus hands
   }
 });
 
+// The same withdrawal under a focus in a form the reader has typed nothing into: nothing keeps the
+// question, so its row leaves the column as it leaves the list. The selection empties for a commit
+// as the row leaves (`Inbox.tsx`'s `page`), so the column, its stop with it, goes before the next
+// question's column is drawn: the form's hand-off finds its stop out of the page
+// (`useAnswerFormFocus`'s `handOffFocus`), and the focus stays on the page's body, nothing
+// scrolled, while the column shows the next question.
+test("in the reading column, a question withdrawn under the reader's focus while the column moves on to the next question leaves the focus on the body", async () => {
+  const narrow = widenToReadingPane();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?");
+  let served = [first, second];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <main>
+            <Inbox />
+          </main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(selectedIds()).toEqual(["ask-a"]);
+    const draft = within(pane).getByLabelText("Your answer");
+    expect((draft as HTMLTextAreaElement).value).toBe("");
+    act(() => draft.focus());
+    await afterFrameAndTasks();
+    expect(draft).toHaveFocus();
+    scrolls.length = 0;
+    // The column's own stop as the form takes the focus.
+    const stop = within(pane).getByTestId("inbox-pane-scroller");
+
+    served = [second];
+    await act(async () => {
+      queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    expect(rowIds()).toEqual(["ask-b"]);
+    await waitFor(() =>
+      expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy()
+    );
+    expect(draft).not.toBeInTheDocument();
+    expect(stop.isConnected).toBe(false);
+    await afterFrameAndTasks();
+
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    view.unmount();
+    narrow();
+    stopWatching();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// The address's `?item=` moves the column from one question in no document to the next, with no
+// press or key of the reader's armed in the column: the history's Back, pressed by a script that
+// moves no focus. The column keeps its one stop (`ReadingPane`'s `CardBody` keys only the card
+// inside `PaneFrame`), and the first question's form leaves with the focus inside it. The stop
+// shows another ask by the end of that commit, no part of the first ask's own item
+// (`useAnswerFormFocus`'s `handOffFocus`), so the focus stays on the page's body, nothing scrolled.
+test("in the reading column, an address that moves the column to another question under the focus in an answer field leaves the focus on the body", async () => {
+  const narrow = widenToReadingPane();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  const { unmount } = renderInbox(["/?item=ask-b", "/?item=ask-a"]);
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    const draft = await within(pane).findByLabelText("Your answer");
+    expect((draft as HTMLTextAreaElement).value).toBe("");
+    act(() => draft.focus());
+    await afterFrameAndTasks();
+    expect(draft).toHaveFocus();
+    const stop = within(pane).getByTestId("inbox-pane-scroller");
+    scrolls.length = 0;
+
+    // A click a script dispatches presses the button and moves no focus.
+    act(() => screen.getByRole("button", { name: "History back" }).click());
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(within(stop).getByTestId("ask-ask-b")).toBeTruthy();
+    expect(draft).not.toBeInTheDocument();
+    expect(stop.isConnected).toBe(true);
+    expect(screen.getByTestId("inbox-pane-scroller")).toBe(stop);
+    await afterFrameAndTasks();
+
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    unmount();
+    narrow();
+    stopWatching();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 // The same withdrawal in the other order the two reads can land in: the question's own read says
 // it is closed first, and the reader's `j` comes before the Inbox's read that takes its row away.
 // As when that read lands first, the row leaves the list once that read lands.

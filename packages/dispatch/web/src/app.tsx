@@ -29,6 +29,7 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
+import { armBarFor } from "./components/ControlRow";
 import { armHandOff } from "./components/focus-place";
 import {
   type AgentWorkspace,
@@ -873,6 +874,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         if (workspace.shown && focused !== null && region?.contains(focused)) {
           armHandOff(focused, region);
         }
+        // A bar action this narrows into More keeps the focus there, as the reader's own act
+        // (`armBarFor`); the module doc of `components/focus-place.ts` states the rule.
+        armBarFor(focused);
         setSidebarHidden(!sidebarHidden);
       },
       // Below `xl` the sidebar is a sheet with its own Menu control, and the preference is inert;
@@ -889,7 +893,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           id: "toggle-margin",
           keys: "Shift+M",
           label: "Toggle margin",
-          run: () => setMarginHidden(!marginHidden),
+          run: () => {
+            // As the sidebar's toggle above arms the bar (`armBarFor`).
+            armBarFor(document.activeElement);
+            setMarginHidden(!marginHidden);
+          },
           // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the
           // preference only from `xl`, so a toggle there would change nothing on screen and flip
           // it for later.

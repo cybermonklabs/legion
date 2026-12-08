@@ -2074,14 +2074,15 @@ function InboxBody({
   // takes nothing it still needs. The same listener notes the element the focus lands on inside
   // the column for the column's own hand-off (`paneFocus`), and forgets it wherever the focus
   // lands outside a column still drawn. While the column is being let go, `paneRef` is already
-  // null: React detaches the wrapper's ref before the cleanups of the refs inside it, and the
-  // card's form hands the focus to the column's stop from its own (`useAnswerFormFocus`'s
-  // `handOffFocus`), a stop that goes with the column. That focus is no reader leaving the
-  // column, so the note stands for the column drawn next to hand the focus to its own stop. A
-  // form that the reader's own Send took away hands off through `useSendFormRef`
-  // (`own-send-landing.ts`): the focus falls to the body, which raises no `focusin`, so the note
-  // stands the same way. It also notes a control of the phone's bars the focus lands on, for
-  // their own hand-off (`phoneBarFocus`), and forgets it wherever else the focus lands.
+  // null: React detaches the wrapper's ref before the cleanups of the refs inside it. The card's
+  // form hands the focus to the column's stop only once that commit is done and only while the
+  // column still shows its ask (`useAnswerFormFocus`'s `handOffFocus`), so a column that goes
+  // takes no such focus, and the focus falls to the body, which raises no `focusin`: the note
+  // stands for the column drawn next to hand the focus to its own stop. A form that the reader's
+  // own Send took away hands off through `useSendFormRef` (`own-send-landing.ts`): the focus
+  // falls to the body the same way, so the note stands then too. It also notes a control of the
+  // phone's bars the focus lands on, for their own hand-off (`phoneBarFocus`), and forgets it
+  // wherever else the focus lands.
   //
   // One listener for this component's life, not one put up and taken down around each record:
   // the record is a ref precisely so that `l` commits nothing, so there is no render to hang a

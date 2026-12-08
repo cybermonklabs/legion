@@ -183,6 +183,19 @@ export interface AskAnswerForm {
   /** Why Ask back refuses the draft as it stands: it posts what the box holds, and the box is
    *  empty. Read as `answerRefusal` is. */
   readonly clarificationRefusal: string | null;
+  /** Whether the question back this card sent has landed and taken the choice a question-shaped
+   *  answer offers away in the render last drawn, so Ask back instead leaves under the reader's
+   *  own press. Held in a ref written at each render of the form's host, as `closedByReader` is,
+   *  for that button's hand-off (`AskBody`'s `focusAskBackInstead`); the module doc of
+   *  `components/focus-place.ts` states the rule. */
+  readonly askedBack: { readonly current: boolean };
+  /** Whether the reader's own act closes the form in the render last drawn: this card recorded
+   *  their answer (`completed` is the ask it answered), or they cancelled a change. Held in a ref
+   *  written at each render of the form's host, which outlives a body the card draws anew for
+   *  the record, so the form's going reads the render that takes it away. The form's own hand-off
+   *  keeps such a close's landing (`useAnswerFormFocus`); the module doc of
+   *  `components/focus-place.ts` states the rule. */
+  readonly closedByReader: { readonly current: boolean };
   /** The settled ask whose record stands in place of the form, or null while the form is drawn. */
   readonly completed: AskWithTrees | null;
   /** The ask the form is drawn for: the thread read's once the question changed or the ask
@@ -342,6 +355,10 @@ export function useAskAnswerForm({
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
+  // Whether the reader's Cancel closed the change form (`closedByReader`).
+  const [cancelled, setCancelled] = useState(false);
+  // Whether the question back this card sent has landed (`askedBack`).
+  const [backLanded, setBackLanded] = useState(false);
   // The form lives across the record being replaced by a new body, so it keeps the press's
   // focus until the new body has its controls.
   const changeFocus = useRef<(() => boolean) | undefined>(undefined);
@@ -560,7 +577,10 @@ export function useAskAnswerForm({
     },
     onSuccess: (_comment, press) => {
       setAnswerTextOf(press.ask.id, "");
-      if (drawnFor(press)) setQuestionChoice(false);
+      if (drawnFor(press)) {
+        setQuestionChoice(false);
+        setBackLanded(true);
+      }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
       // A clarification hands the turn to the asker: every surface that renders this ask from
       // its owner's list (a decision block reads `["asks", key]`) must see the new `waiting_on`,
@@ -620,6 +640,7 @@ export function useAskAnswerForm({
     replacing.current = undefined;
     mutation.reset();
     setChanging(false);
+    setCancelled(true);
   };
   // No dependency list on purpose: it runs after every render until the viewer and the recorded
   // answer have both resolved, then once (the ref is the guard), so `mode="change"` opens the form
@@ -755,6 +776,11 @@ export function useAskAnswerForm({
     submitGuard.guard(() => clarification.mutate({ ask, questionWords: question.line(), text }));
   };
   const completed = changing || inboxHold?.pending === true ? null : recordedAsk;
+  // A form drawn again - a change begun, an ask reopened elsewhere - is closed by nobody yet:
+  // React's pattern for state derived from a change, so no later close reads a spent Cancel.
+  if (completed === null && cancelled) setCancelled(false);
+  const closedByReader = useRef(false);
+  closedByReader.current = completed !== null && (justAnswered !== null || cancelled);
   // What the reader typed and no form will ever send: the question closed under them - withdrawn,
   // resolved, or answered by somebody else - while their answer was still a draft. The card keeps
   // it where they can read and copy it, since the box it was in has gone. Their own answer is not
@@ -829,6 +855,12 @@ export function useAskAnswerForm({
   // What the refusing controls are drawn from: the press as the refusal found it while it
   // refuses, else the form now.
   const shown = held ?? formNow;
+  // A choice offered again has had no question back land under it yet: React's pattern for state
+  // derived from a change, so a later removal of Ask back instead reads no spent landing. The
+  // choice a refusing form still draws from the press (`held`) is no new offer.
+  if (questionChoice && backLanded) setBackLanded(false);
+  const askedBack = useRef(false);
+  askedBack.current = !shown.choice && backLanded;
   // A refusal for the form is the request's that the press was of (`onError` keeps it there), so
   // the card shows it from what is kept for the request it shows, never from the write's last
   // error: a host may draw the card for another request while the answer is out, and that
@@ -848,12 +880,14 @@ export function useAskAnswerForm({
     answerText,
     answerWriting,
     askChanged,
+    askedBack,
     canChangeAnswer,
     cancelChanging,
     changing,
     choiceShown: shown.choice,
     clarification,
     clarificationRefusal: shown.clarificationRefusal,
+    closedByReader,
     completed,
     displayedAsk,
     edits,

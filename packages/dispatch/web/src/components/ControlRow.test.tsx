@@ -206,6 +206,18 @@ function controlNames(): string[] {
   });
 }
 
+/** Resizes happy-dom's window to `width` px inside `act`, as a window resized or a device turned
+ *  does: happy-dom dispatches `resize` on the window as its viewport changes. Answers what puts
+ *  the window's width back. */
+function resizeWindow(width: number): () => void {
+  const { happyDOM } = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+  };
+  const was = window.innerWidth;
+  act(() => happyDOM.setViewport({ width }));
+  return () => act(() => happyDOM.setViewport({ width: was }));
+}
+
 // --- k-slots: one case for each sentence of its body -------------------------------------------
 
 test("it draws More only while it holds an action", () => {
@@ -314,7 +326,9 @@ test("with the narrow display rule, the display menu is an item of More at 639 p
   }
 });
 
-test("with the narrow display rule, an open display menu closes as the bar narrows and hands the focus to More", async () => {
+// A window the reader narrows is their own act: the open display menu it moves into More closes,
+// and the focus the menu held goes to More, where the menu now is.
+test("with the narrow display rule, an open display menu closes as the window narrows the bar and hands the focus to More", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
   const bar = { width: 1280 };
@@ -322,10 +336,12 @@ test("with the narrow display rule, an open display menu closes as the bar narro
   const view = render(
     <Bar actions={[pressAction("Mark all read", { more: true })]} narrowDisplayInMore />
   );
+  let restoreWindow = () => {};
   try {
     await user.click(within(row()).getByRole("button", { name: "View" }));
     expect(screen.getByRole("dialog", { name: "View" })).toBeTruthy();
     bar.width = 639;
+    restoreWindow = resizeWindow(window.innerWidth - 400);
     sizes.resize();
     // Its trigger moved into More: the menu closed with it, and the focus is on More.
     expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
@@ -340,6 +356,7 @@ test("with the narrow display rule, an open display menu closes as the bar narro
     expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
   } finally {
     view.unmount();
+    restoreWindow();
     restore();
     sizes.restore();
   }
@@ -382,6 +399,35 @@ test("with the narrow display rule, a focus a live update took out of the open d
     expect(document.activeElement).toBe(document.body);
     bar.width = 639;
     sizes.resize();
+    // The menu's trigger moved into More, and the menu closed with it.
+    expect(within(row()).queryByRole("button", { name: "View" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+// A narrowing of the bar's own box, at the same viewport and under no press of the reader's, is
+// no act of theirs: another tab's stored sidebar or a live update narrows it so. The open display
+// menu it moves into More closes, and the focus the menu held stays on the page's body.
+test("with the narrow display rule, a focus in the open display menu stays on the page's body as the bar alone narrows, with no viewport change and no press, and the menu closes", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 1280 };
+  const restore = layOutBar(bar);
+  const view = render(<OpenDisplayBar sort={SORT} />);
+  try {
+    const viewport = window.innerWidth;
+    const newest = within(screen.getByRole("dialog", { name: "View" })).getByRole("radio", {
+      name: "Newest",
+    });
+    act(() => newest.focus());
+    expect(newest).toHaveFocus();
+    bar.width = 639;
+    sizes.resize();
+    expect(window.innerWidth).toBe(viewport);
     // The menu's trigger moved into More, and the menu closed with it.
     expect(within(row()).queryByRole("button", { name: "View" })).toBeNull();
     expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
@@ -850,19 +896,112 @@ test("a panel open when the bar crosses 640 px stays open on its trigger", async
   }
 });
 
-test("an action that moves into More while it holds the focus hands it to More", () => {
+// A narrowing of the bar's own box, at the same viewport and under no press of the reader's, is
+// no act of theirs: another tab's stored sidebar or a live update narrows it so. The action it
+// moves into More leaves the focus on the page's body, and nothing scrolls.
+test("an action that moves into More as the bar alone narrows, with no viewport change and no press, leaves the focus on the body", async () => {
   const sizes = installResizeObserver();
   const bar = { width: 1280 };
   const restore = layOutBar(bar);
   const view = render(<Bar />);
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  try {
+    const viewport = window.innerWidth;
+    act(() => within(row()).getByRole("button", { name: "New document" }).focus());
+    bar.width = 390;
+    sizes.resize();
+    expect(window.innerWidth).toBe(viewport);
+    expect(within(row()).queryByRole("button", { name: "New document" })).toBeNull();
+    expect(within(row()).getByRole("button", { name: "More" })).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    view.unmount();
+    stopWatching();
+    restore();
+    sizes.restore();
+  }
+});
+
+// A window the reader narrows - resized, or a device turned - is their own act: the action it
+// moves into More hands the focus to More, where the action now is.
+test("an action that moves into More as the window narrows the bar hands the focus to More", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 1280 };
+  const restore = layOutBar(bar);
+  const view = render(<Bar />);
+  let restoreWindow = () => {};
   try {
     act(() => within(row()).getByRole("button", { name: "New document" }).focus());
+    bar.width = 390;
+    restoreWindow = resizeWindow(window.innerWidth - 400);
+    sizes.resize();
+    expect(within(row()).queryByRole("button", { name: "New document" })).toBeNull();
+    expect(within(row()).getByRole("button", { name: "More" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    restoreWindow();
+    restore();
+    sizes.restore();
+  }
+});
+
+// A viewport that changed before its `resize` event is delivered is the window's too: layout and
+// its observers can see the new size first, and the action it moves into More hands the focus on.
+test("an action that moves into More at a viewport whose resize event is still to come hands the focus to More", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 1280 };
+  const restore = layOutBar(bar);
+  const view = render(<Bar />);
+  const descriptor = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  try {
+    act(() => within(row()).getByRole("button", { name: "New document" }).focus());
+    // The window is narrower, and nothing has dispatched its `resize` yet.
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: window.innerWidth - 400,
+    });
     bar.width = 390;
     sizes.resize();
     expect(within(row()).queryByRole("button", { name: "New document" })).toBeNull();
     expect(within(row()).getByRole("button", { name: "More" })).toHaveFocus();
   } finally {
     view.unmount();
+    if (descriptor === undefined) Reflect.deleteProperty(window, "innerWidth");
+    else Object.defineProperty(window, "innerWidth", descriptor);
+    restore();
+    sizes.restore();
+  }
+});
+
+// A resize ends once the bar is laid out at the new size, which a new observation of the bar
+// reports though the bar kept its width. Another tab's stored sidebar that narrows the bar after
+// that, at that same viewport, is no act of the reader's, and the focus stays on the body.
+test("a window resized without narrowing the bar does not make a later narrowing at that size the reader's", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 1280 };
+  const restore = layOutBar(bar);
+  const view = render(<Bar />);
+  let restoreWindow = () => {};
+  try {
+    act(() => within(row()).getByRole("button", { name: "New document" }).focus());
+    restoreWindow = resizeWindow(window.innerWidth - 400);
+    // The bar is laid out at the new size, as wide as it was.
+    sizes.resize();
+    expect(within(row()).getByRole("button", { name: "New document" })).toHaveFocus();
+    const viewport = window.innerWidth;
+    bar.width = 390;
+    sizes.resize();
+    expect(window.innerWidth).toBe(viewport);
+    expect(within(row()).queryByRole("button", { name: "New document" })).toBeNull();
+    expect(within(row()).getByRole("button", { name: "More" })).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    restoreWindow();
     restore();
     sizes.restore();
   }

@@ -209,12 +209,14 @@ export function AskBody({
     answerText,
     answerWriting,
     askChanged,
+    askedBack,
     canChangeAnswer,
     cancelChanging,
     changing,
     choiceShown,
     clarification,
     clarificationRefusal,
+    closedByReader,
     completed,
     displayedAsk,
     edits,
@@ -273,8 +275,10 @@ export function AskBody({
   }, [reasonRequired, reasonFieldShownBefore]);
   // Where the focus goes as the form changes under it: off a vanishing form or a control that
   // disables itself under the reader's focus, and back to the pressed control after a refusal of
-  // the form (`useAnswerFormFocus`).
+  // the form (`useAnswerFormFocus`). A close of the reader's own keeps its landing
+  // (`closedByReader`); the module doc of `components/focus-place.ts` states the rule.
   const [formRef, trackForm] = useAnswerFormFocus({
+    closedByReader,
     formRefusal,
     onFormAttached,
     pending: mutation.isPending,
@@ -293,17 +297,21 @@ export function AskBody({
   // back from Answer with it anyway while its answer is out, or from another card of the same ask
   // whose box edits the shared draft. The choice leaves the page, and the button with it, once the
   // form stops refusing after the clarification lands; a focus the button still holds then goes
-  // where the form's own hand-off puts it, not to the body.
+  // where the form's own hand-off puts it (`handOffFocus`), with the landing of the reader's own
+  // act where their question back took the button away (`askedBack`); the module doc of
+  // `components/focus-place.ts` states the rule.
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
       button.focus();
       return () => {
         const form = formRef.current;
-        if (form !== null && document.activeElement === button) handOffFocus(form);
+        if (form !== null && document.activeElement === button) {
+          handOffFocus(form, askedBack.current);
+        }
       };
     },
-    [formRef]
+    [askedBack, formRef]
   );
   const urgency = askUrgency(displayedAsk.urgency);
   // The urgency word a caller asked for stands beside the kind, where the card's notch would say

@@ -1,24 +1,54 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
+import { focusLost } from "../../components/focus-place";
+import { ROW_SELECTOR } from "../../components/row-marker";
 import { useSendFormRef } from "./own-send-landing";
+import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 /** Where the focus goes from a form whose control leaves or disables under it: the form's
- *  nearest focusable ancestor. In the Inbox's list layout that is the ask's own row, the reader's
- *  own place, so the focus goes to no other row; in the reading column it is the column's own
- *  focus stop. */
+ *  nearest focusable ancestor, where that is part of the ask's own item - in the Inbox's list
+ *  layout the ask's own row (`ROW_SELECTOR`), so the focus goes to no other row, and in the
+ *  reading column the column's own focus stop (`PANE_SCROLLER_SELECTOR`) - else null. Any other
+ *  ancestor holds more than the ask, as the Dashboard's main content does, and takes no focus;
+ *  the module doc of `components/focus-place.ts` states the rule. */
 export function handOffPlace(form: HTMLElement): HTMLElement | null {
-  return form.parentElement?.closest<HTMLElement>("[tabindex]") ?? null;
+  const place = form.parentElement?.closest<HTMLElement>("[tabindex]") ?? null;
+  return place?.matches(`${ROW_SELECTOR}, ${PANE_SCROLLER_SELECTOR}`) === true ? place : null;
 }
 
 /** Moves focus from inside the form to its hand-off place (`handOffPlace`) instead of letting it
- *  fall to the document body, so j/k/Enter/Escape still start from the same place: whoever
- *  caused the loss, and with no scroll. A row whose ask was answered or withdrawn elsewhere stays
- *  in the list, with the card's closed state, while it holds the focus. The Inbox's j, k and
- *  Enter answer from either place. */
-export function handOffFocus(form: HTMLElement): void {
-  if (!form.contains(document.activeElement)) return;
-  handOffPlace(form)?.focus({ preventScroll: true });
+ *  fall to the document body, so j/k/Enter/Escape still start from the same place, with no
+ *  scroll. The ask's own row takes it at once. The reading column's stop takes it once the commit
+ *  that took the control away is done, only where the column still shows that ask - it draws the
+ *  ask's open card or its record (`data-ask-card`, `data-ask-record`) - and the focus is still
+ *  where the loss left it, on that control or on the body: a column that shows another ask by
+ *  then, or has gone, is no part of the ask's own item. With no hand-off place the focus stays on
+ *  the body. A form the reader's own act closed (`byReader`) - their answer recorded, their
+ *  Cancel of a change - lands its focus on the form's nearest focusable ancestor at once,
+ *  wherever that is, as the reader's own act keeps its landing; the module doc of
+ *  `components/focus-place.ts` states the rule. A row whose ask was answered or withdrawn
+ *  elsewhere stays in the list, with the card's closed state, while it holds the focus, and the
+ *  column keeps such an ask too. The Inbox's j, k and Enter answer from either place. */
+export function handOffFocus(form: HTMLElement, byReader = false): void {
+  const lost = document.activeElement;
+  if (lost === null || !form.contains(lost)) return;
+  const place = byReader
+    ? (form.parentElement?.closest<HTMLElement>("[tabindex]") ?? null)
+    : handOffPlace(form);
+  if (place === null) return;
+  if (byReader || !place.matches(PANE_SCROLLER_SELECTOR)) {
+    place.focus({ preventScroll: true });
+    return;
+  }
+  const id = CSS.escape(form.getAttribute("data-ask-answer-form") ?? "");
+  const shown = `[data-ask-card="${id}"], [data-ask-record="${id}"]`;
+  queueMicrotask(() => {
+    const stillLost = document.activeElement === lost || focusLost();
+    if (stillLost && place.isConnected && place.querySelector(shown) !== null) {
+      place.focus({ preventScroll: true });
+    }
+  });
 }
 
 /** The answer form as the ask body (`ask-body/AskBody.tsx`) holds it: the form while it is in the
@@ -29,6 +59,9 @@ export type AnswerForm = [
 ];
 
 interface AnswerFormFocusOptions {
+  /** Whether the reader's own act closes the form in the render last drawn (`useAskAnswerForm`'s
+   *  `closedByReader`): the form's going then keeps the reader's landing (`handOffFocus`). */
+  closedByReader: { readonly current: boolean };
   /** Dispatch's refusal of this card's Approve for the form of The Spec, kept for the ask. */
   formRefusal: ApiError | null;
   /** Called with the form as it enters the page (`useInboxAskForm`'s `onAttach`). */
@@ -44,11 +77,14 @@ interface AnswerFormFocusOptions {
  * Where the focus goes as the answer form of the ask body changes under it: the form, and the
  * form's callback ref, which the body puts on its `<form>`. A form that the reader's own Inbox
  * Send took away hands off through `useSendFormRef` (`own-send-landing.ts`). The focus leaves
- * any other vanishing form for the nearest focusable ancestor, leaves a control that disables
- * itself under it the same way, and comes back to the pressed control after a refusal of the
- * form.
+ * any other vanishing form for the ask's own row or the reading column's stop (`handOffPlace`),
+ * leaves a control that disables itself under it the same way, and comes back to the pressed
+ * control after a refusal of the form. Where neither holds the form, it stays on the body, save
+ * where the reader's own act closed the form (`closedByReader`), which lands on the form's
+ * nearest focusable ancestor.
  */
 export function useAnswerFormFocus({
+  closedByReader,
   formRefusal,
   onFormAttached,
   pending,
@@ -58,22 +94,27 @@ export function useAnswerFormFocus({
   // has focus - the body swapping to its record once the ask is answered, or resolved elsewhere -
   // its cleanup runs without any event: a form that the reader's own Inbox Send took away hands
   // off through `useSendFormRef` (`own-send-landing.ts`); any other removal runs the hand-off,
-  // which moves the focus to the form's nearest focusable ancestor, the list layout's row or the
-  // reading column's focus stop, with no scroll (`handOffFocus`).
+  // which moves the focus to the ask's own row, or to the reading column's focus stop while the
+  // column still shows the ask, with no scroll, and leaves it on the body anywhere else; a close
+  // of the reader's own (`closedByReader`) keeps the nearest focusable ancestor's landing
+  // (`handOffFocus`), read as the form goes from the ref its host wrote in the render that takes
+  // it away.
   // React detaches a ref before removing its node, so the form is still in the document when this
   // cleanup runs. The form is also kept in `formRef` for the disabled-control hand-off below. The
   // callback is stable across renders: React re-runs a changed callback ref's cleanup on every
   // commit, and that cleanup can move focus.
-  // A control that disables itself under the reader's focus - Ask back once its text is sent and
-  // the form no longer refuses - would have the browser drop focus to the document body (in the
+  // A control that disables itself under the reader's focus - Ask back instead while a picture
+  // pasted or dropped into the box is still uploading, the one control the form disables
+  // natively - would have the browser drop focus to the document body (in the
   // Inbox, out of the row, which then lets the row go) with nothing the body could act on
-  // afterwards; the same hand-off as a vanishing form, in the commit that disables it, before the
-  // browser looks. While the form refuses a press (`refusing`, `useAskAnswerForm`), its controls
-  // are `aria-disabled`, not `disabled`, so this moves no focus then. The control it took the
-  // focus from is kept for a refusal of the form, below.
+  // afterwards; the same hand-off as a vanishing form, from the commit that disables it, before
+  // the browser looks, and none where the form stands in no row and no reading column. While the
+  // form refuses a press (`refusing`, `useAskAnswerForm`), its controls are `aria-disabled`, not
+  // `disabled`, so this moves no focus then. The control it took the focus from is kept for a
+  // refusal of the form, below.
   const [formRef, trackForm] = useSendFormRef({
     onAttach: onFormAttached,
-    onOtherRemoval: handOffFocus,
+    onOtherRemoval: (form) => handOffFocus(form, closedByReader.current),
   });
   const handedOffFrom = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
