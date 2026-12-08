@@ -7,15 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// Order is the window's admission list in the order the bot judges it (R2): the admissions the
-// window frees first, in the delivery
-// order of their pull requests, then every other admission, which goes into no group.
+// Order puts free admissions first, then the others, and known ranks before unread ranks.
+// Within each of those classes it preserves every precedence from mergewindow.CompareRank.
+// Among admissions with no remaining predecessor, the window's earliest readiness and then
+// pull-request number choose the next one (mergewindow.CompareAdmissionReadiness).
 //
-// The window's list is in the order the queue cap gives places only while places are short, and
-// in the order of the heads otherwise (mergewindow.Evaluation), so the bot sorts it itself. The
-// delivery rank is the window's own (mergewindow.CompareRank). Within an equal rank it uses
-// the window's earliest readiness, then pull-request number (mergewindow.CompareAdmissionReadiness).
-// A rank that was not read has no order, so it goes after every rank that was read.
+// CompareRank is a strict partial order: two projects can be unordered while two members of
+// one project have an order. A pairwise sort with readiness as its fallback can invert that
+// precedence through a third member, so Order selects a linear extension of the whole set,
+// as the window's queue-cap selection does.
 //
 // prs are the snapshot's pull requests, which carry each rank; an admission of a pull request
 // the snapshot does not hold ranks lowest and goes into no group (Build).
@@ -24,23 +24,44 @@ func Order(admissions []mergewindow.Admission, prs []mergewindow.PullRequest) []
 	for _, p := range prs {
 		ranks[p.Number] = p.Rank
 	}
-	ordered := slices.Clone(admissions)
-	slices.SortStableFunc(ordered, func(a, b mergewindow.Admission) int {
+	precedes := func(i, j int) bool {
+		a, b := &admissions[i], &admissions[j]
 		ra, rb := ranks[a.Number], ranks[b.Number]
-		order := cmp.Or(
+		if order := cmp.Or(
 			compareBool(a.Kind == mergewindow.Free, b.Kind == mergewindow.Free),
 			compareBool(ra.Known, rb.Known),
-		)
-		if order == 0 && ra.Known {
-			switch mergewindow.CompareRank(ra, rb) {
-			case mergewindow.Above:
-				order = -1
-			case mergewindow.Below:
-				order = 1
+		); order != 0 {
+			return order < 0
+		}
+		return ra.Known && mergewindow.CompareRank(ra, rb) == mergewindow.Above
+	}
+	// Count each admission's predecessors once. Removing one updates only its successors,
+	// avoiding a rescan of every pair at each selection or an allocated adjacency matrix.
+	predecessors := make([]int, len(admissions))
+	for i := range admissions {
+		for j := range admissions {
+			if precedes(j, i) {
+				predecessors[i]++
 			}
 		}
-		return cmp.Or(order, mergewindow.CompareAdmissionReadiness(a, b))
-	})
+	}
+	ordered := slices.Clone(admissions)
+	for at := range ordered {
+		next := -1
+		for i := range admissions {
+			if predecessors[i] == 0 && (next < 0 || mergewindow.CompareAdmissionReadiness(admissions[i], admissions[next]) < 0) {
+				next = i
+			}
+		}
+		// A strict partial order always has a remaining admission without predecessors.
+		ordered[at] = admissions[next]
+		predecessors[next] = -1
+		for i := range admissions {
+			if predecessors[i] > 0 && precedes(next, i) {
+				predecessors[i]--
+			}
+		}
+	}
 	return ordered
 }
 
