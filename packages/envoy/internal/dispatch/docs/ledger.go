@@ -165,6 +165,11 @@ type Ledger struct {
 	// excerpts holds the prior excerpt rows, freshness and owed state left by queued writes
 	// of a pending document. Presence means known state, initially empty, never an unread table.
 	excerpts map[string]refs.ExcerptIndex
+	// A create reads the fleet before its owner lock, once for ask attributes and deferred
+	// excerpts. Other document writers retain their ordinary fleet read.
+	excerptFleetRead, excerptsByRow bool
+	// referenceReads holds the stored targets read before an issue create's owner lock.
+	referenceReads *refs.ReferenceReads
 	// askParts holds, per ask this transaction has planned the parts of, what its part index
 	// holds once that plan is written: what a later plan of the same ask's parts in this
 	// transaction runs against (planAskPartIndex).
@@ -447,6 +452,11 @@ func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.
 			l.now = &now
 		}
 	}
+	if l.now == nil {
+		if _, err := l.Now(ctx); err != nil {
+			return 0, time.Time{}, err
+		}
+	}
 	number++
 	if l.numbers == nil {
 		l.numbers = make(map[string]int)
@@ -662,16 +672,23 @@ func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 // writes, or runs later in its write phase, while the document's own work names the artifact's id
 // from the start, so a read of the document's address here takes it from the ledger rather than
 // from the row (addressOfDocument). The caller records the address the queued insert writes
-// (refs.DocumentAddress). A caller registers only an id it minted in this running transaction:
-// createIssueFrom's owner-lock-and-number statement (api/issue_create.go), or
-// QueueNewArtifact's select gen_random_uuid()::text (new_document.go). No stored index or
-// reference row can predate either UUID. Seed the overlays once; later indexing reads the
-// plans already queued here, never an empty answer substituted for them.
+// (refs.DocumentAddress). The request registers only a freshly minted id for the artifact it
+// creates in this running transaction: createIssueFrom uses uuid.NewString before its project
+// owner lock (api/issue_create.go), and QueueNewArtifact uses select gen_random_uuid()::text
+// (new_document.go). No stored index or reference row can predate either UUID. Seed the version
+// number and index overlays once; later numbering and indexing read the plans already queued
+// here, never an empty answer substituted for them.
 func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.DocumentAddress) {
 	if l.artifacts == nil {
 		l.artifacts = make(map[string]refs.DocumentAddress)
 	}
 	l.artifacts[artifactID] = address
+	if l.numbers == nil {
+		l.numbers = make(map[string]int)
+	}
+	if _, known := l.numbers[artifactID]; !known {
+		l.numbers[artifactID] = 0
+	}
 	if l.blockIndexes == nil {
 		l.blockIndexes = make(map[string]refs.BlockIndex)
 	}
@@ -710,6 +727,23 @@ func (l *Ledger) RegisterPendingIssue(key string) {
 // answers for the rows it has queued as it does for the stored ones. Each answer below is the
 // overlay the write that queued the row recorded it in, so a row is registered once and read
 // here.
+
+// ReferenceReads is the stored half of this create's reference resolution.
+func (l *Ledger) ReferenceReads() *refs.ReferenceReads {
+	if l == nil {
+		return nil
+	}
+	return l.referenceReads
+}
+
+// PendingArtifactAddress identifies only an artifact this transaction creates.
+func (l *Ledger) PendingArtifactAddress(id string) (refs.DocumentAddress, bool) {
+	if l == nil {
+		return refs.DocumentAddress{}, false
+	}
+	address, pending := l.artifacts[id]
+	return address, pending
+}
 
 // PendingIssue reports whether this transaction writes the issues row of key
 // (RegisterPendingIssue).
@@ -846,12 +880,7 @@ func (l *Ledger) QueueAskParts(
 // (RegisterPendingArtifact), false when none is and the artifacts row is the only place to read
 // it.
 func pendingArtifact(ctx context.Context, artifactID string) (refs.DocumentAddress, bool) {
-	ledger := ledgerFrom(ctx)
-	if ledger == nil {
-		return refs.DocumentAddress{}, false
-	}
-	address, pending := ledger.artifacts[artifactID]
-	return address, pending
+	return ledgerFrom(ctx).PendingArtifactAddress(artifactID)
 }
 
 // recordPendingApproval records ask as artifactID's approval request as this transaction's queued

@@ -151,6 +151,14 @@ func (read *appendGateRead) scan(row pgx.Row) error {
 // reads to those an interrupted prune's queued recovery leaves, nil for a read of every stored
 // row.
 func readAppendGate(ctx context.Context, q Queryer, room string, ceiling *int64) (appendGateRead, error) {
+	if address, pending := pendingArtifact(ctx, room); pending {
+		if address.IssueKey == "" || ledgerFrom(ctx).PendingIssue(address.IssueKey) {
+			// A fresh document of this new, open issue (or of no issue) has no
+			// stored update, prune checkpoint or close age. after(pendingRoom)
+			// still supplies the head left by any earlier queued append.
+			return appendGateRead{}, nil
+		}
+	}
 	var read appendGateRead
 	if err := read.scan(q.QueryRow(ctx, appendGateStatement, room, ceiling)); err != nil {
 		return appendGateRead{}, err

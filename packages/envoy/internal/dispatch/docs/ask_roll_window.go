@@ -59,13 +59,21 @@ func anotherBuildServes(ctx context.Context, q processes.Querier) (bool, error) 
 	if err != nil {
 		return false, err
 	}
+	return askBlockReaders(live), nil
+}
+
+// askBlockReaders applies anotherBuildServes' rule to an already read fleet.
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func askBlockReaders(live []processes.Process) bool {
 	left := answersLeftTheMarkdown()
 	for _, process := range live {
 		if process.SchemaVersion < left {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 // answersLeftTheMarkdown is the schema version from which no build reads an ask's answer from

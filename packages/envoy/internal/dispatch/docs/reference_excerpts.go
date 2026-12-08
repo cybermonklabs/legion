@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -109,18 +110,18 @@ func (s *Service) defersBlocks(rendered renderedTree) bool {
 
 // IndexCreatedSpec indexes version, the first version of the spec this transaction creates as
 // artifactID, whose markdown SeedText stored, in the create's own transaction, as every version
-// write indexes its own and as main's create indexes its spec (IndexDocumentReferences): its block
-// index, its references and their excerpts, and its block graph, typed nodes among them. It
-// answers what that index answers for issue.created: the targets it moved, which the event names,
-// and what it states, which the event causes. The create owes the spec nothing that index wrote.
-// nodes is the create's typed-node pass, nil for a spec that holds no typed block, which opens the
-// spec's asks and appends their events (CreatedSpecNodes.OpenAsks, QueueAskEvents); each row is
-// written once. Within the inline bound the version's own index writes every block's node, the
-// requirements', checks' and plan tasks' among them, with their part_of and serves, and nodes
-// writes none; past it that index writes the spec's references and its decisions' and readings'
-// nodes alone and leaves its blocks to the reconciliation (indexDeferredVersion), as main's create
-// does, and nodes writes the nodes of its requirements, checks and plan tasks, which a create
-// writes at any size (indexBeside).
+// write indexes its own (IndexDocumentReferences): its block index, its references and their
+// excerpts, and its block graph, typed nodes among them. It answers what that index answers for
+// issue.created: the targets it moved, which the event names, and what it states, which the event
+// causes. The create owes the spec nothing that index wrote. nodes is the create's pass over its
+// asks, requirements, checks and plan tasks, nil for a spec that holds none of them, which opens
+// the spec's asks and appends their events (CreatedSpecNodes.OpenAsks, QueueAskEvents); each row
+// is written once. The version's own index writes the decisions' and readings' nodes at any size.
+// Within the inline bound it writes every block's node, the requirements', checks' and plan
+// tasks' among them, with their part_of and serves, and nodes writes none; past it that index
+// writes the spec's references and its decisions' and readings' nodes alone and leaves its blocks
+// to the reconciliation (indexDeferredVersion), and nodes writes the nodes of its requirements,
+// checks and plan tasks, which a create writes at any size (indexBeside).
 func (l *Ledger) IndexCreatedSpec(ctx context.Context, artifactID string, version model.Version, markdown string, nodes *CreatedSpecNodes) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	changes, stated, err := l.service.IndexDocumentReferences(ctx, artifactID, version.Number, markdown)
 	if err != nil {
@@ -134,12 +135,14 @@ func (l *Ledger) IndexCreatedSpec(ctx context.Context, artifactID string, versio
 // opens one, and, where that index leaves the version's blocks to the reconciliation, the nodes of
 // the spec's requirements, checks and plan tasks. It runs under the project's owner lock that the
 // create holds to its commit, since the nodes' addresses name the new issue's key, and reuses the
-// seed PrepareSeed checked before the locks. OpenAsks opens the spec's asks before SeedText stores
-// the seed, including native block repairs; only a repair that changes the tree renders and
-// encodes it again (PreparedSeed.storeRepairs). indexBeside plans the requirements', checks' and
-// plan tasks' nodes with their part_of and serves (refs.PlanCreatedBlocks) once the version's own
-// index is planned, QueueCausedStart appends their facts under issue.created, and QueueAskEvents
-// appends each ask's own ask.opened. Every write rides the ledger's one batch.
+// seed PrepareSeed checked before the locks, and the fleet, the asks' ids and the transaction's
+// time the create read before that lock (ReadAskOpening, Ledger.Now). OpenAsks opens the spec's
+// asks before SeedText stores the seed, including native block repairs; only a repair that
+// changes the tree renders and encodes it again (PreparedSeed.storeRepairs). indexBeside plans the
+// requirements', checks' and plan tasks' nodes with their part_of and serves
+// (refs.PlanCreatedBlocks) once the version's own index is planned, QueueCausedStart appends their
+// facts under issue.created, and QueueAskEvents appends each ask's own ask.opened. Every write
+// rides the ledger's one batch.
 type CreatedSpecNodes struct {
 	// blockStated is what the requirement, check and plan task pass states, which
 	// QueueCausedStart appends under issue.created.
@@ -178,9 +181,11 @@ const (
 	createdSpecSegments
 )
 
-// CreatedSpecNodes is the typed-node pass of a spec this transaction creates as artifactID, nil
-// for a seed that holds no decision, reading, ask, requirement, check or plan task block, which so
-// costs no statement. The pass works beside the version's own index (indexBeside).
+// CreatedSpecNodes is the pass of a spec this transaction creates as artifactID, nil for a seed
+// that holds no ask, requirement, check or plan task block, which so costs no statement: the
+// version's own index writes the decisions' and readings' nodes (IndexCreatedSpec), so a seed of
+// those alone leaves the pass nothing to write. The pass works beside the version's own index
+// (indexBeside).
 func (l *Ledger) CreatedSpecNodes(artifactID string, prepared PreparedSeed) *CreatedSpecNodes {
 	if !prepared.holdsCreatedNodes() {
 		return nil
@@ -214,23 +219,104 @@ func queueClock(b *store.WriteBatch, what string, at *time.Time) {
 	b.Queue(what, `select clock_timestamp()`).QueryRow(func(row pgx.Row) error { return row.Scan(at) })
 }
 
+// AskOpening is what an issue create's opening of its spec's asks (CreatedSpecNodes.OpenAsks)
+// needs and neither the new issue's key nor its project's owner lock does, which the create reads
+// and mints before it takes that lock (ReadAskOpening): whether another build serves, which sets
+// the write each new ask's block takes (askReadableWrite), and an id for each of the seed's asks,
+// in the seed's order. The asks are dated by the transaction's now(), which the create reads before
+// that lock as well (Ledger.Now). A seed that holds no ask has the zero opening.
+type AskOpening struct {
+	twoBuilds bool
+	ids       []string
+}
+
+// ReadAskOpening reads and mints the AskOpening of prepared, the seed an issue create stores as
+// its spec, before the create takes its project's owner lock. One fleet read serves the asks'
+// attributes and, past the inline bound, excerpt compatibility. Only ids minted here enter the
+// ledger's initial ask-reference and part-index records: no stored row can predate those UUIDs.
+// Later plans read the records left by earlier plans, not an empty replacement. Settlement and
+// stored asks keep their reads.
+func (l *Ledger) ReadAskOpening(ctx context.Context, prepared PreparedSeed) (AskOpening, error) {
+	if len(prepared.asks) == 0 && !l.service.defersBlocks(prepared.rendered) {
+		return AskOpening{}, nil
+	}
+	live, err := processes.Live(ctx, l.writer)
+	if err != nil {
+		return AskOpening{}, err
+	}
+	l.excerptFleetRead = true
+	l.excerptsByRow = slices.ContainsFunc(live, func(process processes.Process) bool {
+		return !process.ExcerptsOwedByDocument
+	})
+	if len(prepared.asks) == 0 {
+		return AskOpening{}, nil
+	}
+	// kept for one release: roll-window-attributes
+	twoBuilds := askBlockReaders(live)
+	if l.referenced == nil {
+		l.referenced = make(map[refs.Target][]refs.Target)
+	}
+	if l.askParts == nil {
+		l.askParts = make(map[string]refs.ItemIndex)
+	}
+	ids := make([]string, len(prepared.asks))
+	for index := range ids {
+		id := uuid.NewString()
+		ids[index] = id
+		l.referenced[refs.Target{Kind: "ask", ID: id}] = nil
+		l.askParts[id] = refs.NewItemIndex()
+	}
+	return AskOpening{twoBuilds: twoBuilds, ids: ids}, nil
+}
+
+// ReadCreatedSpecReferences reads the stored targets independently of the issue's
+// number. The create calls it after dependency locks and before its owner lock, so
+// the parent's ancestor chain has the same protection as the subsequent pointer check.
+// The normal indexing paths still resolve pending rows and deliver refusals in order.
+func (l *Ledger) ReadCreatedSpecReferences(ctx context.Context, prepared PreparedSeed, opening AskOpening, artifactID, parent string, author model.Actor) {
+	var scan text.PreparedMentions
+	if seed := preparedReferences(prepared.rendered, prepared.rendered.markdown, l.service.origins); seed != nil {
+		scan = seed.mentions
+	} else {
+		scan = text.PrepareMentions(prepared.rendered.markdown, l.service.origins)
+	}
+	texts := []refs.ReferenceText{{Text: prepared.rendered.markdown, Mentions: scan}}
+	for _, block := range prepared.asks {
+		for _, part := range refs.AskParts(model.Ask{Question: block.question, Options: block.options}) {
+			texts = append(texts, refs.ReferenceText{Text: part.Text, Mentions: text.PrepareMentions(part.Text, l.service.origins)})
+		}
+	}
+	pointers := make([]text.Ref, 0, len(prepared.introducedPointers))
+	for _, pointer := range prepared.introducedPointers {
+		pointers = append(pointers, pointer.Target)
+	}
+	l.referenceReads = refs.ReadReferences(ctx, l.writer, author, l.service.origins, texts, opening.ids, pointers, artifactID, parent)
+}
+
 // OpenAsks opens each ask block of the prepared spec, by author, through settlement's own opening
-// (openAskBlock): the ask's node, row and author's follow, its own references and parts, its
-// ask.opened, and the write of its block's server attributes for the fleet as it stands. It
-// answers the seed the create stores (PreparedSeed.storeRepairs). The asks' references and parts
-// are theirs, not the spec's mention index, which the version's own index writes. The later
-// document settlement finds each ask open and its block written, and opens and writes nothing
-// again.
-func (nodes *CreatedSpecNodes) OpenAsks(ctx context.Context, author model.Actor) (PreparedSeed, error) {
-	if len(nodes.prepared.asks) == 0 {
+// in its two halves (createMintedAskBlock, indexOpenedAskBlock): the ask's node, row and author's
+// follow, its own references and parts, its ask.opened, and the write of its block's server
+// attributes for the fleet as it stands. Each ask takes its id from opening and its time from the
+// transaction's now() (Ledger.Now), both read before the create's owner lock (ReadAskOpening). Every
+// ask is queued and recorded before any of them reads the spec's question map, so a `#id` one ask
+// writes names the ask of the spec's block it names, whichever of the two comes first
+// (refs.QuestionMap). It answers the seed the create stores (PreparedSeed.storeRepairs). The asks'
+// references and parts are theirs, not the spec's mention index, which the version's own index
+// writes. The later document settlement finds each ask open and its block written, and opens and
+// writes nothing again.
+func (nodes *CreatedSpecNodes) OpenAsks(ctx context.Context, author model.Actor, opening AskOpening) (PreparedSeed, error) {
+	asks := nodes.prepared.asks
+	if len(asks) == 0 {
 		return nodes.prepared, nil
+	}
+	if len(opening.ids) != len(asks) {
+		return PreparedSeed{}, fmt.Errorf("open the asks of the created spec %s: %d ids read for %d asks", nodes.artifactID, len(opening.ids), len(asks))
 	}
 	started := time.Now()
 	defer func() { nodes.planning += time.Since(started) }()
 	l := nodes.ledger
 	ctx = withLedger(ctx, l)
-	// kept for one release: roll-window-attributes
-	twoBuilds, err := anotherBuildServes(ctx, l.writer)
+	now, err := l.Now(ctx)
 	if err != nil {
 		return PreparedSeed{}, err
 	}
@@ -240,8 +326,15 @@ func (nodes *CreatedSpecNodes) OpenAsks(ctx context.Context, author model.Actor)
 	}
 	address := l.artifacts[nodes.artifactID]
 	owner := artifactOwner{IssueKey: &address.IssueKey, Project: address.Project, Slug: "spec", Name: "spec.md", Primary: true}
-	for _, block := range nodes.prepared.asks {
-		if err := l.service.openAskBlock(ctx, l.writer, nodes.artifactID, owner, block, author, twoBuilds, &nodes.asks); err != nil {
+	opened := make([]model.Ask, len(asks))
+	follows := make([]openedFollow, len(asks))
+	for index, block := range asks {
+		if opened[index], follows[index], err = createMintedAskBlock(ctx, l.writer, nodes.artifactID, owner, block, author, opening.ids[index], now); err != nil {
+			return PreparedSeed{}, err
+		}
+	}
+	for index, block := range asks {
+		if err := l.service.indexOpenedAskBlock(ctx, l.writer, nodes.artifactID, owner, block, opened[index], follows[index], author, opening.twoBuilds, &nodes.asks); err != nil {
 			return PreparedSeed{}, err
 		}
 	}
@@ -757,8 +850,9 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		counted = append(counted, recorded...)
 		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, excerpts) }
 	} else {
-		byRow, err = fleetOwesExcerptsByRow(ctx, tx)
-		if err != nil {
+		if ledger != nil && ledger.excerptFleetRead {
+			byRow = ledger.excerptsByRow
+		} else if byRow, err = fleetOwesExcerptsByRow(ctx, tx); err != nil {
 			return model.ReferenceChanges{}, err
 		}
 		writeExcerpts = func(b *store.WriteBatch) {

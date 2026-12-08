@@ -747,7 +747,7 @@ func TestAReconciledLinkAppearsAfterItsVersionEventInSince(t *testing.T) {
 // refs records every insert and update of a row of either (installMentionWritesTrigger).
 //
 // Negative control: with the announced pass inserting its rows with no source_seq and stamping
-// them in updates after them, as it did before, each new row is written twice, and the test fails
+// them in updates after them, each new row is written twice, and the test fails
 // first on the uploaded version's mention of CORE-3.
 func TestALateFirstIndexWritesEachNewMentionRowOnceStampedByItsAnnouncement(t *testing.T) {
 	t.Parallel()
