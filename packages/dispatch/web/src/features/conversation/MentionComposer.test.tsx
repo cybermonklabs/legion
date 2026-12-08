@@ -6,13 +6,13 @@ import {
   onlineManager,
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -23,17 +23,27 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
   architectureTree,
   issueCollaborators,
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import {
+  ApiError,
+  api,
+  NetworkError,
+  REQUEST_DEADLINE_MS,
+  requestTimeoutMessage,
+} from "../../api/client";
+import { inboxQuery } from "../../api/queries";
 import type {
   Agent,
+  AgentStateRow,
   AskRead,
   Comment,
+  InboxRow,
   IssueCollaborators,
   IssueReferenceSummary,
   ItemBlock,
@@ -41,8 +51,10 @@ import type {
   Message,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
+import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
+import { useAgentRegistry } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
@@ -162,6 +174,8 @@ interface ComposerOptions {
   /** The host's copy of the post `replyTo` answers, as its read holds it now. */
   replyParent?: ReplyParent;
   inMain?: boolean;
+  /** Drawn beside the composer, inside its providers: the page's other readers. */
+  beside?: ReactNode;
 }
 
 /** The box a host passing these props would be, in the order the composer reads its own write
@@ -178,7 +192,7 @@ function boxFor(props: ComposerOptions): DispatchWritingBox {
 
 /** Renders the composer, and hands back `rerender` for a host that changes its props on the live
  *  instance - an Agents row's owner and seed when the reader picks an issue. `inMain` draws it in
- *  the shell's main content, as the app shell draws it. */
+ *  the shell's main content, as the app shell draws it, and `beside` draws the page around it. */
 function renderComposer(options: ComposerOptions = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -214,6 +228,7 @@ function renderComposer(options: ComposerOptions = {}) {
     return (
       <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
         <QueryClientProvider client={queryClient}>
+          {props.beside}
           {props.inMain ? <main>{field}</main> : field}
         </QueryClientProvider>
       </MemoryRouter>
@@ -673,10 +688,9 @@ test("a key that is the words of a reference's link gets no pill of its own", as
 // R4: a seeded mention's pill reads as `@` and the party's current name, as the stored record
 // will, though the draft wrote the name the session had when the channel seeded it.
 test("a mention's pill reads as @ and the party's current name", async () => {
-  // The registry the pill reads names the session as it is called now.
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    { ...planner, title: "Planner renamed" },
-  ]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([{ ...planner, title: "Planner renamed" }])
+  );
   const { view } = renderComposer({
     agents: [planner],
     seedMentions: [{ target: "session:A", title: "Planner" }],
@@ -691,20 +705,20 @@ test("a mention's pill reads as @ and the party's current name", async () => {
     );
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });
 
 /** The registry names the planner as it is called now, while `text` is read as a draft and as
  *  the stored comment (`expectPillsAsStored`). */
 async function expectPlannerPillAsStored(text: string, name: string): Promise<void> {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    { ...planner, title: "Planner renamed" },
-  ]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([{ ...planner, title: "Planner renamed" }])
+  );
   try {
     await expectPillsAsStored(text, [{ href: "/agents/A/live", name }]);
   } finally {
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 }
 
@@ -729,7 +743,7 @@ test("a mention's link whose words are code reads as the words written in its pi
 // the issue the draft is written on (`RecordIssue`), so it reads the same way: as `@` and the
 // role's token, linked to the role's page, rather than as the words the draft wrote.
 test("a stopped role the issue records reads as its token in its pill, as on the stored comment", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   collaboratorsRead.mockResolvedValue(
     issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
   );
@@ -738,7 +752,7 @@ test("a stopped role the issue records reads as its token in its pill, as on the
       { href: "/agents?role=legion-p-core-1-reviewer", name: "@legion-p-core-1-reviewer" },
     ]);
   } finally {
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });
 
@@ -1629,6 +1643,205 @@ test("every mention in the draft survives the edits around it", async () => {
   }
 });
 
+// Advertise Aside but not Send, so a composer that skips capability reads chooses the wrong mode.
+test("a draft naming a session and a role while no picker is open sends in the mode their state rows advertise, and reads no full list", async () => {
+  const user = userEvent.setup();
+  const session: Agent = { ...planner, capabilities: ["aside", "btw"] };
+  const reviewer: Agent = {
+    ...worker,
+    capabilities: ["btw", "aside"],
+    roles: ["legion-reviewer"],
+    session_id: "C",
+    title: "Reviewer",
+  };
+  const { listAgentStates: states, listAgents } = answerRegistry([session, worker, reviewer]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({
+    seedMentions: [
+      { target: "session:A", title: "Planner" },
+      { target: "role:legion-reviewer", title: "legion-reviewer" },
+    ],
+  });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await waitFor(() =>
+      expect(
+        states.mock.calls.some(
+          ([sessions, roles]) => sessions.includes("A") && roles.includes("legion-reviewer")
+        )
+      ).toBe(true)
+    );
+    await act(async () => {});
+    await user.click(field);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        expect.objectContaining({ delivery: "aside" }),
+        keyedAttempt
+      )
+    );
+    expect(listAgents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    states.mockRestore();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+// Send must wait for the named party's capabilities, not treat an unanswered read as an empty
+// capability list. Neither the draft's debounce nor the network answer has run when it is pressed.
+test.each([
+  ["session", "[@Planner](dispatch://agent/A)"],
+  ["role", "[@legion-planner](dispatch://role/legion-planner)"],
+])(
+  "a %s mention typed and sent at once waits for its state and delivers in Aside",
+  async (_, mention) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const answer = Promise.withResolvers<AgentStateRow[]>();
+    const states = spyOn(api, "listAgentStates").mockReturnValue(answer.promise);
+    const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const { view } = renderComposer({ beside: <HostHolds />, mutationKey: hostKey });
+    const body = `${mention} and ${mention} again.`;
+
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste(body);
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await act(settle);
+      expect(createComment).not.toHaveBeenCalled();
+      expect(composerHeld()).toBe(true);
+      expect(screen.getByTestId("host-holds")).toHaveTextContent("Reply held, Back held");
+      await act(async () => {
+        answer.resolve(await statesOf([{ ...planner, capabilities: ["aside"] }])(["A"], []));
+      });
+      await tick(200);
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body, delivery: "aside" },
+        keyedAttempt
+      );
+      expect(listAgents).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      realClock();
+      states.mockRestore();
+      listAgents.mockRestore();
+      createComment.mockRestore();
+    }
+  }
+);
+
+test("a failed capability read keeps an immediately sent mention as a draft and writes nothing", async () => {
+  const user = userEvent.setup();
+  const states = spyOn(api, "listAgentStates").mockRejectedValue(
+    new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Listener unavailable." })
+  );
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer();
+  const body = "[@Planner](dispatch://agent/A) please look.";
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste(body);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Couldn't send — Listener unavailable.");
+    expect(createComment).not.toHaveBeenCalled();
+    expect(field.value).toBe(body);
+  } finally {
+    view.unmount();
+    states.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+test.each([0, 200])(
+  "offline, a mention sent after %i ms refuses preparation and releases the composer and host",
+  async (draftWait) => {
+    const online = onlineManager.isOnline();
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const states = spyOn(api, "listAgentStates").mockRejectedValue(
+      new NetworkError("/api/v1/agents/states", new TypeError("Failed to fetch"))
+    );
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const { queryClient, view } = renderComposer({ beside: <HostHolds />, mutationKey: hostKey });
+    const body = "[@Planner](dispatch://agent/A) please look.";
+    try {
+      act(() => onlineManager.setOnline(false));
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await user.click(field);
+      await user.paste(body);
+      await tick(draftWait);
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await tick(200);
+      expect(screen.getByText("Couldn't send — network error")).toBeInTheDocument();
+      expect(states).toHaveBeenCalled();
+      expect(createComment).not.toHaveBeenCalled();
+      expect(field.value).toBe(body);
+      expect(composerHeld()).toBe(false);
+      expect(screen.getByTestId("host-holds")).toHaveTextContent("Reply free, Back free");
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      onlineManager.setOnline(online);
+      realClock();
+      states.mockRestore();
+      createComment.mockRestore();
+    }
+  }
+);
+
+// Hold the clock so keystrokes cannot accidentally outlast the debounce under load.
+test("a role typed a letter at a time is read once, as the typing left it, and nothing of it stays in the page's set once the draft lets it go", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const reads: { readonly roles: readonly string[]; readonly sessions: readonly string[] }[] = [];
+  const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+    reads.push({ roles: [...roles], sessions: [...sessions] });
+    return statesOf([planner])(sessions, roles);
+  });
+  function PageNames({ sessions }: { readonly sessions: readonly string[] }): null {
+    useAgentRegistry({ sessions });
+    return null;
+  }
+  const { rerender, view } = renderComposer({ beside: <PageNames sessions={["A"]} /> });
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    await tick(20);
+    expect(reads).toEqual([{ roles: [], sessions: ["A"] }]);
+    await user.click(field);
+    await user.keyboard("dispatch://role/implementer");
+    await settleRefPickerSearch("fake");
+    await tick(20);
+    expect(reads.filter(({ roles }) => roles.length > 0)).toEqual([
+      { roles: ["implementer"], sessions: ["A"] },
+    ]);
+    await user.clear(field);
+    await tick(20);
+    rerender({
+      beside: (
+        <>
+          <PageNames sessions={["A"]} />
+          <PageNames sessions={["Z"]} />
+        </>
+      ),
+    });
+    await tick(20);
+    expect(reads.at(-1)).toEqual({ roles: [], sessions: ["A", "Z"] });
+  } finally {
+    realClock();
+    view.unmount();
+    states.mockRestore();
+  }
+});
+
 // The registry is read again the moment the picker opens, inside the shell poller's 15 s, so a
 // session started since the last poll is offered to the reader asking for it now.
 test("opening the picker refetches the live agents", async () => {
@@ -1913,7 +2126,7 @@ const collaboratorsAnswer: IssueCollaborators = {
 
 /** The naming the picker does outside React: no stopped session is in the registry cache, so each
  *  name falls back to the title the collaborators read stamped on it. */
-const storedNames: Pick<AgentText, "sessionText"> = {
+const storedNames: Pick<AgentText["cached"], "sessionText"> = {
   sessionText: (_sessionId, storedTitle) => storedTitle ?? "",
 };
 
@@ -4000,57 +4213,67 @@ const stoppedText = new SendStoppedError().message;
 // is late the composer offers Stop trying: no attempt follows, the draft comes back with what a
 // Retry does - send it again under the same key, so it is delivered at most once - and Discard
 // drops it.
-test("a send kept failing shows Stop trying once late, which stops it for Retry or Discard", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
-    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-  );
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
+test.each([false, true])(
+  "a send kept failing shows Stop trying once late, which stops it for Retry or Discard (Inbox: %s)",
+  async (inbox) => {
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { view } = renderComposer({
+      mutationKey: inbox ? threadSendKey("agent-thread") : undefined,
+      owner: { kind: "session", sessionId: "A" },
+    });
 
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    await user.click(field);
-    await user.keyboard("{Control>}a{/Control}");
-    await user.paste("Status please");
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await failToTheDeadline();
-    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
-    expect(createAgentMessage).toHaveBeenCalledTimes(5);
+    try {
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await user.click(field);
+      await user.keyboard("{Control>}a{/Control}");
+      await user.paste("Status please");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await failToTheDeadline();
+      expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
+      expect(field.readOnly).toBe(true);
+      expect(composerHeld()).toBe(true);
+      await user.type(field, "Not taken");
+      expect(field.value).toBe("Status please");
+      expect(createAgentMessage).toHaveBeenCalledTimes(5);
 
-    await user.click(screen.getByRole("button", { name: "Stop trying" }));
-    await tick(0);
-    expect(screen.getByText(stoppedText)).toBeTruthy();
-    expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
-    expect(field.value).toBe("Status please");
-    expect(composerHeld()).toBe(false);
-    expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
-    await jump(30 * 60_000);
-    expect(createAgentMessage).toHaveBeenCalledTimes(5);
+      await user.click(screen.getByRole("button", { name: "Stop trying" }));
+      await tick(0);
+      expect(screen.getByText(stoppedText)).toBeTruthy();
+      expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
+      expect(field.value).toBe("Status please");
+      expect(composerHeld()).toBe(false);
+      expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
+      await jump(30 * 60_000);
+      expect(createAgentMessage).toHaveBeenCalledTimes(5);
 
-    // Retry: the same message, under the same key.
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await tick(0);
-    expect(createAgentMessage).toHaveBeenCalledTimes(6);
-    expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
+      // Retry: the same message, under the same key.
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(createAgentMessage).toHaveBeenCalledTimes(6);
+      expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
 
-    // Still down: stopped again, and this time dropped.
-    await failToTheDeadline();
-    await user.click(screen.getByRole("button", { name: "Stop trying" }));
-    await tick(0);
-    const tried = createAgentMessage.mock.calls.length;
-    await user.click(screen.getByRole("button", { name: "Discard draft" }));
-    expect(field.value).toBe("");
-    expect(screen.queryByText(stoppedText)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    await jump(30 * 60_000);
-    expect(createAgentMessage).toHaveBeenCalledTimes(tried);
-  } finally {
-    realClock();
-    view.unmount();
-    createAgentMessage.mockRestore();
+      // Still down: stopped again, and this time dropped.
+      await failToTheDeadline();
+      await user.click(screen.getByRole("button", { name: "Stop trying" }));
+      await tick(0);
+      const tried = createAgentMessage.mock.calls.length;
+      await user.click(screen.getByRole("button", { name: "Discard draft" }));
+      expect(field.value).toBe("");
+      expect(screen.queryByText(stoppedText)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      await jump(30 * 60_000);
+      expect(createAgentMessage).toHaveBeenCalledTimes(tried);
+    } finally {
+      realClock();
+      view.unmount();
+      createAgentMessage.mockRestore();
+    }
   }
-});
+);
 
 // A stopped send waits for the reader, and a day later Dispatch has forgotten the key its
 // attempts went out under: the Retry sends nothing under that key. The composer says what
@@ -5056,24 +5279,119 @@ test("a new composer's draft that comes to name a #id does not ask a failed spec
   }
 });
 
-// A held Send (`heldSend`, the Inbox's compose dialog) is aria-disabled while its send is out,
-// so the focus Enter put on it stays there, and nothing is disabled under it. A refusal gives
-// Send back at once, pressable, with its error shown and the draft kept, and the focus is still
-// on Send.
 test("a held Send comes back enabled with its error", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
   const user = userEvent.setup();
-  const { view } = renderComposer({ heldSend: true });
+  const { view } = renderComposer({
+    mutationKey: threadSendKey("comment-thread"),
+  });
 
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Keep me");
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(heldNotDisabled(send, "Send")).toBe(true);
+    expect(send).toHaveFocus();
+    expect(field.readOnly).toBe(true);
+    expect(composerHeld()).toBe(true);
+
+    refused.reject(commentRefused);
+    await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
+    expect(heldNotDisabled(send, "Send")).toBe(false);
+    expect(send).toHaveTextContent("Send");
+    expect(send).toHaveFocus();
+    expect(field).toHaveValue("Keep me");
+    expect(field.readOnly).toBe(false);
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("an already-landed Inbox Send releases its read hold at the write deadline", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const landing = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(landing.promise);
+  const read = Promise.withResolvers<InboxRow[]>();
+  const mutationKey = threadSendKey("comment-thread");
+  const { queryClient, rerender, view } = renderComposer({ mutationKey });
+  const reason = `The Inbox has not refreshed. ${requestTimeoutMessage(REQUEST_DEADLINE_MS)}.`;
+  const asks = new QueryObserver(queryClient, {
+    queryKey: inboxQuery().queryKey,
+    initialData: [],
+    queryFn: () => read.promise,
+    staleTime: Infinity,
+  });
+  const stop = asks.subscribe(() => {});
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Sent once");
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    await user.click(send);
+    await tick(20);
+    expect(heldNotDisabled(send, "Send")).toBe(true);
+    await jump(5_000);
+    await act(async () => landing.resolve(createdComment));
+    await tick(20);
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Your message is sent.")).toBeInTheDocument();
+    expect(field).toHaveValue("");
+    expect(field.readOnly).toBe(true);
+    expect(heldNotDisabled(send, "Send")).toBe(true);
+    expect(send).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.click(send);
+    expect(createComment).toHaveBeenCalledTimes(1);
+
+    await jump(REQUEST_DEADLINE_MS - 1_000);
+    expect(field.readOnly).toBe(true);
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    await jump(1_000);
+    expect(field.readOnly).toBe(false);
+    expect(screen.getByText(reason)).toBeVisible();
+    rerender({ mutationKey: threadSendKey("another-thread") });
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    rerender({ mutationKey });
+    expect(screen.getByText(reason)).toBeVisible();
+    await user.click(field);
+    await user.paste("A second message");
+    expect(heldNotDisabled(send, "Send")).toBe(false);
+    expect(screen.queryByText("Your message is sent.")).not.toBeInTheDocument();
+    await act(async () => read.resolve([]));
+    await tick(20);
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    expect(field).toHaveValue("A second message");
+    expect(heldNotDisabled(send, "Send")).toBe(false);
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    view.unmount();
+    realClock();
+    createComment.mockRestore();
+  }
+});
+
+// Compose holds focus through its write without starting an Inbox read.
+test("a held Compose Send comes back enabled with its error", async () => {
+  const refused = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
+  const user = userEvent.setup();
+  const { view } = renderComposer({ heldSend: true });
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await user.click(field);
     await user.paste("keep me");
     const send = screen.getByRole("button", { name: "Send" });
-    act(() => {
-      send.focus();
-    });
+    act(() => send.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(send.getAttribute("aria-disabled")).toBe("true"));
     expect(send).toHaveFocus();
@@ -5081,7 +5399,7 @@ test("a held Send comes back enabled with its error", async () => {
     expect(composerHeld()).toBe(true);
     expect(field.readOnly).toBe(true);
 
-    refused.reject(commentRefused);
+    await act(async () => refused.reject(commentRefused));
     await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
     await waitFor(() => expect(send.getAttribute("aria-disabled")).toBeNull());
     expect(send).toHaveFocus();

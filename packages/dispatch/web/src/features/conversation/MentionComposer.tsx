@@ -3,7 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import type { MutationKey } from "@tanstack/react-query";
+import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type KeyboardEvent,
@@ -29,13 +29,14 @@ import {
   isCapExceeded,
   isDecisionBlockInBody,
 } from "../../api/client";
-import type { Agent, AskUrgency } from "../../api/types";
+import type { AskUrgency } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
@@ -63,13 +64,23 @@ import {
   DraftUploadStatus,
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
+import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
+import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
-import { type AgentText, useAgentText } from "../refs/AgentName";
+import { useAgentText, useCachedAgentText } from "../refs/AgentName";
+import {
+  type AgentRow,
+  addressNames,
+  readAgentStates,
+  useAgentRows,
+  useAgentStates,
+} from "../refs/agent-registry";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
+import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import {
   retriesUnderItsKey,
   SendExpiredError,
@@ -93,6 +104,7 @@ import {
 import { ComposerReplyRow } from "./ComposerReplyRow";
 import { ComposerOutlineUploadStatus, ComposerSendState } from "./ComposerSendState";
 import {
+  effectiveTargetsOf,
   oneOrMany,
   resolveOutbound,
   resolveOutboundDelivery,
@@ -169,7 +181,6 @@ import {
   unedited,
 } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
-import { useAgents } from "./useAgents";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
 import { createDiscard, useComposerMoves } from "./useComposerMoves";
@@ -645,7 +656,10 @@ export interface HostDraft {
 }
 
 interface MentionComposerProps {
-  readonly agents?: readonly Agent[];
+  /** The registry rows the delivery-mode check reads, where the host already holds them; else the
+   *  composer reads them itself (`composerReadsAgents`): the state rows of the parties the draft
+   *  names or the thread delivers to, and the full list while its picker is open. */
+  readonly agents?: readonly AgentRow[];
   /** How the quote of the post a reply answers names its author: `live`, as everywhere, or
    *  `cache`, from the registry the cache already holds, which starts no agents read when the
    *  composer draws (`ReplyQuote`). */
@@ -809,6 +823,7 @@ export function MentionComposer({
   standing = false,
   stoppedAside,
 }: MentionComposerProps): ReactNode {
+  const queryClient = useQueryClient();
   /** The statement the issue page's box comments on: part of the address the composer shows, as
    *  its reply is. */
   const statement = outline?.anchor;
@@ -825,6 +840,7 @@ export function MentionComposer({
     landed: (sent, answer) => landed(sent, answer),
     refused: (held) => replaceDraft(held.draft.draft),
   });
+  const inInbox = outgoing.inboxThreadId !== undefined;
   const registerComposer = useComposerRegistry();
   const { composerName, keptName } = composerNamesOf(mutationKey, hosted);
   const unsent = useUnsentDrafts();
@@ -860,7 +876,7 @@ export function MentionComposer({
    *  handle it hands back: the text as the reader left it, and the focus. */
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
-  const formRef = useRef<HTMLFormElement>(null);
+  const [formRef, trackForm] = useSendFormRef();
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -947,12 +963,7 @@ export function MentionComposer({
   // and a refusal about the old mark says nothing about the new one. A quote anchor (a closed
   // issue's document) has no mark.
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
-  const live = useAgents(composerReadsAgents(suppliedAgents, owner), pickerOpen);
-  const agents = suppliedAgents ?? live.agents;
-  const text = useAgentText();
-  // Only for the delivery mode each addressed session advertises (`targetOptions`): the rows a
-  // pick offers are the picker's own read (`useRefPicker`).
-  const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
+  const labels = useCachedAgentText();
   const compact = inline || edit !== undefined;
   /** Drawn as the issue page's box at the foot of its outline (`OutlineLook`). */
   const outlined = outline !== undefined;
@@ -1008,9 +1019,25 @@ export function MentionComposer({
     standing,
   });
 
-  const { refusal, sending } = outgoing;
-  // Release the focus hand-off when the send becomes late, without releasing the draft.
-  useHeldThroughAnswer(heldThroughAnswer(heldSend, sending, outgoing.held));
+  const { refusal } = outgoing;
+  const inboxReadHeld = inInbox && outgoing.readHeld;
+  const sending = outgoing.sending || inboxReadHeld;
+  // An Inbox reply's press, which the Inbox keeps from its answer until its list draws the read
+  // that answer brought (`useInboxComposerHold`); undefined anywhere else.
+  const inboxListHold = useInboxComposerHold(outgoing.inboxThreadId);
+  // Inbox replies keep the current preparation's press, even over a refused send, then the send's
+  // captured press through its write and read, and on until the Inbox's list draws that read.
+  // Compose's focus hold ends when its send becomes late, without releasing its draft or adding an
+  // Inbox read.
+  useHeldThroughAnswer(
+    (inInbox && (sending || inboxListHold !== undefined)) ||
+      heldThroughAnswer(heldSend, outgoing.sending, outgoing.held),
+    inInbox
+      ? (outgoing.preparingFocus ??
+          (outgoing.held === undefined ? inboxListHold : outgoing.held.focus) ??
+          null)
+      : undefined
+  );
   const refusedKind = isRefusedKind(closed, kind);
   const { cancels, cancelReply, endTarget, closeOrAsk } = useComposerMoves({
     askOptions,
@@ -1142,9 +1169,27 @@ export function MentionComposer({
   const preparedParties = preparedComment?.parties;
   const sendParties = useMemo(() => preparedParties ?? draftParties(body), [body, preparedParties]);
   const preparedBody = preparedComment?.body ?? body;
+  // Delivery notices need addressed sessions' modes even while the picker is closed.
+  // Candidate rows belong to the picker, which reads the full list only while open.
+  const readsAgents = composerReadsAgents(suppliedAgents, owner);
+  useAgentRows(readsAgents && pickerOpen);
+  // Debouncing avoids reads for partially typed addresses. An empty draft releases its names
+  // at once, and removed parties are not retained in the page's set (`keep: false`).
+  // Send awaits unanswered states, including a send before the debounce fires.
+  const targets = effectiveTargetsOf(owner, replyTo, sendParties).join("\n");
+  const namedTargets = useSettled(targets, targets === "" ? 0 : SEARCH_DEBOUNCE_MS);
+  const parties = useAgentStates(addressNames(namedTargets.split("\n")), readsAgents, {
+    keep: false,
+  });
+  const agents = suppliedAgents ?? parties.agents;
+  const options = useMemo(() => mentionOptions(agents, labels), [agents, labels]);
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
   /** The send as the composer's own state addresses and shapes it (`composeRequest`). */
-  const composedRequest = (sentBody = body, sentReplacement = replacement) =>
+  const composedRequest = (
+    sentBody = body,
+    sentReplacement = replacement,
+    sentPlainMode = plainMode
+  ) =>
     composeRequest(
       {
         anchor,
@@ -1153,7 +1198,7 @@ export function MentionComposer({
         kind,
         multiple,
         owner,
-        plainDelivery: plainMode,
+        plainDelivery: sentPlainMode,
         replyTo,
         saveEdit,
         statement,
@@ -1209,6 +1254,7 @@ export function MentionComposer({
     onSent,
     outgoing,
     outlined,
+    sending,
   });
   const commentAction = isIssueComment(owner, kind, edit ?? outline?.editing, replyTo)
     ? ISSUE_COMMENT_ACTION
@@ -1217,23 +1263,38 @@ export function MentionComposer({
   /** Sends the draft as it stands, its whole request frozen here (`sentRequestOf`), so nothing
    *  done after this call can change where it goes. Until the server answers, one fieldset holds
    *  every control that could change or discard the draft; the held send covers that hold in this
-   *  task before React draws the fieldset held. From here on the held send keeps the draft, so the
-   *  unsent copy under the send name goes. A comment its host prepares goes as prepared, and not
-   *  at all while the host refuses it; the field's own text is what a refusal gives back. */
+   *  task before React draws the fieldset held. A capability read keeps the unsent copy until
+   *  the held-send store takes the request. A comment its host prepares goes as prepared, and
+   *  not at all while the host refuses it; a refusal gives the field's own text back. */
   const send = (press: Event | undefined) => {
     const visible = readBody();
     const prepared = visible === body ? preparedComment : prepareComment(visible);
     if (prepared !== undefined && prepared.refusal !== null) return;
+    const sentBody = prepared?.body ?? visible;
+    const sentParties = prepared?.parties ?? draftParties(sentBody);
+    const sentTargets = effectiveTargetsOf(owner, replyTo, sentParties);
+    // A command, a picked mode, an edit, an ask or a message reply already decides its mode
+    // without this read. Otherwise a missing answer must not become a default Send.
+    const waitsForStates =
+      readsAgents &&
+      edit === undefined &&
+      kind !== "ask" &&
+      replyTo?.parentKind !== "message" &&
+      heldPicked === undefined &&
+      sentTargets.length > 0 &&
+      resolveOutbound(sentBody, { ...delivery, parties: sentParties }).body === sentBody &&
+      (sentTargets.join("\n") !== namedTargets || !parties.current);
+    const sentPlainMode = resolvePlainDelivery(owner, replyTo, sentParties, options).plainMode;
     outgoing.send(
       (refused) => {
         hostDraft?.onSend?.();
         dismissDiscardPrompt();
         closePicker();
-        forgetUnsent();
+        if (!waitsForStates) forgetUnsent();
         const request = sentRequestOf(
           hosted,
           refused,
-          composedRequest(prepared?.body ?? visible, readReplacement())
+          composedRequest(sentBody, readReplacement(), sentPlainMode)
         );
         if (
           isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
@@ -1246,7 +1307,29 @@ export function MentionComposer({
         }
         return request;
       },
-      prepared === undefined ? undefined : { body: visible, replacement }
+      prepared === undefined ? undefined : { body: visible, replacement },
+      waitsForStates
+        ? async (request) => {
+            // An unedited retry under its original key keeps the mode of the original send.
+            if (request === outgoing.held?.request) {
+              forgetUnsent();
+              return request;
+            }
+            const addressed = draftParties(request.draft.body);
+            const rows = await readAgentStates(
+              queryClient,
+              addressNames(effectiveTargetsOf(request.owner, request.replyTo, addressed))
+            );
+            const { plainMode } = resolvePlainDelivery(
+              request.owner,
+              request.replyTo,
+              addressed,
+              mentionOptions(rows, labels)
+            );
+            forgetUnsent();
+            return { ...request, plainDelivery: plainMode };
+          }
+        : undefined
     );
   };
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -1320,6 +1403,20 @@ export function MentionComposer({
       words={deliveryWords}
     />
   );
+  // An Inbox reply holds Send through the read after its send lands: the line says the message is
+  // sent, and a read that does not settle says the Inbox was not refreshed.
+  const inboxReadBack = inInbox ? (
+    <>
+      {inboxReadHeld && !outgoing.sending ? (
+        <p className={`text-sm ${quietTone}`} role="status">
+          Your message is sent.
+        </p>
+      ) : null}
+      {outgoing.unsettled === undefined ? null : (
+        <QueryError message={`${INBOX_NOT_REFRESHED} ${outgoing.unsettled}.`} />
+      )}
+    </>
+  ) : null;
   const sendState = (
     <ComposerSendStateSection
       anchor={anchor}
@@ -1336,6 +1433,7 @@ export function MentionComposer({
       outline={outline}
       outlineReason={outlineReason}
       quietTone={quietTone}
+      readBack={inboxReadBack}
       refusal={refusal}
       refusedKind={refusedKind}
       send={() => send(undefined)}
@@ -1354,7 +1452,8 @@ export function MentionComposer({
       setKindRefusal={setKindRefusal}
     />
   );
-  const sendBusy = composerSendBusy(sending, upload.pending, outline);
+  // Send's busy word is for the send alone: an Inbox reply's read after it holds Send without it.
+  const sendBusy = composerSendBusy(outgoing.sending, upload.pending, outline);
   const controls: SharedControls = {
     body,
     bodyLabel,
@@ -1414,10 +1513,12 @@ export function MentionComposer({
   return (
     <ComposerForm
       {...formPresentation}
-      formRef={formRef}
+      formRef={trackForm}
       frame={frame}
       frameRef={frameRef}
-      heldSend={heldSend}
+      // An Inbox reply keeps the captured press through the Inbox's read after its send, so it
+      // arms the form's hand-off on a press as a held send does.
+      heldSend={heldSend || inInbox}
       outlined={outlined}
       pressCapture={submitPress}
       submit={submit}
@@ -1441,7 +1542,6 @@ export function MentionComposer({
           statementLook={statementLook}
           submitReason={submitReason}
           takeAway={takeAway}
-          text={text}
         />
       ) : (
         <ComposerControls
@@ -1538,13 +1638,14 @@ function ComposerSendStateSection({
   outline,
   outlineReason,
   quietTone,
+  readBack,
   refusal,
   refusedKind,
   send,
   sending,
 }: Pick<
   ComponentProps<typeof ComposerSendState>,
-  "footId" | "keptWithLine" | "notice" | "outlineReason" | "quietTone"
+  "footId" | "keptWithLine" | "notice" | "outlineReason" | "quietTone" | "readBack"
 > & {
   readonly anchor: ComposerAnchor | undefined;
   readonly anchorRefusal: AnchorRefusal | undefined;
@@ -1600,6 +1701,7 @@ function ComposerSendStateSection({
         )
       }
       quietTone={quietTone}
+      readBack={readBack}
       sendRefusal={
         refusalText === undefined ? null : outline === undefined ? (
           <QueryError message={refusalText} onRetry={retry} retrying={sending} />
@@ -1666,7 +1768,6 @@ function OutlineControls({
   statementLook,
   submitReason,
   takeAway,
-  text,
 }: {
   readonly awayTakes: ComponentProps<typeof ComposerGoneStatementOffers>["goneTakes"];
   readonly controls: SharedControls;
@@ -1685,7 +1786,6 @@ function OutlineControls({
   readonly statementLook: OutlineLook["statements"];
   readonly submitReason: string | undefined;
   readonly takeAway: ComponentProps<typeof ComposerGoneStatementOffers>["onTake"];
-  readonly text: Pick<AgentText, "sessionShown">;
 }): ReactNode {
   const {
     body,
@@ -1702,6 +1802,7 @@ function OutlineControls({
     setPickerOpen,
     writes,
   } = controls;
+  const text = useAgentText(body, writes, outline.names !== undefined);
   const { upload } = homes;
   const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (
@@ -2076,6 +2177,7 @@ function ComposerControls({
         compact={compact}
         footId={controls.footId}
         footTone={tones.foot}
+        held={controls.sending}
         hint={
           <ComposerSendHint
             footId={controls.footId}

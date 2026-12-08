@@ -9,7 +9,7 @@ GATE = gate("envoy_session_stall", STALL, runs=[
                'packages: ["./cmd/dispatch"],',
                f"the packages that rig hands buildGoBinaries, run by "
                f"{at(STALL, 'Design-gate advice of the real CLI against a real Dispatch')}, "
-               f"{at(STALL, CI_RESULTS_STEP)} and {at(STALL, CI_REPORT_STEP)}",
+               f"{at(STALL, CI_RESULTS_STEP)}, {at(STALL, CI_REPORT_STEP)} and {at(STALL, COUNT_FILTERS_STEP)}",
                ENVOY, ["./cmd/dispatch"], mode="build"),
     script_run("packages/envoy-client/test/ci-results-stack.ts",
                'packages: ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dev-proxy-stands"],',
@@ -56,6 +56,12 @@ GATE = gate("envoy_session_stall", STALL, runs=[
     ("packages/claude-envoy/**", f"{at(STALL, 'Stall test of claude-envoy')} (tests/envoy-channel-stall.test.ts runs bin/envoy-channel.ts)"),
     ("packages/pi-shared/src/**", "packages/pi-envoy and packages/claude-envoy import @legion/pi-shared/*"),
     ("packages/contracts/**", at(STALL, "Build contracts for the stall suites")),
+    ("packages/envoy/scripts/count-filters/**",
+     f"{at(STALL, COUNT_FILTERS_TYPECHECK)} and {at(STALL, COUNT_FILTERS_STEP)}"),
+    ("packages/proof-editor/src/**",
+     f"{at(STALL, COUNT_FILTERS_TYPECHECK)}: count-filters.ts imports "
+     "packages/dispatch/web/src/features/inbox/list-row.ts, whose type import of "
+     "features/refs/routes.ts imports @legion/proof-editor/display"),
     (BROKER_CLIENT_SRC, f"{at(STALL, 'Stall test of claude-envoy')} runs packages/claude-envoy/bin/envoy-channel.ts, whose bun build loads six of @legion/cipher-client's seven modules through packages/envoy-client/src/broker-credential.ts's imports of brokerTokenClient, chooseSignIn and isFinalRefusal"),
     # The pool every suite step queues its suite through, and whose wait is the job's verdict on
     # them, so a change to the pool must start this job.

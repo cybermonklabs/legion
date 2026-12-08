@@ -2,7 +2,7 @@ import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react
 import { createContext, useMemo } from "react";
 
 import { api, type WriteMethod } from "../../api/client";
-import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import { inboxQuery, myAsksKey, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { type KeyedWriteOptions, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -40,7 +40,8 @@ const STOPPED_HAND_ON = "the hand-on of this question";
  * (`useAskHandOnWrites`) alike, over `PUT /api/v1/asks/{id}/asked-of`. The new person lands on
  * every inbox cache at once, so the row leaves the list it was in and joins theirs on the press,
  * rolls back if the server refuses, and every read carrying the ask - the Inbox and its owner's
- * lists (`invalidateOwnerReads`), and the ask's own thread - refetches once the hand-on settles.
+ * lists (`invalidateOwnerReads`), the ask's own thread, and the reader's ask counts (`myAsksKey`,
+ * which count whom it waits on) - refetches once the hand-on settles.
  *
  * What is patched is what the server will answer with: `waiting_on_person`, which is the person
  * named either way, and the three stored fields behind it - `asked_of`, empty when the ask was
@@ -108,6 +109,9 @@ function handOnWrite(
       // other caller - `useAskAnswerForm` - already refreshes that thread in each branch that
       // moves it, and whose own subject is the reads that carry an ask besides its own thread.
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+      // The ask counts hold no row the press could patch, so the reader's Inbox number moves on
+      // this read as well as on the `ask.asked_of` event's.
+      void queryClient.invalidateQueries({ queryKey: myAsksKey });
     },
   };
 }

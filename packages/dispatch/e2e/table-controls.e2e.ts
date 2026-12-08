@@ -127,7 +127,7 @@ import {
 } from "./inbox-view";
 import { openIssueDetails } from "./issue-details";
 import { modKey } from "./keyboard-palette";
-import { landingWithout, rewriteLanding } from "./landing";
+import { rewriteLanding } from "./landing";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -6064,20 +6064,9 @@ test("the Delivery page's session-groups editor draws no count from the previous
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): the project List opened with the agent list held, and its Claimed by filter read before and after the list answers.
-// INFRA-3135, round 26 (the tester's), by the architect's ruling of 2026-11-24 08:07Z and the
-// round-23 rule (an instance in main's code, in a file this pull request changes, is fixed here).
-// Measured in builds Jobs infra-3135-c-h-n62l7 (head 8e7e463a) and infra-3135-c-m-672j8 (main
-// 0dbe5048), and infra-3135-c-b-qzzxg (34dc6a07), in Chromium, Firefox and WebKit at 1440x900: with
-// the agent list (`GET /api/v1/agents`) held, the Claimed by filter offers "Nobody or lapsed, 1
-// issue" over an unclaimed issue and one claimed by a session that is no longer running; once the
-// list answers it offers "Nobody or lapsed, 2 issues". Which claims have lapsed is the agent
-// list's answer (IssuesTable.tsx:196-199); until it answers every claim is judged held
-// (issues-table-data.ts:150, `claimIsTakeable` over a registry whose states are `unknown`), and the
-// table hands its header filters the counts with no gate (`filterCounts={openFacets}`, no
-// `filterCounted`, IssuesTable.tsx:596).
-// Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
+// SLOW(>=2s): the project List opened with the registry's read held, and its Claimed by filter read before and after that read answers.
+// Before the registry answers, unknown sessions' claims still count as held. A premature
+// Nobody-or-lapsed count would omit the issue whose claimant has ended.
 test("the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers @firefox @webkit", async ({
   page,
 }) => {
@@ -6094,15 +6083,10 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
     token,
   });
   await setLiveSessions([]);
-  // The agent list is held until the row lets it through. The landing answers with none, so the
-  // page reads the list on its own route, which is the read held here (`landingWithout`,
-  // `e2e/landing.ts`): a landing that carried it would seed it, and the page would judge every
-  // claim at once and ask that route nothing on its first load.
-  await landingWithout(page, "agents");
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v1/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -6128,12 +6112,10 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   await expect(page.locator(`[data-issue-row="${gone.key}"]`)).toBeVisible();
   const wrong = (await claimOptions())
     .filter((name) => /^Nobody or lapsed, \d+ issues?$/u.test(name))
-    .map((name) => `agent list out: Claimed by offers "${name}"`);
-  // The agent list was asked for and is held: what the filter offered is the unanswered state.
+    .map((name) => `the registry's read out: Claimed by offers "${name}"`);
   await expect.poll(() => held.length).toBeGreaterThan(0);
   holding = false;
   for (const route of held.splice(0)) await route.continue();
-  // The control: once the list answers, the lapsed claim counts beside the unclaimed issue.
   await expect.poll(claimOptions).toContain("Nobody or lapsed, 2 issues");
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -6766,6 +6748,21 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
   }
 });
 
+const RUNNING_HOLDER = { session_id: "e2e-claim-running", title: "Running holder" };
+
+async function claimByRunningSession(issueKey: string): Promise<void> {
+  await setLiveSessions([RUNNING_HOLDER]);
+  await claimIssue(issueKey, {
+    actor: {
+      id: RUNNING_HOLDER.session_id,
+      kind: "session",
+      origin: { session_title: RUNNING_HOLDER.title },
+    },
+    as: "agent",
+    token: await mintAgentToken("claim-running", "alice"),
+  });
+}
+
 // INFRA-3135, round 27 (the tester's), by the architect's ruling of 2026-11-25 13:01Z: "a count is
 // drawn once every read it counts has answered; a read that a count does not count never hides it
 // (the architect, 2026-11-25 13:01Z)". Measured in builds Jobs infra-3135-c-h-kwghj and
@@ -6805,28 +6802,17 @@ test("with the agent list refused, the project List's header filters draw each c
     await patchIssue(more.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
     return { alice: alice.key, bob: bob.key, more: more.key };
   };
-  // CORE: no issue is claimed. HELD: one issue is claimed by a session that runs, so the answered
-  // agent list keeps that claim held, and Nobody or lapsed lists the same two issues it lists
-  // while the list is refused, where the page counts every claim as held.
+  // Seed a running claimant in HELD: a project with no claim sends no registry read to refuse.
   const core = await seed("CORE", "Core", ["Harbour crane", "Signal tower", "Ferry ramp"]);
   const held = await seed("HELD", "Held", ["Granite quarry", "Orchard fence", "Lantern repair"]);
-  const holder = { session_id: "e2e-claim-running", title: "Running holder" };
-  await setLiveSessions([holder]);
-  const token = await mintAgentToken("claim-running", "alice");
-  await claimIssue(held.more, {
-    actor: { id: holder.session_id, kind: "session", origin: { session_title: holder.title } },
-    as: "agent",
-    token,
-  });
-  // The agent list answers 500 every time it is asked while `refusing`, and goes through after.
-  // Each load's landing answers with no agent list, so the page reads the list on its own route
-  // every time, which is the read refused or answered here (`landingWithout`, `e2e/landing.ts`).
-  await landingWithout(page, "agents");
+  await claimByRunningSession(held.more);
   let refusing = true;
   let served = 0;
+  let asked = 0;
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v1/agents/states",
     async (route) => {
+      asked += 1;
       if (refusing) {
         await route.fulfill({
           body: '{"error":{"code":"INTERNAL","message":"agent list refused"}}',
@@ -6874,6 +6860,7 @@ test("with the agent list refused, the project List's header filters draw each c
   // the issues no one claims. `claimed` is everything Claimed by offers with the list answered.
   const cases = [
     {
+      claims: false,
       key: "CORE",
       listed: [core.alice, core.bob, core.more],
       hidden: [] as string[],
@@ -6887,6 +6874,7 @@ test("with the agent list refused, the project List's header filters draw each c
       claimed: ["Nobody or lapsed, 3 issues", "Nobody, 3 issues"],
     },
     {
+      claims: true,
       key: "HELD",
       listed: [held.alice, held.bob],
       hidden: [held.more],
@@ -6905,16 +6893,15 @@ test("with the agent list refused, the project List's header filters draw each c
     },
   ];
   const wrong: string[] = [];
-  for (const { key, listed, hidden, filters, claimed } of cases) {
-    const at = `${key}, agent list refused`;
+  for (const { claims, key, listed, hidden, filters, claimed } of cases) {
+    const at = `${key}, the registry's read refused`;
     refusing = true;
+    asked = 0;
     await page.goto(`/projects/${key}/issues?unclaimed=1`);
     for (const row of listed) await expect(page.locator(`[data-issue-row="${row}"]`)).toBeVisible();
     for (const row of hidden)
       await expect(page.locator(`[data-issue-row="${row}"]`)).toHaveCount(0);
-    // The page says the agent list's read failed after its retries, so every read these filters
-    // count has answered or been refused.
-    await expect(page.getByTestId("unclaimed-unchecked")).toBeVisible();
+    if (claims) await expect(page.getByTestId("unclaimed-unchecked")).toBeVisible();
     for (const { count, header, wanted } of filters) {
       await expect
         .poll(async () => missing(await headerFilterOptions(header, count), wanted), {
@@ -6932,33 +6919,43 @@ test("with the agent list refused, the project List's header filters draw each c
         )
       );
     }
-    // Read after Claimed by's own poll above, so the panel has drawn whatever it will draw: every
-    // value but Nobody counts what the refused agent list decides, and draws no count.
+    // Read after Claimed by's poll so the panel has rendered its answer.
     const claimedOffered = await headerFilterOptions("Claimed by", claimed.length);
     wrong.push(
-      ...claimedOffered
-        .filter((name) => optionValue(name) !== "Nobody" && optionValue(name) !== name)
-        .map((name) => `${at}: Claimed by offers "${name}", a count the refused agent list decides`)
+      ...(claims
+        ? claimedOffered
+            .filter((name) => optionValue(name) !== "Nobody" && optionValue(name) !== name)
+            .map((name) => `${at}: Claimed by offers "${name}", a count the refused read decides`)
+        : missing(claimedOffered, claimed).map(
+            (want) =>
+              `${at}: Claimed by offers ${claimedOffered.join(" | ")} where it should hold "${want}"`
+          ))
     );
-    // The control: with the agent list answered, the same page draws every count, the ones the
-    // list decides right.
+    if (!claims) {
+      await expect(page.getByTestId("unclaimed-unchecked")).toHaveCount(0);
+      expect(asked, `${at}: the page read agent states for a project nobody claims`).toBe(0);
+    }
     served = 0;
+    asked = 0;
     refusing = false;
     await page.goto(`/projects/${key}/issues?unclaimed=1`);
     for (const row of listed) await expect(page.locator(`[data-issue-row="${row}"]`)).toBeVisible();
-    await expect.poll(() => served).toBeGreaterThan(0);
+    if (claims) await expect.poll(() => served).toBeGreaterThan(0);
     for (const { count, header, wanted } of filters) {
       await expect
         .poll(async () => missing(await headerFilterOptions(header, count), wanted), {
-          message: `${key}, agent list answered: ${header} draws ${wanted.join(" and ")}`,
+          message: `${key}, the registry's read answered: ${header} draws ${wanted.join(" and ")}`,
         })
         .toEqual([]);
     }
     await expect
       .poll(() => headerFilterOptions("Claimed by", claimed.length), {
-        message: `${key}, agent list answered: Claimed by draws ${claimed.join(" and ")}`,
+        message: `${key}, the registry's read answered: Claimed by draws ${claimed.join(" and ")}`,
       })
       .toEqual(claimed);
+    if (!claims) {
+      expect(asked, `${key}: the page read agent states for a project nobody claims`).toBe(0);
+    }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -7405,14 +7402,14 @@ test("with the agent list refused, the project List's header filters keep each c
   await patchIssue(bob.key, { assignee: "bob", priority: 2 });
   const more = await createIssue({ project: "CORE", title: "Ferry ramp" });
   await patchIssue(more.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
-  // The agent list answers 500 while `holding` is false, and is held, unanswered, while it is true.
-  // The landing answers with no agent list, so the page's first read of it is its own route's
-  // (`landingWithout`, `e2e/landing.ts`), which is refused here like every poll after it.
-  await landingWithout(page, "agents");
+  // Seed a running claimant: a project with no claim sends no registry read to refuse.
+  const claimed = await createIssue({ project: "CORE", title: "Lantern repair" });
+  await patchIssue(claimed.key, { assignee: "alice", labels: ["alpha"], priority: 1 });
+  await claimByRunningSession(claimed.key);
   let holding = false;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v1/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -7472,6 +7469,7 @@ test("with the agent list refused, the project List's header filters keep each c
   await page.goto("/projects/CORE/issues?unclaimed=1");
   for (const key of [alice.key, bob.key, more.key])
     await expect(page.locator(`[data-issue-row="${key}"]`)).toBeVisible();
+  await expect(page.locator(`[data-issue-row="${claimed.key}"]`)).toHaveCount(0);
   // The control: the list's first read has settled on its error, as the page says, and every
   // count the list does not decide is drawn.
   await expect(page.getByTestId("unclaimed-unchecked")).toBeVisible();
@@ -7653,14 +7651,13 @@ test("with the agent list refilling from the start, the project List still says 
   await patchIssue(alice.key, { assignee: "alice" });
   const bob = await createIssue({ project: "CORE", title: "Signal tower" });
   await patchIssue(bob.key, { assignee: "bob" });
+  // Seed a running claimant: a project with no claim sends no registry read to refuse.
+  const claimed = await createIssue({ project: "CORE", title: "Ferry ramp" });
+  await patchIssue(claimed.key, { assignee: "alice" });
+  await claimByRunningSession(claimed.key);
   // The page's clock is the row's: the shell's 15 s poll and the query client's five-minute
   // collection both run on it, so the row moves it rather than waiting the minutes out.
   await page.clock.install();
-  // The agent list answers that it is refilling while `holding` is false, and is held, unanswered,
-  // while it is true. The landing answers with no agent list, so the page's first read of it is
-  // its own route's (`landingWithout`, `e2e/landing.ts`), which answers that it is refilling from
-  // the start, as every poll after it does.
-  await landingWithout(page, "agents");
   let holding = false;
   const held: Route[] = [];
   const refilling = {
@@ -7670,7 +7667,7 @@ test("with the agent list refilling from the start, the project List still says 
     status: 503,
   };
   await page.route(
-    (url) => url.pathname === "/api/v1/agents",
+    (url) => url.pathname === "/api/v1/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -7706,6 +7703,7 @@ test("with the agent list refilling from the start, the project List still says 
   await page.goto("/projects/CORE/issues?unclaimed=1");
   for (const key of [alice.key, bob.key])
     await expect(page.locator(`[data-issue-row="${key}"]`)).toBeVisible();
+  await expect(page.locator(`[data-issue-row="${claimed.key}"]`)).toHaveCount(0);
   await expect(notice).toContainText(AGENT_LIST_REFILLING);
   // The control: in the first minute, with a poll out, the page still says the list is refilling.
   const first = await noticeWhilePollHeld(15_000, "in the first minute");

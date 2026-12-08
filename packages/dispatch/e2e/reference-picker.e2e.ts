@@ -498,7 +498,7 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
 });
 
 // SLOW(>=2s): the one reference world, and the Conversation loaded twice, each time with every
-// read of the agent list held, or refused, from the page's first.
+// read of the full agent list, which the @ picker reads while it is open, held or refused.
 test("a space keeps @ open while the agent list is out, lists the role once it answers, and says when it failed", async ({
   browser,
 }) => {

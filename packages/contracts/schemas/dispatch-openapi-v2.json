@@ -101,7 +101,7 @@
     },
     "/api/v2/_test/agents/{session_id}/stream/publish": {
       "post": {
-        "description": "Test hook: publish one frame to a session's conversation viewers on every process.",
+        "description": "Test hook: publish one frame or seed an earlier page on every process's in-memory agent relay.",
         "operationId": "postApiV2TestAgentsBySessionIdStreamPublish",
         "parameters": [
           {
@@ -120,6 +120,13 @@
             }
           },
           {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -129,7 +136,7 @@
           }
         ],
         "requestBody": {
-          "description": "the frame to publish, read whole and published unparsed; under ?as=responder it is read as {\"responding\": bool} instead",
+          "description": "the frame or history page, read whole without parsing; under ?as=responder it is read as {\"responding\": bool} instead",
           "content": {
             "application/json": {
               "schema": {
@@ -302,6 +309,48 @@
         },
         "x-auth": "any",
         "x-test-hook": true
+      }
+    },
+    "/api/v2/_test/artifacts/{id}/emptied-task": {
+      "post": {
+        "description": "Test hook: append, with no editor, a task item whose first paragraph is empty and that holds a list.",
+        "operationId": "postApiV2TestArtifactsByIdEmptiedTask",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
       }
     },
     "/api/v2/_test/artifacts/{id}/hold-persistence": {
@@ -997,6 +1046,136 @@
         }
       }
     },
+    "/api/v2/agents/states": {
+      "get": {
+        "description": "The state of each session a page draws, from the copy of the Envoy listener's session list that GET /api/v1/agents and GET /api/v2/agents list, at most 5 s old: each session whose id an id parameter names and the session that holds each role a role parameter names (a role's claim names one session), each once, ordered by session_id. id and role each repeat, 1 to 100 values in all. Each item holds session_id, title, dir, machine_id, host (machine_id where the listener names no host), roles, capabilities, state (live or unresponsive, as the listener judges the session's last registration) and last_seen: null for a live session and the listener's epoch milliseconds for an unresponsive one, so a heartbeat changes no answer. A named id the copy does not list has no item: that session is not running. limit 1 to 100 (default 100, so one page holds every answer) and offset; {items, total, limit, offset}, total the sessions listed. No value, more than 100, an empty value, or a value longer than 2048 bytes is 400 INVALID_QUERY naming the parameter. 503 ENVOY_UNAVAILABLE where Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as long as the listener has not answered.",
+        "operationId": "getApiV2AgentsStates",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageOfAgentStateRow"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-list": {
+          "default_limit": 100,
+          "max_limit": 100,
+          "min_limit": 1
+        },
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "ENVOY_REFILLING": 503,
+          "ENVOY_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_LIMIT": 400,
+          "INVALID_OFFSET": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
     "/api/v2/agents/{session_id}/answers": {
       "get": {
         "description": "What people wrote that Dispatch delivered to one session, newest first by at, then by id: each ask's current answer (replaced when it changed an earlier answer), each comment at its current body (edited_at when edited; a resolved comment stays), each message at its current body (edited_at when edited), a deleted comment or message in its place with deleted_at and deleted_by and an empty text, and each ask a person declined to answer, once however it arrived, each naming its words (text, and on declined_your_ask alone dispatch_words, the sentences Dispatch wrote for the asking agent). A session owns an ask when it wrote the ask or follows it, and only an owner is told that an ask is its own: answered_your_ask, declined_your_ask and replied_on_your_ask (which outranks mentioned_you) for an owner, answered_an_ask and declined_an_ask for any other session, which reads a reply in an ask's thread by the reason that delivered it. It never lists an agent's or the system's words. from and to window at, RFC3339, from inclusive and to exclusive: from defaults to 72 hours ago, and one older than 7 days or in the future is 400 INVALID_QUERY, as is a to not after from. limit 1 to 200 (default 50) and offset page the window; max_chars (1 to 100000) then stops the page after the item whose words take the running sum past it, counting the UTF-16 units of text and of dispatch_words, while total counts every item in the window. to null where the request names none. A session_id that is not a session id is 400 INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. Not an authorization boundary: a person may read any session's list.",
@@ -1448,7 +1627,7 @@
     },
     "/api/v2/agents/{session_id}/interrupts": {
       "post": {
-        "description": "Stop the turn named by turn_id under the same caller rules as sending the session a message. Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER. On timeout, the turn may still stop. While serving, Dispatch accepts valid late answers for up to one minute after the timeout and records their withdrawals. Shutdown cancels late collection and recording. A relay failure is 503 STREAM_UNAVAILABLE.",
+        "description": "Stop the turn named by turn_id under the same caller rules as sending the session a message. Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause no_responder, timeout or unreadable, respectively. On timeout, the turn may still stop. While serving, Dispatch accepts valid late answers for up to one minute after the timeout and records their withdrawals. Shutdown cancels late collection and recording. A relay failure is 503 STREAM_UNAVAILABLE.",
         "operationId": "postApiV2AgentsBySessionIdInterrupts",
         "parameters": [
           {
@@ -1507,6 +1686,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentInterruptNoAnswerResponse"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -1815,6 +2011,110 @@
           "UNAUTHORIZED": 401
         },
         "x-write-scope": "session"
+      }
+    },
+    "/api/v2/agents/{session_id}/stream/history": {
+      "get": {
+        "description": "Relay one page of earlier conversation frames from the named session, oldest first. Send the opaque before cursor, or before=probe to check for history support without reading turns. A successful probe returns an empty frames array. Dispatch does not store or cache the page. A missing, timed-out or invalid reply is 409 AGENT_HISTORY_NO_ANSWER. A relay failure is 503 STREAM_UNAVAILABLE. Like the live socket, this route does not accept read-only credentials.",
+        "operationId": "getApiV2AgentsBySessionIdStreamHistory",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentStreamHistoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "AGENT_HISTORY_NO_ANSWER": 409,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SESSION_ID_INPUT": 400,
+          "SIGNIN_UNAVAILABLE": 503,
+          "STREAM_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
       }
     },
     "/api/v2/artifacts/{id}": {
@@ -4547,7 +4847,7 @@
     },
     "/api/v2/artifacts/{id}/versions/{number}": {
       "get": {
-        "description": "One version of a document, a file or an image, of any owner. A document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v\u003cnumber\u003e before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the credential of every write that author made to the version proved it. include=blocks adds to a document version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND.",
+        "description": "One version of a document, a file or an image, of any owner. A document version answers as JSON; a file or an image version answers its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, so no upload runs as a script (a browser may still reuse unasked, for up to a year, a copy it stored under a JavaScript type from an earlier release, but not a download=true copy, which it asks for again), with Content-Disposition: attachment naming the artifact's name, -v\u003cnumber\u003e before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the credential of every write that author made to the version proved it. include=blocks adds to a document version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND.",
         "operationId": "getApiV2ArtifactsByIdVersionsByNumber",
         "parameters": [
           {
@@ -4608,7 +4908,7 @@
             }
           },
           "200": {
-            "description": "a file version answers that file's bytes under its own content type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
+            "description": "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
             "content": {
               "*/*": {},
               "application/json": {
@@ -9052,7 +9352,7 @@
     },
     "/api/v2/going-actions": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_settle, dispatch_state, dispatch_premortem_convert, dispatch_project_update, dispatch_spec_source and dispatch_api, and not dispatch_lens, dispatch_finding, dispatch_risk, dispatch_constraint and dispatch_pointer, whose /api/v1 routes have no /api/v2 route yet, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call, dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final, dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them, and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_settle, dispatch_state, dispatch_premortem_convert, dispatch_project_update, dispatch_spec_source, dispatch_architecture_source and dispatch_api, and not dispatch_lens, dispatch_finding, dispatch_risk, dispatch_constraint and dispatch_pointer, whose /api/v1 routes have no /api/v2 route yet, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call, dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final, dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), dispatch_architecture_source names which repositories' architecture model a project holds (its architecture sources), dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them, and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
         "operationId": "getApiV2GoingActions",
         "parameters": [
           {
@@ -16359,6 +16659,180 @@
         }
       }
     },
+    "/api/v2/me/asks/by-session": {
+      "get": {
+        "description": "The caller's counts (the person scope) of the open asks each session wrote, over the rows of GET /api/v1/inbox, by the rule whose browser-side statement is the web app's tallyBySession and sessionIssueKeys: {sessions}, one entry for each session that wrote at least one ask the Inbox lists, ordered by session_id, each holding session_id, waiting_on_you (its asks waiting on the caller, by the rule of /me/asks/waiting-count), waiting_on_agent (its asks whose turn is the agent's, whoever they wait on and whatever the caller snoozed) and issue_keys (the distinct keys of the issues of its asks, ascending; an ask on a project document names none). An ask a person wrote is in no entry, and the answer holds no ask row and no text. The Agents page and a machine page read it.",
+        "operationId": "getApiV2MeAsksBySession",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionAskCountsRead"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/me/asks/waiting-count": {
+      "get": {
+        "description": "The number of open asks waiting on the caller (the person scope), by the rule the web app applies to the rows of GET /api/v1/inbox (waitingOnYou): an ask the Inbox lists - open, on an open issue or a project document - whose turn is a person's (waiting_on human), that the caller has not snoozed past now (no snoozed_until, or one not after the server's clock), and whose person is the caller (the person it was handed to, else its issue's assignee, else its project's default assignee). {count}, and no ask row. The Inbox number adds the caller's credential requests that await a decision and their unread threads (GET /api/v1/me/replies). A snooze that ends moves the count at the next read.",
+        "operationId": "getApiV2MeAsksWaitingCount",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsksWaitingCount"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
     "/api/v2/me/marks": {
       "get": {
         "description": "The caller's stored marks, of the kind kind= names (issue, agent, document, thread, message or ask; every kind where it names none), each of the ids id= names (repeatable; every id where it names none), by kind in that order and then by id. A mark is the caller's own state on one object, a field that is null left out: issue (id an issue key), pinned_items the markers of the issue's pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; document (id a document); thread (id an ask, or the root of a comment or an issue message thread), a row only for a thread the caller wrote in; message (id the root of a direct conversation); ask snoozed_until. An agent mark is listed for the sessions the caller has cleared, read, pinned or holds an unread reply from; a thread mark for the threads the caller wrote in; a mark of any other kind once the caller has written it. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
@@ -20445,6 +20919,102 @@
           "UNAUTHORIZED": 401
         },
         "x-write-scope": "project"
+      }
+    },
+    "/api/v2/projects/{key}/asks/waiting-count": {
+      "get": {
+        "description": "The number of open asks of one project waiting on the caller (the person scope), by the rule of /me/asks/waiting-count over the asks GET /api/v1/inbox?project={key} lists: an ask whose issue, or whose project document, is the project's, whose turn is a person's, that the caller has not snoozed past now, and whose person is the caller. {count}, and no ask row. The project page's Blocked on you reads it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "operationId": "getApiV2ProjectsByKeyAsksWaitingCount",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsksWaitingCount"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
       }
     },
     "/api/v2/projects/{key}/controller": {
@@ -24535,6 +25105,33 @@
         ],
         "type": "object"
       },
+      "AgentInterruptNoAnswerResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cause": {
+            "enum": [
+              "no_responder",
+              "timeout",
+              "unreadable"
+            ],
+            "type": "string"
+          },
+          "code": {
+            "enum": [
+              "AGENT_NO_ANSWER"
+            ],
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "error"
+        ],
+        "type": "object"
+      },
       "AgentInterruptResponse": {
         "additionalProperties": false,
         "properties": {
@@ -24726,6 +25323,100 @@
           "reply_block",
           "replies",
           "unread"
+        ],
+        "type": "object"
+      },
+      "AgentStateRow": {
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "dir": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "last_seen": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "live",
+              "unresponsive"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "title",
+          "dir",
+          "machine_id",
+          "host",
+          "roles",
+          "capabilities",
+          "state",
+          "last_seen"
+        ],
+        "type": "object"
+      },
+      "AgentStreamHistoryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "earlier": {
+            "type": "string"
+          },
+          "frames": {
+            "items": {},
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "history"
+            ],
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "v": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "kind",
+          "session_id",
+          "frames"
         ],
         "type": "object"
       },
@@ -24930,6 +25621,35 @@
         },
         "required": [
           "installed"
+        ],
+        "type": "object"
+      },
+      "ApprovalGateLine": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactApproval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artifact_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "approval"
         ],
         "type": "object"
       },
@@ -25641,6 +26361,61 @@
           "not_architectural",
           "components_without_work",
           "retired_links"
+        ],
+        "type": "object"
+      },
+      "ArtifactApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "ask_id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "content_sha256": {
+            "type": "string"
+          },
+          "content_sha256_source": {
+            "type": "string"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/AskApprovalDocument"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "latest_version": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "requested_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "waiting_on": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "latest_version"
         ],
         "type": "object"
       },
@@ -27729,6 +28504,18 @@
           "document",
           "priority",
           "last_reply"
+        ],
+        "type": "object"
+      },
+      "AsksWaitingCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
         ],
         "type": "object"
       },
@@ -39193,6 +39980,12 @@
           "anchor": {
             "$ref": "#/components/schemas/Anchor"
           },
+          "approval_gate": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalGateLine"
+            },
+            "type": "array"
+          },
           "deleted_at": {
             "format": "date-time",
             "type": "string"
@@ -39619,6 +40412,36 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/Agent"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "PageOfAgentStateRow": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentStateRow"
             },
             "type": [
               "array",
@@ -44306,6 +45129,54 @@
         ],
         "type": "object"
       },
+      "SessionAskCount": {
+        "additionalProperties": false,
+        "properties": {
+          "issue_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "waiting_on_agent": {
+            "type": "integer"
+          },
+          "waiting_on_you": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "waiting_on_you",
+          "waiting_on_agent",
+          "issue_keys"
+        ],
+        "type": "object"
+      },
+      "SessionAskCountsRead": {
+        "additionalProperties": false,
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionAskCount"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "type": "object"
+      },
       "SetModelSteps": {
         "additionalProperties": false,
         "properties": {
@@ -46044,6 +46915,7 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "ADVANCES_INPUT": 400,
       "ADVANCES_REVISION": 409,
+      "AGENT_HISTORY_NO_ANSWER": 409,
       "AGENT_NO_ANSWER": 409,
       "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500,
       "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,

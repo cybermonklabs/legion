@@ -11,7 +11,6 @@ import {
 
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
-import type { Agent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import type { Sending } from "../../hooks/useSending";
 import {
@@ -26,6 +25,8 @@ import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
+import { inboxThreadSentBy } from "../inbox/inbox-row";
+import type { AgentRow } from "../refs/agent-registry";
 import { focusOnDocument } from "../shell/roving";
 import { StopTrying } from "../writes/StopTrying";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
@@ -77,7 +78,7 @@ export function AgentMessageComposer({
   standing = false,
   thread,
 }: {
-  agent: Agent;
+  agent: AgentRow;
   /** Holds the composer's Send through the server's answer (`MentionComposer`'s `heldSend`). */
   heldSend?: boolean;
   /** The row's hold on that send (`useSending(sendKey)`): while it is out the message is
@@ -224,11 +225,13 @@ export function AgentMessageComposer({
         onSent={(answer) => {
           sentJustNow.current = true;
           onCancelReply();
-          void queryClient.invalidateQueries({
-            queryKey: agentMessagesQuery(agent.session_id).queryKey,
-          });
-          // A focus left on the document goes back to the field (`refocusComposer`).
-          refocusComposer();
+          // Direct sends are already refreshed by the held-send store.
+          if (!useDirectChannel) {
+            void queryClient.invalidateQueries({
+              queryKey: agentMessagesQuery(agent.session_id).queryKey,
+            });
+          }
+          if (inboxThreadSentBy(sendKey) === undefined) refocusComposer();
           onSent?.(answer);
         }}
         owner={composerOwner}

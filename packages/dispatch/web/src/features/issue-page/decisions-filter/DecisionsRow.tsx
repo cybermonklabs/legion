@@ -160,7 +160,7 @@ export function DecisionsRow({
   const node = entry.node;
   // Each person the row names, by the page's one rule for naming one (`AgentText.author`): a
   // name and a shape, never an id, and whether they are the reader (R9, R22, R34).
-  const agentText = useAgentText();
+  const agentText = useAgentText(entry);
   const person = (actor: Actor | undefined): RowPerson => ({
     kind: authorKind(actor),
     name: agentText.author(actor),

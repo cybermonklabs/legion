@@ -4,6 +4,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
 import { AskRecipients, type AskRecipientsProps } from "./AskRecipients";
@@ -51,11 +52,11 @@ export async function renderRecipients({
   /** An Error rejects the subscribers fetch, as an unreachable Envoy listener does. */
   subscribers?: Subscriber[] | Error;
 } = {}) {
-  const listAgents = spyOn(api, "listAgents");
+  const listAgentStates = spyOn(api, "listAgentStates");
   if (agents instanceof Error) {
-    listAgents.mockRejectedValue(agents);
+    listAgentStates.mockRejectedValue(agents);
   } else {
-    listAgents.mockResolvedValue(agents);
+    listAgentStates.mockImplementation(statesOf(agents));
   }
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers");
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers");
@@ -111,7 +112,7 @@ export async function renderRecipients({
       view.rerender(recipients({ ...props, ...next })),
     unmount: () => {
       view.unmount();
-      listAgents.mockRestore();
+      listAgentStates.mockRestore();
       getIssueSubscribers.mockRestore();
       getArtifactSubscribers.mockRestore();
     },

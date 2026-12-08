@@ -234,7 +234,6 @@ export function useMarginSheet(): MarginSheetModel {
   const {
     actionFailure,
     answeredAsksPending,
-    asksPending,
     commentsError,
     commentsPending,
     decisions,
@@ -258,6 +257,7 @@ export function useMarginSheet(): MarginSheetModel {
     held: heldReplyKeys,
     // kept for one release: compat-objects
     issue: decisionDocuments,
+    issueClosed: issue.data === undefined ? undefined : issue.data.closed_at !== null,
   });
   const onEdit = useCallback(
     async (id: string, body: string, carried: CarriedBlockIds | undefined, bounds: WriteBounds) => {
@@ -712,7 +712,6 @@ export function useMarginSheet(): MarginSheetModel {
       actionFailure,
       answeredAsksPending,
       arriving,
-      asksPending,
       commentsError,
       commentsPending,
       decisions,

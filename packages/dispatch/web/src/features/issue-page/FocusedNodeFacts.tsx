@@ -108,7 +108,7 @@ export function FocusedNodeFacts({
   node: FocusedNode;
   state: UserState | undefined;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(node.author);
   const section = useRef<HTMLElement>(null);
   const askId = node.item?.kind === "ask" ? node.item.id : undefined;
   // The session that asked the question the reader is on, whose copy handles stand behind its

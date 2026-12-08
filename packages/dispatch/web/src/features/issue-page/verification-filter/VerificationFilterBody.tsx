@@ -1525,7 +1525,7 @@ function LatestResult({
  *  (`agent-role.ts`), never an identifier, and the page's own words where the model holds none.
  *  An agent's whole title is drawn nowhere in the view, which opens no body that would give it. */
 function Author({ actor }: { actor: Actor | undefined }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(actor);
   const kind = authorKind(actor);
   const name = agentText.author(actor);
   return (

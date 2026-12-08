@@ -12,12 +12,7 @@ import {
   removedEvenIfGone,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import {
-  ownerSubscribersQuery,
-  pinnedIssuesQuery,
-  projectsQuery,
-  userStateQuery,
-} from "../../api/queries";
+import { ownerSubscribersQuery, pinnedIssuesQuery, userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
@@ -65,7 +60,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
@@ -77,7 +72,7 @@ import { AssigneeControl } from "./AssigneeControl";
 import { ClaimChip } from "./ClaimChip";
 import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
-import { gatedStepEntries, isProjectRoot } from "./gated-steps";
+import { gatedStepEntries } from "./gated-steps";
 import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
@@ -172,7 +167,7 @@ export function IssueHeader({
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const [referencesOpen, setReferencesOpen] = useState(false);
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const subscribers = useQuery(ownerSubscribersQuery({ issue: issue.key }));
   const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
   // The count is a claim about who is subscribed, so only a read that answered makes it.
@@ -342,17 +337,7 @@ export function IssueHeader({
         ? `Waiting on you (${waitingForHuman.length})`
         : `Waiting on agents (${waitingOnAgents})`;
   const approvalRequestOpen = openAsks.some((ask) => ask.kind === "approval");
-  // The one shared read of the projects, under the key the shell's sidebar and the search
-  // palette already hold, so the daemon's `project.updated` publish refreshes these steps with
-  // no reload and the header makes no second, per-issue read. While that read is pending or
-  // failed there is no row, so the steps are empty and the header draws its one chip below
-  // rather than claiming a gate it has not read. Only a root of the issue's project has steps at
-  // all (`isProjectRoot`: no parent, or a parent of another project), so a child issue does not
-  // ask for the list: a disabled query still reads whatever the shared cache holds, and a child
-  // draws the single chip either way.
-  const projects = useQuery({ ...projectsQuery(), enabled: isProjectRoot(issue) });
-  const projectRow = projects.data?.find((candidate) => candidate.key === issue.project);
-  const entries = gatedStepEntries(projectRow, issue);
+  const entries = gatedStepEntries(issue);
   // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
   // entries rather than the gate's words: a gate that names no step for the primary document
   // leaves that document's own state and its two controls to the chip.
@@ -760,8 +745,8 @@ export function IssueHeader({
             {/* A root issue of a gated project reads its gate step by step, after the chip's
                 place; the chip itself stays beside those steps whenever no step drawn reviews the
                 primary document, since otherwise an open request on that document could not be
-                answered on this page at all. Every other issue - and any issue whose project is
-                still unread - keeps that chip for the primary document alone, unchanged. */}
+                answered on this page at all. An issue read with no named steps keeps that
+                chip for the primary document alone. */}
             {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
               <ApprovalChip
                 artifact={documentArtifact}

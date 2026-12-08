@@ -2,12 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 
 import { api, type WriteBounds } from "../../api/client";
-import {
-  inboxQuery,
-  issueDecisionsQuery,
-  ownerCommentsQuery,
-  userStateQuery,
-} from "../../api/queries";
+import { issueDecisionsQuery, ownerCommentsQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Anchor,
@@ -23,6 +18,7 @@ import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { CarriedBlockIds } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
+import { useAsksTakenOut } from "../inbox/outstanding-answers";
 import { isDecisionEntry } from "../issue/decision-entries";
 import {
   type ConversationPinKind,
@@ -236,6 +232,7 @@ export function useMarginItems(
     documentShown = false,
     held = NO_THREADS,
     issue,
+    issueClosed,
   }: {
     /** Whether the document whose margin this is has reported its layout: the issue page keeps
      *  its Spec editor mounted while the Conversation covers it, so without this the decisions
@@ -250,6 +247,10 @@ export function useMarginItems(
      *  answers one; undefined until the read answers. */
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
+    /** Whether the margin's issue is closed, from the issue read the margin already holds:
+     *  undefined for a document, and while that read has not answered, when only the open asks
+     *  anchored to the visible document are the issue's for certain. */
+    readonly issueClosed?: boolean;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -260,7 +261,6 @@ export function useMarginItems(
   const listOwner = marginListOwner(owner);
   const commentsQuery = ownerCommentsQuery(listOwner);
   const commentsQueryKey = commentsQuery.queryKey;
-  const asks = useQuery(inboxQuery());
   const freshness = useNewIssuePageFreshness();
   const comments = useQuery({ ...commentsQuery, enabled: owner !== undefined, ...freshness });
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
@@ -324,9 +324,33 @@ export function useMarginItems(
       ];
     });
   }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
+  // Needs-you cards use Inbox order, not anchor order, by the margin's one rule (`needsYouAsks`),
+  // which the shell's early reads of the cards follow too (`MarginCardReads`).
+  const takenOut = useAsksTakenOut();
+  const listedAt = answeredAsks.updatedAt;
+  const ownerKind = owner?.kind;
   const needsYou = useMemo(
-    () => needsYouAsks(asks.data, answeredAsks.asks, owner, blockFilterId),
-    [answeredAsks.asks, asks.data, blockFilterId, owner]
+    () =>
+      needsYouAsks({
+        all: answeredAsks.all,
+        blockFilterId,
+        comments: comments.data ?? [],
+        issueClosed,
+        listedAt,
+        onDocument: answeredAsks.asks,
+        ownerKind,
+        takenOut,
+      }),
+    [
+      answeredAsks.all,
+      answeredAsks.asks,
+      blockFilterId,
+      comments.data,
+      issueClosed,
+      listedAt,
+      ownerKind,
+      takenOut,
+    ]
   );
   const openAskCount = needsYou.length;
   const anchoredAsks = useMemo(
@@ -338,7 +362,6 @@ export function useMarginItems(
   );
   // `marginThreads` answers a fresh array, so it is derived inside the memo: outside it, every
   // render gave the whole item pipeline below a new identity.
-  const ownerKind = owner?.kind;
   const allThreads = useMemo(
     () => marginThreads(comments.data ?? [], ownerKind, visibleArtifact?.id, blockFilterId),
     [blockFilterId, comments.data, ownerKind, visibleArtifact?.id]
@@ -512,7 +535,6 @@ export function useMarginItems(
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
-    asksPending: asks.isPending,
     commentsError: comments.isError,
     commentsPending: comments.isPending,
     commentRecords: comments.data ?? [],

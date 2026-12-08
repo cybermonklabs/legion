@@ -139,12 +139,12 @@ export function drawnRows(
   rows: readonly InboxListRow[],
   view: InboxBandView
 ): readonly InboxListRow[] {
+  // Dismissed rows are server-paged and windowed, not folded into bands. A stored fold
+  // from another view must not hide a loaded row from the selection or reading pane.
+  if (view.dismissed) return rows;
   if (view.folded.has(key)) {
     return rows.filter((row) => row.kind === "ask" && view.snoozing.has(row.ask.id));
   }
-  // The Dismissed view pages at the server: every row a page answered is drawn, and **Show
-  // more** reads the next 200 rather than revealing rows already here.
-  if (view.dismissed) return rows;
   return rows.slice(0, (view.pages.get(key) ?? 1) * INBOX_GROUP_PAGE);
 }
 

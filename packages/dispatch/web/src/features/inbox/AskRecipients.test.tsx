@@ -32,7 +32,7 @@ function agent(sessionId: string, title: string): Agent {
 
 test("AskRecipients folds its routing list at rest and still names the count", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -64,7 +64,7 @@ test("AskRecipients folds its routing list at rest and still names the count", a
     expect(await screen.findByRole("list", { name: "Followers" })).toBeTruthy();
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
   }
 });
@@ -402,7 +402,7 @@ test("offline, an Unsubscribe's hold through the read after its write ends at th
 // read is out, a count would be of the followers alone and grow once the read answers. An ask whose
 // owner has no subscribers to read counts at once.
 test("AskRecipients draws no Reaches count while the subscriber read is out, and counts at once with none to read", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const held = Promise.withResolvers<Subscriber[]>();
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
     () => held.promise
@@ -456,7 +456,7 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
     }
   } finally {
     held.resolve([]);
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
     getArtifactSubscribers.mockRestore();
   }
@@ -560,7 +560,7 @@ test("AskRecipients reads a project document's subscribers for a document-owned 
 
 test("AskRecipients never asks for subscribers unless the signed-in principal is a user", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -590,11 +590,11 @@ test("AskRecipients never asks for subscribers unless the signed-in principal is
     // has begun, the card's fetches have all started, and the one needing the `person` scope is
     // not among them.
     await user.click(toggle);
-    await waitFor(() => expect(listAgents).toHaveBeenCalled());
+    await waitFor(() => expect(listAgentStates).toHaveBeenCalled());
     expect(getIssueSubscribers).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
   }
 });
@@ -813,7 +813,12 @@ test("AskRecipients still counts a session route's session when its reach is unk
     ).toBe(routed);
     expect(within(row).getByText("via route")).toBeTruthy();
     expect(within(row).getByText("Route reach unknown")).toBeTruthy();
-    await waitFor(() => expect(page.queryClient.getQueryState(["agents"])?.status).toBe("error"));
+    await waitFor(() =>
+      expect(
+        page.queryClient.getQueryCache().find({ exact: false, queryKey: ["agent-states"] })?.state
+          .status
+      ).toBe("error")
+    );
     expect(within(row).getByRole("img", { name: "Running state unknown" })).toBeTruthy();
     expect(within(row).queryByRole("img", { name: "Not running" })).not.toBeInTheDocument();
     expect(within(row).queryByTestId("issue-route-unreachable")).not.toBeInTheDocument();

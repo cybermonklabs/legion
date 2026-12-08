@@ -1,10 +1,12 @@
-import type {
-  AskThreadPage,
-  AskThreadRow,
-  CommentThreadPage,
-  IdempotencyLandedCode,
-  InboxThreadKind,
-  MessageThreadPage,
+import {
+  type AgentInterruptNoAnswerCause,
+  AgentInterruptNoAnswerResponseSchema,
+  type AskThreadPage,
+  type AskThreadRow,
+  type CommentThreadPage,
+  type IdempotencyLandedCode,
+  type InboxThreadKind,
+  type MessageThreadPage,
 } from "@legion/contracts";
 import {
   AUTH_NO_IDENTITY,
@@ -144,6 +146,7 @@ export type ErrorCandidate = IDCandidate | DuplicateCandidate | TargetCandidate;
 interface ErrorPayload {
   code?: string;
   error?: string;
+  cause?: unknown;
   state?: UserIssueState;
   candidates?: readonly ErrorCandidate[];
   changes_reason?: string;
@@ -179,6 +182,9 @@ export class ApiError extends Error {
    *  apart (`next_step`): a page that names a next step of its own shows it after these words.
    *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
   readonly refusal: string | undefined;
+  /** The validated cause of a Stop's AGENT_NO_ANSWER refusal. Missing or unknown causes say
+   *  nothing about whether the session heard it. This is not Error.cause's exception chain. */
+  readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
 
   constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
     super(payload.error ?? `Dispatch request failed (${status})`);
@@ -192,6 +198,8 @@ export class ApiError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
+    const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
+    this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
   }
 }
 
@@ -619,6 +627,12 @@ export const AGENT_LIST_REFILLING = "The agent list is refilling. Try again in a
 // It is transient, so the shared retry policy keeps retrying it like any other 5xx.
 export function isAgentListRefilling(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "ENVOY_REFILLING";
+}
+
+export function isAgentHistoryNoAnswer(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 409 && error.code === "AGENT_HISTORY_NO_ANSWER"
+  );
 }
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
@@ -1624,8 +1638,33 @@ export class DispatchApiClient {
     return this.read("/api/v1/priorities/{id}/history", { id });
   }
 
-  getInbox(project?: string) {
-    return this.read("/api/v1/inbox", {}, { project });
+  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox page and its
+   *  drawer read it (`inboxQuery`) and no other surface does: a count reads the count reads
+   *  below. */
+  getInbox() {
+    return this.read("/api/v1/inbox", {});
+  }
+
+  /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the caller, by the rule
+   *  `waitingOnYou` applies to the Inbox's rows, and no ask row: the asks part of the Inbox
+   *  number (`useInboxCount`). Needs the `person` scope, like the Inbox itself. */
+  getAsksWaitingCount() {
+    return this.read("/api/v1/me/asks/waiting-count", {});
+  }
+
+  /** `GET /api/v1/projects/{key}/asks/waiting-count`: the same count over one project's asks,
+   *  which the project page's Blocked on you draws. A project that does not exist is 404
+   *  `PROJECT_NOT_FOUND`. Needs the `person` scope. */
+  getProjectAsksWaitingCount(key: string) {
+    return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
+  }
+
+  /** `GET /api/v1/me/asks/by-session`: for each session that wrote an ask the Inbox lists, its
+   *  asks waiting on the caller, its asks whose turn is the agent's and the keys of the issues
+   *  its asks are on, ordered by session id, and no ask row: what the Agents page and a machine
+   *  page count per session. Needs the `person` scope. */
+  getSessionAskCounts() {
+    return this.read("/api/v1/me/asks/by-session", {});
   }
 
   /** `PUT /api/v1/me/asks/{id}/snooze`: fold this inbox row away for the caller until
@@ -1649,8 +1688,24 @@ export class DispatchApiClient {
     return this.put("/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf }, bounds);
   }
 
+  /** `GET /api/v1/agents`: every session the Envoy listener lists, each with what the Agents page,
+   *  the machines' pages and the pickers draw. Only a reader of every session reads it, and only
+   *  while it is open (`useAgentRows` in `features/refs/agent-registry.ts`). */
   listAgents() {
     return this.read("/api/v1/agents", {});
+  }
+
+  /** `GET /api/v1/agents/states`: the state of each session `sessions` names and of the session
+   *  holding each role `roles` names, one `id=` and one `role=` per value, 1 to 100 values in
+   *  all, ordered by session id. A live session's `last_seen` is null, so a heartbeat changes no
+   *  answer. `features/refs/agent-registry.ts` asks it in chunks of the page's values. */
+  async listAgentStates(sessions: readonly string[], roles: readonly string[]) {
+    const page = await this.read(
+      "/api/v1/agents/states",
+      {},
+      { id: [...sessions], role: [...roles] }
+    );
+    return page.items ?? [];
   }
 
   /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its
@@ -1908,6 +1963,15 @@ export class DispatchApiClient {
       { session_id: sessionID },
       undefined,
       press
+    );
+  }
+
+  getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
+    return this.read(
+      "/api/v1/agents/{session_id}/stream/history",
+      { session_id: sessionID },
+      { before },
+      { signal }
     );
   }
 

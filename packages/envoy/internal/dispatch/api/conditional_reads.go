@@ -12,11 +12,9 @@ import (
 	"sync"
 )
 
-// Every /api/v2 read whose answer is JSON is a conditional GET (RFC 9110 §13.1.2): its answer
-// carries a strong ETag, and a read whose If-None-Match still names that tag is answered
-// 304 Not Modified with no body (§15.4.5). tagAnswers does this for every such route in one place,
-// mounted by routeHandler around each route apiRoute.tagsItsAnswers names, so a handler takes part
-// without computing a validator of its own.
+// Conditional GETs carry a strong ETag and answer a matching If-None-Match with a bodyless 304
+// (RFC 9110 §13.1.2, §15.4.5). The layer serves /api/v2 JSON reads and /api/v1 reads whose rows
+// opt in through routeShape.TaggedAtV1. Tagging changes headers, not the response bytes.
 //
 // The tag is the SHA-256 of the bytes the answer sends. A collision-resistant hash of a
 // representation's bytes is a strong validator (§8.8.1), and one layer that hashes what each route
@@ -30,10 +28,10 @@ import (
 // issue's event feed read theirs from metadata before they read their rows, so their 304 saves the
 // read as well; an issue's references and reference-targets hash their own answer once they have
 // read it, so theirs saves no read. On /api/v2 a file version's bytes and a document's Markdown
-// download carry a quoted tag of the stored hash, or of the Markdown, and the file name, and
-// answer their own 304 (versionETag); on /api/v1 a file version keeps its bare stored hash and
-// answers no 304 (serveFileVersion). The layer passes each of these through with its own tag: no
-// hash of the body replaces a validator a route chose.
+// download carry a quoted tag of the stored hash, or of the Markdown, the file name and the type
+// the answer sends, and answer their own 304 (versionETag); on /api/v1 a file version keeps its
+// bare stored hash and answers no 304 (serveFileVersion). The layer passes each of these through
+// with its own tag: no hash of the body replaces a validator a route chose.
 //
 // The layer sits outside compressAnswers, so the bytes it hashes are the bytes that go on the
 // wire: a gzip answer and a plain one of the same read carry different tags, as each content coding
@@ -60,13 +58,11 @@ import (
 // route sets none of its own.
 const taggedAnswerCacheControl = "private, no-cache"
 
-// tagsItsAnswers reports whether the conditional-read layer serves route (tagAnswers): every
-// /api/v2 GET whose row states no reason for its answer to carry no ETag (routeShape.NoETag), the
-// test hooks' /api/v2/_test mounts and the OfINFRA979 rows' /api/v2 mounts among them. It never
-// serves a /api/v1 mount, whose answers keep their own bytes and headers. The OpenAPI emitter reads
-// the same method to declare each such operation's 304 (responses).
+// tagsItsAnswers is shared by the mount and OpenAPI emitter so runtime conditional reads and
+// declared 304 responses agree. NoETag overrides either version's opt-in.
 func (route apiRoute) tagsItsAnswers() bool {
-	return route.Version == apiV2 && route.Method == http.MethodGet && route.Shape.NoETag == ""
+	return route.Method == http.MethodGet && route.Shape.NoETag == "" &&
+		(route.Version == apiV2 || route.Shape.TaggedAtV1 != "")
 }
 
 // ifNoneMatchMatches reports whether an If-None-Match field names tag, as RFC 9110 §13.1.2 reads
@@ -79,11 +75,8 @@ func (route apiRoute) tagsItsAnswers() bool {
 // it - an unquoted token, a `*` inside a list, an unterminated quote - matches nothing, and so does
 // an empty or absent field, and an empty tag.
 //
-// It is the one reading of the field for every /api/v2 route: the layer's tags
-// (taggingWriter.finish), a file version's and a document's Markdown download's
-// (versionNotModified), and the validators the five lists read for themselves (answerNotModified).
-// On /api/v1 those five lists keep the exact match against the first field line
-// (answerNotModified), and no other /api/v1 route reads the field.
+// Untagged /api/v1 reads keep their handler's exact match against the first field line
+// (answerNotModified) rather than adopting these matching rules.
 func ifNoneMatchMatches(values []string, tag string) bool {
 	if tag == "" {
 		return false

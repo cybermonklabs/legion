@@ -385,10 +385,10 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     );
     // The held Inbox response must not land until the browser has handled the hidden ask's
     // event. A fixed delay is a race under load, and the hidden ask shows nothing to wait on.
-    // Nor can an Inbox card or the sidebar's rows, which wait for the held first load: it is
-    // never cancelled. alice's own pin, written after the reply, makes the page read the pinned
-    // list again, which the sidebar reads beside the held Inbox. Event ids are delivered in
-    // order, so that read proves the frame before it was processed.
+    // Nor can an Inbox card, which waits for the held first load: it is never cancelled. alice's
+    // own pin, written after the reply, makes the page read the pinned list again, which the
+    // sidebar reads while the Inbox read is held. Event ids are delivered in order, so that read
+    // proves the frame before it was processed.
     const pinnedReadAgain = page.waitForRequest(pinnedRead);
     await putIssueState(visibleIssue.key, { pinned: true });
     await pinnedReadAgain;

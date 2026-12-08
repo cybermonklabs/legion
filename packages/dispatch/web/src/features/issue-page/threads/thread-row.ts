@@ -14,8 +14,8 @@ import type { ThreadRecord } from "./thread-records";
 
 /** How the view names an author. */
 export interface RowNames {
-  /** The page's name of an author on a row (`useRowNames`): a person as `useAgentText()` names
-   *  them, and an agent by its role's word. */
+  /** The page's name of an author on a row (`useRowNames`): a person as
+   *  `useAgentText(stableSource)` names them, and an agent by its role's word. */
   readonly author: (actor: Actor) => string;
   /** The key of the issue's project, whose Legion daemon's session is
    *  `legion-daemon:<PROJECT>`. */

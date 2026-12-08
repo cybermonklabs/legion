@@ -3,8 +3,9 @@ import { useMemo } from "react";
 import { advancesIssuesQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
 import { claimIsTakeable } from "../issue/ClaimChip";
 import { useAgentText } from "../refs/AgentName";
-import type { AgentRegistry } from "../refs/agent-registry";
+import { useAgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";
+import { claimHolders } from "./issue-filters";
 import { buildItems, type EpicAncestor, isEpic } from "./issues-table-model";
 
 /** How many parent reads the ancestry walk keeps in flight. A project that has been running a
@@ -87,13 +88,15 @@ export const listingName = (listing: IssueListing): string =>
  * set of missing parents changes — a parent that joins the listing, a row whose parent changes —
  * and on the whole-cache refresh after a reconnect. Until one of those happens, or the page is
  * reloaded, a closed parent renamed somewhere else keeps the title it was read with.
+ *
+ * `readsRegistry`: the Claimed by filter asks which claims have lapsed, so the registry read
+ * names the claim holder of every listed issue, drawn or not (`registry`).
  */
 export function useIssueTableItems(
   listing: IssueListing,
-  { wantsDone, registry }: { wantsDone: boolean; registry: AgentRegistry }
+  { readsRegistry, wantsDone }: { readsRegistry: boolean; wantsDone: boolean }
 ) {
   const queryClient = useQueryClient();
-  const text = useAgentText();
   // Scoped, the listing is the priority's own, which names no project: a priority belongs to
   // none, so the work under it is every project's. A listing its open read answers whole never
   // asks for this one (`answeredWhole`, which `IssuesTable` reads).
@@ -114,6 +117,9 @@ export function useIssueTableItems(
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
+  const text = useAgentText(all);
+  const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
+  const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
   const missingParents = useMemo(() => {
     const keys = new Set(all.map((issue) => issue.key));
     return [
@@ -181,5 +187,6 @@ export function useIssueTableItems(
     issues,
     listingError,
     missingParents,
+    registry,
   };
 }

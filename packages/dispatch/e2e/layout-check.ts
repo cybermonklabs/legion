@@ -9,7 +9,11 @@ import {
   measureLayout,
 } from "./layout-measure";
 import type { LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
-import { type InFlightRequests, trackDocumentRequests, waitForRouteSettled } from "./review-routes";
+import {
+  type RouteAnsweredRequests,
+  trackDocumentRequests,
+  waitForRouteSettled,
+} from "./review-routes";
 
 /** The fewest elements a page's own region (`[data-testid="main-content"]`) holds once it has
  *  drawn, unless the route names a floor of its own (`minElements`) with why. */
@@ -298,16 +302,51 @@ export async function loadRetryingNetworkChange(
   }
 }
 
-/** Loads `address` fresh and waits until `route` has settled, reading requests in flight from
- *  `inFlight`. The layout sheet is already in every document the page loads
+/** Puts the pointer on a point of the page that holds no link, chosen in the document drawn now,
+ *  and fails when no candidate point is free of one. A state is acted on with the pointer, which
+ *  would otherwise rest where it clicked through every later load and width: a reference link
+ *  drawn under it opens the hover card (`RefPreview.tsx`), whose prefetch the next load cuts off,
+ *  so the recording keeps an answer with no body, and the reading measures the card with the
+ *  page. It moves the pointer only at a load, so a state's reading keeps the pointer where the
+ *  state's own action left it. */
+async function parkPointer(page: Page): Promise<void> {
+  // One read of the document as drawn now is enough: the load before it has settled, and nothing
+  // moves a link under a corner or an edge until the next load or the state's own action.
+  const point = await page.evaluate(() => {
+    const width = document.documentElement.clientWidth;
+    const height = document.documentElement.clientHeight;
+    const candidates: readonly (readonly [number, number])[] = [
+      [0, 0],
+      [width - 1, 0],
+      [0, height - 1],
+      [width - 1, height - 1],
+      [Math.floor(width / 2), height - 1],
+      [Math.floor(width / 2), 0],
+    ];
+    for (const [x, y] of candidates) {
+      const element = document.elementFromPoint(x, y);
+      if (element === null || element.closest("a[href]") === null) return { x, y };
+    }
+    return undefined;
+  });
+  if (point === undefined) {
+    throw new Error("no corner or edge point of the page is free of a link to rest the pointer on");
+  }
+  await page.mouse.move(point.x, point.y);
+}
+
+/** Loads `address` fresh and waits until `route` has settled, reading the page's requests from
+ *  `requests`, with the pointer off every link of the document before the load and of the one
+ *  after it (`parkPointer`). The layout sheet is already in every document the page loads
  *  (`installLayoutSheet`), so a document the page replaces on its own after the load has it too,
  *  and the settle wait follows the page to that document. */
 async function loadSettled(
   page: Page,
   route: LayoutRoute,
   address: string,
-  inFlight: InFlightRequests
+  requests: RouteAnsweredRequests
 ): Promise<void> {
+  await parkPointer(page);
   await loadRetryingNetworkChange(
     () => page.goto(address),
     async () =>
@@ -316,7 +355,8 @@ async function loadSettled(
         .at(-1)
         ?.failure()?.errorText
   );
-  await waitForRouteSettled(page, route, inFlight);
+  await waitForRouteSettled(page, route, requests);
+  await parkPointer(page);
 }
 
 /** Reads the settled page: the pinned faces loaded in the document that is current now, then
@@ -354,7 +394,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   await installLayoutSheet(page);
   // The page answers from routes, so its settle wait reads requests by the document that sent
   // them (`trackDocumentRequests` says why), from before the first load.
-  const inFlight = await trackDocumentRequests(page);
+  const requests = await trackDocumentRequests(page);
   // A minute after the seed, held there: a relative time ("just now", "2 minutes ago", "3 weeks
   // ago") widens its column with the gap between the seed and the read, which moves with the
   // run's pace on the stack and with the recording's age in a replay. `setFixedTime` keeps the
@@ -364,8 +404,10 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   const minElements = route.minElements?.count;
   const failures: LayoutFailure[] = [];
   for (const width of LAYOUT_WIDTHS) {
+    // This reading starts at a new width. Do not resize under the pointer left by the last click.
+    await page.mouse.move(0, 0);
     await page.setViewportSize({ height: HEIGHT, width });
-    await loadSettled(page, route, address, inFlight);
+    await loadSettled(page, route, address, requests);
     const plain = { route: route.name, width };
     failures.push(
       ...judgeReading(plain, await measureSettledPage(page), {
@@ -374,9 +416,9 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       })
     );
     for (const state of route.states ?? []) {
-      await loadSettled(page, route, address, inFlight);
+      await loadSettled(page, route, address, requests);
       await state.act(page, seed);
-      await waitForRouteSettled(page, route, inFlight);
+      await waitForRouteSettled(page, route, requests);
       const acted = { route: route.name, state: state.name, width };
       failures.push(
         ...judgeReading(acted, await measureSettledPage(page), {

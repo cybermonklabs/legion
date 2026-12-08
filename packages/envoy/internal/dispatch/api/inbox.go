@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -64,6 +66,8 @@ type inboxAsk struct {
 	ResolvedPriority *int                `json:"resolved_priority"`
 	PriorityFrom     *string             `json:"priority_from"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
+	// A project document's ask has no issue and no gate.
+	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
 	// It is surfaced, never filtered: the row stays in everyone's inbox including its snoozer's,
 	// who folds it away while this moment is still ahead and sees it again once it passes.
@@ -98,7 +102,8 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 // empty. loadInbox reads it twice, as its own filter and as the filter of `subjects`, the issues
 // its priority walk climbs from, so the walk climbs from the issue of every ask the read can list:
 // a change of which asks the Inbox lists moves the walk with it, and no listed ask reads a
-// resolved priority of null for want of a climb.
+// resolved priority of null for want of a climb. The count reads take it as the filter of their one
+// statement (inboxCountRowsStatement, api/inbox_counts.go), so they count the asks this read lists.
 var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
@@ -230,11 +235,24 @@ func (s *server) loadInbox(ctx context.Context, caller model.Actor, project, ass
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
+	var issueKeys []string
 	for index := range asks {
 		askPointers[index] = &asks[index].Ask
 		askIDs[index] = asks[index].ID
+		if issue := asks[index].Issue; issue != nil {
+			issueKeys = append(issueKeys, issue.Key)
+		}
 	}
-	if err := loadAskDetails(ctx, s.deps.Store.Pool, caller, askPointers); err != nil {
+	// Read gates for the same issues the Inbox listed, in its ask-details batch.
+	batch := &pgx.Batch{}
+	applyAskDetails := queueAskDetails(ctx, batch, caller, askPointers)
+	gates := queueApprovalGates(ctx, batch, issueKeys)
+	if batch.Len() != 0 {
+		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+			return nil, err
+		}
+	}
+	if err := applyAskDetails(); err != nil {
 		return nil, err
 	}
 	// The Inbox's asks and the threads under them are one read of the stored trees: each row
@@ -245,6 +263,9 @@ func (s *server) loadInbox(ctx context.Context, caller model.Actor, project, ass
 		return nil, err
 	}
 	for index := range asks {
+		if issue := asks[index].Issue; issue != nil {
+			asks[index].ApprovalGate = gates[issue.Key]
+		}
 		asks[index].Thread = threads[asks[index].ID]
 		// The row's shape is taken once the ask is final: attachAskReadFields has just written
 		// the part ids of its options and of its answer into the row these fields stand in

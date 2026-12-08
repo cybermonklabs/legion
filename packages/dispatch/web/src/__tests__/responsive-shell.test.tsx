@@ -5,9 +5,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, InboxRow, IssueDetails, UserAgentState } from "../api/types";
+import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { jump, onFakeClock } from "./fake-clock";
+import { statesOf } from "./registry-states";
 import { answerAgentStates } from "./send-answers";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
@@ -88,14 +89,14 @@ const issue: IssueDetails = {
 };
 
 const originalApi = {
-  getAsk: api.getAsk,
+  getAsksWaitingCount: api.getAsksWaitingCount,
   getCredentialPending: api.getCredentialPending,
-  getInbox: api.getInbox,
   getIssue: api.getIssue,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
+  listAgentStates: api.listAgentStates,
   listAgents: api.listAgents,
   listComments: api.listComments,
   listIssueAsks: api.listIssueAsks,
@@ -121,9 +122,13 @@ function setViewport(width: number): void {
     }) as MediaQueryList) as typeof window.matchMedia;
 }
 
+/** The shell at `width`, at `at`, signed in as alice: `waiting` is what the count of the asks
+ *  waiting on her answers, `unreadThreads` the threads she has not read, and `listedAgents` the
+ *  sessions Dispatch lists. The Inbox is not answered: a read of it reaches the network, which
+ *  fails the row. */
 function renderShellAt(
   width: number,
-  inbox: InboxRow[] = [],
+  waiting = 0,
   unreadThreads = 0,
   listedAgents: Agent[] = [],
   at = "/issues/CORE-1/children"
@@ -178,7 +183,7 @@ function renderShellAt(
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = async () => issue;
-  api.getInbox = async () => inbox;
+  api.getAsksWaitingCount = async () => ({ count: waiting });
   api.listProjects = async () => [
     {
       created_at: "2026-09-10T00:00:00Z",
@@ -192,19 +197,10 @@ function renderShellAt(
   api.listIssueAsks = async () => [];
   api.listComments = async () => [];
   api.listAgents = async () => listedAgents;
+  api.listAgentStates = statesOf(() => listedAgents);
   // The issue page under the shell reads these of its own; no test here asserts them.
   api.getIssueSubscribers = async () => [];
   api.listProjectArchitectureSources = async () => [];
-  // Each ask card refreshes its own thread; the row the Inbox listed carries the one Dispatch
-  // would answer with.
-  api.getAsk = async (id) => {
-    const row = inbox.find((ask) => ask.id === id);
-    if (row === undefined) {
-      throw new Error(`the Inbox lists no ask ${id}`);
-    }
-    const { thread, ...ask } = row;
-    return { ...thread, ask };
-  };
 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -254,97 +250,16 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
-test("compact top bar shows only asks waiting on the viewer", async () => {
-  renderShellAt(800, [
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "session-1", kind: "session" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-waiting",
-      // The badge counts the questions waiting on the reader, which is what the server answers
-      // in `waiting_on_person`; the shell signs in as `alice`.
-      issue: { assignee: "alice", key: "CORE-1", title: "Responsive shell" },
-      issue_key: "CORE-1",
-      last_reply: null,
-      waiting_on_person: "alice",
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      question: "Choose a direction",
-      state: "open",
-      waiting_on: "human",
-      urgency: "med",
-    },
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "session-2", kind: "session" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-answered",
-      issue_key: "CORE-1",
-      kind: "question",
-      last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-10T01:00:00Z" },
-      multiple: false,
-      opened_event_id: 2,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      question: "Clarify this",
-      state: "open",
-      waiting_on: "agent",
-      urgency: "med",
-    },
-  ]);
 
-  // One number now: the asks waiting on the reader and the threads they have not read.
+test("compact top bar draws the count read's number", async () => {
+  renderShellAt(800, 1);
+
   expect(await screen.findByText("Inbox 1")).not.toBeNull();
 });
 
 test("the compact header's one Inbox link counts the unread threads too and opens the Inbox", async () => {
   api.getMyAgentState = async () => ({ planner: { unread_replies: 1 } });
-  renderShellAt(800, [], 2);
+  renderShellAt(800, 0, 2);
 
   const inbox = await screen.findByRole("link", { name: "Inbox 2" });
   expect(inbox).toHaveAttribute("href", "/");
@@ -353,7 +268,7 @@ test("the compact header's one Inbox link counts the unread threads too and open
 });
 
 test("the compact header's Inbox link is plain while nothing waits and nothing is unread", async () => {
-  renderShellAt(800, [], 0);
+  renderShellAt(800, 0, 0);
 
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeNull()
@@ -466,7 +381,7 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
   api.getMyAgentState = async () => ({
     "planner-session": { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 },
   });
-  renderShellAt(800, [], 0, [agent("planner-session", "Planner")]);
+  renderShellAt(800, 0, 0, [agent("planner-session", "Planner")]);
 
   await user.click(await screen.findByRole("button", { name: "Open navigation" }));
   const sheet = await screen.findByRole("dialog", { name: "Navigation" });
@@ -484,7 +399,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   api.listAgentMessages = async () => [];
   renderShellAt(
     390,
-    [],
+    0,
     0,
     [agent("planner-session", "Planner"), agent("reviewer-session", "Reviewer")],
     "/agents/planner-session/live?beside=reviewer-session"
@@ -520,7 +435,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
 
 test("the desktop collapse control paints a rail and reserves its own gutter", async () => {
   const user = userEvent.setup();
-  renderShellAt(1440, [], 0, [], "/agents/workspace");
+  renderShellAt(1440, 0, 0, [], "/agents/workspace");
   const expanded = await screen.findByTestId("open-agents-column");
   expect(expanded).toHaveStyle({ width: "240px" });
   await user.click(within(expanded).getByRole("button", { name: "Collapse open agents" }));

@@ -18,7 +18,6 @@ import {
 } from "./agent-name";
 import { setLiveSessions, setSessionLive } from "./agents";
 import { askCard } from "./inbox-pane";
-import { LANDING_PATH } from "./landing";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -131,7 +130,9 @@ test("the live link opens that agent's conversation, running or not", async ({ b
   }
 });
 
-test("the page reads the agent list once, asks nothing per agent, and shows a rename and a stop without a reload", async ({
+// SLOW(>=2s): the seed's session writes, the Conversation loaded, and two polls moved on the
+// page's clock.
+test("the page reads its agents' states together, asks nothing per agent, and shows a rename and a stop without a reload", async ({
   browser,
 }) => {
   // The open page learns of a rename and then of a stop only from the shell's 15 s registry
@@ -141,20 +142,17 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    // The registry read, by whichever request carries it. On a cold page that request is the
-    // landing: its one answer carries the agent registry beside the rest of the shell and seeds
-    // it under the key every surface reads it by (`web/src/api/queries.ts`, `seedShell`), so
-    // the page asks `/agents` not at all until the shell's poll asks for a fresh one. Either is
-    // one read of the list, which is what "once" counts here, and a page that sent both would
-    // count two and fail.
-    const registryReads: string[] = [];
+    const statesReads: URL[] = [];
+    const listReads: string[] = [];
     const perAgentReads: string[] = [];
     page.on("request", (request) => {
-      const path = new URL(request.url()).pathname;
-      if (path === "/api/v1/agents" || path === LANDING_PATH) {
-        registryReads.push(path);
-      } else if (path.startsWith("/api/v1/agents/")) {
-        perAgentReads.push(path);
+      const url = new URL(request.url());
+      if (url.pathname === "/api/v1/agents/states") {
+        statesReads.push(url);
+      } else if (url.pathname === "/api/v1/agents") {
+        listReads.push(url.pathname);
+      } else if (url.pathname.startsWith("/api/v1/agents/")) {
+        perAgentReads.push(url.pathname);
       }
     });
     await page.goto(`/issues/${seeded.runIssue}/conversation`);
@@ -165,7 +163,10 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
       "not-running"
     );
     await expect(agentIn(messageTurn(page, seeded.untitledMessage), untitledId)).toBeVisible();
-    expect(registryReads).toHaveLength(1);
+    await expect
+      .poll(() => statesReads.at(-1)?.searchParams.getAll("id").sort())
+      .toEqual([runId, stopId, untitledId].sort());
+    expect(listReads).toEqual([]);
     expect(perAgentReads).toEqual([]);
 
     // The listener renames the running agent, then drops it: the open page follows both. The page
@@ -185,6 +186,7 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
     await page.clock.runFor(1);
     await expect(claim).toHaveAttribute("data-agent-state", "not-running");
     await expect(claim.getByRole("img", { exact: true, name: "Not running" })).toBeVisible();
+    expect(listReads).toEqual([]);
     expect(perAgentReads).toEqual([]);
   } finally {
     await alice.close();

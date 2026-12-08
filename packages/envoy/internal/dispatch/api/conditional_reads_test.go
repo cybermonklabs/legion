@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -22,22 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
-// conditional_reads_test.go exercises the conditional-read layer (conditional_reads.go): every
-// /api/v2 GET whose answer is JSON carries a strong ETag of the bytes it sends and answers 304 to
-// it, a route that makes its own validator keeps it, a row that names NoETag carries none,
-// If-None-Match is read as RFC 9110 §13.1.2 reads it, and the version read answers a quoted tag
-// and a 304 for each form whose bytes it sends itself. The route tour's subtest conditional-reads
-// reads every route the tour walks through requireConditionalReads.
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two rows marked OfINFRA979 that carry an
-// ETag, and TestTheFourINFRA979ReadsOfR3CarryNoETag the four that carry none: the tour leaves
-// those rows out. No test of this file reads the test hooks' /api/v2/_test GET mounts, which the
-// layer serves as it serves every other /api/v2 GET.
+// Conditional-read tests cover byte-based validators, content codings, handler-owned validators
+// and the routes that opt out of tagging. Shared assertions also serve the route tour and the
+// focused /api/v1 tests.
 
-// routeCacheControls are the /api/v2 GET routes whose JSON answer carries a Cache-Control its
-// handler sets, each with that value, which the layer keeps rather than its own
-// (revalidateEachUse). They are the routes a search of the package's non-test files for
-// Cache-Control finds: the others it finds set it on a file's bytes, a Markdown download, an event
-// stream or a /api/v1 answer alone. Every other tagged answer carries taggedAnswerCacheControl.
+// routeCacheControls holds handler-owned cache policies that the layer must preserve instead of
+// taggedAnswerCacheControl.
 var routeCacheControls = map[string]string{
 	// getProjectController: a project's controller binding, which no cache may keep.
 	"GET /api/v2/projects/{key}/controller": "private, no-store",
@@ -60,11 +49,11 @@ var routesWithTheirOwnValidator = map[string]bool{
 type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder
 
 // requireConditionalReads reads route four times through read and holds the answers to the
-// conditional-read rules of a /api/v2 GET: read 1 plain, read 2 under gzip, read 3 plain naming
-// read 1's tag, read 4 under gzip naming read 2's. It logs one line naming the route, whether its
-// row names NoETag and each read's status, so a run shows which routes it read, and it reports
-// whether read 1 answered JSON, the one kind of answer the layer tags: any other passes as its
-// handler wrote it, and nothing more is asked of it.
+// conditional-read rules of a GET the layer serves, at /api/v2 or at /api/v1: read 1 plain, read 2
+// under gzip, read 3 plain naming read 1's tag, read 4 under gzip naming read 2's. It logs one line
+// naming the route, whether its row names NoETag and each read's status, so a run shows which
+// routes it read, and it reports whether read 1 answered JSON, the one kind of answer the layer
+// tags: any other passes as its handler wrote it, and nothing more is asked of it.
 func requireConditionalReads(t *testing.T, route apiRoute, read conditionalRead) bool {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
@@ -395,46 +384,6 @@ func TestEachContentCodingHasItsOwnTag(t *testing.T) {
 		if answer.Code != read.want || answer.Header().Get("ETag") != read.wantTag {
 			t.Errorf("GET %s %s answered %d with ETag %q, want %d with %s", target, read.name, answer.Code,
 				answer.Header().Get("ETag"), read.want, read.wantTag)
-		}
-	}
-}
-
-// v1IssueReadHeaders are the names of the headers GET /api/v1/issues/{key} answers, the Link that
-// names the route's /api/v2 successor (v1_successor.go) among them: the conditional-read layer
-// never wraps a /api/v1 mount (apiRoute.tagsItsAnswers).
-var v1IssueReadHeaders = []string{"Content-Type", "Link", "Vary", "X-Content-Type-Options"}
-
-// TestAV1ReadAnswersAsItDidBefore holds that /api/v1 answers stay outside the conditional-read
-// layer: the issue read carries no ETag, no Cache-Control and only v1IssueReadHeaders, and a read
-// that names any tag, the /api/v2 read's of the same issue among them, is answered the same bytes
-// whole.
-func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	key := issueWithComments(t, handler, "VONE", 1)
-	// The spec's settlement writes after the create answers, and would move the answer between
-	// two reads.
-	awaitSettledDocuments(t, database)
-	target := "/api/v1/issues/" + key
-	first := listRead(t, handler, target, listReadOptions{})
-	if first.Code != http.StatusOK {
-		t.Fatalf("GET %s answered %d %s, want 200", target, first.Code, first.Body.String())
-	}
-	for _, name := range []string{"ETag", "Cache-Control"} {
-		if got := first.Header().Values(name); len(got) > 0 {
-			t.Errorf("GET %s carries %s %q, want none", target, name, got)
-		}
-	}
-	if got := slices.Sorted(maps.Keys(first.Header())); !slices.Equal(got, v1IssueReadHeaders) {
-		t.Errorf("GET %s answers the headers %q, want %q as before", target, got, v1IssueReadHeaders)
-	}
-
-	v2Tag := listETagOf(t, listRead(t, handler, "/api/v2/issues/"+key, listReadOptions{}), "GET /api/v2/issues/"+key)
-	for _, tag := range []string{"*", v2Tag} {
-		again := listRead(t, handler, target, listReadOptions{etag: tag})
-		if again.Code != http.StatusOK || !bytes.Equal(again.Body.Bytes(), first.Body.Bytes()) {
-			t.Errorf("GET %s naming If-None-Match: %s answered %d with %d bytes, want 200 with the %d bytes it answered without",
-				target, tag, again.Code, again.Body.Len(), first.Body.Len())
 		}
 	}
 }

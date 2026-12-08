@@ -529,11 +529,11 @@ func inboxColumnPick(bands []inboxBand, folded map[string]bool, dismissed bool, 
 }
 
 // inboxInSight answers the first row the reader can see in bands, and whether item is one they
-// can see: the first page of every band they have not folded - every row of the Dismissed view,
-// which pages at the server - with opened drawn open whatever folded says.
+// can see: the first page of every band they have not folded, with opened drawn open whatever
+// folded says. The Dismissed view pages at the server and ignores stored folds.
 func inboxInSight(bands []inboxBand, folded map[string]bool, opened string, dismissed bool, item string) (first string, seen bool) {
 	for _, band := range bands {
-		if folded[band.key] && band.key != opened {
+		if !dismissed && folded[band.key] && band.key != opened {
 			continue
 		}
 		drawn := band.rows

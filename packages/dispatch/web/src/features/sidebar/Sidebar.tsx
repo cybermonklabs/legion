@@ -3,7 +3,6 @@ import { type ReactNode, useContext, useState, useSyncExternalStore } from "reac
 import { Link, useLocation } from "react-router-dom";
 
 import {
-  inboxQuery,
   pinnedIssuesQuery,
   prioritySummaryQuery,
   projectsQuery,
@@ -31,7 +30,7 @@ import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";
 import { InboxCountBadge } from "../inbox/InboxCountBadge";
-import { useInboxCount } from "../inbox/useInboxCount";
+import { useDrawnInboxCount } from "../inbox/useInboxCount";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -67,7 +66,7 @@ function PinnedAgentRow({
   sessionId: string;
   unread: number;
 }): ReactNode {
-  const name = useAgentText().sessionText(sessionId, undefined);
+  const name = useAgentText(sessionId).sessionText(sessionId, undefined);
   return (
     <li
       aria-current={selected ? "page" : undefined}
@@ -161,6 +160,26 @@ function RailRow({
   );
 }
 
+/** The rail's Inbox link, with one number on it composed in one place (`useInboxCount.ts`): the
+ *  work waiting on the reader plus the threads they have not read, which the Inbox lists beside
+ *  those asks. It reads the number itself, so a fetch of it draws the link again and not the
+ *  rail. */
+function RailInboxLink({ onNavigate }: { onNavigate: (() => void) | undefined }): ReactNode {
+  const { count, pending } = useDrawnInboxCount();
+  return (
+    <Link
+      className={`mt-1 flex flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+      data-inbox-count-pending={pending || undefined}
+      onClick={onNavigate}
+      to="/"
+    >
+      <span>Inbox</span>
+      {/* No number while a read the count adds up has not answered (`useInboxCount`). */}
+      <InboxCountBadge count={count ?? 0} />
+    </Link>
+  );
+}
+
 /**
  * The navigation, in the sidebar or the phone's drawer. Its groups, top to bottom, each a section
  * of its own: the hide control; Inbox (the Inbox link with its count, then Peek, on one line);
@@ -183,7 +202,10 @@ export function Sidebar({
   user: AuthenticatedUser;
 }): ReactNode {
   const location = useLocation();
-  const inbox = useQuery(inboxQuery());
+  // The navigation waits on its own two lists alone. The Inbox number is a sum of count reads,
+  // which the Inbox link reads itself (`RailInboxLink`) and draws once they answer, and no gate
+  // below waits on it: a count read that fails, as one from a server built before it answers
+  // 404, hides no navigation.
   const pinned = useQuery(pinnedIssuesQuery());
   const projects = useQuery(projectsQuery());
   // The number beside Priorities (INFRA-2947, R8): the two faults added - the work in flight
@@ -197,10 +219,6 @@ export function Sidebar({
     prioritySummary === undefined || (prioritySummary.empty ?? "") !== ""
       ? undefined
       : prioritySummary.work_under_no_priority.count + prioritySummary.priority_work_parked.count;
-  // One number on Inbox, composed in one place (`useInboxCount.ts`): the work waiting on
-  // the reader plus the threads they have not read, which the Inbox lists beside those asks now.
-  // None until every read it adds up has answered, so the link is drawn without it meanwhile.
-  const inboxCount = useInboxCount();
   const agentState = useQuery(userAgentStateQuery()).data;
   const unreadReplies = totalUnreadReplies(agentState);
   const pinnedAgents = usePinnedAgents();
@@ -233,15 +251,20 @@ export function Sidebar({
       </button>
     );
 
-  if (inbox.isPending || pinned.isPending || projects.isPending) {
+  if (pinned.isPending || projects.isPending) {
     return (
       <>
         {hideControl}
-        <p className={`mt-8 text-sm ${railMutedText}`}>Loading navigation…</p>
+        {/* Marked as the Inbox link is while its number is still to come: the rail draws that
+            link, and the number in it, only once these reads have answered, so until then the
+            number is not on the page, whichever of them is still out. */}
+        <p className={`mt-8 text-sm ${railMutedText}`} data-inbox-count-pending="">
+          Loading navigation…
+        </p>
       </>
     );
   }
-  if (inbox.isError || pinned.isError || projects.isError) {
+  if (pinned.isError || projects.isError) {
     return (
       <>
         {hideControl}
@@ -255,15 +278,7 @@ export function Sidebar({
       {hideControl}
       <nav aria-label="Navigation" className="mt-8 space-y-5">
         <section className="flex items-center gap-1">
-          <Link
-            className={`mt-1 flex flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
-            onClick={onNavigate}
-            to="/"
-          >
-            <span>Inbox</span>
-            {/* No number while a read the count adds up has not answered (`useInboxCount`). */}
-            <InboxCountBadge count={inboxCount ?? 0} />
-          </Link>
+          <RailInboxLink onNavigate={onNavigate} />
           {/* The Inbox page is the Inbox already, so there is nothing to peek at from it. */}
           {onOpenInboxDrawer === undefined || routeIsInbox(location.pathname) ? null : (
             <button

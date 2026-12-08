@@ -32,8 +32,8 @@ import { asUser } from "./users";
  * moves is that person. The default write reads again every list holding a question it decides
  * (`inboxRowsDecidedByDefault`, `web/src/api/event-refresh.ts`), and the two people it names
  * (`thread_logins`) their whole Inbox; the assignee write reads again every list holding a row
- * of the issue (`inboxRowsOf`). `e2e/refetch-budget.e2e.ts` holds a third reader to what each
- * write costs her.
+ * of the issue (`inboxRowsOf`). `e2e/refetch-budget.e2e.ts` holds the reader of an issue page,
+ * whose Inbox number reads a count and no list, to what each write costs her.
  *
  * The second row holds the issue page and the document page to the same move: each draws the
  * question's Asked-of badge from its own ask list, which the default write reads again when it

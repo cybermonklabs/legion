@@ -6,6 +6,7 @@ import type { AskPalette } from "../ask-body/ask-text";
 import { answerAsk, createReply, declineAsk, getAskThread } from "../ask-body/ask-writes";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { authorText } from "../issue-page/page-structure";
+import { CachedNaming } from "../refs/agent-registry";
 import { rowText, textMarks } from "./row-text";
 
 /** An ask Dashboard answers in place, by the ask body: a question or an approval request of the
@@ -38,18 +39,23 @@ export function DashboardAskBody({
     // block and not `contents`, so a host that spaces its children by their margins
     // (`AskThreadItem`'s `space-y-2`) still spaces the body.
     <div {...authorText}>
-      <AskBody
-        agentNames="cache"
-        ask={ask}
-        decline={declineAsk}
-        documentLink
-        form={form}
-        frame="card"
-        marks={textMarks}
-        palette={palette}
-        renderText={rowText}
-        urgencyWord
-      />
+      {/* The body's names come from the cache, so they count as no live reader of the agents
+          poll (`CachedNaming`) wherever it is drawn: Threads' opened record draws it outside
+          Dashboard's tab, whose own provider covers only the tab. */}
+      <CachedNaming.Provider value={true}>
+        <AskBody
+          agentNames="cache"
+          ask={ask}
+          decline={declineAsk}
+          documentLink
+          form={form}
+          frame="card"
+          marks={textMarks}
+          palette={palette}
+          renderText={rowText}
+          urgencyWord
+        />
+      </CachedNaming.Provider>
     </div>
   );
 }

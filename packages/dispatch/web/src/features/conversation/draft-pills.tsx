@@ -9,6 +9,7 @@ import {
   referencePillBorder,
   surfaceRecessedBg,
 } from "../../theme/classes";
+import { DraftNaming } from "../refs/agent-registry";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";
@@ -174,14 +175,18 @@ function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
   );
 }
 
-/** The draft's pills (`useDraftPills`), or nothing where it names nothing a pill opens. */
+/** The draft's pills (`useDraftPills`), or nothing where it names nothing a pill opens. The
+ *  sessions and roles they draw are a draft's (`DraftNaming`): each is held in the page's set only
+ *  while its pill is drawn, so a reference the writer edits away leaves nothing behind. */
 export function DraftPills({ pills }: { pills: readonly ReferencePill[] }): ReactNode {
   if (pills.length === 0) return null;
   return (
-    <section aria-label="References" className="flex flex-wrap gap-2">
-      {pills.map((pill) => (
-        <DraftReferencePill key={pill.reference} pill={pill} />
-      ))}
-    </section>
+    <DraftNaming.Provider value={JSON.stringify(pills.map((pill) => pill.reference))}>
+      <section aria-label="References" className="flex flex-wrap gap-2">
+        {pills.map((pill) => (
+          <DraftReferencePill key={pill.reference} pill={pill} />
+        ))}
+      </section>
+    </DraftNaming.Provider>
   );
 }

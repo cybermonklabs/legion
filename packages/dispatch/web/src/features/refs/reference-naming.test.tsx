@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -275,12 +275,9 @@ const stalled: Agent = {
   title: "Watcher",
 };
 
-/** A query client holding the registry's answer - the renamed session, the session that holds
- *  the reviewer role and the unresponsive one that holds the watcher role - and the people
- *  Dispatch knows, of whom dana is one and nobody is not. */
 function clientWithParties(): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], [renamed, reviewing, stalled]);
+  listening([renamed, reviewing, stalled]);
   client.setQueryData(["users"], [{ login: "dana@example.test" }]);
   return client;
 }
@@ -612,7 +609,19 @@ afterEach(() => {
   for (const spy of spies.splice(0)) {
     spy.mockRestore();
   }
+  listener?.mockRestore();
+  listener = undefined;
 });
+
+const listed: Agent[] = [];
+let listener: { mockRestore(): void } | undefined;
+
+function listening(agents: readonly Agent[]): void {
+  listed.splice(0, listed.length, ...agents);
+  listener ??= spyOn(api, "listAgentStates").mockImplementation((sessions, roles) =>
+    statesOf(listed)(sessions, roles)
+  );
+}
 
 const ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 const ASK = `dispatch://CORE-1/ask/${ASK_ID}`;
@@ -770,15 +779,12 @@ test("a stopped role the record's issue's collaborators record reads as its toke
 test("a role whose recorded session runs on without it reads as its token, linked", async () => {
   answerCollaborators();
   const client = clientWithParties();
-  client.setQueryData(
-    ["agents"],
-    [
-      renamed,
-      reviewing,
-      stalled,
-      { ...renamed, roles: [], session_id: "old-implementer", title: "Old implementer" },
-    ]
-  );
+  listening([
+    renamed,
+    reviewing,
+    stalled,
+    { ...renamed, roles: [], session_id: "old-implementer", title: "Old implementer" },
+  ]);
   const view = draw(
     <MarkdownBody markdown={`Ask dispatch://role/${STOPPED_ROLE}.`} source={COMMENT} />,
     client
@@ -962,7 +968,7 @@ test("a reader with no facts for a form projects it as written", async () => {
 // is the words its writer wrote, linked in the painted line and written out in the projection.
 test("a known session with no title, written as its bare address, projects as written", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], [{ ...renamed, title: "" }]);
+  listening([{ ...renamed, title: "" }]);
   const markdown = `Ask dispatch://agent/${SESSION} now.`;
   const view = draw(
     <>
@@ -1091,7 +1097,7 @@ test("a mention whose sign is written escaped reads as the party's current name"
 // the link to the session, and in the projection alike.
 test("a mention of a known session with no title reads as @ and its short form", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], [{ ...renamed, title: "" }]);
+  listening([{ ...renamed, title: "" }]);
   const markdown = `Ask [@Alice](dispatch://agent/${SESSION}) now.`;
   const short = shortForm({ kind: "agent-session", session: SESSION });
   const view = draw(

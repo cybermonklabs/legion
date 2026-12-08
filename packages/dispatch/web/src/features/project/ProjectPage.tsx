@@ -5,12 +5,12 @@ import { Link, useNavigate } from "react-router-dom";
 
 import {
   projectArchitectureSourcesQuery,
-  projectInboxQuery,
+  projectAsksWaitingCountQuery,
   projectsQuery,
-  whoAmIQuery,
 } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
+import { useIsHuman } from "../../hooks/useIsHuman";
 import { AddressRedirect, usePageAddress } from "../../lib/page-address";
 import {
   surfaceMutedStrongBg,
@@ -75,13 +75,11 @@ export function ProjectPage(): ReactNode {
   );
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
-  const inbox = useQuery({
-    ...projectInboxQuery(projectKey ?? ""),
-    enabled: projectKey !== undefined,
-  });
-  // Whose questions the pill counts, read as every other surface that counts work waiting on
-  // the reader reads it.
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const human = useIsHuman();
+  const blockedOnYou = useQuery({
+    ...projectAsksWaitingCountQuery(projectKey ?? ""),
+    enabled: human && projectKey !== undefined,
+  }).data;
   const projects = useQuery(projectsQuery());
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
   // Whether the project has an architecture source decides where the bare project path opens
@@ -190,7 +188,7 @@ export function ProjectPage(): ReactNode {
         {/* The reader's own questions on this project, and no credential request: the pending
             list is global (a request belongs to no project), so counting one here would make
             this project's number partly about another page. */}
-        <BlockedOnYou asks={inbox.data ?? []} className="shrink-0 md:order-last" viewer={viewer} />
+        <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
           <Tabs

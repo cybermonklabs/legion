@@ -1188,7 +1188,10 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.search("astrolabe");
   await api.createIssue({ project: "CORE", title: "Ship it" }, keyed("write-1"));
   await api.getIssue("CORE-1");
-  await api.getInbox("CORE");
+  await api.getInbox();
+  await api.getAsksWaitingCount();
+  await api.getProjectAsksWaitingCount("CORE");
+  await api.getSessionAskCounts();
   await api.createAsk("CORE-1", { question: "Ship?" }, keyed("write-2"));
   await api.listIssueAsks("CORE-1");
   await api.listIssueAskThreads("CORE-1");
@@ -1217,6 +1220,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listAgentMessages("planner-session");
   await api.listArtifacts("CORE-1");
   await api.listAgents();
+  await api.listAgentStates(["planner-session", "reviewer-session"], ["implementer"]);
   await api.uploadArtifact(
     { issue: "CORE-1" },
     {
@@ -1262,7 +1266,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/search?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
-    ["GET", "/api/v1/inbox?project=CORE"],
+    ["GET", "/api/v1/inbox"],
+    ["GET", "/api/v1/me/asks/waiting-count"],
+    ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
+    ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
@@ -1282,6 +1289,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/agents/planner-session/messages"],
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/agents"],
+    ["GET", "/api/v1/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],
@@ -1299,6 +1307,35 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/github/rest/repos/acme/dispatch"],
     ["GET", "/api/v1/settings/delivery"],
     ["PUT", "/api/v1/settings/delivery"],
+  ]);
+});
+
+test("listAgentStates names each session and role in a parameter of its own and answers the page's rows", async () => {
+  const row = {
+    capabilities: ["steer"],
+    dir: "/work/legion",
+    host: "devbox",
+    last_seen: null,
+    machine_id: "devbox",
+    roles: ["implementer"],
+    session_id: "planner-session",
+    state: "live" as const,
+    title: "Planner",
+  };
+  const stub = stubFetch((request) =>
+    request.path.includes("role=")
+      ? Response.json({ items: [row], limit: 100, offset: 0, total: 1 })
+      : Response.json({ items: null, limit: 100, offset: 0, total: 0 })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listAgentStates(["planner-session", "gone-session"], ["implementer"])).toEqual([
+    row,
+  ]);
+  expect(await api.listAgentStates(["gone-session"], [])).toEqual([]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/agents/states?id=planner-session&id=gone-session&role=implementer",
+    "/api/v1/agents/states?id=gone-session",
   ]);
 });
 
@@ -1433,10 +1470,11 @@ test("every write method of the client goes through the one keyed path", async (
     const call = Reflect.get(api, name) as (...args: unknown[]) => unknown;
     const before = stub.requests.length;
     try {
-      await call.apply(
-        api,
-        Array.from({ length: Math.max(call.length, 4) }, () => anything)
-      );
+      const args =
+        name === "getAgentStreamHistory"
+          ? [anything, anything, new AbortController().signal]
+          : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+      await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.
     }

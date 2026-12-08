@@ -97,8 +97,9 @@ test("live: bob's ask updates alice's Inbox and project badges without reload @p
   await inboxPage.goto("/");
   await expect(inboxPage.getByText("Nothing needs you")).toBeVisible();
 
-  // The badge below is a second read of the Inbox and the project list, which the scheduler
-  // holds back for `MIN_REFETCH_INTERVAL_MS`: this page's clock fires it rather than waiting.
+  // The badges below are a second read of the count of asks waiting on alice and of the project
+  // list, which the scheduler holds back for `MIN_REFETCH_INTERVAL_MS`: this page's clock fires
+  // them rather than waiting.
   const issuePage = await alice.newPage();
   await issuePage.clock.install();
   await issuePage.goto(`/issues/${readingIssue.key}`);
@@ -182,7 +183,7 @@ test("live: answering an ask updates the Inbox and project badges immediately", 
   await alice.close();
 });
 
-test("live: a message on another issue reads neither the Inbox nor the pinned list", async ({
+test("live: a message on another issue reads neither the Inbox count nor the pinned list", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -191,13 +192,13 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  let inboxReads = 0;
+  let countReads = 0;
   let pinnedReads = 0;
   let viewedReads = 0;
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (url.pathname === "/api/v1/inbox") inboxReads += 1;
+    if (url.pathname === "/api/v1/me/asks/waiting-count") countReads += 1;
     if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
@@ -220,13 +221,14 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
     // and this window in Node is for it to reach Playwright's counter before the counters are
     // cleared, since the page's own clock cannot carry a request across the wire.
     await sleep(100);
-    inboxReads = 0;
+    expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
+    countReads = 0;
     pinnedReads = 0;
 
     await createMessage(otherIssue.key, { body: "Unviewed issue update" }, bob);
     // Events reach the page in order, so once a rename written after the message shows, the
     // message's event has been handled too. A rename moves neither read: the issue has no pinned
-    // row and no Inbox row.
+    // row, and a title moves no count of asks.
     await renameUntilShown(viewedHeader, viewedIssue.key, "Viewed issue", () => viewedReads);
     // The page's own timers: the 100 ms event batch and a refresh the scheduler holds back for
     // `MIN_REFETCH_INTERVAL_MS` both fall due inside this jump, so a read either owed is sent and
@@ -237,7 +239,7 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
     // own clock cannot move it to. A read that never happens marks nothing else to wait on.
     await sleep(100);
 
-    expect([inboxReads, pinnedReads]).toEqual([0, 0]);
+    expect([countReads, pinnedReads]).toEqual([0, 0]);
   } finally {
     await alice.close();
   }
@@ -693,27 +695,25 @@ test("live: a fresh page load opens the socket at the current head and stays wit
   // The socket is outside the HTTP request budget, and the sign-in check carries its event head.
   expect(apiRequestPaths.filter((path) => path.split("?")[0] === "/api/v1/events")).toEqual([]);
 
-  // Exactly these on a fresh load, and nothing else. A set rather than a count, so a panel that
-  // starts eagerly fetching before its tab is ever opened trips this immediately instead of only
-  // breaking some looser upper bound, and a failure names the request that is missing or extra
-  // instead of leaving a reader to work out which of 21 a count of 20 dropped. It is judged at
-  // the end of the load rather than at the instant the backlog paints, because the load's last
-  // requests - the read mark and what that write refreshes - wait on the reader's dwell, a page
-  // timer the row spends below; a reading taken as the message appears is one request short,
-  // which is how this row failed in CI, 20 against 21. The Conversation pages no event log at
-  // all now that the history is the Activity tab's, and the Activity panel is unmounted until
-  // its tab is opened.
+  // Painting the message can precede the last opening request: the read mark and what that write
+  // refreshes wait on the reader's dwell, a page timer the row spends below. Wait for the exact
+  // set rather than reading a count at that instant, so both missing and eager hidden-panel reads
+  // fail.
   const firstLoad = [
     // The one read the page makes for its viewer, which carries the shell every page draws and
     // the issue this address names, at the tab it names (`web/src/api/queries.ts`, `readLanding`,
-    // `landingReadOf`). The sidebar's Inbox, Pinned and Projects, the viewer's state, the issue's
-    // detail, its comments, its message threads, the margin's own ask list, its subscribers, the
-    // agent registry, the project's architecture sources, the Agents badge's state and the Inbox
-    // badge's reply count each ride this one answer and are seeded under the key that read's own
-    // reader holds (`seedShell`, `seedIssuePage`), so the page asks none of their routes at all
-    // and none is below. The header's repository control shares the Projects list for the
-    // project's default repository, so it asks no route of its own either.
+    // `landingReadOf`). The sidebar's Pinned and Projects, the viewer's state, the issue's detail,
+    // its comments, its message threads, the margin's own ask list, its subscribers, the
+    // project's architecture sources, the Agents badge's state and the Inbox badge's reply count
+    // each ride this one answer and are seeded under the key that read's own reader holds
+    // (`seedShell`, `seedIssuePage`), so the page asks none of their routes at all and none is
+    // below. The header's repository control shares the Projects list for the project's default
+    // repository, so it asks no route of its own either.
     `${LANDING_PATH}?page=issue&key=${issue.key}&tab=conversation`,
+    // The states of the sessions the page draws - bob, who wrote the backlog - which the page
+    // reads in place of the full agents list (`features/refs/agent-registry.ts`). The landing
+    // seeds no states read, so this one goes out beside it.
+    `/api/v1/agents/states?id=${bob.actor.id}`,
     // The one-row event reads the unread mark needs. The issue's head is read once. The first
     // event past the reader's watermark is read at each watermark this load has: `after=0`,
     // since alice has never read this issue, and then `after=6` - the issue's six events, which
@@ -727,6 +727,11 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     // the viewer's state read again once that write lands.
     `/api/v1/me/issues/${issue.key}/state`,
     "/api/v1/me/state",
+    // The count of asks waiting on the viewer, one of the three reads the Inbox entry's number
+    // adds up (`features/inbox/useInboxCount.ts`). The landing carries the other two - the
+    // credential requests and the reply count - but not this one, so the sidebar reads it on its
+    // own route.
+    "/api/v1/me/asks/waiting-count",
     // The Conversation's own ask list, which carries each ask's thread
     // (`/api/v1/issues/<KEY>/asks?state=all&thread=1`), and its list of the issue's phase
     // handoffs (`/api/v1/issues/<KEY>/handoffs`) are NOT in this set. The landing names the

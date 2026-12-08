@@ -1,39 +1,79 @@
+import { type RefetchOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  hashKey,
-  type Query,
-  type QueryClient,
-  type QueryStatus,
-  queryOptions,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import { useLocation } from "react-router-dom";
 
-import { api, isAgentListRefilling } from "../../api/client";
 import type { Agent } from "../../api/types";
+import {
+  type AgentRegistry,
+  type AgentRow,
+  agentStatesQuery,
+  agentsQuery,
+  EMPTY_AGENTS,
+  namesValues,
+  type RegistryNames,
+  registeredTitle,
+  registryLookup,
+  sameValues,
+} from "./agent-registry-data";
+import {
+  listRegistry,
+  listSettled,
+  type RegistryPage,
+  registryOf,
+  statesRegistry,
+  TextNames,
+} from "./agent-registry-store";
+
+export {
+  type AgentRegistry,
+  type AgentRow,
+  type AgentState,
+  addressNames,
+  agentStatesQuery,
+  agentsQuery,
+  chunkNames,
+  EMPTY_AGENTS,
+  namesValues,
+  type RegistryNames,
+  registeredAgent,
+  registeredTitle,
+} from "./agent-registry-data";
+export { readAgentStates } from "./agent-registry-store";
 
 /**
- * The agent registry (`GET /api/v1/agents`: the sessions the Envoy listener lists, as of
- * Dispatch's copy of its list, at most 5 s old) as every surface reads it. One query key, one
- * lookup built per response, and one poller: `AgentRegistryPoller`, mounted once in the app
- * shell, refreshes the registry every 15 s while anything registered through `useRegistryPolling`
- * is mounted: each enabled `useAgentRegistry` reader (a session's `AgentName`, a claim chip, the
- * issues table's claim filter, the search palette's send offer), each `useAgents(…, true)`
- * caller, and each reference to a session or a role a surface draws (`useReferenceData` in
- * `reference-target.ts`), so a session renamed or a role taken up while the page is open reads
- * as it is now. A reader never polls on its own: TanStack runs one interval per observer, so N
- * readers mounted at different times would fetch up to N times per 15 s. The poller keeps
- * TanStack's default of not polling a hidden tab.
+ * The agent registry as every surface reads it: the sessions the Envoy listener lists, as of
+ * Dispatch's copy of its list, at most 5 s old, through two reads.
+ *
+ * The states read (`GET /api/v1/agents/states`) is the one every page sends: each states reader
+ * names the sessions and the roles it draws (`useAgentRegistry`, `useAgentStates`, the names
+ * `useAgentText` resolves), and the page's set keeps every one of them in the order it was first
+ * named while the page stays at its route, and starts again at a route change (`RegistryPage`).
+ * A draft's names are held only while the draft names them (`DraftNaming`, `keep: false`), so a
+ * party typed a letter at a time leaves nothing of its prefixes in the set. The set is asked in
+ * chunks of at most `KNOWN_SESSIONS_MAX` values, the first chunk filled first, so a new name
+ * changes only the last chunk's request, and a list that mounts and unmounts rows as it scrolls
+ * changes none. Its answer holds a live session's state with no `last_seen`, so a heartbeat
+ * changes no answer.
+ *
+ * The full list (`GET /api/v1/agents`, `useAgentRows`) is read only by a reader of every session -
+ * the Agents page, the machines' pages, the pickers and the compose dialogs - and only while it is
+ * open. While one is, no chunk is read, and every states reader reads its state from the full list
+ * once it has answered, so no page sends both reads.
+ *
+ * `AgentRegistryPoller`, mounted once in the app shell, refreshes each chunk every 15 s while a
+ * states reader is mounted, and the full list instead while a full-list reader is. A reader never
+ * polls on its own: TanStack runs one interval per observer, so N readers mounted at different
+ * times would fetch up to N times per 15 s. The poller keeps TanStack's default of not polling a
+ * hidden tab.
  */
-
-/** A session's running state, from the registry only. `running`: listed by the latest
- *  successful read, with the listener calling it live. `unresponsive`: listed, but past the
- *  listener's live window and inside its gone horizon - it has missed heartbeats, it has not
- *  ended, and it keeps its roles and claims (dispatch://INFRA-392). `not-running`: the latest
- *  read succeeded and does not list it. `unknown`: no successful read yet, or the latest read
- *  failed. A row from a server that names no state is `running`, which is what membership alone
- *  ever meant. */
-export type AgentState = "running" | "unresponsive" | "not-running" | "unknown";
 
 /** The poller's cadence while anything shows an agent. */
 export const AGENT_REGISTRY_POLL_MS = 15_000;
@@ -47,256 +87,308 @@ declare global {
   }
 }
 
-/** The poller's cadence: `AGENT_REGISTRY_POLL_MS`, or the browser suite's own where it set a
- *  positive one (`window.__dispatchAgentRegistryPollMs`). Read at each render of the poller. */
+/** The poller's cadence for both reads: `AGENT_REGISTRY_POLL_MS`, or the browser suite's own where
+ *  it set a positive one (`window.__dispatchAgentRegistryPollMs`). Read at each render of the
+ *  poller. */
 export function agentRegistryPollMs(): number {
   const set = typeof window === "undefined" ? undefined : window.__dispatchAgentRegistryPollMs;
   return typeof set === "number" && Number.isFinite(set) && set > 0 ? set : AGENT_REGISTRY_POLL_MS;
 }
 
-/** The registry query every reader shares. */
-export const agentsQuery = () =>
-  queryOptions({
-    queryKey: ["agents"],
-    queryFn: () => api.listAgents(),
-    staleTime: 10_000,
-  });
-
-interface RegistryLookup {
-  readonly byId: ReadonlyMap<string, Agent>;
-  readonly titles: ReadonlyMap<string, string>;
+/** `names`' values, the same array while they stay the same: a host builds its names anew on
+ *  each render. */
+function useNamedValues(names: RegistryNames): readonly string[] {
+  const values = namesValues(names);
+  const kept = useRef(values);
+  if (!sameValues(kept.current, values)) kept.current = values;
+  return kept.current;
 }
 
-export const EMPTY_AGENTS: readonly Agent[] = [];
-const lookups = new WeakMap<readonly Agent[], RegistryLookup>();
-
-/** The lookup for one registry response, built once and shared by every reader of it. */
-function registryLookup(agents: readonly Agent[]): RegistryLookup {
-  let lookup = lookups.get(agents);
-  if (lookup === undefined) {
-    lookup = {
-      byId: new Map(agents.map((agent) => [agent.session_id, agent])),
-      titles: new Map(agents.map((agent) => [agent.session_id, agent.title])),
-    };
-    lookups.set(agents, lookup);
-  }
-  return lookup;
-}
-
-/** The agent the registry response `agents` lists under `sessionId`, through the lookup every
- *  reader of that response shares. */
-export function registeredAgent(
-  agents: readonly Agent[] | undefined,
-  sessionId: string
-): Agent | undefined {
-  return agents === undefined ? undefined : registryLookup(agents).byId.get(sessionId);
-}
-
-/** The title the registry response `agents` gives `sessionId`, trimmed: undefined for a session
- *  it does not list or lists with a blank title, which names nobody. */
-export function registeredTitle(
-  agents: readonly Agent[] | undefined,
-  sessionId: string
-): string | undefined {
-  const title = registeredAgent(agents, sessionId)?.title.trim();
-  return title === undefined || title === "" ? undefined : title;
-}
-
-let pollingReaders = 0;
-const pollingListeners = new Set<() => void>();
-
-function notifyPollingListeners(): void {
-  for (const listener of pollingListeners) {
-    listener();
-  }
-}
-
-function subscribePolling(listener: () => void): () => void {
-  pollingListeners.add(listener);
-  return () => {
-    pollingListeners.delete(listener);
-  };
-}
-
-function pollingWanted(): boolean {
-  return pollingReaders > 0;
-}
-
-/** Keeps the shell's `AgentRegistryPoller` refreshing the registry while `active` and mounted. */
-export function useRegistryPolling(active: boolean): void {
+// Register after commit so all readers mounted by that commit join before the first chunk read.
+function useRegistryPolling(
+  page: RegistryPage,
+  values: readonly string[],
+  counted: boolean,
+  keep: boolean
+): void {
   useEffect(() => {
-    if (!active) {
-      return;
-    }
-    pollingReaders += 1;
-    notifyPollingListeners();
+    if (values.length === 0) return;
+    const release = page.name(values, keep);
+    const uncount = counted ? page.count("states") : undefined;
     return () => {
-      pollingReaders -= 1;
-      notifyPollingListeners();
+      uncount?.();
+      release();
     };
-  }, [active]);
+  }, [counted, keep, page, values]);
 }
 
-/** Why each client's agent list query last failed, kept until a read of it succeeds, whatever time
- *  passes: the query clears its own error while a later read is out, and a view that mounts or
- *  draws again in that window must name the same reason as the views around it. Keyed by the query
- *  itself, so the reason goes with the query it explains - when its client drops it, or the client
- *  goes - and a second client, another page's or another case's, reads nothing of this one's. */
-const failures = new WeakMap<Query, Error>();
-
-/** What picks the agent list query out of a client's cache. */
-const AGENT_LIST_HASH = hashKey(agentsQuery().queryKey);
-
-/** The clients whose cache `recordFailures` already listens to. */
-const recordedClients = new WeakSet<QueryClient>();
-
-/** Keeps `failures` for `client` from its query cache itself: each failure of the agent list query
- *  sets its reason and each success removes it, as the query takes them, so the reason kept is the
- *  latest failure's whichever views were mounted when it came. One listener per client, never
- *  removed: the client's cache holds it, so it lives as long as the client. The shell's poller and
- *  each view that reads the reason (`useAgentListSettled`: each registry view and each `useAgents`
- *  caller) install it, so a page or a case without the poller has it too; a failure the query
- *  already holds when the listener is installed is kept as well. */
-function recordFailures(client: QueryClient): void {
-  if (recordedClients.has(client)) return;
-  recordedClients.add(client);
-  const listed = client.getQueryCache().get(AGENT_LIST_HASH);
-  if (listed?.state.status === "error" && listed.state.error !== null) {
-    failures.set(listed, listed.state.error);
-  }
-  client.getQueryCache().subscribe((event) => {
-    if (event.type !== "updated") return;
-    const { action, query } = event;
-    if (action.type !== "error" && action.type !== "success") return;
-    if (query.queryHash !== AGENT_LIST_HASH) return;
-    if (action.type === "error") failures.set(query, action.error);
-    else failures.delete(query);
+/** Reads the chunks holding `values` while `enabled`: a first load only, as a reader never
+ *  refetches on mount or retries a failed read on mount - the shell's poller refreshes them, and
+ *  a page draws an agent's name in many places, each of which would otherwise ask a failed chunk
+ *  again. What they answer is read from the client's `StatesLedger`, not from these observers, so
+ *  they draw nothing themselves. */
+function useStatesReads(page: RegistryPage, values: readonly string[], enabled: boolean): void {
+  const chunksOf = () => page.chunksOf(values);
+  const chunks = useSyncExternalStore(page.subscribe, chunksOf, chunksOf);
+  useQueries({
+    queries: chunks.map((chunk) => ({
+      ...agentStatesQuery(chunk),
+      enabled,
+      notifyOnChangeProps: [],
+      refetchOnMount: false,
+      retryOnMount: false,
+    })),
   });
 }
 
-/** Why `client`'s agent list query last failed, while no read of it has succeeded since. */
-function keptFailure(client: QueryClient): Error | undefined {
-  const query = client.getQueryCache().get(AGENT_LIST_HASH);
-  return query === undefined ? undefined : failures.get(query);
+/** A draft's naming generation, stable until its references change. Changing it recollects text
+ *  names, including memoized text, so removed references release their holds. Outside a draft,
+ *  names are kept until the route changes. */
+export const DraftNaming = createContext<string | undefined>(undefined);
+
+/** Text names inside are passive, as `agentNames="cache"` asks (`CachedAuthor`) and Dashboard
+ *  names its records: read the page's source and hold names in its set, but start no states read
+ *  or poll. A state-mark reader inside still reads its states as usual. */
+export const CachedNaming = createContext(false);
+
+/** How a registry reader holds its names in the page's set: `keep: false` only while it names
+ *  them, as a draft's parties are held; unset, as `DraftNaming` says, which keeps them past the
+ *  reader until the route changes everywhere but inside a draft. */
+export interface Naming {
+  readonly keep?: boolean;
 }
 
 /**
- * What the agent list's reads last settled, for a reader of the list whose query holds `error`,
- * `errorUpdateCount` and `status` now, rather than what a read of it is doing now: a read that is
- * out never takes the last answer away. A list that has only ever failed goes back to pending,
- * with no error, while each later read is out, and a view that read that as no answer yet would
- * drop what the failure said and say it again when the read lands on the same error.
- *
- * `current`: the latest read succeeded. `isError`: a failure has been recorded
- * (`errorUpdateCount`) and no read has succeeded since; the count stands through every later
- * read. `failure`: why that failure came - the query's `error`, else, while a later read is out
- * and the query holds none, the reason the reader's client keeps (`recordFailures`) until a read
- * succeeds - so every view of the list names the same reason throughout. `refilling`: that
- * reason is Envoy answering that its agent list is refilling (`isAgentListRefilling`), which a
- * view says in place of an unreachable listener.
+ * Reads the registry for the sessions and roles `names` draws. It holds them in the page's set
+ * while mounted (`naming` says how long past that), and, `enabled`, reads the chunks holding them
+ * (a first load only: the shell's poller refreshes them) and counts with the poller as a states
+ * reader; disabled, it reads only what the client already holds, so its states stay `unknown`
+ * until a read naming them lands. While a full-list reader is open, every state comes from the
+ * full list once it has answered.
  */
-export function useAgentListSettled({
-  error,
-  errorUpdateCount,
-  status,
-}: {
-  readonly error: Error | null;
-  readonly errorUpdateCount: number;
-  readonly status: QueryStatus;
-}): { current: boolean; failure: Error | undefined; isError: boolean; refilling: boolean } {
+export function useAgentRegistry(
+  names: RegistryNames,
+  enabled = true,
+  naming: Naming = {}
+): AgentRegistry {
   const client = useQueryClient();
-  useEffect(() => recordFailures(client), [client]);
-  const current = status === "success";
-  const isError = !current && errorUpdateCount > 0;
-  const failure = error ?? keptFailure(client);
-  return { current, failure, isError, refilling: isError && isAgentListRefilling(failure) };
+  const { ledger, page } = registryOf(client);
+  const values = useNamedValues(names);
+  const draft = useContext(DraftNaming);
+  useRegistryPolling(page, values, enabled, naming.keep ?? draft === undefined);
+  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
+  useStatesReads(page, values, enabled && !full);
+  const { data, error, errorUpdateCount, status } = useQuery({
+    ...agentsQuery(),
+    enabled: enabled && full,
+    refetchOnMount: false,
+    retryOnMount: false,
+  });
+  const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
+  const settled = listSettled(client, { error, errorUpdateCount, status });
+  const fromList = full && (data !== undefined || settled.isError);
+  const { current, failure, isError, refilling } = settled;
+  return useMemo(
+    () =>
+      fromList
+        ? listRegistry(data, { current, failure, isError, refilling })
+        : statesRegistry(states, values),
+    [current, data, failure, fromList, isError, refilling, states, values]
+  );
 }
 
-/** The one owner of the registry's refresh cadence, mounted once in the app shell. */
-export function AgentRegistryPoller(): null {
-  const wanted = useSyncExternalStore(subscribePolling, pollingWanted, pollingWanted);
+/** One of the registry's lists as a view takes it: the rows of the last successful read through a
+ *  failed one, so a view need not unmount what it shows. Those rows are that read's word: a failed
+ *  read brings no list, so it neither ends a fact read from them nor starts one. A claim that an
+ *  agent is gone (ended, offline, not matching, missing a capability, holding a lapsed claim)
+ *  starts only from a `current` list - its latest read succeeded. `refilling` is the failed read's
+ *  reason when Envoy answered that its list is refilling (`isAgentListRefilling`), which a view
+ *  says in place of an unreachable listener. `isPending` holds only until a first read settles,
+ *  and a failure - `isError`, `error` and `refilling` - stands through every later read until one
+ *  succeeds. */
+export interface AgentList<Row> {
+  readonly agents: readonly Row[];
+  readonly current: boolean;
+  readonly error: string | undefined;
+  readonly isError: boolean;
+  readonly isPending: boolean;
+  readonly refilling: boolean;
+}
+
+function failureText(isError: boolean, failure: Error | undefined): string | undefined {
+  if (!isError) return undefined;
+  return failure instanceof Error ? failure.message : "network error";
+}
+
+/** The rows of the sessions and roles `names` draws, as a list (`useAgentRegistry` says how they
+ *  are read and how `naming` holds them). */
+export function useAgentStates(
+  names: RegistryNames,
+  enabled = true,
+  naming: Naming = {}
+): AgentList<AgentRow> {
+  const registry = useAgentRegistry(names, enabled, naming);
+  return useMemo(
+    () => ({
+      agents: registry.rows ?? EMPTY_AGENTS,
+      current: registry.known,
+      error: failureText(registry.isError, registry.failure),
+      isError: registry.isError,
+      isPending: !registry.known && !registry.isError,
+      refilling: registry.refilling,
+    }),
+    [registry]
+  );
+}
+
+/**
+ * The full list, for a reader of every session, and only while it is mounted and `enabled`: the
+ * Agents page, a machine's page and the machines list, the pickers and the mention options while
+ * they are open, the compose dialogs and the broadcast page. While one is, the shell's poller
+ * refreshes the full list in place of every chunk, and every states reader reads from it. It never
+ * refetches on mount: the poller does.
+ */
+export function useAgentRows(
+  enabled = true
+): AgentList<Agent> & { readonly refetch: (options?: RefetchOptions) => Promise<unknown> } {
   const client = useQueryClient();
-  useEffect(() => recordFailures(client), [client]);
+  const { page } = registryOf(client);
+  useEffect(() => (enabled ? page.count("full") : undefined), [enabled, page]);
+  const { data, error, errorUpdateCount, refetch, status } = useQuery({
+    ...agentsQuery(),
+    enabled,
+    refetchOnMount: false,
+  });
+  const agents = data ?? EMPTY_AGENTS;
+  const { current, failure, isError, refilling } = listSettled(client, {
+    error,
+    errorUpdateCount,
+    status,
+  });
+  return useMemo(
+    () => ({
+      agents,
+      current,
+      error: failureText(isError, failure),
+      isError,
+      isPending: !current && !isError,
+      refetch,
+      refilling,
+    }),
+    [agents, current, failure, isError, refetch, refilling]
+  );
+}
+
+/**
+ * The titles the page's source holds: the full list while a full-list reader is open and it has
+ * answered, else what the states reads last listed for each session named by id. It reads nothing
+ * and holds no name, so a title it gives stays current only while another reader holds that
+ * session in the page's set.
+ */
+export function useRegistryTitles(): Pick<AgentRegistry, "title" | "titles"> {
+  const client = useQueryClient();
+  const { ledger, page } = registryOf(client);
+  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
+  const listed = useQuery({ ...agentsQuery(), enabled: false }).data;
+  const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
+  return useMemo(
+    () =>
+      full && listed !== undefined
+        ? {
+            title: (sessionId: string) => registeredTitle(listed, sessionId),
+            titles: registryLookup(listed).titles,
+          }
+        : {
+            title: (sessionId: string) =>
+              registeredTitle(states.session(sessionId)?.rows, sessionId),
+            titles: states.titles(),
+          },
+    [full, listed, states]
+  );
+}
+
+/**
+ * The page's titles (`useRegistryTitles`) and `name`, which puts a session a text resolves into
+ * the page's set (held there as `DraftNaming` says): collected while rendering and registered
+ * after the commit, or, where a component under the host renders without it (a list that folds by
+ * its own state), on a microtask after that render, so a session a page names only in text keeps
+ * its current title whichever component draws it. It reads nothing itself; outside
+ * `CachedNaming`, while it holds a name it is a states reader of the poller's (`TextNames`), so
+ * the shell's poller reads the chunk holding that name and refreshes it at the page's one cadence
+ * even where nothing else on the page draws a state, and reads no chunk while a full-list reader
+ * is open. `CachedNaming` keeps explicit cache-only consumers passive. `name` is a new function at
+ * each naming generation: a change of `sources` or of `DraftNaming`, and a route change.
+ */
+export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
+  readonly name: (sessionId: string) => void;
+  readonly registry: Pick<AgentRegistry, "title" | "titles">;
+} {
+  const client = useQueryClient();
+  const { page } = registryOf(client);
+  const draft = useContext(DraftNaming);
+  const names = useMemo(() => new TextNames(page, draft === undefined), [draft, page, ...sources]);
+  const name = useSyncExternalStore(names.subscribe, names.snapshot, names.snapshot);
+  const counted = !useContext(CachedNaming);
+  useEffect(() => {
+    names.hold(name, counted);
+  });
+  useEffect(() => {
+    const unsubscribe = page.onRestart(names.restart);
+    return () => {
+      unsubscribe();
+      names.release();
+    };
+  }, [names, page]);
+  const registry = useRegistryTitles();
+  return useMemo(() => ({ name, registry }), [name, registry]);
+}
+
+/**
+ * The one owner of the registry's refresh cadence, mounted once in the app shell, inside the
+ * router: it restarts the page's set at each route change, and polls each chunk while a states
+ * reader is mounted, or the full list alone while a full-list reader is.
+ */
+export function AgentRegistryPoller(): null {
+  const client = useQueryClient();
+  const { page } = registryOf(client);
+  const { pathname } = useLocation();
+  // The restart waits for the passive effects, where the route before's readers let their names
+  // go. A render at the new route names with the generation before it, and where the route
+  // changed at default priority those effects run a task after the commit, behind the hold that
+  // render queued (`TextNames`): so the page cuts no set from the commit to the restart, and no
+  // read names the route before's set beside the new route's names.
+  const restarting = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    const release = page.awaitHold();
+    restarting.current = release;
+    return release;
+  }, [page, pathname]);
+  useEffect(() => {
+    page.restart();
+    restarting.current?.();
+  }, [page, pathname]);
+  const { chunks, full, states } = useSyncExternalStore(
+    page.subscribe,
+    page.pollState,
+    page.pollState
+  );
   const pollMs = agentRegistryPollMs();
+  const chunksPolled = states && !full;
   useQuery({
     ...agentsQuery(),
-    enabled: wanted,
-    refetchInterval: wanted ? pollMs : false,
+    enabled: full,
+    refetchInterval: full ? pollMs : false,
     // Coming back on after a pause refetches only data at least one poll old, so a reader that
     // remounts moments after the last one unmounted does not add a request inside the cadence.
     staleTime: pollMs,
   });
-  return null;
-}
-
-export interface AgentRegistry {
-  /** The session's running state (`AgentState`). */
-  state(sessionId: string): AgentState;
-  /** The session's current registry title, when listed with a non-blank one. */
-  title(sessionId: string): string | undefined;
-  /** When the listener last heard the session (epoch ms), when listed. */
-  lastSeen(sessionId: string): number | undefined;
-  /** Every listed session's registry title, for the contracts naming functions. */
-  readonly titles: ReadonlyMap<string, string>;
-  /** A read of the registry has answered and the latest one succeeded: until then every state
-   *  is `unknown`, so a view judging what the states decide judges nothing yet. */
-  readonly known: boolean;
-  /** The latest read failed: every state is `unknown`, and a view that would judge an absence
-   *  says it could not check instead. */
-  readonly isError: boolean;
-  /** The failed read's reason was Envoy answering that its agent list is refilling
-   *  (`isAgentListRefilling`), which a view says in place of an unreachable listener. */
-  readonly refilling: boolean;
-}
-
-/**
- * Reads the registry. `enabled` fetches it (a first load only: it never refetches on mount, the
- * shell's poller refreshes it) and registers with the poller; disabled, it still reads whatever
- * the cache holds, so its titles name agents but its states stay `unknown` until a read lands.
- * A read that failed is not asked again by a reader that mounts after it either: a page draws an
- * agent's name in many places, and each of them would ask a failed registry again with every
- * try the dashboard's retry rule allows, where the poller's own interval already asks it again
- * every 15 s.
- */
-export function useAgentRegistry(enabled: boolean): AgentRegistry {
-  useRegistryPolling(enabled);
-  const { data, error, errorUpdateCount, status } = useQuery({
-    ...agentsQuery(),
-    enabled,
-    refetchOnMount: false,
-    retryOnMount: false,
+  useQueries({
+    queries: chunks.map((chunk) => ({
+      ...agentStatesQuery(chunk),
+      enabled: chunksPolled,
+      refetchInterval: chunksPolled ? pollMs : false,
+      staleTime: pollMs,
+    })),
   });
-  const agents = data ?? EMPTY_AGENTS;
-  const lookup = registryLookup(agents);
-  // What the registry last answered, rather than what a read of it is doing now
-  // (`useAgentListSettled`): a view that read a list gone back to pending as "no answer yet" would
-  // drop what the last answer settled - the counts a refused list does not decide, and the page's
-  // word that it could not check which claims have lapsed - and draw them again when the poll
-  // lands on the same error. A failed refetch keeps the last response's data, so the state goes
-  // back to unknown while the cached titles go on naming agents.
-  const {
-    current: known,
-    isError,
-    refilling,
-  } = useAgentListSettled({ error, errorUpdateCount, status });
-  return useMemo(
-    () => ({
-      isError,
-      known,
-      lastSeen: (sessionId: string) => lookup.byId.get(sessionId)?.last_seen,
-      refilling,
-      // A listed row's own `state` decides: the listener judged it from the session's last
-      // registration, which is the one thing a list's membership cannot say, since the list
-      // carries the unresponsive sessions beside the live ones.
-      state: (sessionId: string): AgentState => {
-        if (!known) return "unknown";
-        const agent = lookup.byId.get(sessionId);
-        if (agent === undefined) return "not-running";
-        return agent.state === "unresponsive" ? "unresponsive" : "running";
-      },
-      title: (sessionId: string) => registeredTitle(agents, sessionId),
-      titles: lookup.titles,
-    }),
-    [agents, isError, known, lookup, refilling]
-  );
+  return null;
 }

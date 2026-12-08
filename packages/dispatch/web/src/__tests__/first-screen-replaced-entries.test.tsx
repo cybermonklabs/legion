@@ -26,6 +26,7 @@ import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerIssuePageReads } from "./issue-page-reads";
 import { installFakeLiveSockets } from "./live-socket-harness";
 import { messageCorrectionFields } from "./message-fixture";
+import { answerRegistry } from "./registry-states";
 import { answerAgentStates } from "./send-answers";
 // The live view's page, the issue page and the margin are lazy parts of the shell. They load with
 // the file, so no row waits for their first compile or sees it land outside `act`.
@@ -197,7 +198,7 @@ async function onTimedShell(
       spyOn(api, "getMyAgentState").mockResolvedValue({}),
       spyOn(api, "getMyState").mockResolvedValue({}),
       spyOn(api, "listAgentMessages").mockResolvedValue(conversation),
-      spyOn(api, "listAgents").mockResolvedValue([...(held.agents ?? [agent])]),
+      ...Object.values(answerRegistry([...(held.agents ?? [agent])])),
       spyOn(api, "listIssues").mockResolvedValue([]),
       spyOn(api, "listMyReplies").mockImplementation(async (query) => ({
         as_of: "2026-10-12T00:00:00Z",

@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
-import { inboxQuery, ownerAsksQuery, ownerCommentsQuery } from "../../api/queries";
+import { ownerAsksQuery, ownerCommentsQuery } from "../../api/queries";
 import type { AskWithTrees } from "../../api/types";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { AskCardReads } from "../inbox/AskCard";
 import { askSubscribersQuery } from "../inbox/AskRecipients";
+import { useAsksTakenOut } from "../inbox/outstanding-answers";
 import { MarkdownBodyNames } from "../refs/MarkdownBody";
 import { PostPreviewNames } from "../refs/PostBody";
 import { postDeletion } from "../refs/post-marks";
@@ -39,31 +40,37 @@ import { useMarginLayout } from "./useMarginLayout";
  *
  * It reads for exactly the cards the margin draws as it mounts, by the margin's own rules
  * (`margin-lists.ts`): the sheet the cards stand in (`useMarginLayout`'s `sheetShown`, and no
- * rail), the margin's owner and the document it stands beside, its open asks (Needs you) and its
- * open comment threads, each card collapsed. Nothing is read where the margin draws no card: a
- * route with no margin, a margin collapsed to its rail, the new issue page's Details, whose cards
- * that page's fill draws. Its lists are read from the cache alone: a list the landing did not
- * carry is the margin's own read, made as it mounts, and its cards' reads go out then.
+ * rail), the margin's owner and the document it stands beside, its open asks (Needs you, picked
+ * from the owner's own ask list by `needsYouAsks`, as the margin picks them, never from the Inbox)
+ * and its open comment threads, each card collapsed. Nothing is read where the margin draws no
+ * card: a route with no margin, a margin collapsed to its rail, the new issue page's Details,
+ * whose cards that page's fill draws. Its lists are read from the cache alone: a list the landing
+ * did not carry is the margin's own read, made as it mounts, and its cards' reads go out then.
  */
 export function MarginCardReads({ collapsed }: { collapsed?: boolean }): ReactNode {
   const { railShown, sheetShown } = useMarginLayout({ collapsed });
   const routes = useMarginRoutes();
   const owner = useMarginOwner(routes);
-  const { artifact } = useMarginArtifact(owner, routes);
+  const { artifact, issue } = useMarginArtifact(owner, routes);
   const { blockFilterId } = useMargin();
   const listOwner = marginListOwner(owner);
-  const inbox = useQuery({ ...inboxQuery(), enabled: false }).data;
-  const asks = useQuery({ ...ownerAsksQuery(listOwner), enabled: false }).data;
+  const asks = useQuery({ ...ownerAsksQuery(listOwner), enabled: false });
   const comments = useQuery({ ...ownerCommentsQuery(listOwner), enabled: false });
+  const takenOut = useAsksTakenOut();
   if (!sheetShown || railShown || owner === undefined || artifact === undefined) {
     return null;
   }
-  const open = needsYouAsks(
-    inbox,
-    ownerAsksOn(listsDocument(listOwner), asks, artifact.id),
-    owner,
-    blockFilterId
-  );
+  const open = needsYouAsks({
+    all: asks.data ?? [],
+    blockFilterId,
+    comments: comments.data ?? [],
+    // As the margin's sheet reads it (`useMarginSheet`): undefined until the issue read answers.
+    issueClosed: issue.data === undefined ? undefined : issue.data.closed_at !== null,
+    listedAt: asks.dataUpdatedAt,
+    onDocument: ownerAsksOn(listsDocument(listOwner), asks.data, artifact.id),
+    ownerKind: owner.kind,
+    takenOut,
+  });
   // The margin draws no thread card while its comments' read has failed (`CommentsTab`).
   const threads = comments.isError
     ? []

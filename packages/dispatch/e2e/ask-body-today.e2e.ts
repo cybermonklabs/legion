@@ -1317,10 +1317,8 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
   }
 });
 
-/** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, and the one read R21 adds. In particular a document read here must be for the
- *  document actually drawn, never another document on a surface that shows only a decision card.
- *  `landings` are the answers the surface's page was given to its landing reads
+/** A document read must belong to the drawn document, not a hidden document behind a decision
+ *  card. `landings` are the answers the surface's page was given to its landing reads
  *  (`watchLandings`), which say what a landing carried where the page sent no route for it. */
 function expectReads(
   traffic: ApiRequests,
@@ -1335,11 +1333,11 @@ function expectReads(
   const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
-    `${api}/agents`,
+    `${api}/agents/states`,
     `${api}/credential-requests`,
-    `${api}/inbox`,
     `${api}/issues`,
     `${api}/me/agents/state`,
+    `${api}/me/asks/waiting-count`,
     `${api}/priorities`,
     `${api}/projects`,
     `${issue}/subscribers`,
@@ -1407,6 +1405,14 @@ function expectReads(
       return inbox || answers
         ? sent.searchParams.get("page") === "inbox"
         : isIssueLanding(sent, data.key);
+    }
+    if (inbox && sent.pathname === `${api}/inbox`) return true;
+    // This surface opens the drawer over the Agents page, whose roster and counts stay drawn.
+    if (
+      surface === "Inbox drawer" &&
+      [`${api}/agents`, `${api}/me/asks/by-session`].includes(sent.pathname)
+    ) {
+      return true;
     }
     if (sent.pathname === `${api}/me/replies`) {
       return (

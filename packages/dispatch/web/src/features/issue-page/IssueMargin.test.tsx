@@ -3475,12 +3475,10 @@ test("closing References or Details takes an open Referenced by list, and its re
   }
 });
 
-// Details' reads of the titles of the issues this one waits on, of what waits on it and the
-// titles of those, of what references it and of the projects, whose gated steps a top-level
-// issue's approvals name and whose default repository the Repository row suggests, are each read
-// again by the events that change them (`api/event-refresh.ts`), so in Details a window focus
-// past the app's 30 s staleness reads none of them again. The reader's state keeps the app's
-// defaults, so its second read shows the focus was handled.
+// Events refresh the blocker titles, Blocks, their titles, the Referenced by list and the
+// project list for Repository. Approval reads the gate from the issue instead. A window focus
+// past the app's 30 s staleness reads none of those lists again. The reader's state keeps the
+// default, so its second read shows that the focus was handled.
 test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
@@ -8410,20 +8408,20 @@ test.each(TAKEN_AWAY)(
 // on the document that waits on the reader takes them to the header.
 test("a stale approval moves no approval control", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "alice", kind: "user" as const },
+    latest_version: 3,
+    state: "stale",
+    version: 2,
+  };
   const stale: IssueDetails = {
     ...issue,
-    artifacts: [
-      {
-        ...specArtifact,
-        approval: {
-          at: "2026-09-10T00:00:00Z",
-          by: { id: "alice", kind: "user" },
-          latest_version: 3,
-          state: "stale",
-          version: 2,
-        },
-      },
+    approval_gate: [
+      { approval: null, artifact_id: null, step: "criteria" },
+      { approval, artifact_id: specArtifact.id, step: "spec" },
     ],
+    artifacts: [{ ...specArtifact, approval }],
   };
   getIssue.mockResolvedValue(stale);
   const { queryClient, unmount } = renderDetails();
@@ -8435,7 +8433,15 @@ test("a stale approval moves no approval control", async () => {
   try {
     await waitFor(() => expect(pinReads.asks).toHaveBeenCalledWith("CORE-1", "open"));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    await screen.findByTestId("issue-details-approval-steps");
+    const steps = await screen.findByTestId("issue-details-approval-steps");
+    expect(
+      Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
+        step.getAttribute("data-approval-step")
+      )
+    ).toEqual(["criteria", "spec"]);
+    expect(within(steps).getByText("Not requested")).not.toBeNull();
+    // The Repository control still reads the shared project list; Approval takes no second read.
+    expect(api.listProjects).toHaveBeenCalledTimes(1);
     expect(actions().length, "the stale approval moved Details' approval controls").toBeGreaterThan(
       0
     );

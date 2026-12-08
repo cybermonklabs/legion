@@ -33,9 +33,9 @@ import {
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
-import { useAgents } from "../conversation/useAgents";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { useAgentStates } from "../refs/agent-registry";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -102,8 +102,8 @@ const STATUS: Record<Presence, PresenceView> = {
   ),
 };
 
-/** What the registry says of the session: the word of the last list a read of it returned, which
- *  `useAgents` keeps in `agents` through a failed read. `unresponsive`: the list holds the
+/** What the registry says of the session: the word of the last read of its state row, which
+ *  `useAgentStates` keeps in `agents` through a failed read. `unresponsive`: the list holds the
  *  session as missing its heartbeats. `gone`: the list no longer holds the session, which this
  *  view has seen it hold - it left the registry. A failed read - the list refilling, the listener
  *  down - brings no list, so it neither ends a fact nor starts one: only a later read that returns
@@ -133,8 +133,8 @@ function livePresence(
   return listFact === "gone" ? "not-listed" : status;
 }
 
-/** The relay's causes for a session nobody answers on its control subject, which both of the
- *  relay's texts below open with. They are the relay's alone: the registry's facts show neither
+/** The relay's causes for a session nobody answers on its control subject, which each of the
+ *  relay's texts below opens with. They are the relay's alone: the registry's facts show neither
  *  cause, so its texts name neither. */
 const NOT_ANSWERING_WHY =
   "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running.";
@@ -143,11 +143,17 @@ const NOT_ANSWERING_WHY =
  *  the registry's sentence where its last list says the session is silent too (`silenceTexts`). */
 export const NOT_ANSWERING_EMPTY_TEXT = `${NOT_ANSWERING_WHY} Nothing appears here until it answers.`;
 
-/** The line above a transcript that holds turns while the relay hears nobody from the session:
- *  what shows is what Dispatch keeps, and nothing the session streams arrives until it answers.
- *  Alone, or before the registry's sentence where its last list says the session is silent too
- *  (`silenceTexts`). */
-export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} Only the messages Dispatch keeps show here until it answers.`;
+/** What the transcript says while the relay hears nobody but the view still holds turns, none of
+ *  them the session's own: above the session's own it says `NOT_ANSWERING_GAP_NOTICE`. */
+export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} No new turns arrive until it answers.`;
+
+/** The line above a transcript that holds turns of the session's own - replayed, streamed, kept
+ *  through a rebuild or loaded from its history - once the relay says nobody answers: turns the
+ *  session took after the last that reached the view may be missing from this view - Dispatch
+ *  ends a view whose session stops answering while the view waits for its replay, and the view
+ *  opened again hears that nobody answers - and nothing streams in until it answers. Alone, or
+ *  before the registry's sentence (`silenceTexts`). */
+export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
 
 /** What the transcript says, in its empty slot and above its turns alike, while the registry's
  *  last list holds the session as unresponsive - alone, or after the relay's text where the relay
@@ -190,24 +196,27 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
  * view is open reads as silent once the first of them notices. Where both hold, the texts name
  * each, the relay's reason first, since it is the one that says nothing streams, and then the
  * registry's sentence: each source's words are its own, so neither is folded into the other's
- * and neither hides it. The relay's two texts differ in what they say shows until the session
- * answers: nothing, or what Dispatch keeps. `relaySilent` is the relay's last answer, not the
- * socket, which a reconnect leaves in place until the relay answers again, so a lost socket takes
- * back no text the view showed; and `listFact` is the registry's last list, so a failed read of it
- * takes back none either.
+ * and neither hides it. The relay has three texts: one for an empty transcript, one above turns,
+ * and one above turns of the session's own that reached this view (`streamed`), which also says
+ * that records may be missing. `relaySilent` is the relay's last answer, not the socket, which a
+ * reconnect leaves in place until the relay answers again, so a lost socket takes back no text the
+ * view showed; and `listFact` is the registry's last list, so a failed read of it takes back none
+ * either.
  */
 function silenceTexts(
   relaySilent: boolean,
+  streamed: boolean,
   listFact: ListFact | undefined
 ): SilenceTexts | undefined {
   const listed = listFact === undefined ? undefined : LIST_FACT_TEXT[listFact];
   if (!relaySilent) return listed === undefined ? undefined : { empty: listed, notice: listed };
+  const notice = streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE;
   if (listed === undefined) {
-    return { empty: NOT_ANSWERING_EMPTY_TEXT, notice: NOT_ANSWERING_NOTICE };
+    return { empty: NOT_ANSWERING_EMPTY_TEXT, notice };
   }
   return {
     empty: `${NOT_ANSWERING_EMPTY_TEXT} ${listed}`,
-    notice: `${NOT_ANSWERING_NOTICE} ${listed}`,
+    notice: `${notice} ${listed}`,
   };
 }
 
@@ -261,7 +270,7 @@ export function AgentConversationPage({
    *  the address that opened it. */
   sessionId: string;
 }): ReactNode {
-  const { agents, current, isPending, refilling } = useAgents(true, true);
+  const { agents, current, isPending, refilling } = useAgentStates({ sessions: [sessionId] });
   const agent = agents.find((candidate) => candidate.session_id === sessionId);
   // The session a list has held, while this view shows it: only a session the view has seen
   // listed can leave the list. `agents` holds only rows a read returned, kept through a failed
@@ -271,13 +280,13 @@ export function AgentConversationPage({
   const [seenListed, setSeenListed] = useState<string | null>(null);
   if (agent !== undefined && seenListed !== sessionId) setSeenListed(sessionId);
   // The registry gives the composer and pin control the same name as the header.
-  const label = useAgentText().sessionText(sessionId, undefined);
+  const label = useAgentText(sessionId).sessionText(sessionId, undefined);
   // The pin is the person's, not this browser's (INFRA-812): pinning here lists the session in
   // the rail, as pinning its row on the Agents page does, and either place unpins it.
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, hasReplayOrCommands, replayedIds, replays, responding, status } =
+  const { conversation, hasReplayOrCommands, history, replayedIds, replays, responding, status } =
     useAgentStream(sessionId);
   const { turn } = conversation;
   let stopUnavailable: string | undefined;
@@ -309,10 +318,10 @@ export function AgentConversationPage({
   // ended - so the relay's texts name what may be true of the session rather than telling their
   // reader to upgrade, and the list's texts say only what the list shows. The relay keeps asking
   // and the registry is read again on its poll, so a session that answers again turns this
-  // around without a reload, and the wording stays neutral until either says it is silent. A
-  // resumed session answers with the conversation since its process started, so the empty
-  // slot's text is also what a reader sees until such a session takes its next turn.
-  const texts = silenceTexts(responding === false, listFact);
+  // around without a reload, and the wording stays neutral until either says it is silent.
+  // `conversation.messages` holds the session's own turns alone - replayed, streamed, kept through
+  // a rebuild or loaded from its history - and none of the messages Dispatch keeps (`stored`).
+  const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
   // The model and thinking level the session runs now (INFRA-195), next to its title: what its
   // newest `settings` frame reports, or, for a session that reports none, the most recent
   // assistant turn's own model (LEGION-548), nothing guessed for a client that never sends one.
@@ -386,7 +395,7 @@ export function AgentConversationPage({
     request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
   });
   // MountedLiveViews keys the page by session. A replay can replace the thread, but not this
-  // press or its outcome. An undefined result is still pending; null means no session answer.
+  // press or its outcome. An undefined result is still pending; null means an uncertain stop.
   const [stopPress, setStopPress] = useState<{
     turnId: string;
     ended: boolean;
@@ -438,7 +447,9 @@ export function AgentConversationPage({
     } catch (error) {
       result =
         error instanceof ApiError && error.status === 409 && error.code === "AGENT_NO_ANSWER"
-          ? null
+          ? error.stopNoAnswerCause === "no_responder"
+            ? "The stop reached no session. Nothing stopped."
+            : null
           : apiErrorMessage(error, "Could not stop the turn.");
     } finally {
       stopping.current = false;
@@ -566,7 +577,7 @@ export function AgentConversationPage({
         )}
         {agent === undefined ? null : (
           <AgentUnresponsiveNote
-            lastSeen={agent.last_seen}
+            lastSeen={agent.last_seen ?? undefined}
             state={agent.state === "unresponsive" ? "unresponsive" : "running"}
           />
         )}
@@ -620,6 +631,7 @@ export function AgentConversationPage({
           empty={texts?.empty ?? NOTHING_YET_TEXT}
           firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
           front={front}
+          history={history}
           modes={modes}
           notice={texts?.notice}
           onPickMode={setPicked}

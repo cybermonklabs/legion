@@ -59,7 +59,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
   // Each row's author is an `AgentName`, which reads the agent registry itself; the text form
   // here names the author in the row's `title` from what that read has cached.
-  const agentText = useAgentText();
+  const agentText = useAgentText(events);
   // The day the reader is in, recomputed every render so a midnight rollover moves the `Today`
   // label; the model itself is rebuilt only when one of its inputs changes, since building it
   // copies, sorts, describes and re-walks the whole history.

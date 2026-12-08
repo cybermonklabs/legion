@@ -1,7 +1,8 @@
-import type { Page } from "@playwright/test";
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import type { Page, Request, Response } from "@playwright/test";
 
 import type { LandingResponse, MyRepliesResponse } from "../web/src/api/types";
-import { dismissInbox } from "./api";
+import { dismissInbox, listMyReplies } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 import { isLanding } from "./landing";
 
@@ -44,18 +45,36 @@ export async function seedDismissedThreads({
   }
 }
 
-/** The Dismissed view's first page as a cold load of `/?show=dismissed` reads it: the landing's
- *  `page.inbox.dismissed`, which the page seeds as that page (`web/src/api/queries.ts`,
- *  `seedInboxPage`), so it sends no read of that page of its own. */
-export async function firstDismissedPage(page: Page): Promise<MyRepliesResponse> {
+/** The parameters of a Dismissed page request, or null for another request. */
+export function dismissedPageQuery(request: Request): URLSearchParams | null {
+  const url = new URL(request.url());
+  return request.method() === "GET" &&
+    url.pathname === "/api/v1/me/replies" &&
+    url.searchParams.get("state") === "dismissed"
+    ? url.searchParams
+    : null;
+}
+
+/** Matches the first page unless a cursor names the next page. */
+export function isDismissedPage(response: Response, cursor?: string): boolean {
+  return dismissedPageQuery(response.request())?.get("cursor") === (cursor ?? null);
+}
+
+/** The matched landing response and its non-null Dismissed first page as a cold load of
+ *  `/?show=dismissed` reads it: `page.inbox.dismissed`, which the page seeds as that page
+ *  (`web/src/api/queries.ts`, `seedInboxPage`), so it sends no read of that page of its own. */
+export async function firstDismissedPage(
+  page: Page
+): Promise<{ response: Response; answer: MyRepliesResponse }> {
   const landed = page.waitForResponse((response) => isLanding(new URL(response.url())));
   await page.goto("/?show=dismissed");
-  const answer = (await (await landed).json()) as LandingResponse;
-  const dismissed = answer.page.inbox?.dismissed ?? null;
-  if (dismissed === null) {
+  const response = await landed;
+  const landing = (await response.json()) as LandingResponse;
+  const answer = landing.page.inbox?.dismissed ?? null;
+  if (answer === null) {
     throw new Error("the landing of /?show=dismissed carries no first page of the Dismissed view");
   }
-  return dismissed;
+  return { response, answer };
 }
 
 /** The row ids one page of the Dismissed view's read answers, in its order. */
@@ -63,4 +82,19 @@ export function pageIds(answer: MyRepliesResponse): string[] {
   return (answer.rows ?? []).map((row) =>
     row.kind === "agent" ? agentRowId(row.thread_id) : replyRowId(row.thread_id)
   );
+}
+
+/** Count the reader's dismissed threads through the view's own cursor, without a `limit`. */
+export async function countDismissedThreads(login = "alice"): Promise<number> {
+  let counted = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await listMyReplies(
+      { kind: INBOX_THREAD_KINDS, state: "dismissed", ...(cursor === undefined ? {} : { cursor }) },
+      { login }
+    );
+    counted += page.rows?.length ?? 0;
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor !== undefined);
+  return counted;
 }

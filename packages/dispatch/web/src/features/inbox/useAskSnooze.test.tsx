@@ -12,7 +12,7 @@ import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -909,5 +909,61 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
   } finally {
     hook.unmount();
     getInbox.mockRestore();
+  }
+});
+
+// The reader's ask counts hold no row a snooze could
+// patch on its press, so the Inbox number moves on the snooze's own answer as well as on its
+// event. Each snooze, a row's own and a bulk one, reads the counts again once it settles, taken or
+// refused, and not while it is out.
+test("a settled snooze reads the reader's ask counts again, taken or refused, and a bulk one too", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const taken = Promise.withResolvers<AskSnooze>();
+  const snoozeAsk = answerAskSnoozes()
+    .mockReturnValueOnce(taken.promise)
+    .mockRejectedValueOnce(refusal())
+    .mockResolvedValue({ snoozed_until: UNTIL });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <SnoozeWrites>{children}</SnoozeWrites>
+    </QueryClientProvider>
+  );
+  const hook = renderHook(
+    () => ({
+      count: useQuery(asksWaitingCountQuery()).data,
+      many: useAskSnoozeMany(),
+      one: useAskSnooze("ask-1"),
+    }),
+    { wrapper }
+  );
+  try {
+    await waitFor(() => expect(hook.result.current.count).toBe(1));
+    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+
+    act(() => hook.result.current.one.submit(UNTIL));
+    await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await settle();
+    });
+    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      taken.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(2));
+
+    act(() => hook.result.current.one.submit(UNTIL));
+    await waitFor(() => expect(hook.result.current.one.failed).toBe(true));
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(3));
+
+    await act(async () => {
+      await hook.result.current.many.submit(["ask-1", "ask-2"], UNTIL);
+    });
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(4));
+  } finally {
+    hook.unmount();
+    getAsksWaitingCount.mockRestore();
   }
 });

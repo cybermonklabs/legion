@@ -2,19 +2,12 @@ import { expect, test } from "bun:test";
 
 import type { CredentialSession } from "../../../api/types";
 import { runningAgent } from "../agent-fixture";
-import { credentialSessionLines, credentialSessionNamesAnyone } from "./session";
+import { credentialSessionLines } from "./session";
 
 const RUNNING = {
   kind: "running",
   place: { dir: "/home/alice/legion", machineId: "devbox-alice" },
 } as const;
-
-test("credentialSessionNamesAnyone is false for undefined, both-null, and true once either id is set", () => {
-  expect(credentialSessionNamesAnyone(undefined)).toBe(false);
-  expect(credentialSessionNamesAnyone({ enrollment: null, request: null })).toBe(false);
-  expect(credentialSessionNamesAnyone({ enrollment: "sess-1", request: null })).toBe(true);
-  expect(credentialSessionNamesAnyone({ enrollment: null, request: "sess-1" })).toBe(true);
-});
 
 test("no session named: neither id set, including an older broker's response with no session field at all", () => {
   expect(credentialSessionLines(undefined, [], false)).toEqual([]);

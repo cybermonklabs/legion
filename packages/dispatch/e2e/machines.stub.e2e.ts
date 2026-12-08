@@ -331,9 +331,10 @@ function recordRequests(page: Page): Recorded[] {
  *  Agents page and a session's live view. */
 const APP_PAGE_PATH = /^\/machines(\/[^/]+)?$|^\/agents$|^\/agents\/[^/]+\/live$/;
 
-/** A path a route of these pages' own would be named by. The pages read the agents list, the
- *  per-person agent state and the Inbox tally, all three of which the application shell already
- *  makes; what they must not do is ask for a route of their own. */
+/** A path a route of these pages' own would be named by. The pages read the agents list and the
+ *  per-person agent state, and a machine's page each session's count of asks too
+ *  (`GET /api/v1/me/asks/by-session`, the Agents page's read); what they must not do is ask for a
+ *  route of their own. */
 const OWN_ROUTE = /machine|tmux|pane|window/i;
 
 test.describe("@machines-readonly", () => {

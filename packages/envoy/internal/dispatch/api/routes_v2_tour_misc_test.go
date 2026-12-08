@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -44,6 +45,12 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(url.Values{"limit": {"5"}}),
 		},
 		{
+			// The tour's recipient session by id and a role no session holds; the tour's listener
+			// lists no session, so the read answers no item.
+			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {tourRecipient}, "role": {"tour-role"}}),
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				from, to := window()
@@ -51,6 +58,15 @@ func miscTourSteps() []tourStep {
 					Path:  map[string]string{"session_id": tourRecipient},
 					Query: url.Values{"from": {from}, "to": {to}, "max_chars": {"1000"}, "limit": {"10"}},
 					As:    alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				tour.agentStream.SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
+				return tourRequest{
+					Path: map[string]string{"session_id": plannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
 				}
 			},
 		},

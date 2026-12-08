@@ -48,17 +48,9 @@ function issueReadOf(url: URL): string | undefined {
   return detail !== undefined ? decodeURIComponent(detail) : issueLandingKey(url);
 }
 
-/** The page's two polls: the Inbox's credential list (`credentialPendingQuery`,
- *  `web/src/features/credentials/pending.ts`) and the agent registry (`AgentRegistryPoller`,
- *  `web/src/features/refs/agent-registry.ts`). Each is a TanStack query whose `refetchInterval` is
- *  a `setInterval` of 15 s (`QueryObserver`'s `#updateRefetchInterval`), which TanStack starts
- *  again only when that query's own observer subscribes, changes its options or sees its own query
- *  update. An issue's status write refreshes neither query - `eventRefreshTargets` names no
- *  credential key, and the one `agents` key it names is `["agents", "issue-picker"]`, exactly - so
- *  it neither starts nor resets either timer. A window that spans a tick holds that tick's read,
- *  which no write sent: two runs of the status writes row counted one against the move to done,
- *  the credential list once and the registry once. */
-const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v1/agents"];
+// TanStack intervals can fire during a write's observation window without that write refreshing
+// anything. Identify the credential and states polls separately so they are not charged to writes.
+const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v1/agents/states"];
 
 /** The intervals of `TIMED_POLLS`, which two constants hold apart (`pending.ts` says why). */
 const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
@@ -66,7 +58,9 @@ const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT
 /** The header `tagTimedPolls` puts on a read that a page starts on a poll's own timer. */
 const TIMED_POLL_HEADER = "x-dispatch-e2e-timed-poll";
 
-/** Where `tagTimedPolls` counts, on the page's `window`, the poll intervals it has wrapped. */
+/** Where `tagTimedPolls` counts, on the page's `window`, the poll intervals it has wrapped: each
+ *  one the credential list's query starts, and each one a query of the states read starts, one
+ *  query per chunk of the sessions and roles the page draws. */
 const TIMED_POLL_COUNT = "dispatchE2eTimedPollIntervals";
 
 /**
@@ -309,10 +303,10 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
   const child = await createIssue({ parent: source.key, project: "CORE", title: "Budget child" });
   await patchIssue(child.key, { status: "todo" });
   // One reference of each kind whose target is read from somewhere other than an issue: a
-  // party, whose name the shell's own registry poll already holds; a component, read with its
-  // project's architecture; and a block, read with the document holding it. A page that read
-  // once per party, per component or per block at the mount would be over the budget below,
-  // which a body of issue references alone would never notice.
+  // party, whose name comes in the registry's states read of the sessions the page draws; a
+  // component, read with its project's architecture; and a block, read with the document holding
+  // it. A page that read once per party, per component or per block at the mount would be over
+  // the budget below, which a body of issue references alone would never notice.
   // Three bare session references besides: two sessions that ended, which Dispatch holds a
   // record of (a message sent to each) and the registry no longer lists, and one id no agent ever
   // held. Each one the registry does not list is asked about in the page's one batched read
@@ -437,19 +431,24 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 }
 
 /** GETs under `/api/` the citing page sends loaded cold, a poll's own tick left out
- *  (`tagTimedPolls`), whatever the message cites: its landing (`GET /api/v1/landing`) and its
- *  issue's first event past the reader's read mark and its newest. */
-const COLD_LOAD_GETS = 3;
+ *  (`tagTimedPolls`), whatever the message cites: its landing (`GET /api/v1/landing`), its
+ *  issue's first event past the reader's read mark and its newest, and the two reads the landing
+ *  carries no part for - the states of the one session the page draws, bob, who wrote the
+ *  message (`/api/v1/agents/states`), and the count of asks waiting on the reader that the Inbox
+ *  entry adds up (`/api/v1/me/asks/waiting-count`). */
+const COLD_LOAD_GETS = 5;
 
 /** GETs under `/api/` the citing page sends when the reader reaches it in the app from the
  *  project's issues (`navigateInApp`), a poll's own tick left out (`tagTimedPolls`): the 50
- *  summaries and the 9 reads the page sends of its issue whatever the message cites, each on its
+ *  summaries, the 9 reads the page sends of its issue whatever the message cites, each on its
  *  own route, since no landing is read on the way - the issue, its asks with their threads and
  *  without, its comments, messages, handoffs and subscribers, and its first event past the
- *  reader's read mark and its newest. The shell's reads, the reader's state and the project's
- *  architecture sources are the project's issues' own, which their landing carried, and are not
- *  read again. */
-const IN_APP_LOAD_GETS = 59;
+ *  reader's read mark and its newest - and the states of the one session it draws, bob, who
+ *  wrote the message (`/api/v1/agents/states`), whom the project's issues draw nowhere. The
+ *  shell's reads - those their landing carried, and the count of asks waiting on the reader,
+ *  which they read on its own route - the reader's state and the project's architecture sources
+ *  are the project's issues' own, and are not read again. */
+const IN_APP_LOAD_GETS = 60;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
 // summary its name is read from: one summary read of each cited issue, and none for its mark. A
@@ -704,19 +703,24 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OTHER", name: "Other" });
   const subject = await createIssue({ project: "OTHER", title: "Sidebar subject" });
+  // One question waiting on alice, on an issue the event below does not touch, so her Inbox number
+  // is drawn only once the held count answer has landed: with nothing waiting it reads `Inbox`
+  // alone, as it does before any answer.
+  const elsewhere = await createIssue({ project: "CORE", title: "Waiting elsewhere" });
+  await createAsk(elsewhere.key, { question: "Alice's decision" }, bob);
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     const reads = {
-      inbox: (url: URL) => url.pathname === "/api/v1/inbox",
       pinned: (url: URL) =>
         url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
       projects: (url: URL) => url.pathname === "/api/v1/projects",
+      waitingCount: (url: URL) => url.pathname === "/api/v1/me/asks/waiting-count",
     };
     type Read = keyof typeof reads;
-    const sent: Record<Read, number> = { inbox: 0, pinned: 0, projects: 0 };
+    const sent: Record<Read, number> = { pinned: 0, projects: 0, waitingCount: 0 };
     page.on("request", (request) => {
       if (request.method() !== "GET") return;
       const url = new URL(request.url());
@@ -724,14 +728,15 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
         if (reads[name](url)) sent[name] += 1;
       }
     });
-    // The landing carries all three lists and seeds them under the keys the sidebar reads them
-    // by (`web/src/api/queries.ts`, `seedShell`), so a page given them asks their own routes not
-    // at all on its first load. Here it answers the three null, as a Dispatch that could not read
-    // them answers, which the seed leaves to each list's own route (`landingWithout`,
-    // `e2e/landing.ts`), so the sidebar's first reads are its own and are the ones held below. A
-    // landing cannot stand in for them: while it is out the page has no socket, so no event can
-    // arrive while it is in flight.
-    await landingWithout(page, "inbox", "pinned_issues", "projects");
+    // The landing carries the pinned list and the projects and seeds them under the keys the
+    // sidebar reads them by (`web/src/api/queries.ts`, `seedShell`), so a page given them asks
+    // their own routes not at all on its first load. Here it answers the two null, as a Dispatch
+    // that could not read them answers, which the seed leaves to each list's own route
+    // (`landingWithout`, `e2e/landing.ts`). The count of asks waiting on her it carries no part
+    // for, so that read is the sidebar's own on any load. So the sidebar's first reads are its own
+    // and are the ones held below. A landing cannot stand in for them: while it is out the page
+    // has no socket, so no event can arrive while it is in flight.
+    await landingWithout(page, "pinned_issues", "projects");
     // The first request of each is answered by the server now and held on the wire, so the body
     // that lands is older than the event below; any later one goes straight through.
     const release = Promise.withResolvers<void>();
@@ -761,19 +766,19 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
     await page.goto(`/issues/${subject.key}`);
     const navigation = page.getByRole("navigation", { name: "Navigation" });
     await Promise.all(arrived.map(({ reached }) => reached));
-    // A title change moves none of the three: the issue is in no pinned row, no Inbox row and
-    // holds no open ask.
+    // A title change moves none of the three: the issue is in no pinned row, holds no open ask,
+    // and a title moves no count of asks.
     await eventBarrier(page, traffic, subject.key, subject.title);
     release.resolve();
 
-    await expect(navigation.getByRole("link", { name: /^Inbox/ })).toBeVisible();
+    await expect(inboxCountBadge(page)).toHaveText(inboxCountText(1));
     await expect(navigation.locator('a[href="/projects/OTHER"]')).toBeVisible();
     await expect(navigation.locator('a[href="/projects/CORE"]')).toBeVisible();
     await drainRefreshWindow(page, traffic);
     console.log(
-      `REFETCH-SIDEBAR [${testInfo.project.name}] requests sent: inbox ${sent.inbox}, pinned ${sent.pinned}, projects ${sent.projects}`
+      `REFETCH-SIDEBAR [${testInfo.project.name}] requests sent: waiting count ${sent.waitingCount}, pinned ${sent.pinned}, projects ${sent.projects}`
     );
-    expect(sent).toEqual({ inbox: 1, pinned: 1, projects: 1 });
+    expect(sent).toEqual({ pinned: 1, projects: 1, waitingCount: 1 });
   } finally {
     await alice.close();
   }
@@ -879,19 +884,20 @@ test("replies: a reply in a thread alice wrote in moves her Inbox count, and one
 });
 
 // The two writes that move which person a question reaches without touching the question: an
-// assignee write and a project-default write. A reader holds one unfiltered Inbox read and narrows
-// it in the browser, so her list holds every open question she can see with the person it waits
-// on, and a write is a read she is owed exactly when her list holds a row it moves. The assignee
-// write tests her rows for one of the issue (`inboxRowsOf`), and the project-default write for
-// one of the project whose person its default decides (`inboxRowsDecidedByDefault`, both in
-// `web/src/api/event-refresh.ts`); the two people either write names (`thread_logins`) read their
-// whole Inbox too, which `e2e/project-default-assignee.e2e.ts` measures. These rows read a third
-// reader, whom neither write names.
+// assignee write and a project-default write. A reader's issue page holds no Inbox list - only the
+// Inbox page and its drawer read one - but the count of the asks waiting on her
+// (`GET /api/v1/me/asks/waiting-count`, the asks part of her Inbox number), which holds no row
+// for a refresh rule to test. Either write moves only the counts of the people it names
+// (`thread_logins`: the old and the new assignee, the previous and the new default), so her page
+// reads her count again when the write names her or she wrote it, and never otherwise
+// (`namesViewer`, `web/src/api/event-refresh.ts`); the open Inboxes of the people it names read
+// their whole list too, which `e2e/project-default-assignee.e2e.ts` measures.
 //
-// The assignee write below moves an issue carrying no question at all, so her list holds no row
-// it moves and she owes no read. The project-default write moves the person a question in her
-// list reaches, so she owes one read, and then a second project's default, of whose questions her
-// list holds none, so she owes no more.
+// The assignee write below moves an issue between two other people, so she owes no read. The
+// project-default rows move a project's default to her first, which hands her the question on
+// the project's issue nobody holds, so she owes one read and her number moves; and then a second
+// project's default between two other people, which carries such a question between their counts
+// and not hers, so she owes no more.
 //
 // SLOW(>=2s): a seeded project and three issues, an event barrier before the count and another
 // after the write, and a window drained to half a second of quiet traffic.
@@ -900,12 +906,11 @@ test("assignee write: an assignee moved between two other people sends no read f
 }, testInfo) => {
   // CORE names carol, so nothing the shared token makes here is ever alice's.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
-  // The page's own issue carries no question either, so no Inbox row names it: the barrier's
-  // title writes on an issue her list holds would be a read she is owed as well, and would
-  // count below as if the move had sent it.
+  // The page's own issue carries no question either, so the barrier's title writes on it move no
+  // count of asks whatever the rule.
   const open = await createIssue({ project: "CORE", title: "Alice's open page" });
-  // Her one question, on an issue no write below touches: it is what the count reads, and what
-  // makes the list this row watches a list with a row in it.
+  // Her one question, on an issue no write below touches: it is what her count counts, so the
+  // count this row watches is a count with an ask in it.
   const hers = await createIssue({ project: "CORE", title: "Alice's own" });
   await createAsk(hers.key, { question: "Alice's decision" }, bob);
   // The issue the write moves, which holds no question at all, for the reason above this test.
@@ -915,10 +920,13 @@ test("assignee write: an assignee moved between two other people sends no read f
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    let inboxReads = 0;
+    let countReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/inbox") {
-        inboxReads += 1;
+      if (
+        request.method() === "GET" &&
+        new URL(request.url()).pathname === "/api/v1/me/asks/waiting-count"
+      ) {
+        countReads += 1;
       }
     });
     await page.clock.install();
@@ -926,14 +934,15 @@ test("assignee write: an assignee moved between two other people sends no read f
     // The shell's one Inbox number, wherever this width draws it: one question waits on her,
     // the one on her other issue.
     await expect(inboxCountBadge(page)).toHaveText(inboxCountText(1));
+    expect(countReads, "count reads at the page's load").toBeGreaterThan(0);
     const title = await eventBarrier(page, traffic, open.key, open.title);
     await drainRefreshWindow(page, traffic);
     traffic.reset();
-    inboxReads = 0;
+    countReads = 0;
 
     // The write: bob's issue goes to carol. The event names those two and nobody else
-    // (`thread_logins`), and alice's page owes nothing for it - her Inbox read holds no row of
-    // this issue, and her Reply rows hold no thread on it.
+    // (`thread_logins`), and alice's page owes nothing for it - her count holds no ask of this
+    // issue, and her Reply rows hold no thread on it.
     await patchIssue(theirs.key, { assignee: "carol" }, bob);
     // Events reach the page in order: once the barrier's write shows, the assignee write was
     // handled.
@@ -946,9 +955,9 @@ test("assignee write: an assignee moved between two other people sends no read f
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
-      `REFETCH-ASSIGNEE [${testInfo.project.name}] GETs in the window: ${window.length}; Inbox reads: ${inboxReads}`
+      `REFETCH-ASSIGNEE [${testInfo.project.name}] GETs in the window: ${window.length}; count reads: ${countReads}`
     );
-    expect(inboxReads, "Inbox reads after an assignee move between two other people").toBe(0);
+    expect(countReads, "count reads after an assignee move between two other people").toBe(0);
     expect(window.length, `GETs in the window, by path:\n${byPath(window)}`).toBeLessThanOrEqual(5);
     expect(untouched, "reads of an issue no write touched").toEqual([]);
   } finally {
@@ -956,39 +965,45 @@ test("assignee write: an assignee moved between two other people sends no read f
   }
 });
 
-// SLOW(>=2s): two seeded projects and three issues, an event barrier before the count and one
+// SLOW(>=2s): two seeded projects and four issues, an event barrier before the count and one
 // after each of the two writes, and a window drained to half a second of quiet traffic after each.
-test("project default: a project's default moved between two other people reads this reader's Inbox once when it holds a question the default decides, and not at all when it holds none", async ({
+test("project default: a project's default moved to this reader reads her Inbox count once, and one moved between two other people not at all", async ({
   browser,
 }, testInfo) => {
-  // CORE names bob, and the first write moves it to carol: alice is neither, and the question on
-  // the issue nobody holds, which her Inbox lists, is the one the move carries between their two
-  // lists. OPS is carol's own project, which is how she is a person who has signed in and so a
-  // person the route takes; it holds no question, and the second write moves it to bob.
+  // CORE names bob, and the first write moves it to alice: the question on CORE's issue nobody
+  // holds moves from bob's count to hers. OPS is carol's own project, which is how she is a person
+  // who has signed in and so a person the route takes; the second write moves it to bob, and the
+  // question on OPS's issue nobody holds with it, from carol's count to his.
   await createProject({ key: "CORE", name: "Core" }, { login: "bob" });
   await createProject({ key: "OPS", name: "Ops" }, { login: "carol" });
   // The page's own issue carries no question, for the reason the row above gives.
   const open = await createIssue({ project: "CORE", title: "Alice's open page" });
   const hers = await createIssue({ project: "CORE", title: "Alice's own" });
   await createAsk(hers.key, { question: "Alice's decision" }, bob);
-  // A create always lands on a person, so the issue nobody holds is created and then cleared.
-  const unheld = await createIssue({ project: "CORE", title: "Nobody holds this" }, bob);
-  await patchIssue(unheld.key, { assignee: null }, bob);
-  await createAsk(unheld.key, { question: "Anyone's decision" }, bob);
+  // A create always lands on a person, so each issue nobody holds is created and then cleared.
+  for (const project of ["CORE", "OPS"]) {
+    const unheld = await createIssue({ project, title: `Nobody holds this in ${project}` }, bob);
+    await patchIssue(unheld.key, { assignee: null }, bob);
+    await createAsk(unheld.key, { question: `Anyone's decision in ${project}` }, bob);
+  }
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    let inboxReads = 0;
+    let countReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/inbox") {
-        inboxReads += 1;
+      if (
+        request.method() === "GET" &&
+        new URL(request.url()).pathname === "/api/v1/me/asks/waiting-count"
+      ) {
+        countReads += 1;
       }
     });
     await page.clock.install();
     await page.goto(`/issues/${open.key}`);
     await expect(inboxCountBadge(page)).toHaveText(inboxCountText(1));
+    expect(countReads, "count reads at the page's load").toBeGreaterThan(0);
     let title = await eventBarrier(page, traffic, open.key, open.title);
     await drainRefreshWindow(page, traffic);
 
@@ -996,7 +1011,7 @@ test("project default: a project's default moved between two other people reads 
     // default it moves is the last step of the chain that decides who a question reaches.
     const counted = async (move: () => Promise<unknown>, label: string) => {
       traffic.reset();
-      inboxReads = 0;
+      countReads = 0;
       await move();
       // Events reach the page in order: once the barrier's write shows, the move was handled.
       title = await eventBarrier(page, traffic, open.key, title);
@@ -1007,36 +1022,32 @@ test("project default: a project's default moved between two other people reads 
         return key !== undefined && decodeURIComponent(key) !== open.key;
       });
       console.log(
-        `REFETCH-PROJECT-DEFAULT ${label} [${testInfo.project.name}] GETs in the window: ${window.length}; Inbox reads: ${inboxReads}`
+        `REFETCH-PROJECT-DEFAULT ${label} [${testInfo.project.name}] GETs in the window: ${window.length}; count reads: ${countReads}`
       );
       expect(untouched, "reads of an issue no write touched").toEqual([]);
-      return { inboxReads, window };
+      return { countReads, window };
     };
 
-    // 1. Her list holds the question on CORE's issue nobody holds, whose person moves from bob
-    // to carol: one read of it, and no more.
     const core = await counted(
-      () => putProjectDefaultAssignee("CORE", { assignee: "carol" }, { as: "user", login: "bob" }),
+      () => putProjectDefaultAssignee("CORE", { assignee: "alice" }, { as: "user", login: "bob" }),
       "CORE"
     );
-    expect(
-      core.inboxReads,
-      "Inbox reads after a project default holding a question in her list moved"
-    ).toBe(1);
+    expect(core.countReads, "count reads after a project default moved to her").toBe(1);
+    await expect(inboxCountBadge(page)).toHaveText(inboxCountText(2));
     expect(
       core.window.length,
       `GETs in the window, by path:\n${byPath(core.window)}`
     ).toBeLessThanOrEqual(5);
 
-    // 2. Her list holds no question of OPS: nothing in it moves, and she reads nothing.
     const ops = await counted(
       () => putProjectDefaultAssignee("OPS", { assignee: "bob" }, { as: "user", login: "carol" }),
       "OPS"
     );
     expect(
-      ops.inboxReads,
-      "Inbox reads after a project default holding no question in her list moved"
+      ops.countReads,
+      "count reads after a project default moved between two other people"
     ).toBe(0);
+    await expect(inboxCountBadge(page)).toHaveText(inboxCountText(2));
     expect(
       ops.window.length,
       `GETs in the window, by path:\n${byPath(ops.window)}`

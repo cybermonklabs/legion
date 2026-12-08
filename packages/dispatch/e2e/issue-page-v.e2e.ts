@@ -27,9 +27,10 @@ import {
   recordCheckResult,
   retractCheckResult,
 } from "./api";
+import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
-import { HEAD_SHA, PROJECT } from "./issue-layout-seed-support";
+import { HEAD_SHA, PLANNER, PROJECT, recorderActor } from "./issue-layout-seed-support";
 import { requirementBlockId } from "./issue-layout-seed-text";
 import { gotoIssue, issuePage, phase } from "./issue-page";
 import {
@@ -65,7 +66,6 @@ import {
   refuseBlocksRead,
   STATEMENT_B_WORDS,
   seedLinkedChecks,
-  tabWalk,
   verificationBody,
   verificationCard,
   verificationCardBoxes,
@@ -396,6 +396,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `the line does not open the earlier result in place at ${width} px`
       ).toBe(2);
       await folded.click();
+      await page.mouse.move(0, 0);
       await expect
         .poll(async () => (await drawnChecksNow()).find((check) => check.id === twice)?.results, {
           message: `a second press on the line does not fold the earlier result at ${width} px`,
@@ -482,6 +483,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         rowBody(failing),
         `the pointer over check 2's words opened its facts at ${width} px`
       ).toHaveCount(0);
+      await page.mouse.move(0, 0);
 
       // Nothing the body draws is told apart by colour alone: with the colours forced, each
       // state's word and shape in the cards is still painted where a reader sees it.
@@ -664,16 +666,17 @@ test("the Verification view draws a check's links, its agent's role and a child'
         6 * 24 + 1
       );
       const link = statementA.locator(`[data-verification-check-words] a[href="${RUNBOOK}"]`);
-      const tabTo = tabWalk(page, 20);
+      const walk = tabWalk(page, 20);
       if (width === 1440) {
         await verificationChip(page, "all").focus();
-        await tabTo(
+        await walk(
           more,
           `Tab from the chip All does not reach statement A's "more" at ${width} px`
         );
         await page.keyboard.press("Enter");
       } else {
         await more.click();
+        await page.mouse.move(0, 0);
       }
       await expect(more, `"more" does not open statement A at ${width} px`).toHaveText(
         CONTROL_LABELS.read_less
@@ -693,7 +696,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
         `two pieces of text are drawn over each other with statement A opened at ${width} px`
       ).toEqual([]);
       if (width === 1440) {
-        await tabTo(
+        await walk(
           link,
           `Tab from statement A's "more" does not reach the link in the check's words at ${width} px`
         );
@@ -796,13 +799,6 @@ test("the Verification view draws a check's links, its agent's role and a child'
   });
 });
 
-// Row 4. From the issue's own address `t k` turns the view on with the focus on the issue's row
-// and the view's top on screen, and asks the server for nothing the first load did not; Tab
-// alone then reaches the chips, a check's words, the copy control its facts draw and its line of
-// earlier results, in reading order, and Enter works each one; the tree answers the outline's
-// keys, and a press on a result's cell or on a statement's words opens a check's facts; axe finds
-// no break of the tree's structure; `t k` from a row turns the view off; and the view's own
-// address leaves the focus on the issue's row.
 // SLOW(>=2s): a whole seeded issue loaded and waited out to a quiet window twice, a walk of up to
 // 40 Tabs and some twenty keys and presses each waited on, an axe pass, and a third load.
 test("the Verification view is worked by the keyboard alone", async ({ browser }) => {
@@ -824,14 +820,11 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       (results.checks ?? []).find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
     expect(command, "check 1 holds no command").not.toBe("");
 
-    // From the issue's own address, with the focus on the page, `t k` turns the view on, leaves
-    // the focus on the issue's row inside it with the view's top on screen under the header's
-    // band, and asks the server for nothing the first load did not.
     const traffic = watchApiRequests(page);
     await gotoIssue(page, presetPath(seeded.key, "conversation"));
     await expectLoadSettled(traffic);
     await expectIssuePageDrawn(page);
-    const loaded = new Set(traffic.requests.map((request) => request.path));
+    const loaded = new Set(traffic.requests.map((request) => `${request.method} ${request.path}`));
     traffic.reset();
     await expectOpeningLanded(page);
     await focusThePage(page);
@@ -862,20 +855,50 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       page.viewportSize()?.height ?? 0
     );
     await expectLoadSettled(traffic);
+    // An existing states request may recur on the poller's cadence; only new requests belong
+    // to the view switch.
+    const statesReads = traffic.requests.filter(
+      (request) =>
+        new URL(request.path, page.url()).pathname === "/api/v1/agents/states" &&
+        !loaded.has(`${request.method} ${request.path}`)
+    );
     expect(
       traffic.requests
-        .filter((request) => !loaded.has(request.path))
+        .filter((request) => {
+          const url = new URL(request.path, page.url());
+          return (
+            url.pathname !== "/api/v1/agents/states" &&
+            (url.pathname === "/api/v1/agents" || !loaded.has(`${request.method} ${request.path}`))
+          );
+        })
         .map((request) => `${request.method} ${request.path}`),
-      "t k sent a request under /api/ to a path the first load did not"
+      "t k sent a full-roster read or a new non-states request under /api/"
     ).toEqual([]);
+    for (const request of statesReads) {
+      const sent = `${request.method} ${request.path}`;
+      const query = new URL(request.path, page.url()).searchParams;
+      expect(request.method, `t k sent a non-GET states request: ${sent}`).toBe("GET");
+      expect(
+        [...query.keys()].sort(),
+        `t k sent states parameters other than two ids: ${sent}`
+      ).toEqual(["id", "id"]);
+      expect(
+        query.getAll("id").sort(),
+        `t k read states other than the drawn agents: ${sent}`
+      ).toEqual([PLANNER, recorderActor.id].sort());
+    }
+    expect(
+      statesReads.length,
+      "t k sent more than one new batched states request for the drawn agents"
+    ).toBeLessThanOrEqual(1);
 
     // Tab alone, at most 40 presses, reaches each control in reading order, and Enter works it.
-    const tabTo = tabWalk(page, 40);
+    const walk = tabWalk(page, 40);
     expect(
-      await tabTo(verificationChip(page, "all"), "Tab does not reach the chip All"),
+      await walk(verificationChip(page, "all"), "Tab does not reach the chip All"),
       "the first Tab after t k reaches another control than the chip All"
     ).toBe(1);
-    await tabTo(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
+    await walk(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
     await page.keyboard.press("Enter");
     await expect
       .poll(async () => (await verificationCards(page)).map((card) => card.id), {
@@ -889,7 +912,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       })
       .toBe(statements.length);
     const check1 = verificationCheck(page, checkOf(1));
-    await tabTo(
+    await walk(
       check1.locator("[data-verification-check-words]"),
       "Tab does not reach check 1's words"
     );
@@ -897,7 +920,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       rowBody(check1).first(),
       "the focus on check 1's words does not open its facts"
     ).toBeVisible();
-    await tabTo(
+    await walk(
       rowBody(check1)
         .getByRole("button", { exact: true, name: CONTROL_LABELS.copy_command })
         .first(),
@@ -909,7 +932,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
         message: "Enter on the copy control does not put check 1's whole command on the clipboard",
       })
       .toBe(command);
-    await tabTo(
+    await walk(
       check1.locator("[data-verification-earlier]"),
       "Tab does not reach check 1's line of earlier results"
     );
@@ -975,6 +998,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       "false"
     );
     await rowWords(verificationCard(page, nodeOf(3))).click();
+    await page.mouse.move(0, 0);
     await expect(
       check3,
       "a click on statement 3's words does not open check 3's facts"

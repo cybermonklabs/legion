@@ -232,7 +232,7 @@ function useRowNames(words: string, linked: string, issue: string | undefined): 
     lines,
     names: known,
   } = useKnownReferences();
-  const { author } = useAgentText();
+  const { author } = useAgentText(words, issue, cited, deletions);
   const issues = useMemo(() => knownIssueKeys(known), [known]);
   // A mention is a link whose words are the mention sign and a name, so its party is cited by
   // the link's address and by none of the words: the row reads it from there, by its own read as

@@ -1699,10 +1699,6 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
   }
 });
 
-// A comment's Reply prefills its mention as the mention picker names the session
-// (`useAgentText().sessionText`): the link's words are its registry title, else the shortened
-// `session:<id>` the picker shows, and its address names the session whole whatever the words
-// read.
 test("a comment's Reply names its session author's mention as the picker does", async () => {
   const user = userEvent.setup();
   const untitled = "01234567-89ab-7def-8000-000000000001";
@@ -1737,7 +1733,6 @@ test("a comment's Reply names its session author's mention as the picker does", 
 
   try {
     await screen.findByText("Comment B");
-    await waitFor(() => expect(queryClient.getQueryData(["agents"])).toBeDefined());
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
@@ -1745,6 +1740,12 @@ test("a comment's Reply names its session author's mention as the picker does", 
       expect(field.value).toBe(`[@session:01234567…](dispatch://agent/${untitled}) `)
     );
     await user.click(within(composer).getByRole("button", { name: "Cancel reply" }));
+    await user.click(within(turn("comment-b")).getByRole("button", { name: "Expand thread" }));
+    await waitFor(() =>
+      expect(
+        turn("comment-b").querySelector('[data-agent-name="planner-session"]')?.textContent
+      ).toBe("Planner")
+    );
     await user.click(within(turn("comment-b")).getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/planner-session) "));
   } finally {
@@ -2309,6 +2310,80 @@ test(
     }
   })
 );
+
+test.each([
+  ["[@Planner](dispatch://agent/worker-session)", "Planner"],
+  ["[**@Plan &amp; Ship**](dispatch://agent/worker-session)", "Plan & Ship"],
+])(
+  "a queued mention keeps its stored label when no session is listed: %s",
+  async (mention, title) => {
+    const body = `\`[@Wrong](dispatch://agent/worker-session)\` then ${mention} please look.`;
+    const stored = {
+      ...comment("comment-1", {
+        body,
+        deliveries: [mentionAttempt({ error: null, state: "queued" })],
+      }),
+      body_tree: displayTree(body),
+    };
+    const stub = stubLists({ agents: [], comments: [stored] });
+    const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+    const queryClient = newQueryClient();
+    const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    try {
+      await waitFor(() =>
+        expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
+          `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
+        )
+      );
+    } finally {
+      view.unmount();
+      stub.restore();
+      known.mockRestore();
+    }
+  }
+);
+
+test("a mention's Retry write keeps the stored recipient title when no session is listed", async () => {
+  const user = userEvent.setup();
+  const body = "[**@Plan &amp; Ship**](dispatch://agent/worker-session) please look.";
+  const stored = {
+    ...comment("comment-1", {
+      body,
+      deliveries: [mentionAttempt({ error: "no live session worker" })],
+    }),
+    body_tree: displayTree(body),
+  };
+  const stub = stubLists({ agents: [], comments: [stored] });
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await waitFor(() => expect(list).toHaveTextContent("Plan & Ship · failed"));
+    await user.click(within(list).getByRole("button", { name: "Retry" }));
+    expect(
+      writesOf(queryClient)
+        .rows()
+        .map((write) => write.label)
+    ).toEqual([expect.stringContaining("Plan & Ship")]);
+    expect(createCommentDelivery).toHaveBeenCalledWith(
+      "comment-1",
+      "session:worker-session",
+      "steer",
+      keyedAttempt
+    );
+  } finally {
+    await act(async () =>
+      answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
+    );
+    view.unmount();
+    createCommentDelivery.mockRestore();
+    stub.restore();
+    known.mockRestore();
+  }
+});
 
 test("a comment-delivery retry disables when the target no longer advertises the failed mode", async () => {
   const stub = stubLists({

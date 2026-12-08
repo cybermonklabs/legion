@@ -9,6 +9,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import { useProjectArtifact } from "../document/useProjectArtifact";
+import type { AskTakenOut } from "../inbox/outstanding-answers";
 import { useIssuePageChoice } from "../issue-page/choice";
 import {
   type IssueRoute,
@@ -122,34 +123,86 @@ export function ownerAsksOn(
   return ofDocument ? all : all.filter((ask) => ask.anchor?.artifact_id === artifactId);
 }
 
-/** The open asks the margin lists under Needs you: the owner's open ones in the Inbox's read and
- *  in its own list of asks on the document, the list's row standing for an ask both hold, in the
- *  block the reader filtered the margin to. */
-export function needsYouAsks(
-  inbox: readonly Ask[] | undefined,
-  asks: readonly Ask[],
-  owner: MarginOwner | undefined,
-  blockFilterId: string | undefined
-): Ask[] {
-  const open = new Map<string, Ask>();
-  for (const ask of inbox ?? []) {
-    if (
-      ask.state === "open" &&
-      (owner?.kind === "issue"
-        ? ask.issue_key === owner.key
-        : owner?.kind === "document"
-          ? ask.artifact_id === owner.artifactId
-          : false)
-    ) {
-      open.set(ask.id, ask);
+/** An ask of an owner's own list, which on an issue's list carries its thread's newest reply. */
+type OwnerAsk = Ask & { readonly last_reply?: { readonly created_at: string } | null };
+
+/** One owner's open asks in the Inbox's order (`listInbox`'s `order by`, the server's
+ *  `api/inbox.go`): the priority their issue resolves to, which every ask of one owner shares and
+ *  so orders nothing here; then the person's turn before the agent's; then the newest activity
+ *  first, its thread's newest reply or else when it was asked; then the greater id. An issue's
+ *  list carries each ask's newest reply (`last_reply`); a document's carries none, so it is taken
+ *  from `comments`, the owner's whole comment list, which holds the replies to its asks (each
+ *  naming its ask in `ask_id`): the newest by `created_at` and then by id, as the server picks
+ *  `last_reply` (`newestReply`, the server's `api/ask_rows.go`). */
+function inInboxOrder(asks: readonly OwnerAsk[], comments: readonly Comment[]): OwnerAsk[] {
+  const newest = new Map<string, Comment>();
+  for (const comment of comments) {
+    if (comment.ask_id === null) continue;
+    const held = newest.get(comment.ask_id);
+    const later = held === undefined ? 1 : compareTimestamps(comment.created_at, held.created_at);
+    if (later > 0 || (later === 0 && held !== undefined && comment.id > held.id)) {
+      newest.set(comment.ask_id, comment);
     }
   }
-  for (const ask of asks) {
-    if (ask.state === "open") {
-      open.set(ask.id, ask);
-    }
-  }
-  return [...open.values()].filter((ask) => isInBlock(ask.anchor, blockFilterId));
+  const activity = (ask: OwnerAsk) =>
+    ask.last_reply?.created_at ?? newest.get(ask.id)?.created_at ?? ask.created_at;
+  return [...asks].sort((left, right) => {
+    const turn = Number(left.waiting_on !== "human") - Number(right.waiting_on !== "human");
+    if (turn !== 0) return turn;
+    const moved = compareTimestamps(activity(right), activity(left));
+    if (moved !== 0) return moved;
+    return left.id === right.id ? 0 : left.id < right.id ? 1 : -1;
+  });
+}
+
+/** What the margin's Needs you is picked from (`needsYouAsks`). */
+export interface NeedsYouReads {
+  /** Every ask of the owner's own list (`ownerAsksQuery`), in every state. */
+  readonly all: readonly OwnerAsk[];
+  /** Those of them on the document the margin stands beside (`ownerAsksOn`). */
+  readonly onDocument: readonly Ask[];
+  /** The owner's whole comment list (`ownerCommentsQuery`), which holds the replies to its asks. */
+  readonly comments: readonly Comment[];
+  /** The block the reader filtered the margin to. */
+  readonly blockFilterId: string | undefined;
+  readonly ownerKind: MarginOwner["kind"] | undefined;
+  /** Whether the owner's issue is closed, from its issue read: undefined for a document, and
+   *  while that read has not answered. */
+  readonly issueClosed: boolean | undefined;
+  /** Whether a press of the reader's has taken an ask out of the Inbox (`useAsksTakenOut`). */
+  readonly takenOut: AskTakenOut;
+  /** When the owner's list last answered (`dataUpdatedAt`), which `takenOut` is asked about. */
+  readonly listedAt: number;
+}
+
+/**
+ * The open asks the margin lists under Needs you, in the block the reader filtered it to, in the
+ * order it draws them. A project document's every open ask, and an open issue's, are the owner's
+ * open asks in the Inbox, in the Inbox's order (`inInboxOrder`). A closed issue has no Inbox
+ * entries, and an issue whose read has not answered is not known to be open, so its margin lists
+ * only the open asks on the visible document, in that document's order. An ask the reader's answer
+ * or decline has taken out of the Inbox leaves Needs you as it leaves the Inbox: while that press
+ * is out, and after it lands until the owner's list answers again. One of the visible document's
+ * asks stays where the reader is, and moves to the decided asks in place once its list holds it
+ * answered.
+ */
+export function needsYouAsks({
+  all,
+  blockFilterId,
+  comments,
+  issueClosed,
+  listedAt,
+  onDocument,
+  ownerKind,
+  takenOut,
+}: NeedsYouReads): Ask[] {
+  const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
+  if (ownerKind !== "document" && issueClosed !== false) return onDocument.filter(shown);
+  const visible = new Set(onDocument.map((ask) => ask.id));
+  return inInboxOrder(
+    all.filter((ask) => shown(ask) && (visible.has(ask.id) || !takenOut(ask.id, listedAt))),
+    comments
+  );
 }
 
 // A comment that replies directly to an ask (`ask_id` set), or transitively replies to one
