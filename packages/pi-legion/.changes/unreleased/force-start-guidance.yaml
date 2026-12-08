@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  Direct capacity exceptions through the scoped Force start operation, not P0 priority.
+  Admission guidance describes persistent run permits and unchanged non-capacity prerequisites.
+time: 2026-12-08T12:18:53Z

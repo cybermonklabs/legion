@@ -26,7 +26,7 @@ func TestForceStartOwnerSeedReportsStoredOutcomes(t *testing.T) {
 	}
 	seed("owner-a@example.com", ForceStartSeedWritten)
 	first, _, err := database.ForceStartGrants(ctx, 4, 0)
-	if err != nil || len(first) != 1 || first[0].Holder.Person != "owner-a@example.com" ||
+	if err != nil || len(first) != 1 || first[0].Person != "owner-a@example.com" ||
 		first[0].GrantedBy != "deployment-configuration" || first[0].GrantedAt.IsZero() {
 		t.Fatalf("first owner's stored seed: %+v, %v", first, err)
 	}
@@ -38,7 +38,7 @@ func TestForceStartOwnerSeedReportsStoredOutcomes(t *testing.T) {
 	seed("owner-b@example.com", ForceStartSeedWritten)
 	changed, _, err := database.ForceStartGrants(ctx, 4, 0)
 	if err != nil || len(changed) != 2 || !reflect.DeepEqual(changed[0], first[0]) ||
-		changed[1].Holder.Person != "owner-b@example.com" || changed[1].GrantedBy != "deployment-configuration" {
+		changed[1].Person != "owner-b@example.com" || changed[1].GrantedBy != "deployment-configuration" {
 		t.Fatalf("owner change removed or changed A, or failed to seed B: %+v, %v", changed, err)
 	}
 	seed("", ForceStartSeedUnset)

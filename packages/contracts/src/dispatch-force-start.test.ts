@@ -49,12 +49,38 @@ test("Force start wire distinguishes authorization, pending and terminal request
   expect(ForceStartResponseSchema.parse(pending)).toEqual(pending);
   expect(ForceStartResponseSchema.parse(pending)).not.toHaveProperty("outcome");
   expect(ForceStartResultSchema.safeParse(pending).success).toBe(false);
-  expect(ForceStartResponseSchema.safeParse({ ...pending, outcome: "started" }).success).toBe(
+  expect(ForceStartResponseSchema.safeParse({ ...identity, state: "acknowledged" }).success).toBe(
     false
   );
+  expect(
+    ForceStartResponseSchema.safeParse({ ...identity, state: "refused", outcome: "started" })
+      .success
+  ).toBe(false);
   expect(Date.parse(request.deadline) - Date.parse(request.created_at)).toBe(
     FORCE_START_REQUEST_WINDOW_MS
   );
+});
+
+// A newer Dispatch may add a member to an answer. The reader keeps the state Dispatch gave and
+// strips the member, so no added word turns a pending or refused answer into a start.
+test("a Force start answer with a member a newer Dispatch adds keeps its state and drops the member", () => {
+  const pending = { ...identity, state: "pending" as const };
+  const refused = {
+    ...identity,
+    state: "refused" as const,
+    code: "DESIGN_GATE_CLOSED",
+    message: "design approval is required",
+  };
+  const started = { ...identity, state: "started" as const, generation: 3 };
+  const added = { outcome: "started", generation: 4, started_at: "2026-12-08T00:00:30Z" };
+  expect(ForceStartResponseSchema.parse({ ...pending, ...added })).toEqual(pending);
+  expect(ForceStartResponseSchema.parse({ ...pending, code: "X", message: "Y" })).toEqual(pending);
+  expect(ForceStartResponseSchema.parse({ ...refused, outcome: "started" })).toEqual(refused);
+  expect(ForceStartResultSchema.parse({ ...started, outcome: "refused" })).toEqual(started);
+  expect(
+    ForceStartRequestStateSchema.parse({ request, result: { ...refused, outcome: "started" } })
+      .result
+  ).toEqual(refused);
 });
 
 test("Force start attribution keeps its grant outside historical act scopes", () => {

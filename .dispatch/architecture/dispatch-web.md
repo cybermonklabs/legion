@@ -142,3 +142,5 @@ key. A stopped answer refreshes that session's stored read. A
 containing the message ID as a root or reply. Issue message reads, or broadcast reads for an
 issue-less receipt, still refresh. Send again creates a new message in the selected mode. The Inbox
 thread also uses the latest attempt to the viewed session to decide whether to show withdrawal.
+
+`features/issue/ForceStartControl.tsx` is the one Force start control. Today's issue header and the newer issue page's Details panel both draw it. It renders only after `whoami-scopes` succeeds and names `force-start`, and never for `read`, a pending read or a failed refresh with cached authority. Its create uses `useKeyedWrite` with `forceStartRequest`. The request carries its 75-second per-attempt deadline through the write store, same-key retries and tab storage, leaving other writes at their existing deadline. The result names started, refused with its prerequisite, or pending with no outcome claimed. Check result makes the original request's GET item read.

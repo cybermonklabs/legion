@@ -1578,7 +1578,7 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	// The cookie proves the person, not an all-scopes grant. Read that person's current grant
 	// on this request; keep the immutable ordinary credential shared by everyone without one.
 	credential := personCredential
-	granted, err := s.deps.Store.PersonHoldsForceStart(r.Context(), login)
+	granted, err := s.deps.Store.PersonHoldsForceStart(r.Context(), model.CanonicalLogin(login))
 	if err != nil {
 		return model.Actor{}, false, err
 	}

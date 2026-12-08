@@ -26,3 +26,5 @@ GET recovers `{request, result}` under issue read access without creating anothe
 The grant inventory reads the actual explicit grants with only holder, giver and time.
 Its `AllCredentialsRead` declaration admits every authenticated credential to that read alone.
 It writes nothing and grants no authority to another route.
+
+The OpenAPI `itemUnions` registry describes both Force start result types as closed unions of their complete state arms. It therefore requires the refusal's prerequisite, excludes refusal fields from started, and excludes every outcome field from pending. The request id's UUID format matches the client schema. The grant inventory projects store-owned audit rows into `model.ForceStartGrant`; credential and startup callers normalize logins before the store boundary.

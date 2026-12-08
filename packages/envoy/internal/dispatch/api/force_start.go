@@ -443,10 +443,19 @@ func (s *server) getForceStartGrants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[pageQuery](r)
-	grants, total, err := s.deps.Store.ForceStartGrants(r.Context(), query.Limit, query.Offset)
+	rows, total, err := s.deps.Store.ForceStartGrants(r.Context(), query.Limit, query.Offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	grants := make([]model.ForceStartGrant, len(rows))
+	for index, row := range rows {
+		grants[index] = model.ForceStartGrant{GrantedBy: row.GrantedBy, GrantedAt: row.GrantedAt}
+		if row.Person != "" {
+			grants[index].Holder.Person = row.Person
+		} else {
+			grants[index].Holder.Token = &model.ForceStartGrantToken{Owner: row.TokenOwner, ID: row.TokenID}
+		}
 	}
 	WriteJSON(w, http.StatusOK, page[model.ForceStartGrant]{Items: grants, Total: total, Limit: query.Limit, Offset: query.Offset})
 }

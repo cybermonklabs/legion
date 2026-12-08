@@ -1,5 +1,5 @@
 {
-  "commands": 61,
+  "commands": 62,
   "refusals": 38,
   "runs": [
     {
@@ -1247,6 +1247,31 @@
       "outcome": "result",
       "text": [
         "Following ask 01234567-0000-4000-8000-000000000001: its answer and replies reach this session directly."
+      ]
+    },
+    {
+      "tool": "dispatch_force_start",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/force-start-requests",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {}
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Force start DSP-1: started",
+        "Request: 01234567-0000-4000-8000-000000000001"
       ]
     },
     {

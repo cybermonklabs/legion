@@ -442,7 +442,7 @@ export async function writeUnderKey<T>(
       if (keySpent(underKey, key, Date.now())) throw new SendExpiredError();
       try {
         return await attempt({
-          deadlineMs: KEYED_SEND_ATTEMPT_MS,
+          deadlineMs: first?.deadlineMs ?? KEYED_SEND_ATTEMPT_MS,
           key,
           login,
           progress: uploading,

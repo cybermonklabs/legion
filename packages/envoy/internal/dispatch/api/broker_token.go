@@ -304,7 +304,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		// therefore stops authorizing force-start without waiting for that token to expire.
 		scopes = caller.Consented
 		if slices.Contains(scopes, model.ScopeForceStart) {
-			granted, err := s.deps.Store.PersonHoldsForceStart(r.Context(), caller.Person)
+			granted, err := s.deps.Store.PersonHoldsForceStart(r.Context(), model.CanonicalLogin(caller.Person))
 			if err != nil {
 				return model.Actor{}, false, err
 			}

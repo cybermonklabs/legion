@@ -1363,6 +1363,40 @@ const POINTER_FROM_RULE =
 
 export const dispatchToolSpecs = [
   {
+    name: "dispatch_force_start",
+    example: { issue: "DSP-1" },
+    description:
+      "Request Force start for one eligible run using the explicit force-start scope. " +
+      "Bypasses only the admission ceiling and measured capacity signals, not design approval, dependencies or other prerequisites. " +
+      "Changes neither board rank nor merge preference. Waits up to 60 seconds for the daemon. " +
+      "Prints the request id and state. Exits 0 only on started. Refused prints its code and prerequisite. " +
+      "Pending reports no outcome and prints the recovery command. " +
+      "Use --request to read an existing request without creating another. " +
+      "After an unsettled transport failure, repeat with the printed --key to recover the same request.",
+    arguments: (z) => ({
+      issue: z
+        .string({ min: 1 })
+        .describe("Issue key whose run to start, or whose request to recover."),
+      request: z
+        .string({ min: 1 })
+        .describe("Read this request id without creating a Force start request.")
+        .optional(),
+      key: z
+        .string({ min: 1 })
+        .describe(
+          "Retry the original create under this Idempotency-Key after an unsettled transport failure."
+        )
+        .optional(),
+    }),
+    validation: {
+      check: (value) => {
+        const args = value as Record<string, unknown>;
+        return args.request === undefined || args.key === undefined;
+      },
+      message: "Use --request for a recovery read or --key for a keyed retry, not both.",
+    },
+  },
+  {
     name: "dispatch_issue",
     example: { project: "DSP", title: "Native workspace" },
     description:

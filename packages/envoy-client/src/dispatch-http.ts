@@ -49,6 +49,9 @@ import type {
   EditArtifactResponse,
   EditAskInput,
   FileRoundTripInput,
+  ForceStartInput,
+  ForceStartRequestState,
+  ForceStartResponse,
   GraphEdgeKind,
   GraphReferences,
   Handoff,
@@ -1989,6 +1992,33 @@ export class DispatchClient {
       input
     );
     return { ...answer.payload, created: answer.status === 201 };
+  }
+
+  /** Creates one authorized request. A retry under `key` reads that request's current state. */
+  async forceStart(
+    issue: string,
+    input: ForceStartInput = {},
+    key?: string
+  ): Promise<ForceStartResponse> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "force-start-requests"],
+      WRITE_ROWS.forceStart,
+      input,
+      { key }
+    );
+  }
+
+  /** Recovers the daemon's result without creating a request or starting another run. */
+  async forceStartRequest(issue: string, request: string): Promise<ForceStartRequestState> {
+    return this.#json("GET", [
+      "api",
+      "v2",
+      "issues",
+      await this.#resolveIssue(issue),
+      "force-start-requests",
+      request,
+    ]);
   }
 
   /** Resolves an existing native key or external reference without creating an issue; with

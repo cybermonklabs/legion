@@ -48,10 +48,12 @@ const resultIdentity = {
 };
 
 /** A daemon's durable terminal decision. Neither an event acknowledgement nor a
- * timeout is a terminal decision. The collection create returns it with HTTP 201. */
+ * timeout is a terminal decision. The collection create returns it with HTTP 201.
+ * A reader strips a member a newer Dispatch adds; the state and a refusal's
+ * prerequisite still decide the outcome. */
 export const ForceStartResultSchema = z.discriminatedUnion("state", [
-  z.strictObject({ ...resultIdentity, state: z.literal("started") }),
-  z.strictObject({
+  z.object({ ...resultIdentity, state: z.literal("started") }),
+  z.object({
     ...resultIdentity,
     state: z.literal("refused"),
     code: z.string().min(1),
@@ -68,10 +70,11 @@ export const ForceStartRequestStateSchema = z.strictObject({
 export type ForceStartRequestState = z.output<typeof ForceStartRequestStateSchema>;
 
 /** HTTP 201 from the collection create, including after a keyed replay. Pending
- * carries its id for recovery and reports no outcome or prerequisite refusal. */
+ * carries its id for recovery and reports no outcome or prerequisite refusal.
+ * A member a newer Dispatch adds is stripped, so it cannot change the state. */
 export const ForceStartResponseSchema = z.union([
   ForceStartResultSchema,
-  z.strictObject({
+  z.object({
     request_id: z.string().uuid(),
     issue: z.string(),
     state: z.literal("pending"),

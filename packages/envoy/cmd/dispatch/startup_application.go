@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -46,7 +47,7 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	// Seed only the configured person's grant, before any request can resolve a cookie.
 	// No migration or shared browser credential grants force-start.
-	seedOutcome, err := database.SeedForceStartOwner(ctx, boot.ForceStartOwner)
+	seedOutcome, err := database.SeedForceStartOwner(ctx, model.CanonicalLogin(boot.ForceStartOwner))
 	if err != nil {
 		slog.Error("dispatch: seed the deployment owner's force-start grant", "error", err)
 		os.Exit(1)

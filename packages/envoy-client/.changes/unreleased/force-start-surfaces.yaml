@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  Add dispatch force-start with keyed requests, daemon outcomes and request recovery.
+  Started exits 0. Refused, pending and unsettled requests exit nonzero without claiming a start.
+time: 2026-12-08T12:18:53Z

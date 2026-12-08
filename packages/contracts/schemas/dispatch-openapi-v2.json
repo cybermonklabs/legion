@@ -34829,6 +34829,68 @@
         },
         "type": "object"
       },
+      "ForceStartPending": {
+        "additionalProperties": false,
+        "properties": {
+          "issue": {
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "issue",
+          "state"
+        ],
+        "type": "object"
+      },
+      "ForceStartRefused": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "message": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "refused"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "issue",
+          "state",
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
       "ForceStartRefusedInput": {
         "properties": {
           "actor": {
@@ -34903,6 +34965,7 @@
             "type": "string"
           },
           "request_id": {
+            "format": "uuid",
             "type": "string"
           },
           "scopes": {
@@ -34954,6 +35017,68 @@
       },
       "ForceStartResponse": {
         "additionalProperties": false,
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ForceStartPending"
+              },
+              {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "pending"
+                    ]
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ForceStartRefused"
+              },
+              {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "refused"
+                    ]
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ForceStartStarted"
+              },
+              {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "started"
+                    ]
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        ],
         "properties": {
           "code": {
             "type": "string"
@@ -34969,6 +35094,7 @@
             "type": "string"
           },
           "request_id": {
+            "format": "uuid",
             "type": "string"
           },
           "state": {
@@ -34985,10 +35111,60 @@
           "issue",
           "state"
         ],
-        "type": "object"
+        "type": "object",
+        "x-discriminator": {
+          "mapping": {
+            "pending": "#/components/schemas/ForceStartPending",
+            "refused": "#/components/schemas/ForceStartRefused",
+            "started": "#/components/schemas/ForceStartStarted"
+          },
+          "propertyName": "state"
+        }
       },
       "ForceStartResult": {
         "additionalProperties": false,
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ForceStartRefused"
+              },
+              {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "refused"
+                    ]
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ForceStartStarted"
+              },
+              {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "started"
+                    ]
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        ],
         "properties": {
           "code": {
             "type": "string"
@@ -35004,12 +35180,48 @@
             "type": "string"
           },
           "request_id": {
+            "format": "uuid",
             "type": "string"
           },
           "state": {
             "enum": [
               "started",
               "refused"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "issue",
+          "state"
+        ],
+        "type": "object",
+        "x-discriminator": {
+          "mapping": {
+            "refused": "#/components/schemas/ForceStartRefused",
+            "started": "#/components/schemas/ForceStartStarted"
+          },
+          "propertyName": "state"
+        }
+      },
+      "ForceStartStarted": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "started"
             ],
             "type": "string"
           }

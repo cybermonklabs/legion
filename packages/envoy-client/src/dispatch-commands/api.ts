@@ -69,6 +69,11 @@ export interface WriteRoute {
  * `DispatchClient` sends.
  */
 export const WRITE_ROUTES: readonly WriteRoute[] = [
+  {
+    method: "POST",
+    pattern: "/api/v2/issues/{key}/force-start-requests",
+    commands: ["force-start"],
+  },
   { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
   { method: "PATCH", pattern: "/api/v1/issues/{key}", commands: ["issue-update"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },

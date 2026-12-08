@@ -30,6 +30,9 @@ const AT = { asOf: "2026-11-10T12:00:00Z" };
 /** One call of each method, with arguments of the shapes it takes; what it answers is not read,
  *  except by the census, which reads each write's answer and not a read's. */
 export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
+  forceStart: (client) => client.forceStart("DSP-1"),
+  forceStartRequest: (client) =>
+    client.forceStartRequest("DSP-1", "01234567-0000-4000-8000-000000000001"),
   issue: (client) => client.issue({ project: "DSP", title: "A title", actor }),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),

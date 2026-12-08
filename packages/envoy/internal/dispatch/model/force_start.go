@@ -11,7 +11,7 @@ const (
 // sequence of its own requested event, never the issue's sequence before that append.
 // Actor carries no credential. Scopes is the separately recorded resolved scope snapshot.
 type ForceStartRequest struct {
-	RequestID      string    `json:"request_id"`
+	RequestID      string    `json:"request_id" format:"uuid"`
 	Project        string    `json:"project"`
 	Issue          string    `json:"issue"`
 	LastSeq        int       `json:"last_seq"`
@@ -32,7 +32,7 @@ func (request ForceStartRequest) WithOwnerLastSeq(seq int) any {
 // ForceStartResult is the daemon's stored terminal decision. Dispatch never infers one
 // from an acknowledgement, a deadline or a newer daemon generation.
 type ForceStartResult struct {
-	RequestID  string `json:"request_id"`
+	RequestID  string `json:"request_id" format:"uuid"`
 	Issue      string `json:"issue"`
 	State      string `json:"state" enum:"started,refused"`
 	Generation *int64 `json:"generation,omitempty" minimum:"0"`
@@ -43,12 +43,37 @@ type ForceStartResult struct {
 // ForceStartResponse is the created request's current state. Pending is not a
 // terminal daemon result and contains no outcome or invented prerequisite.
 type ForceStartResponse struct {
-	RequestID  string `json:"request_id"`
+	RequestID  string `json:"request_id" format:"uuid"`
 	Issue      string `json:"issue"`
 	State      string `json:"state" enum:"started,refused,pending"`
 	Generation *int64 `json:"generation,omitempty" minimum:"0"`
 	Code       string `json:"code,omitempty"`
 	Message    string `json:"message,omitempty"`
+}
+
+// ForceStartStarted is the complete started arm of both public result unions.
+type ForceStartStarted struct {
+	RequestID  string `json:"request_id" format:"uuid"`
+	Issue      string `json:"issue"`
+	State      string `json:"state" enum:"started"`
+	Generation *int64 `json:"generation,omitempty" minimum:"0"`
+}
+
+// ForceStartRefused requires the prerequisite's code and message and no start.
+type ForceStartRefused struct {
+	RequestID  string `json:"request_id" format:"uuid"`
+	Issue      string `json:"issue"`
+	State      string `json:"state" enum:"refused"`
+	Generation *int64 `json:"generation,omitempty" minimum:"0"`
+	Code       string `json:"code" minLength:"1"`
+	Message    string `json:"message" minLength:"1"`
+}
+
+// ForceStartPending carries correlation only, not a terminal result or generation.
+type ForceStartPending struct {
+	RequestID string `json:"request_id" format:"uuid"`
+	Issue     string `json:"issue"`
+	State     string `json:"state" enum:"pending"`
 }
 
 // ForceStartRequestState remains pending until a daemon publishes its durable decision.

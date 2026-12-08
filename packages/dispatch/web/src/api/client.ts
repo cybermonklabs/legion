@@ -13,6 +13,7 @@ import {
   answerNotKept,
   DISPATCH_LOGIN_HEADER,
   everyBuildReadsSearch,
+  FORCE_START_REQUEST_WINDOW_MS,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -343,6 +344,8 @@ export interface WriteRequest<T = unknown> {
   readonly method: WriteMethod;
   readonly path: string;
   readonly body?: unknown;
+  /** An operation-specific silence budget, kept with the request across retries and reloads. */
+  readonly deadlineMs?: number;
   readonly messageSource?: AgentMessageSource;
   readonly [answeredWith]?: T;
 }
@@ -716,6 +719,14 @@ function readUrl<P extends PathsOf<"get">>(pattern: P, params: PathParams<Op<P, 
 /** `PATCH /api/v1/issues/{key}`: one change of an issue's fields (`patchIssue`). */
 export function issuePatchRequest(key: string, input: Body<"/api/v1/issues/{key}", "patch">) {
   return writeRequest("patch", "/api/v1/issues/{key}", { key }, input);
+}
+
+/** The daemon may take the full request window to answer without sending a byte. */
+export function forceStartRequest(key: string) {
+  return {
+    ...writeRequest("post", "/api/v2/issues/{key}/force-start-requests", { key }, {}),
+    deadlineMs: FORCE_START_REQUEST_WINDOW_MS + 15_000,
+  };
 }
 
 /** `PATCH /api/v1/priorities/{id}`: the priority's title, description or owner, and its place in
@@ -1532,6 +1543,10 @@ export class DispatchApiClient {
 
   async patchIssue(key: string, input: Body<"/api/v1/issues/{key}", "patch">, bounds: WriteBounds) {
     return this.send(issuePatchRequest(key, input), bounds);
+  }
+
+  forceStartRequestState(key: string, request_id: string) {
+    return this.read("/api/v2/issues/{key}/force-start-requests/{request_id}", { key, request_id });
   }
 
   /** `DELETE /api/v1/issues/{key}/claim`: release the claim. A human may release any claim;

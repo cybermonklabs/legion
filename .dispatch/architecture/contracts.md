@@ -113,3 +113,5 @@ Both OpenAPI documents describe `MessageDelivery.withdrawn_at` as an optional ti
 Dispatch omits the field on attempts a stop did not withdraw and writes the withdrawal time on attempts it withdrew.
 The bus decoder accepts absence or `null` as no withdrawal.
 See [Agent conversation interface](dispatch-agent-conversations.md) for how the live view uses the protocol.
+
+`dispatch_force_start` declares the create, `--request` recovery read and `--key` retry forms of `dispatch force-start`. Its help distinguishes a daemon start or refusal from a pending or unsettled request. The command inventory tests cover the new tool, and the generated Go catalogue serves the same arguments and bounds.

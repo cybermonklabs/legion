@@ -29,6 +29,7 @@ import {
   askFields,
   commentFields,
   ExternalLinkSchema,
+  ForceStartResponseSchema,
   InboundActorSchema,
   issueFields,
   messageFields,
@@ -219,6 +220,7 @@ const updatedIssue = z.looseObject({
 });
 
 export const WRITE_ROWS = {
+  forceStart: ForceStartResponseSchema,
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
    *  prints it where no check was made), so the row names it. It reads `components` only inside
    *  `otherAdviceLines`, whose `try` prints a line of its own, so the row names none of it. It

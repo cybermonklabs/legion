@@ -26,7 +26,16 @@ func TestForceStartGrantsListsEveryStoredHolderWithOnlyAuditFields(t *testing.T)
 	second := mintPersonalToken(t, rig.handler, "second-owner@example.com", "second delegated grant", []string{model.ScopeForceStart})
 	ordinary := personalTokenOwnedBy(t, rig.database, forceStartOwner, model.ScopePerson)
 	reader := mintPersonalToken(t, rig.handler, forceStartOwner, "audit reader", []string{model.ScopeRead})
-	stored, _, err := rig.database.ForceStartGrants(t.Context(), 4, 0)
+	storedRows, _, err := rig.database.ForceStartGrants(t.Context(), 4, 0)
+	stored := make([]model.ForceStartGrant, len(storedRows))
+	for index, row := range storedRows {
+		stored[index] = model.ForceStartGrant{GrantedBy: row.GrantedBy, GrantedAt: row.GrantedAt}
+		if row.Person != "" {
+			stored[index].Holder.Person = row.Person
+		} else {
+			stored[index].Holder.Token = &model.ForceStartGrantToken{ID: row.TokenID, Owner: row.TokenOwner}
+		}
+	}
 	if err != nil || len(stored) != 4 {
 		t.Fatalf("stored grants: %+v, %v", stored, err)
 	}

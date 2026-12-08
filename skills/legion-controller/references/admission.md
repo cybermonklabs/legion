@@ -7,15 +7,13 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
 
 ## The lists
 
-- `admission.active`: every issue holding a slot, a root or a child, at work, `held` or waiting on a person.
-  The regular cap counts only holders that are not P0 (`admission.p0Holders` gives how many are P0), so `admission.active` can hold more issues than `admission.cap`.
-  An issue in `accepting` or `merging` (in the default steps, the phases after the review), or in `retro` on a run that started before the retro moved beside the merge, holds none unless it has a live binding to an effective review approval, and a step after `accepting` whose phase keeps a slot waits for one again.
-  A started issue that waits on another issue holds none either, except three roots that keep theirs:
-  one in `awaiting_person`, one at `admitted` whose gate has never opened, and one carried from another tree.
-
-- `admission.p0Holders` and `admission.p0Bound`: how many holders in `admission.active` are P0, and the P0 bound in force (`bound`, null for none) with `legion.yaml`'s `configured` value and any `live` value.
-  An issue is P0 when its `resolvedPriority` is 0, or, where `resolvedPriority` is absent, its own `priority` is 0.
-  A P0 issue starts outside the cap while fewer than `bound` P0 issues hold a slot, or always when `bound` is null.
+- `admission.active`: the daemon's current capacity holders.
+  A new run receives a persistent permit when ordinary admission or Force start starts it.
+  Its permit remains valid across waits, phase changes, idle releases and daemon restarts.
+  A started run continues without another free slot.
+  A Force start run counts like an ordinary run, even when the count exceeds `admission.cap`.
+  A numeric P0 classification grants no Force start permission, capacity bypass or merge preference.
+  For the scoped operation, read `skill://dispatch`, "Force start".
 
 - The live trees: a root is a record whose `tree` is its own key (`read_state` with `issues`).
   Its tree is live while the root stands in `admission.active` or `admission.waiting`, waits on a person, stands past `admitted` and not `done`, or waits under live work above it, and never while its record carries `lingerUntil`.
@@ -25,16 +23,18 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   Dispatch decides the order of the line.
   In each band, returned work stands first, oldest first, then new starts in Dispatch's order.
   Under board rank alone there is one band.
-  The daemon starts nothing from the line when Dispatch's decision is not current. Read `admission.rank.unread` for the reason.
+  The daemon starts nothing from the line when Dispatch's decision is not current.
+  Read `admission.rank.unread` for the reason.
   `issues.<KEY>.priority` is the issue's own priority and `resolvedPriority` is what Dispatch resolves.
   `waitingLine.priority` gives the decision's band under priority first.
   `issues.<KEY>.waitingLine` says where one stands (`priority`, `part`, `kind`, `holdsSlot`, `reason`): quote its `reason` before you call an order wrong.
 
 - `admission.blocked`: issues waiting on an unfinished `blocked_by` issue, or a parent waiting for its open children.
-  A started issue here gave its slot back and takes one again by itself; nothing of its work stops.
+  A started run keeps its permit while it waits.
+  Capacity alone never holds its continuation.
 
-- `phase: awaiting_person` with `waitingOn`: a root waiting on a person's answer or review keeps its slot and is in no line.
-  `waitingOn.answeredAt` puts the root in `admission.waiting`, within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, until the pass that resumes it.
+- `phase: awaiting_person` with `waitingOn`: a root waiting on a person's answer or review.
+  Its run permit remains valid while it waits.
 
 - `phase: admitted`, in no list, under a parent of its own project: an unstarted child.
   Leave it to its tree.
@@ -56,8 +56,9 @@ Each word, what it means and what ends it: `skill://legion-controller/references
 
 ## Free slots
 
-A slot is one issue the daemon started, a root or a child.
-Free slots are `admission.cap`, less the holders of `admission.active` that are not P0 (its length less `admission.p0Holders`), less each issue of `admission.waiting` that is not P0 and is in neither `admission.active` nor `admission.blocked`.
+The ceiling and measured signals stop only new runs.
+Count Force start runs in the same way as ordinary runs.
+Read the daemon's current capacity reading instead of subtracting P0 work.
 
 ## Your moves to `todo`
 

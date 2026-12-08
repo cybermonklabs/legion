@@ -6,8 +6,11 @@
 // changed each stop the type checker at the call site that asks for them.
 //
 // `e2e/api.ts` reads the same helpers, so the two clients cannot drift apart.
-import type { paths } from "@legion/contracts";
+import type { paths as V1Paths } from "@legion/contracts";
+import type { paths as V2Paths } from "@legion/contracts/dispatch-api-v2";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
+
+export type paths = V1Paths & V2Paths;
 
 /** Every route pattern the document holds an `M` operation for ("get", "post", …). A pattern the
  *  document does not hold, or holds no `M` for, is no member, so naming one is an error. */
