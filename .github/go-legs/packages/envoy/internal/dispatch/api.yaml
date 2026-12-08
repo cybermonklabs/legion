@@ -167,7 +167,6 @@
   - TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn  # 0.2 s
   - TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly  # 0.2 s
   - TestAReasonAndADescriptionCarryTheirTreesOnlyUnderTheHeader  # 3.8 s
-  - TestARebuildFromMarkdownRefusesABlockPointerToADisallowedType  # 0.3 s
   - TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds  # 0.3 s
   - TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing  # 0.7 s
   - TestAReconnectCatchesUpWhatTheListenerMissed  # 4.1 s
@@ -964,14 +963,11 @@
   - TestWriteRouteIndexCarriesEveryRouteTheTableHas  # 0.1 s
 2:
   - TestABinaryVersionLeavesTheDocumentsRowAsItWas  # 1.5 s
-  - TestABlockPointerAttributeLinksEachDistinctTargetOnce  # 0.3 s
-  - TestABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType  # 0.7 s
   - TestABlockReferenceAtTheTargetBoundIsWrittenAndRead  # 1.2 s
   - TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker  # 1.5 s
   - TestABodyWithBlockHTMLReadsBackAsItIsStored  # 1.0 s
   - TestABroadcastStoresTheOneTreeOfItsBody  # 0.6 s
   - TestABrokerTokenProvedByAnotherKeyIsRefused  # 0.2 s
-  - TestABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved  # 0.3 s
   - TestABrowsersNulLeavesTheDocumentVersionable  # 3.4 s
   - TestABurstCoalescesIntoOneRecompute  # 0.5 s
   - TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames  # 1.8 s
@@ -1174,7 +1170,6 @@
   - TestARootInBothCandidateBranchesIsListedOnce  # 1.2 s
   - TestARootsDirectReplyIsReferencedOnce  # 1.1 s
   - TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases  # 0.8 s
-  - TestASavedBlockPointerIsALinkNamedByItsAttribute  # 0.4 s
   - TestAScopedStatusChangeIsRefusedADescendantOfAnotherProject  # 0.3 s
   - TestASearchReturnsEveryIndexedKindWithinSixtySeconds  # 1.1 s
   - TestASecondReadOfEachListIsAnsweredFromTheKeptBytes  # 1.0 s
@@ -2040,7 +2035,6 @@
   - TestANamedVersionThatChangesNothingKeepsTheApprovalCurrent  # 0.6 s
   - TestANarrowedTokenActsAsItsIdentityAndOnlyReads  # 0.4 s
   - TestANestedReplyIsReferencedByTheCommentItAnswers  # 0.8 s
-  - TestANewDocumentIsRefusedAPointerToItsOwnDisallowedBlock  # 0.3 s
   - TestANewDocumentWhoseRenderingPassesTheCapIsRefused  # 13.1 s
   - TestANewEmptyDocumentIsANodeOfItsIssue  # 0.8 s
   - TestANewIssueMessagesQuestionReferenceResolvesAgainstItsIssuesSpec  # 1.8 s
@@ -2177,8 +2171,6 @@
   - TestAWarmGzipReadOfAListIsCompressedOnce  # 1.0 s
   - TestAWindowThatMovedAloneSendsNothing  # 0.0 s
   - TestAWriteNamingABlockIDPastTheBoundIsWritten  # 4.1 s
-  - TestAWriteRefusesABlockPointerOutsideItsIssueOrDocument  # 0.7 s
-  - TestAWriteRefusesABlockPointerToADisallowedType  # 0.4 s
   - TestAWriteRunsOnlyAsThePersonWhoPressedIt  # 0.6 s
   - TestAWriteWhoseTreeCannotBeStoredStillSucceeds  # 0.6 s
   - TestAWritersShortIDResolvesOnlyAmongTheNodesTheWriterMaySee  # 0.9 s
@@ -2259,7 +2251,6 @@
   - TestAnUnansweredRoleMentionHeldByTheRootAuthorIsLeftToThatMention  # 1.1 s
   - TestAnUnauthenticatedReplaceCarryingAForeignMemberIsRefusedForItsIdentity  # 0.7 s
   - TestAnUnchangedListAnswersNotModifiedToItsOwnETag  # 0.7 s
-  - TestAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped  # 0.4 s
   - TestAnUndatedSilenceKeepsTheClaim  # 0.0 s
   - TestAnUnfetchablePullRequestSendsAFreshnessFrame  # 1.4 s
   - TestAnUnknownIssueIsIssueNotFound  # 0.8 s

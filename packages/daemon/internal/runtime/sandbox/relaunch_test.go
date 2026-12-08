@@ -2318,6 +2318,11 @@ func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.C
 	return nil
 }
 
+// MarkDeliveryRan marks nothing: this store keeps no delivery.
+func (*supervisedSandboxStore) MarkDeliveryRan(context.Context, claim.Token, string) error {
+	return nil
+}
+
 // PutClaimStep records the step columns alone, as the store's own narrow write does; these
 // tests read none of them.
 func (s *supervisedSandboxStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {

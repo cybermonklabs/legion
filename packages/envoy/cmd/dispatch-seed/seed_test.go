@@ -171,6 +171,11 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
+	if !t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
+		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
+	}) {
+		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
+	}
 	// These checks change rows of the second database, and each puts back what it changes.
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
 		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
@@ -472,8 +477,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 // holding a mention at that document's latest version. As
 // TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable does, the test drops what that migration made
 // from a database migrated to the head, since a test process has no checkout of that release to
-// migrate from: the one table and the one column of server_processes, which no trigger, view or
-// function names.
+// migrate from: the two tables, which no trigger, view or function names.
 //
 // Negative control: with writeDocument queuing refs.QueueRecordExcerpts wherever the schema carries
 // reference_excerpt_freshness, the seed fails on the reference_excerpt_owed the database does not
@@ -484,7 +488,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
 		drop table reference_excerpt_owed;
-		alter table server_processes drop column excerpts_owed_by_document`); err != nil {
+		drop table server_process_excerpts_owed_by_document`); err != nil {
 		t.Fatalf("drop what 20261205112557 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
@@ -943,12 +947,12 @@ func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
 }
 
 // assertKeywordFillReadsTheLog holds the keyword fill the seed ran over its log (settleKeywordFill,
-// the server's own textversions.FillToHorizon) to reading every event: its cursor stands at the
-// newest event, which the fill reaches only past every event before it, since it stops at the
-// first event whose payload its rules cannot read and the seed fails with its error. Every version
-// it wrote is of an item the database holds, and no issue has two, since the seed writes each
-// issue's title once: a version of an item no row holds, or a second of an issue, would be one the
-// filler events started of nothing that happened to the item.
+// the batches of the server's own fill, textversions.FillToHorizonUnpaced) to reading every event:
+// its cursor stands at the newest event, which the fill reaches only past every event before it,
+// since it stops at the first event whose payload its rules cannot read and the seed fails with its
+// error. Every version it wrote is of an item the database holds, and no issue has two, since the
+// seed writes each issue's title once: a version of an item no row holds, or a second of an issue,
+// would be one the filler events started of nothing that happened to the item.
 //
 // Negative control: with the filler turns' types put back to `issue.created`, `issue.updated`,
 // `comment.created`, `message.created` and `artifact.version.created`, every filler event carrying
