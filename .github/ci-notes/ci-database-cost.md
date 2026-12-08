@@ -104,3 +104,12 @@ Every binary window still needs its server's WAL readings, including windows on 
 The two steps only measure: each runs with `continue-on-error: true` and `timeout-minutes: 1`, `pg-counters` has its own bound of 10 s, and the script exits 0 whatever it read.
 Each job's `timeout-minutes` and `JOB_TIMEOUT_MINUTES` include their two minutes.
 They change no test, no test's selection and no server setting.
+
+## Which jobs qualify for a cut
+
+`database_cost.py report --cut` and `check --cut` require every selected job to have status `completed` and conclusion `success`.
+This applies to every attempt on both sides, including a report that previews one run per side.
+The reader refuses any other or missing value before it produces a cut verdict.
+The error names the cut, side, run, attempt, job, status and conclusion.
+A failed workflow or unrelated job does not disqualify a successful selected job.
+Collection and diagnostic reports without cuts still retain failed and unfinished jobs.
