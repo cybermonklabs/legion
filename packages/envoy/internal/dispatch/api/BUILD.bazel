@@ -1100,6 +1100,9 @@ go_test(
         "every_create_stores_its_node_test.go",
         "every_question_reaches_a_person_test.go",
         "excerpt_answers_test.go",
+        "expert_press_answer_bytes_test.go",
+        "expert_press_seeded_test.go",
+        "expert_press_trace_test.go",
         "far_end_gone_race_test.go",
         "file_upload_precondition_test.go",
         "file_upload_project_refusals_test.go",
@@ -1736,6 +1739,7 @@ go_test(
     ],
     embed = [":api"],
     embedsrcs = [
+        "testdata/expert_press_baseline.json",
         "testdata/listing-main-8d354c25-paged.sql",
         "testdata/listing-main-8d354c25-pinned-paged.sql",
         "testdata/listing-main-8d354c25-pinned.sql",
