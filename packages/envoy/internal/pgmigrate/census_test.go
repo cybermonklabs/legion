@@ -14,11 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// Every statement form the repository's migrations take a lock with names its table, once, with
-// a public. qualifier, quotes and case removed; a statement inside a comment or a string literal
-// names nothing, and one inside a DO block is read like any other. A function's body is defined by
-// the migration, not run, so a statement inside it names nothing. A foreign key locks the table it
-// references (SHARE ROW EXCLUSIVE), so a table that is only referenced is touched too.
+// Every statement form the repository's migrations take a lock with names its table, once, in the
+// census's name form (a public. qualifier dropped, an unquoted name folded to lower case); a
+// statement inside a comment or a string literal names nothing, and one inside a DO block is read
+// like any other. A function's body is defined by the migration, not run, so a statement inside it
+// names nothing. A foreign key locks the table it references (SHARE ROW EXCLUSIVE), so a table
+// that is only referenced is touched too.
 func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]string{
@@ -126,12 +127,17 @@ func TestADroppedTableReachesTheTablesItsForeignKeysReference(t *testing.T) {
 	}
 }
 
-// An index a migration drops or alters is named, so CensusTables can resolve it to its table.
-func TestTouchedIndexesFindsDropAndAlterIndex(t *testing.T) {
+// An index a migration drops or alters is named in the reading, so CensusTables can resolve it to
+// its table.
+func TestTheReadingNamesTheIndexesADropIndexAndAnAlterIndexName(t *testing.T) {
 	t.Parallel()
-	got := touchedIndexes("drop index asks_search;\nalter index messages_reply_to rename to messages_in_reply_to;")
+	var got []string
+	for _, index := range readText("drop index asks_search;\nalter index messages_reply_to rename to messages_in_reply_to;").indexes {
+		got = append(got, index.name)
+	}
+	slices.Sort(got)
 	if want := []string{"asks_search", "messages_reply_to"}; !slices.Equal(got, want) {
-		t.Errorf("touchedIndexes = %v, want %v", got, want)
+		t.Errorf("the reading's indexes = %v, want %v", got, want)
 	}
 }
 
@@ -139,7 +145,7 @@ func TestTouchedIndexesFindsDropAndAlterIndex(t *testing.T) {
 // statements, from the statement's table, cascading when the statement says on delete cascade,
 // wherever the statement stands: inside a DO block too, behind the usual guard on pg_constraint. A
 // references inside a literal or another statement adds none.
-func TestAddedForeignKeysReadsTheKeysAMigrationAdds(t *testing.T) {
+func TestTheReadingHoldsTheForeignKeysAMigrationAdds(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]foreignKey{
 		"create table keys (id uuid not null references broadcasts(id) on delete cascade, login text);":                          {{from: "keys", to: "broadcasts", onDelete: "c"}},
@@ -152,8 +158,8 @@ func TestAddedForeignKeysReadsTheKeysAMigrationAdds(t *testing.T) {
 		"do $$ begin if not exists (select from pg_constraint where conname = 'k') then " +
 			"alter table things add constraint k foreign key (parent_id) references parent; end if; end $$;": {{from: "things", to: "parent", onDelete: "a"}},
 	} {
-		if got := addedForeignKeys(readMigration(sql).code); !slices.Equal(got, want) {
-			t.Errorf("addedForeignKeys(%q) = %v, want %v", sql, got, want)
+		if got := readText(sql).keys; !slices.Equal(got, want) {
+			t.Errorf("the reading's keys of %q = %v, want %v", sql, got, want)
 		}
 	}
 }
@@ -417,18 +423,17 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	routine := lockHolder{Session: Session{PID: 799, Autovacuum: true, XactAge: &old}, antiWraparound: &no}
 
 	txMigration := triggerMigration("things")
-	txCode := readMigration(txMigration.SQL).code
-	txTouches := matchedTouches(txCode)
+	txRead := readText(txMigration.SQL)
 	nonTxMigration := Migration{
 		Version:          2,
 		Name:             "0002_things_kind.up.sql",
 		NonTransactional: true,
 		SQL:              "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);",
 	}
-	nonTxCode := readMigration(nonTxMigration.SQL).code
+	nonTxRead := readText(nonTxMigration.SQL)
 
 	entry := MigrationCensus{Migration: txMigration}
-	bounds, err := (Locking{}).lockBoundsOf(ctx, tx, &entry, txCode, txTouches, nil)
+	bounds, err := (Locking{}).lockBoundsOf(ctx, tx, &entry, txRead, nil)
 	if err != nil {
 		t.Fatalf("lockBoundsOf (transactional): %v", err)
 	}
@@ -445,7 +450,7 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	// A shorter Locking.Timeout shortens the first lock too; below deadlock_timeout the refusal
 	// names the first lock.
 	shortEntry := MigrationCensus{Migration: txMigration}
-	shortBounds, err := (Locking{Timeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &shortEntry, txCode, txTouches, nil)
+	shortBounds, err := (Locking{Timeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &shortEntry, txRead, nil)
 	if err != nil {
 		t.Fatalf("lockBoundsOf (short Locking): %v", err)
 	}
@@ -459,7 +464,7 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	// Timeout alone does not shorten it.
 	for _, locking := range []Locking{{}, {Timeout: 500 * time.Millisecond}} {
 		buildEntry := MigrationCensus{Migration: nonTxMigration}
-		buildBounds, err := locking.lockBoundsOf(ctx, tx, &buildEntry, nonTxCode, matchedTouches(nonTxCode), nil)
+		buildBounds, err := locking.lockBoundsOf(ctx, tx, &buildEntry, nonTxRead, nil)
 		if err != nil {
 			t.Fatalf("lockBoundsOf (non-transactional, Timeout %v): %v", locking.Timeout, err)
 		}
@@ -473,7 +478,7 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	}
 	// Under an IndexBuildTimeout of 500 ms it is judged against that bound and refused.
 	nonTxEntry := MigrationCensus{Migration: nonTxMigration}
-	nonTxBounds, err := (Locking{Timeout: 500 * time.Millisecond, IndexBuildTimeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &nonTxEntry, nonTxCode, matchedTouches(nonTxCode), nil)
+	nonTxBounds, err := (Locking{Timeout: 500 * time.Millisecond, IndexBuildTimeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &nonTxEntry, nonTxRead, nil)
 	if err != nil {
 		t.Fatalf("lockBoundsOf (non-transactional): %v", err)
 	}
@@ -505,7 +510,7 @@ func TestCensusTableAdmitsARoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	migration := triggerMigration("things")
-	code := readMigration(migration.SQL).code
+	read := readText(migration.SQL)
 	for _, row := range []struct {
 		name string
 		// firstLock says the row keeps the first lock's bound the census read.
@@ -527,7 +532,7 @@ func TestCensusTableAdmitsARoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 				t.Fatalf("set the census's settings: %v", err)
 			}
 			entry := &MigrationCensus{Migration: migration}
-			bounds, err := Locking{}.lockBoundsOf(ctx, tx, entry, code, matchedTouches(code), nil)
+			bounds, err := Locking{}.lockBoundsOf(ctx, tx, entry, read, nil)
 			if err != nil {
 				t.Fatalf("lockBoundsOf: %v", err)
 			}
@@ -554,15 +559,16 @@ func TestCensusTableAdmitsARoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	}
 }
 
-// Census hands the first lock's table set (lockBoundsOf) the foreign keys and the code the runner
-// judges by, so a routine autovacuum holding a table that only they reveal is admitted under a
-// migration whose own statements wait 500 ms, as on any first-locked table: parents, which only
+// Census hands the first lock's table set (lockBoundsOf) the foreign keys and the reading the
+// runner judges by, so a routine autovacuum holding a table that only they reveal is admitted under
+// a migration whose own statements wait 500 ms, as on any first-locked table: parents, which only
 // the catalog's foreign key of children, the table the migration drops, reveals, and things,
-// which only the index name a drop index writes in the migration's code reveals. Each row runs
-// Locking.Census itself on a database of its own whose version table records version 1, with the
-// census's transaction read through the spy (CensusOptions.readThrough), which answers every read
-// of a table's lock holders with one routine autovacuum (routineAutovacuumHolder). children, which
-// the drop table names, is first-locked from its touches alone, so the keys decide parents alone.
+// which only the index name a drop index writes in the migration's statements reveals. Each row
+// runs Locking.Census itself on a database of its own whose version table records version 1, with
+// the census's transaction read through the spy (CensusOptions.readThrough), which answers every
+// read of a table's lock holders with one routine autovacuum (routineAutovacuumHolder). children,
+// which the drop table names, is first-locked from its touches alone, so the keys decide parents
+// alone.
 // The control is an insert into children under the same 500 ms: it locks children and parents in
 // modes no autovacuum blocks, so the runner first-locks neither, and the census refuses the
 // autovacuum on each, naming the statements' bound.

@@ -173,8 +173,8 @@ func TestCheckCensusDeclaredFromNamesTheFirstMigrationFromItsNumberWithoutOne(t 
 	}
 }
 
-// A table the census's extractor finds that no migration up to it creates is named: either the
-// migration names a table that does not exist or the extractor misread a statement. A rename
+// A table the census's reader finds that no migration up to it creates is named: either the
+// migration names a table that does not exist or the reader misread a statement. A rename
 // makes the new name known.
 func TestCheckTouchedTablesAreKnownNamesATableNoMigrationCreates(t *testing.T) {
 	t.Parallel()

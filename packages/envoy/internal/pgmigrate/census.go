@@ -224,6 +224,11 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 // refuse and no holder to wait on, so Census checks nothing there (Report.Fresh).
 //
 // It refuses (MigrationCensus.Refusals, not an error):
+//   - each statement of the migration whose tables the census cannot read, once, with the
+//     statement's number, its first line and why (reader.readStatements), and a migration whose
+//     text does not parse at all (unparsedText): the census reads each pending migration's tables
+//     from the parse it makes of it, under the current_schema() it reads after the reset
+//     search_path, and still judges the tables it did read;
 //   - a table the migration names above TableLimit, unless its statements only change the
 //     catalog or the transaction's own settings, or take a lock, and read no existing row
 //     (tableSizeExemption), or it is a marked single concurrent index build, or every statement
@@ -351,12 +356,13 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// statement names is of pg_catalog or reads one, since that read resolves no name
 	// (catalogRelation). A recorded migration, which the loop skips, changes nothing.
 	catalogTrusted := true
-	// pendingMigration is a pending migration with its statements as parseStatements read them,
-	// parsed false where they do not parse, so the loop below classifies it without parsing again.
+	// pendingMigration is a pending migration with its statements as parseMigration read them, or
+	// the error that says why they do not parse, so the loop below classifies it and reads its
+	// tables without parsing again.
 	type pendingMigration struct {
 		migration  *Migration
 		statements []statement
-		parsed     bool
+		parseErr   error
 	}
 	var pending []pendingMigration
 	names := make(map[string]struct{})
@@ -365,8 +371,8 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		if recorded[migration.Version] {
 			continue
 		}
-		statements, parsed := parseStatements(migration.SQL)
-		pending = append(pending, pendingMigration{migration: migration, statements: statements, parsed: parsed})
+		statements, err := parseMigration(migration.SQL)
+		pending = append(pending, pendingMigration{migration: migration, statements: statements, parseErr: err})
 		for _, s := range statements {
 			for _, relation := range s.names.relations {
 				if relation.Schemaname != "pg_catalog" {
@@ -377,7 +383,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	}
 	// catalogRelations holds this call's answers of Catalog read 7 that answered, by relation name,
 	// for the classifiers this call builds. The names the pending migrations' statements give are
-	// read ahead of the loop, in one read, from the names parseStatements found. The read takes
+	// read ahead of the loop, in one read, from the names parseMigration found. The read takes
 	// each unqualified name without resolving it, and the census reads in one repeatable-read,
 	// read-only snapshot, so reading a name ahead changes no answer. A batch Postgres refuses
 	// leaves nothing kept, and catalogRelation reads each name alone, as it reads any name the
@@ -420,7 +426,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 			catalog = tx
 		}
 		classify := &classifier{ctx: ctx, census: tx, catalog: catalog, catalogRelations: catalogRelations}
-		classified, err := classify.tableSizeExemption(p.statements, p.parsed)
+		classified, err := classify.tableSizeExemption(p.statements, p.parseErr == nil)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: classify: %w", migration.Name, err)
 		}
@@ -455,7 +461,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// migration or of an earlier pending one, can change the table before the writes run, or
 		// where a statement of the migration can make its names resolve to another table than the
 		// one the census read.
-		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, changedBy: changedBy, reviewed: options.reviewedTriggers}
+		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, schema: schema, changedBy: changedBy, reviewed: options.reviewedTriggers}
 		switch {
 		case classified.statements == nil:
 		case classified.laterExemptionsOff.does != "":
@@ -472,17 +478,25 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		if len(report.Pending) == 0 && len(unrecorded) > 0 {
 			entry.refuse("%s records no version, yet the database holds %s: the runner would apply every migration from this one over it", versionTable, someTables(unrecorded))
 		}
-		text := readMigration(migration.SQL)
-		matches := matchedTouches(text.code)
-		bounds, err := l.lockBoundsOf(ctx, tx, &entry, text.code, matches, keys)
-		if err != nil {
-			return nil, err
-		}
-		tables, err := censusTables(ctx, tx, text, matches, keys)
+		// The census reads the migration's tables from the parse it made above, under the
+		// current_schema() it read (reader), and refuses each statement whose tables it cannot
+		// read, with what it did read still judged.
+		read, err := readParsed(ctx, tx, schema, migration.SQL, p.statements, p.parseErr)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
 		}
-		keys = append(keys, addedForeignKeys(text.code)...)
+		for _, unread := range read.unread {
+			entry.refuse("%s", unread)
+		}
+		bounds, err := l.lockBoundsOf(ctx, tx, &entry, read, keys)
+		if err != nil {
+			return nil, err
+		}
+		tables, err := censusTables(ctx, tx, read, keys)
+		if err != nil {
+			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
+		}
+		keys = append(keys, read.keys...)
 		for _, table := range tables {
 			if err := l.censusTable(ctx, tx, table, options, bounds, &entry, writes); err != nil {
 				return nil, err
@@ -508,7 +522,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		for _, table := range entry.Tables {
 			if table.Exists && table.Through == "" && table.BoundedWrites == 0 && !entry.ConcurrentIndex && !plainColumns && changedBy[table.Name] == "" {
 				if judgeKeys {
-					referenced, err := writes.referencedByItsPrimaryKey(text.code, table.Name)
+					referenced, err := writes.referencedByItsPrimaryKey(read, table.Name)
 					if err != nil {
 						return nil, fmt.Errorf("census: %s: read the foreign keys to %s: %w", migration.Name, table.Name, err)
 					}
@@ -612,18 +626,18 @@ func readLockBound(ctx context.Context, tx pgx.Tx, setting string) (cancels bool
 	return cancels, nil, err
 }
 
-// lockBoundsOf reads the migration's lockBounds, given code, matches and keys as firstLockTables
-// takes them: its own statements' bound (lockBoundOf) and, for a transactional migration, the
-// runner's first-lock bound and table set (firstLockTables, as Locking.Exec reads them).
-// FirstLockTimeout says why a holder of a first-locked table is judged against the first lock's
-// bound alone.
-func (l Locking) lockBoundsOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus, code string, matches []touch, keys []foreignKey) (lockBounds, error) {
+// lockBoundsOf reads the migration's lockBounds, given read, the migration's reading, and keys as
+// firstLockTables takes them: its own statements' bound (lockBoundOf) and, for a transactional
+// migration, the runner's first-lock bound and table set (firstLockTables, as Locking.Exec reads
+// them). FirstLockTimeout says why a holder of a first-locked table is judged against the first
+// lock's bound alone.
+func (l Locking) lockBoundsOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus, read censusReading, keys []foreignKey) (lockBounds, error) {
 	statements, err := l.lockBoundOf(ctx, tx, entry)
 	if err != nil {
 		return lockBounds{}, err
 	}
 	bounds := lockBounds{statements: statements}
-	tables, err := firstLockTables(ctx, tx, entry.Migration, code, matches, keys)
+	tables, err := firstLockTables(ctx, tx, entry.Migration, read, keys)
 	if err != nil {
 		return lockBounds{}, fmt.Errorf("census: %s: %w", entry.Migration.Name, err)
 	}

@@ -41,8 +41,9 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 	}
 }
 
-// The census's textual reading of which tables a migration touches is held to the broker's set
-// too: every name it finds is a table the set itself creates.
+// The census's reading of which tables a migration's statements name, without a database
+// (pgmigrate.TouchedTables), is held to the broker's set too: every name it finds is a table the
+// set itself creates.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)

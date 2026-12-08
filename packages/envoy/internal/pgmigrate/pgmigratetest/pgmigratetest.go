@@ -12,6 +12,7 @@ package pgmigratetest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -130,8 +131,8 @@ var (
 // CheckTouchedTablesAreKnown reports an error unless every table pgmigrate.TouchedTables finds in
 // a migration is one the set creates in that migration or an earlier one. It reads file text
 // alone and needs no database, so a store's plain unit tests, run without a test database, still
-// catch a name the extractor misread. It is one-sided: it never catches a statement form the
-// extractor misses, which names nothing; CheckTouchedTablesAgainstLocks catches that, and a misread
+// catch a name the census's reader misread. It is one-sided: it never catches a statement form the
+// reader misses, which names nothing; CheckTouchedTablesAgainstLocks catches that, and a misread
 // name too, where a database is at hand.
 func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
@@ -148,7 +149,7 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 		}
 		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
 			if !known[table] {
-				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table that does not exist or pgmigrate.TouchedTables misread a statement; fix the extractor's patterns in touched.go", migration.Name, table)
+				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table that does not exist or pgmigrate.TouchedTables misread a statement; fix the census's reader in touched.go", migration.Name, table)
 			}
 		}
 	}
@@ -161,10 +162,12 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 // ACCESS SHARE, with index locks counted as their table. A concurrent build releases those locks
 // before returning, so its actual index target is read from the catalog at ddl_command_end.
 // Only preexisting tables count: a newly created table holds no row or other session's lock.
+// Where CensusTables cannot read a statement of the migration (*pgmigrate.UnreadError), the audit
+// holds the tables it did read to the locks all the same, and the census refuses the migration.
 // Two ways to fail:
 //
 //   - a table the migration locks above ACCESS SHARE (every write and every DDL) that the reading
-//     misses: a statement form the census's patterns do not know, whose table the census would
+//     misses: a statement form the census's reader does not know, whose table the census would
 //     neither count nor check for holders;
 //   - a table a statement of the migration is read to name that the migration never locks: a
 //     misread statement, which would refuse a deploy over a table the migration leaves alone. A
@@ -205,7 +208,8 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 		existed[name] = true
 	}
 	reading, err := pgmigrate.CensusTables(ctx, conn, migration.SQL)
-	if err != nil {
+	var unread *pgmigrate.UnreadError
+	if err != nil && !errors.As(err, &unread) {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	read, named := map[string]bool{}, map[string]bool{}
@@ -276,12 +280,12 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 	}
 	for _, name := range slices.Sorted(maps.Keys(lockedAboveRead)) {
 		if !read[name] {
-			return fmt.Errorf("migration %s locks %s above ACCESS SHARE, which pgmigrate.CensusTables does not read from it: the census would neither count that table nor check who holds it; add the statement's form to the patterns in touched.go and a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse", migration.Name, name)
+			return fmt.Errorf("migration %s locks %s above ACCESS SHARE, which pgmigrate.CensusTables does not read from it: the census would neither count that table nor check who holds it; teach the census's reader in touched.go the statement's form and add a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse", migration.Name, name)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(named)) {
 		if existed[name] && !locked[name] {
-			return fmt.Errorf("migration %s names %s, which pgmigrate.CensusTables reads from it, but takes no lock on it: the extractor misread a statement, and the census would refuse a deploy over a table the migration leaves alone; fix the patterns in touched.go", migration.Name, name)
+			return fmt.Errorf("migration %s names %s, which pgmigrate.CensusTables reads from it, but takes no lock on it: the census's reader misread a statement, and the census would refuse a deploy over a table the migration leaves alone; fix the census's reader in touched.go", migration.Name, name)
 		}
 	}
 	if tx != nil {
@@ -292,7 +296,8 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 
 // schemaTables maps each ordinary or partitioned table of the schema the connection creates
 // tables in (current_schema(): public for Dispatch's tests, a schema of its own for the broker's)
-// to its name.
+// to its name in the census's name form (pgmigrate.RelationName), with no schema, as the census
+// names a table visible on the search_path.
 func schemaTables(ctx context.Context, conn *pgx.Conn) (map[uint32]string, error) {
 	rows, err := conn.Query(ctx, "select oid, relname from pg_class where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p')")
 	if err != nil {
@@ -306,7 +311,7 @@ func schemaTables(ctx context.Context, conn *pgx.Conn) (map[uint32]string, error
 		if err := rows.Scan(&oid, &name); err != nil {
 			return nil, err
 		}
-		tables[oid] = name
+		tables[oid] = pgmigrate.RelationName("", name)
 	}
 	return tables, rows.Err()
 }

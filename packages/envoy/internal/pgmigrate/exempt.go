@@ -718,7 +718,7 @@ type classification struct {
 }
 
 // tableSizeExemption says why a migration is exempt from CensusTableLimit, and what it changes
-// for the pending migrations after it (classification), from its statements as parseStatements
+// for the pending migrations after it (classification), from its statements as parseMigration
 // read them, parsed false where they do not parse.
 //
 // c.census is the census's transaction, nil only in a unit test. The classifier's first pass

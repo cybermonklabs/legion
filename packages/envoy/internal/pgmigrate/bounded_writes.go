@@ -28,6 +28,9 @@ type writeReading struct {
 	// not parse, and touched the tables each one touches, read the first time a table asks.
 	statements []statement
 	touched    [][]string
+	// schema is the census's current_schema(), which generated SQL can name (reader), nil where
+	// the caller gives none, for the reader to read through c.census.
+	schema *string
 	// voided says why no table of the migration is admitted, in words that follow "and"; "" where
 	// nothing stops every admission of the migration.
 	voided string
@@ -52,8 +55,8 @@ type boundedVerdict struct {
 
 // boundedWrites says whether table, a table above the limit that the migration names, found by
 // oid, is admitted for bounded writes: whether every statement of the migration that touches it,
-// as the census reads touches (CensusTables, over each statement's own text), is a bounded write
-// of it, as Postgres's own parser reads the statement:
+// as the census reads touches (CensusTables, over each statement's own parse tree), is a bounded
+// write of it, as Postgres's own parser reads the statement:
 //
 //   - an insert into the table of a VALUES list of at most BoundedWriteRows rows, each value a
 //     literal, with no WITH, no RETURNING and no OVERRIDING, and either no ON CONFLICT or ON
@@ -124,8 +127,11 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	if w.touched == nil {
 		w.touched = make([][]string, len(w.statements))
 		for i, s := range w.statements {
-			text := readMigration(s.text)
-			tables, err := censusTables(ctx, w.c.census, text, matchedTouches(text.code), nil)
+			read, err := readParsed(ctx, w.c.census, w.schema, s.text, []statement{s}, nil)
+			if err != nil {
+				return boundedVerdict{}, err
+			}
+			tables, err := censusTables(ctx, w.c.census, read, nil)
 			if err != nil {
 				return boundedVerdict{}, err
 			}
@@ -339,35 +345,34 @@ const primaryKeyQuery = `select coalesce(array_agg(a.attname::text), '{}')
 // referencedByItsPrimaryKey says whether a pending migration touches table only as the table its
 // foreign keys reference, each by columns of table's primary key, so that Census does not count
 // the migration as a change of table (changedBy). Census asks it only of a migration it exempts
-// from the limit as catalog-only, whose own statements leave the catalog reads on. code is the
-// migration's code (readMigration). Every touch of table that the census reads must come from a
-// references clause (referencesPattern): none of the other forms of touchedTablePatterns names
-// it, the migration drops or alters no index (the census reads an index's table from the
-// catalog, and this reads names alone), and the parser reads a foreign key referencing table for
-// each references clause that names it (foreignKeyTargets). Each of those keys must name only
-// columns of table's primary key, or none, which names the key; Catalog read 9 reads the key in
-// the migration's catalog, so where Census gives the migration none, table counts as changed.
+// from the limit as catalog-only, whose own statements leave the catalog reads on. read is the
+// migration's reading. Every touch of table that the reading holds must be a foreign key's
+// reference (touch.references), the migration drops or alters no index (the census reads an
+// index's table from the catalog, and this reads names alone), and the parser reads a foreign key
+// referencing table, in a top-level statement, for each reference the reading holds
+// (foreignKeyTargets): one in a DO block's body has none, so table counts as changed. Each of
+// those keys must name only columns of table's primary key, or none, which names the key; Catalog
+// read 9 reads the key in the migration's catalog, so where Census gives the migration none, table
+// counts as changed.
 //
 // Such a key changes nothing boundedWrites decides by. It adds the key's columns to the columns
 // a foreign key references (Catalog read 8), and an update may not set a column of the primary
 // key anyway (boundedUpdate). The triggers Postgres makes for the key are internal, which the
 // census leaves out of the table's triggers, and they act only on a delete or on an update that
 // changes the referenced columns. The key changes no rule, row-level security or child table.
-func (w *writeReading) referencedByItsPrimaryKey(code, table string) (bool, error) {
-	if w.statements == nil || w.c.catalog == nil || len(indexMatches(code)) > 0 {
+func (w *writeReading) referencedByItsPrimaryKey(read censusReading, table string) (bool, error) {
+	if w.statements == nil || w.c.catalog == nil || len(read.indexes) > 0 {
 		return false, nil
 	}
 	references := 0
-	for _, form := range touchedTablePatterns {
-		for _, match := range matchedNames(code, form.pattern, form.skipFirst) {
-			if match.name != table {
-				continue
-			}
-			if form.pattern != referencesPattern {
-				return false, nil
-			}
-			references++
+	for _, touched := range read.tables {
+		if touched.name != table {
+			continue
 		}
+		if !touched.references {
+			return false, nil
+		}
+		references++
 	}
 	var targets []keyTarget
 	for _, s := range w.statements {
@@ -396,9 +401,8 @@ func (w *writeReading) referencedByItsPrimaryKey(code, table string) (bool, erro
 }
 
 // keyTarget is one foreign key a statement adds, as foreignKeyTargets reads it: the table it
-// references, named as the census names a touched table (matchedNames folds it to lower case and
-// takes public. off), and the columns it names there, none where it names no column and so
-// references the table's primary key.
+// references, named as the census names a touched table (keyTable), and the columns it names
+// there, none where it names no column and so references the table's primary key.
 type keyTarget struct {
 	table   string
 	columns []string
@@ -409,8 +413,8 @@ type keyTarget struct {
 // column's REFERENCES, and a CREATE TABLE's column or table constraint. A Constraint appears in
 // the parse tree only as a Node's member, so walk meets each exactly where the tree holds it. A
 // foreign key whose pk_attrs hold a part that is not a String is left out, so
-// referencedByItsPrimaryKey finds fewer keys than references clauses and counts the table as
-// changed; duplicates are kept, one target for each key.
+// referencedByItsPrimaryKey finds fewer keys than references and counts the table as changed;
+// duplicates are kept, one target for each key.
 func foreignKeyTargets(node *pg_query.Node) []keyTarget {
 	_, m, ok := nodeOf(node)
 	if !ok {
@@ -438,32 +442,23 @@ func foreignKeyTargets(node *pg_query.Node) []keyTarget {
 	return targets
 }
 
-// keyTable names the table a foreign key references as matchedNames names a touched table: its
-// parts joined by dots, folded to lower case, with public. taken off.
+// keyTable names the table a foreign key references as the census names a touched table, in its
+// name form (RelationName): a quoted name keeps its case, a schema other than public stays, and a
+// catalog name is dropped (rangeName).
 func keyTable(relation rangeVar) string {
-	var parts []string
-	for _, part := range [...]string{relation.Catalogname, relation.Schemaname, relation.Relname} {
-		if part != "" {
-			parts = append(parts, part)
-		}
-	}
-	return strings.TrimPrefix(strings.ToLower(strings.Join(parts, ".")), "public.")
+	return RelationName(relation.Schemaname, relation.Relname)
 }
 
 // writtenRelation reads the RangeVar of the table a bounded write writes: ok where it names table
-// as the census reads a touched name (matchedNames folds it to lower case and takes public. off,
-// so a name the statement quotes in another case is another table), inh where Postgres writes the
-// table's children too (no ONLY), and the name a column reference may give the table by, its alias
-// where it has one, since Postgres then refuses the table's own name.
+// as the census names a touched table (RelationName), so that a name the statement quotes in
+// another case is another table, and where it names no catalog; inh where Postgres writes the
+// table's children too (no ONLY), and the name a column reference may give the table by, its
+// alias where it has one, since Postgres then refuses the table's own name.
 func writtenRelation(relation *pg_query.RangeVar, table string) (inh bool, qualifier string, ok bool) {
 	if !writtenTableFields.admits(relation.ProtoReflect()) || relation.GetCatalogname() != "" {
 		return false, "", false
 	}
-	named := relation.GetRelname()
-	if relation.GetSchemaname() != "" && relation.GetSchemaname() != "public" {
-		named = relation.GetSchemaname() + "." + named
-	}
-	if named != table {
+	if RelationName(relation.GetSchemaname(), relation.GetRelname()) != table {
 		return false, "", false
 	}
 	qualifier = relation.GetRelname()

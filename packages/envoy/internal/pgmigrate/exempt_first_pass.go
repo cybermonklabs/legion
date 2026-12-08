@@ -300,11 +300,11 @@ func (e exemptionsOff) String() string {
 //     pg_event_trigger, or of a view over it, enables a disabled event trigger, as ALTER EVENT
 //     TRIGGER … ENABLE does. On PostgreSQL 18.6, the census exempted a DROP COLUMN after such an
 //     UPDATE, and when the migration applied, the trigger counted every row of the table;
-//   - is of a kind off the keep-on list (listedKind). A DO block and a CALL run code that the
-//     census does not read. A CREATE EXTENSION and an ALTER EXTENSION run the extension's script,
-//     and some extensions create an event trigger when they install, as pg_graphql and Citus do.
-//     The census does not know a statement of any other kind off the list to leave every event
-//     trigger as it is.
+//   - is of a kind off the keep-on list (listedKind). A DO block and a CALL run code whose effects
+//     the classifier does not read. A CREATE EXTENSION and an ALTER EXTENSION run the extension's
+//     script, and some extensions create an event trigger when they install, as pg_graphql and
+//     Citus do. The census does not know a statement of any other kind off the list to leave
+//     every event trigger as it is.
 //
 // The words name the relation in the second case, and in the third case they name a DO block, a
 // CALL and a statement of an extension. Some statements turn the catalog reads off and take no

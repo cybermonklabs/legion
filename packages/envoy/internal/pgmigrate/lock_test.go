@@ -1630,7 +1630,7 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 				t.Fatal(err)
 			}
 			migration := Migration{Version: 1, Name: "0001_drop.up.sql", SQL: row.sql}
-			code := readMigration(migration.SQL).code
+			read := readText(migration.SQL)
 
 			census, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 			if err != nil {
@@ -1641,7 +1641,7 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 				t.Fatal(err)
 			}
 			entry := &MigrationCensus{Migration: migration}
-			bounds, err := Locking{}.lockBoundsOf(ctx, census, entry, code, matchedTouches(code), keys)
+			bounds, err := Locking{}.lockBoundsOf(ctx, census, entry, read, keys)
 			if err != nil {
 				t.Fatalf("lockBoundsOf: %v", err)
 			}

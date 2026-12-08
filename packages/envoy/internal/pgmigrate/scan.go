@@ -40,12 +40,13 @@ func misplacedMarker(name, sql string) error {
 // everything in this file is a reader of the tokens that transcription hands out. A reading takes
 // one standard_conforming_strings, because a backslash inside a plain literal, and inside the
 // N'…' that is one under another name, escapes the byte after it only when the setting is off,
-// and because U&'…' is refused outright when it is off. Three readers ask for the setting on, the
-// default: checkCensus's reading of a census file (censusTokens), the census's reading of a
-// migration (readMigration) and its reading of a migration's lock timeouts
-// (migrationLockTimeouts), all of them reading this repository's own migration files, which are
-// written with the setting on. redactedQuery, which reads another session's query text and is
-// told neither setting, reads that text whole under both.
+// and because U&'…' is refused outright when it is off. scanSQL's readers ask for the setting on,
+// the default: checkCensus's reading of a census file (censusTokens), the census's reading of a
+// migration's lock timeouts (migrationLockTimeouts), and Load's reading of a migration's replaces
+// lines (readReplaces) and of a misplaced non-transactional marker (misplacedMarker), all of them
+// reading this repository's own files, which are written with the setting on. redactedQuery,
+// which reads another session's query text and is told neither setting, reads that text whole
+// under both.
 
 // sqlTokenKind is the kind of one token scanSQL reads.
 type sqlTokenKind int

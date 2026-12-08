@@ -5275,8 +5275,12 @@ The transaction gives `session_authorization`, `role` and `search_path` the valu
 Those tables are:
 
 - the ones its statements name (`pgmigrate.TouchedTables`:
-  the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, and a foreign key's `references`), read as Postgres's lexer reads the migration:
-  not in its comments, its string literals or the body of a function it defines, and in a `DO` block's body, which it runs;
+  the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, a rename of a table or of its column or constraint, `alter table … set schema`, and a foreign key's `references`), read from Postgres's own parse tree of the migration (libpg_query, as for the exemptions below):
+  not in its comments, its string literals or the body of a function it defines as a string, and in a `DO` block's body, which it runs, parsed as PL/pgSQL.
+  An `execute` in that body is read as the SQL it runs where that SQL is made of string constants and `current_schema()` alone, joined by `||`, `format` (`%s`, `%I`, `%L`), `quote_ident` and `quote_literal`, with `current_schema()` as the census's transaction reads it.
+  Each name is read as Postgres resolves it, in one form for every table and index the census compares or prints (`pgmigrate.RelationName`):
+  spaces and comments around the dot and quotes are read past, an unquoted name is folded to lower case, a quoted one is kept as written, and the schema is kept unless it is `public`.
+  So `public . "graph_tuples"` and `PUBLIC.GRAPH_TUPLES` read `graph_tuples`, `"Name"` reads `"Name"`, a table other than `name`, and `other . t` reads `other.t`, which the census sizes as that table;
 
 - the table behind each index it drops or alters;
 
@@ -5288,7 +5292,7 @@ Those tables are:
 
 A table a statement only reads (`insert … select from`, `create view … as`) is not listed: its ACCESS SHARE waits only behind an ACCESS EXCLUSIVE holder.
 Each store's tests apply every migration in its declared execution mode and require that reading to be the tables a transactional migration locks above ACCESS SHARE (`pgmigratetest.CheckTouchedTablesAgainstLocks`); a concurrent build releases its table locks before the command-end event, so its actual index target is checked in the catalog there instead.
-A migration written in a form the patterns do not know (`reindex`, `cluster`, `create policy … on`, `merge into`) fails the audit and needs a pattern.
+A migration written in a form the census's reader does not know (`reindex`, `cluster`, `create policy … on`, `merge into`) fails the audit, and the reader must learn the form.
 They apply the real set to an empty database, where a foreign key locks nothing, since it locks only the rows it checks or cascades into;
 the audit's own tests seed rows to hold the foreign-key reading to the locks it predicts.
 A table only a `DO` block's body names is not held to the other half, a table read that the migration never locks:
@@ -5297,6 +5301,11 @@ The census checks such a table all the same.
 A fresh database, one that records no version and holds no table, has no row a migration could refuse and no session to wait on:
 the census prints `census: fresh database, nothing to check` and passes, so a new stack's first deploy takes the census like every later one.
 It refuses:
+
+- a statement whose tables the census cannot read, once for each such statement, naming its number in the migration, its first line and why:
+  a parse tree that holds a field the census does not know, a name of more than three parts, or a `DO` block in a language other than PL/pgSQL, whose body does not parse, or whose body runs dynamic SQL (`execute`) the census cannot resolve, such as a name the block reads from a table.
+  A migration whose text does not parse at all is refused once, with the parser's message and the line it points to.
+  The tables the census does read in such a migration are still judged;
 
 - a migration whose census answers non-zero, naming the migration, the count and the census file;
 

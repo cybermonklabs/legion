@@ -601,8 +601,9 @@ func TestEveryMigrationFromTheCensusRuleOnDeclaresACensus(t *testing.T) {
 	}
 }
 
-// The census's textual reading of which tables a migration touches is held to the real set: every
-// name it finds is a table the set itself creates.
+// The census's reading of which tables a migration's statements name, without a database
+// (pgmigrate.TouchedTables), is held to the real set: every name it finds is a table the set
+// itself creates.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
 	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
@@ -612,7 +613,8 @@ func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 
 // The census's reading of which tables a migration touches is held to what every real migration
 // locks, applied in order to an empty database (pgmigratetest.CheckTouchedTablesAgainstLocks): a
-// statement form the patterns miss fails here, which no reading of names alone can catch.
+// statement form the census's reader does not know fails here, which no reading of names alone can
+// catch.
 func TestTouchedTablesOfEveryMigrationAreTheTablesItLocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -660,18 +662,19 @@ func TestTheBlockEmbeddingMigrationsLockOneTableEach(t *testing.T) {
 }
 
 // The lock audit fails both ways: on a table a migration locks that the reading misses (reindex
-// is a form the patterns do not know), and on a table the reading names that the migration never
-// locks (a quoted identifier holding a statement's text, which the patterns read as that
-// statement).
+// is a form the census's reader does not know), and on a table the reading names that the
+// migration never locks (an insert into a temporary table that hides the table of its name: the
+// reader names things, and Postgres writes the temporary table, which the search_path finds
+// first).
 func TestTheLockAuditRefusesAMissedTableAndAMisreadOne(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ second, want string }{
-		"a form the patterns do not know": {
+		"a form the census's reader does not know": {
 			second: "reindex table things",
 			want:   "migration 0002_second.up.sql locks things above ACCESS SHARE, which pgmigrate.CensusTables does not read from it",
 		},
-		"a name the patterns misread": {
-			second: `select 1 as "delete from things"`,
+		"a temporary table that hides the table the reading names": {
+			second: "create temporary table things (id integer, kind text); insert into things (id) values (1)",
 			want:   "migration 0002_second.up.sql names things, which pgmigrate.CensusTables reads from it, but takes no lock on it",
 		},
 	} {

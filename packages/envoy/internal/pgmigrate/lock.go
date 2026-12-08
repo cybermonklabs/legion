@@ -617,22 +617,26 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 
 // takeFirstLocks takes SHARE UPDATE EXCLUSIVE (l's firstLockMode where a test sets one) on each
 // table of firstLockTables, in their order, in one LOCK TABLE, which Postgres takes table by table
-// in the order given, each wait bounded by lock_timeout on its own. It reads the catalog's foreign
-// keys only for a migration that drops a table, whose keys' tables firstLockNames adds. It waits
-// under l's firstLockTimeout (FirstLockTimeout says why), watched and diagnosed by watchExec as
-// the migration's own statements are, and sets tx's lock_timeout back to l's Timeout before
-// returning.
+// in the order given, each wait bounded by lock_timeout on its own. It parses the migration once
+// and reads it as the census does (readMigrationTables, the SQL an EXECUTE runs read under tx's
+// current_schema(), which Pin's reset search_path makes the census's), and first-locks what it
+// reads; it refuses nothing, since the census is the gate, so a statement whose tables the census
+// cannot read adds no table here. It reads the catalog's foreign keys only for a migration that
+// drops a table, whose keys' tables firstLockNames adds. It waits under l's firstLockTimeout
+// (FirstLockTimeout says why), watched and diagnosed by watchExec as the migration's own
+// statements are, and sets tx's lock_timeout back to l's Timeout before returning.
 func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	code := readMigration(migration.SQL).code
-	matches := matchedTouches(code)
+	read, err := readMigrationTables(ctx, tx, nil, migration.SQL)
+	if err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
 	var keys []foreignKey
-	if dropsTables(matches) {
-		var err error
+	if read.dropsTables() {
 		if keys, err = foreignKeys(ctx, tx); err != nil {
 			return fmt.Errorf("migration %s: %w", migration.Name, err)
 		}
 	}
-	tables, err := firstLockTables(ctx, tx, migration, code, matches, keys)
+	tables, err := firstLockTables(ctx, tx, migration, read, keys)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
