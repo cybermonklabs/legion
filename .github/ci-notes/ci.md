@@ -1780,7 +1780,6 @@ The command stages the synthetic head migrations before the tagged Go binary and
 server compile; a real selection stages none.
 The complete tagged step retains its source-derived test pattern and runs on every explicit
 fixture dispatch, even when its ordinary Go filter is false.
-Both existing full `cross-build.multiprocess` invocations remain.
 The Go step and ordinary browser pair share the absolute `DISPATCH_SUPERSEDE_MANIFEST`,
 `DISPATCH_SUPERSEDE_BUILDS` and selected `DISPATCH_SUPERSEDE_HISTORY`.
 Their `DISPATCH_PREVIOUS_BUILD` names the fixture's `landed` bundle, and
@@ -1788,9 +1787,7 @@ Their `DISPATCH_PREVIOUS_BUILD` names the fixture's `landed` bundle, and
 The browser additionally receives `DISPATCH_SUPERSEDE_COMMAND` and uses that landed bundle's
 server and dashboard, alongside its matching CLI and schema corpus.
 The independently pinned first-rollout browser pairing receives no fixture variables and
-keeps its normal preparation and build. Existing protocol-dependent skips remain native.
-Local workflow and model validation proves none of these complete-suite passes:
-the actual dispatch route, exact GitHub contexts, suites and negative controls require CI runs.
+keeps its normal preparation and build.
 
 ## A dispatch can run the formal models at deep depth
 
@@ -4413,9 +4410,8 @@ An ordinary browser-only run fetches no migration base; an explicit supersede fi
 dispatch fetches it for both its Go and browser preparation.
 The fixture step receives the base too, and the ordinary browser pair's fixture preparation
 gets that same base with its selected manifest.
-The same-build job fetches the base whenever its unchanged native condition admits it:
+The same-build job fetches the base whenever its condition admits it:
 on a merge group, approval run or schedule, never a dispatch. It uses the selector alone.
-Neither the tagged test selection nor either browser invocation changes.
 `.github/scripts/ci_job_reads.py#two_builds_go_reads` declares the selector and its
 `fetch-depth-if-shallow.sh` helper for both existing two-build filters, and lists real-pair
 JSON case files individually when the checkout holds them, with no read of an absent directory.

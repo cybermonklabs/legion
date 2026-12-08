@@ -1871,7 +1871,6 @@ packages/envoy/scripts/build-dispatch-supersede-fixture.sh \
 For a real pair, add `--supersedes-version "$N_VERSION"`, with `N_VERSION` set to N's version.
 The base must hold L's exact identity and not N.
 The script reuses an unchanged complete ordinary base bundle from `--assets`, or builds it with `build-dispatch-build.sh`.
-It does not change that builder or its hash-based cache keys.
 
 The output directory holds `supersede-fixture`, `manifest.json` and one directory per variant.
 `old-driver` and `head-driver` contain their source's migration-only `supersede-migrate` program.

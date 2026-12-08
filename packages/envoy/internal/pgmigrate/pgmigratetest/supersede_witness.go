@@ -116,9 +116,10 @@ func ReadSupersedeWitness(text []byte) (*SupersedeWitness, error) {
 }
 
 // PrepareSupersedeWitness prepares db, an empty database, in f's history history
-// (SupersedeFixture.History) with steps (PrepareSuperseded: steps.Through the base's migration-only
-// program, steps.Head the head's, steps.Exec SQL on db), then checks it and answers its witness.
-// After steps.Through it requires the base's runner to have recorded the version before L and
+// (SupersedeFixture.History) with steps (PrepareSuperseded: steps.Through the migration-only
+// program the caller selects for the prefix an earlier release left, steps.Head the head's,
+// steps.Exec SQL on db), then checks it and answers its witness. After steps.Through it
+// requires the runner of the selected prefix program to have recorded the version before L and
 // neither L nor N. It answers an error, and no witness, where the database cannot be prepared,
 // since then N is not installed and no release may boot on it. Otherwise each check is evidence:
 // L's row records L's recorded identity, a SQL NULL applied_checksum and superseded_by N; N's row

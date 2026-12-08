@@ -3444,6 +3444,10 @@ After commit, one INFO log line names both files and versions (`pgmigrate.LogSki
 If L's row already exists, the runner leaves it unchanged.
 N runs at its own position in version order in either case.
 
+A pending migration whose version is above L's and below N's runs after L's skip and before N, so it runs without L's effects.
+If such a migration depends on L's effects, it must also be superseded, by a new superseding file of its own, or L cannot be superseded.
+The loader does not check whether such a migration depends on L.
+
 N must work whether L was applied or skipped.
 Preserve existing data in both cases, including rows still in the schema from before L.
 Where L already ran, move its data into the new schema rather than replacing it with an empty table.
@@ -3495,13 +3499,18 @@ The independently pinned first-rollout cases keep their own build and normal pre
 
 A rollback reads the skip's row through `pgmigrate.Reconcile`:
 
-- A build holding L but not N accepts L's skipped row as recorded and runs none of L's text.
+- A build holding L but not N accepts L's skipped row as recorded and runs none of L's text, whether or not the table records N.
   The row has the recorded identity that L accepts and no applied text to refuse.
   The build does not need to read `superseded_by`.
+  Dispatch commits L's skip in L's own transaction, before N's separate transaction, while the broker commits both in one transaction.
+  So in Dispatch such a build can boot between those two commits, or after a head boot that recorded the skip and failed before N applied.
+  It then accepts the skip and serves without L's effects.
 
 - A build holding neither file leaves both rows unchanged.
 
 These builds must still read and write the schema N leaves.
+That rule covers the schema after N has applied.
+In Dispatch, L's skip and N are not one atomic step.
 The expand-then-contract requirement above still applies.
 A later head boot finds the recorded versions and applies neither file twice.
 

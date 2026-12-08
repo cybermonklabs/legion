@@ -106,6 +106,10 @@ After commit, one INFO log line names both files and versions (`pgmigrate.LogSki
 An existing row for L stays unchanged.
 N runs at its own place in version order.
 
+A pending migration whose version is above L's and below N's runs after L's skip and before N, so it runs without L's effects.
+If such a migration depends on L's effects, it must also be superseded, by a new superseding file of its own, or L cannot be superseded.
+The loader does not check whether such a migration depends on L.
+
 N must work whether L was applied or skipped.
 Preserve existing data on both paths, including data still in the schema from before L.
 Where L already ran, move its data into the new schema rather than replacing it with an empty table.
@@ -146,6 +150,12 @@ A rollback build holding L but not N accepts L's skipped row as recorded and run
 A build holding neither file leaves both rows unchanged.
 Both builds must still read and write the schema N leaves.
 A later head boot finds both versions recorded and applies nothing twice.
+
+Dispatch commits L's skip in L's own transaction, before N's separate transaction.
+So a build holding L but not N can boot between those two commits, or after a head boot that recorded the skip and failed before N applied.
+It then accepts the skip and serves without L's effects.
+The rule that both builds must read and write the schema N leaves covers the schema after N has applied.
+L's skip and N are not one atomic step.
 
 `versions` reports recorded skips and separates files the next boot skips from its pending list (`pgmigrate.CheckVersions`, `pgmigrate.VersionCheck.Write`).
 The migration census excludes those files from pending and runs none of their census queries.
