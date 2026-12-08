@@ -6,9 +6,6 @@ Read this in a Legion pane before you touch a role claim, or when a Legion role 
   Never call `envoy_role_set` or subscribe to your role topic yourself.
 
 - Never build a role token from an issue number or title: the `roleToken` helper of `@legion/contracts` in cybermonklabs/legion builds it from the project token, the issue key and the role.
-  It names only the first agent of that role.
-  Each other agent whose first step is of that role, such as a second implementer, has a claim token of its own that ends `-<role>-<n>` (`…-implementer-2`), with its own claim and session.
-  To reach the agent of a step, publish to `notifications.role.` and that agent's claim token, never a token built from its role: `dispatch steps --issue <KEY>` names the agent of each run of each step.
 
 - A Legion claim is last-claim-wins.
   It survives parking and worker re-creation, and stays through the issue's linger after close (`linger_hours`).
