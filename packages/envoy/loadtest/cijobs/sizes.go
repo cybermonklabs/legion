@@ -203,7 +203,10 @@ func StoredTopic(repo, kind string, routing int64, action string) (string, error
 }
 
 // StoredHeaderBytes is the NATS/1.0 Nats-Msg-Id-only block with the common GUID model.
-func StoredHeaderBytes(subject string) int { return 71 + len(subject) }
+func StoredHeaderBytes(subject string) int { return storedHeaderBytes(len(subject)) }
+
+// storedHeaderBytes is that block for a subject of n bytes.
+func storedHeaderBytes(n int) int { return 71 + n }
 
 // RebuildPayload replaces only the record and supplied repository in the pinned
 // example. RawMessage preserves integer identifiers and absent/null fields.

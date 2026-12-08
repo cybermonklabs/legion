@@ -176,6 +176,11 @@ type repoCounts struct {
 	weight          float64
 	sizeRecord      InputSource
 	subjects        map[string]bool
+	// stream receives each counted message's retained record for the private encoder input; it
+	// is nil outside that pass, which alone keeps record bytes (sizeRaw, raw) past their answer.
+	stream  *repoStream
+	sizeRaw []byte
+	at      time.Time
 }
 
 func newRepoCounts() *repoCounts {
@@ -204,7 +209,10 @@ func (c *repoCounts) add(w ReadingWindow, axis, component string, at time.Time, 
 		return false
 	}
 	c.records[k]++
-	c.active, c.weight = k, n
+	c.active, c.weight, c.at = k, n, at
+	if c.stream != nil && component == actionsJobs {
+		c.stream.actions[axis] += n
+	}
 	return true
 }
 func (c *repoCounts) size(template, axis string, record, repository int, subject string) {
@@ -248,7 +256,21 @@ func (c *repoCounts) bodySize(template, axis string, body int, subject string) {
 			c.weighted[c.active] = &weightedSample{}
 		}
 		c.weighted[c.active].add(body+len(subject)+StoredHeaderBytes(subject), c.weight, c.sizeRecord)
+		if c.stream != nil {
+			c.stream.emit(axis, c.active.Component, c.weight, c.sizeRecord, c.sizeRaw, c.at, c.active.Component == waitingUnjoined)
+		}
 	}
+}
+
+// record names the retained record a following size sample is of.
+func (c *repoCounts) record(source InputSource, raw []byte) { c.sizeRecord, c.sizeRaw = source, raw }
+
+// keep is a record's own bytes where the encoder-input pass needs them, and nothing otherwise.
+func (c *repoCounts) keep(raw []byte) []byte {
+	if c.stream == nil {
+		return nil
+	}
+	return raw
 }
 
 type sizeRepresentative struct {
@@ -262,12 +284,14 @@ type jobEvidence struct {
 	sizes                       recordSizes
 	source                      InputSource
 	checkRun                    int64
+	raw                         []byte
 }
 type attemptEvidence struct {
 	started, updated time.Time
 	status           string
 	size             int
 	source           InputSource
+	raw              []byte
 }
 type runEvidence struct {
 	attempt                   int
@@ -278,6 +302,7 @@ type runEvidence struct {
 	attempts                  map[int]attemptEvidence
 	approvals                 []approvalEntry
 	source                    InputSource
+	raw                       []byte
 }
 type approvalEntry struct {
 	names  []string
@@ -299,6 +324,7 @@ type checkEvidence struct {
 	started, completed time.Time
 	size               int
 	source             InputSource
+	raw                []byte
 }
 
 // repoEvidence is what one repository's raw answers hold, kept only as long as a rule needs it.
@@ -400,6 +426,11 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 				c.repositorySource = r.source
 				c.repositorySource.Record = fmt.Sprintf("run:%d:repository", run.ID)
 			}
+			if c.stream != nil && c.stream.runList == nil && len(run.Repository) > 0 {
+				source := r.source
+				source.Record = fmt.Sprintf("run:%d:repository", run.ID)
+				c.stream.fromRunList(run.Repository, source)
+			}
 			updated := parseTime(run.Updated)
 			if updated.Before(w.From) {
 				continue
@@ -410,7 +441,7 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 			}
 			source := r.source
 			source.Record = fmt.Sprintf("run:%d", run.ID)
-			r.runs[run.ID] = &runEvidence{attempt: max(run.Attempt, 1), created: parseTime(run.Created), started: parseTime(run.Started), updated: updated, status: run.Status, size: size, jobs: map[int64]jobEvidence{}, attempts: map[int]attemptEvidence{}, source: source}
+			r.runs[run.ID] = &runEvidence{attempt: max(run.Attempt, 1), created: parseTime(run.Created), started: parseTime(run.Started), updated: updated, status: run.Status, size: size, jobs: map[int64]jobEvidence{}, attempts: map[int]attemptEvidence{}, source: source, raw: c.keep(raw)}
 		}
 	case "jobs", "attempt-jobs":
 		var b struct {
@@ -439,7 +470,7 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 			if err != nil {
 				return err
 			}
-			e := jobEvidence{created: parseTime(job.Created), started: parseTime(job.Started), completed: parseTime(job.Completed), sizes: sizes}
+			e := jobEvidence{created: parseTime(job.Created), started: parseTime(job.Started), completed: parseTime(job.Completed), sizes: sizes, raw: c.keep(raw)}
 			e.checkRun = checkRunID(job.CheckRunURL)
 			e.source = r.source
 			e.source.Record = fmt.Sprintf("job:%d", job.ID)
@@ -464,7 +495,7 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 		if run := r.runs[q.RunID]; run != nil {
 			source := r.source
 			source.Record = fmt.Sprintf("run:%d:attempt:%d", q.RunID, q.Attempt)
-			run.attempts[q.Attempt] = attemptEvidence{started: parseTime(b.Started), updated: parseTime(b.Updated), status: b.Status, size: size, source: source}
+			run.attempts[q.Attempt] = attemptEvidence{started: parseTime(b.Started), updated: parseTime(b.Updated), status: b.Status, size: size, source: source, raw: c.keep(a.Body)}
 		}
 	case "approvals":
 		var rows []struct {
@@ -545,7 +576,7 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 			}
 			source := r.source
 			source.Record = fmt.Sprintf("check:%d", check.ID)
-			r.checks[check.ID] = checkEvidence{app: check.App.Slug, started: parseTime(check.Started), completed: parseTime(check.Completed), size: size, source: source}
+			r.checks[check.ID] = checkEvidence{app: check.App.Slug, started: parseTime(check.Started), completed: parseTime(check.Completed), size: size, source: source, raw: c.keep(raw)}
 		}
 	}
 	return nil
@@ -595,7 +626,7 @@ func (r *repoEvidence) flushRun(w ReadingWindow, id int64, state *RunState, keep
 	inWindow := false
 	for _, jobID := range slices.Sorted(maps.Keys(run.jobs)) {
 		job := run.jobs[jobID]
-		c.sizeRecord = job.source
+		c.record(job.source, job.raw)
 		c.sources = []InputSource{job.source, run.source}
 		if c.add(w, "workflow_job.queued", jobRecords, job.created, 1) {
 			inWindow = true
@@ -642,7 +673,7 @@ func (r *repoEvidence) flushRun(w ReadingWindow, id int64, state *RunState, keep
 	// P11: requested for the first attempt alone; every attempt's own start and completion.
 	runEvent := false
 	c.sources = []InputSource{run.source}
-	c.sizeRecord = run.source
+	c.record(run.source, run.raw)
 	if c.add(w, "workflow_run.requested", "first attempts", run.created, 1) {
 		runEvent = true
 		c.size("workflow_run.requested", "workflow_run.requested", run.size, r.repository, topic("workflow_run", id, "requested"))
@@ -657,11 +688,11 @@ func (r *repoEvidence) flushRun(w ReadingWindow, id int64, state *RunState, keep
 			}
 			started, updated, status, size = a.started, a.updated, a.status, a.size
 			c.sources = []InputSource{a.source, run.source}
-			c.sizeRecord = a.source
+			c.record(a.source, a.raw)
 		}
 		if n == run.attempt {
 			c.sources = []InputSource{run.source}
-			c.sizeRecord = run.source
+			c.record(run.source, run.raw)
 		}
 		if c.add(w, "workflow_run.in_progress", "attempt records", started, 1) {
 			runEvent = true
@@ -754,7 +785,7 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 				if c.add(w, "workflow_job.waiting", waitingJoined, d.created, 1) {
 					subject, _ := StoredTopic(r.name, "workflow_job", j.job, "waiting")
 					subjects[subject] = true
-					c.sizeRecord = run.jobs[j.job].source
+					c.record(run.jobs[j.job].source, run.jobs[j.job].raw)
 					c.size("workflow_job.waiting", "workflow_job.waiting", run.jobs[j.job].sizes.withoutSteps, r.repository, subject)
 				}
 			}
@@ -791,8 +822,10 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 					first := slices.Min(slices.Collect(maps.Keys(run.jobs)))
 					c.sources = append(c.sources, run.jobs[first].source)
 					subject, _ := StoredTopic(r.name, "workflow_job", first, "waiting")
-					c.sizeRecord = run.jobs[first].source
+					c.record(run.jobs[first].source, run.jobs[first].raw)
 					c.size("workflow_job.waiting", "workflow_job.waiting", run.jobs[first].sizes.withoutSteps, r.repository, subject)
+				} else if c.stream != nil {
+					c.stream.represent("workflow_job.waiting", waitingUnjoined, 1)
 				}
 			}
 			c.waiting = append(c.waiting, waitingRecord{WaitingModel: model, run: id})
@@ -871,7 +904,7 @@ func (r *repoEvidence) finishChecks(w ReadingWindow, state *RepoState, c *repoCo
 		if check.app == "github-actions" {
 			// A representative's own action time does not select the job-copy
 			// population. Preserve the old in-window unweighted sample separately.
-			c.sizeRecord = check.source
+			c.record(check.source, check.raw)
 			for _, row := range []struct {
 				action string
 				at     time.Time
@@ -883,6 +916,9 @@ func (r *repoEvidence) finishChecks(w ReadingWindow, state *RepoState, c *repoCo
 					continue
 				}
 				c.representatives[axis] = append(c.representatives[axis], sizeRepresentative{stored: body + len(subject) + StoredHeaderBytes(subject), source: check.source})
+				if c.stream != nil {
+					c.stream.representative(axis, check.source, check.raw, row.at)
+				}
 				if w.holds(row.at) {
 					c.active = countKey{axis, actionsJobs}
 					c.bodySize(axis, axis, body, subject)
@@ -903,12 +939,12 @@ func (r *repoEvidence) finishChecks(w ReadingWindow, state *RepoState, c *repoCo
 		}
 		if c.add(w, "check_run.created", otherApps, created, *c.copies.Weight) {
 			subject, _ := StoredTopic(r.name, "check_run", id, "created")
-			c.sizeRecord = check.source
+			c.record(check.source, check.raw)
 			c.size("check_run.created", "check_run.created", check.size, r.repository, subject)
 		}
 		if c.add(w, "check_run.completed", otherApps, check.completed, *c.copies.Weight) {
 			subject, _ := StoredTopic(r.name, "check_run", id, "completed")
-			c.sizeRecord = check.source
+			c.record(check.source, check.raw)
 			c.size("check_run.completed", "check_run.completed", check.size, r.repository, subject)
 		}
 	}
@@ -923,6 +959,9 @@ func (r *repoEvidence) finishChecks(w ReadingWindow, state *RepoState, c *repoCo
 			}
 			c.uses[key].add(axis+"#"+otherApps+"#weight", "H/S weight", Model, c.copies.Model, true, false, true, slices.Concat(c.frameSources, r.inputs))
 		}
+	}
+	if c.stream != nil {
+		c.stream.finishChecks()
 	}
 	r.checks = map[int64]checkEvidence{}
 }

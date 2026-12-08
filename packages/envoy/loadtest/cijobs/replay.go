@@ -29,7 +29,17 @@ type replayer struct {
 	evidence *repoEvidence
 	run      int64
 	part     Part
+	at       replayFrom
 }
+
+// replayFrom is where a paused replay stands: the index of the saved part it was reading and the
+// sequence of the last answer it applied there.
+type replayFrom struct {
+	Part int    `json:"part"`
+	Seq  uint64 `json:"seq"`
+}
+
+var errReplayPaused = errors.New("replay paused at an answer boundary")
 
 func runFamily(purpose string) bool {
 	return purpose == "jobs" || purpose == "attempt-jobs" || purpose == "run-attempt" || purpose == "run"
@@ -91,6 +101,13 @@ func (r *replayer) leave() {
 // uploaded (where required), does not match its recorded size and hash, or does not continue
 // the cursor. A part past that point contributes nothing.
 func replayParts(dir string, saved State, w ReadingWindow, discovery time.Time, uploadedOnly bool, subjects map[string]bool) *installationEvidence {
+	r := newReplayer(saved, w, discovery, subjects)
+	r.replay(dir, uploadedOnly, replayFrom{}, nil)
+	r.finish()
+	return r.ev
+}
+
+func newReplayer(saved State, w ReadingWindow, discovery time.Time, subjects map[string]bool) *replayer {
 	ev := &installationEvidence{saved: saved}
 	ev.derived = State{Version: 1, Installation: saved.Installation, Owner: saved.Owner, WindowStart: w.From, WindowEnd: w.To, DiscoveryStart: discovery, Phase: "A", Reread: saved.Reread}
 	for _, repo := range saved.Repositories {
@@ -98,8 +115,16 @@ func replayParts(dir string, saved State, w ReadingWindow, discovery time.Time, 
 		ev.repos = append(ev.repos, newRepoCounts())
 	}
 	ev.repository = make([]int, len(saved.Repositories))
-	r := &replayer{w: w, ev: ev, subjects: subjects}
-	for i, part := range saved.Parts {
+	return &replayer{w: w, ev: ev, subjects: subjects}
+}
+
+// replay applies the parts from `from` on, skipping the answers a paused replay already applied.
+// pause, when set, is asked after each applied answer; a true answer stops the replay there, at
+// r.at, and replay answers true. A pause never cuts an answer's own processing.
+func (r *replayer) replay(dir string, uploadedOnly bool, from replayFrom, pause func() bool) bool {
+	ev := r.ev
+	for i := from.Part; i < len(ev.saved.Parts); i++ {
+		part := ev.saved.Parts[i]
 		if uploadedOnly && !part.Uploaded {
 			ev.problems = append(ev.problems, fmt.Sprintf("part %d (answers %d to %d) is not uploaded; it and every later part contribute nothing", i+1, part.First, part.Last))
 			break
@@ -115,8 +140,21 @@ func replayParts(dir string, saved State, w ReadingWindow, discovery time.Time, 
 				first = a.Seq
 			}
 			last = a.Seq
-			return r.answer(a)
+			if i == from.Part && a.Seq <= from.Seq {
+				return nil
+			}
+			if err := r.answer(a); err != nil {
+				return err
+			}
+			if pause != nil && pause() {
+				r.at = replayFrom{Part: i, Seq: a.Seq}
+				return errReplayPaused
+			}
+			return nil
 		})
+		if errors.Is(err, errReplayPaused) {
+			return true
+		}
 		if err == nil && (first != part.First || last != part.Last) {
 			err = fmt.Errorf("it holds answers %d to %d", first, last)
 		}
@@ -126,9 +164,13 @@ func replayParts(dir string, saved State, w ReadingWindow, discovery time.Time, 
 		}
 		ev.parts = append(ev.parts, part)
 	}
-	ev.done = !ev.derived.prepare()
+	return false
+}
+
+// finish settles the cursor and finishes the repository and phase it stands in.
+func (r *replayer) finish() {
+	r.ev.done = !r.ev.derived.prepare()
 	r.leave()
-	return ev
 }
 
 // cursorError is a saved answer that is not the read the collection's cursor requires next.
