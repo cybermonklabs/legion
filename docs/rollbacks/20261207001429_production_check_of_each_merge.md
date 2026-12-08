@@ -1,4 +1,10 @@
-20261207001429_production_check_of_each_merge, of dispatch://INFRA-4116, fills `openedAt` into each queued `check_bound` row, keys `production_checks` by `(issue, opened_at)` and adds `production_checks.task`; the phase-entry block touches none of these; a rollback past it runs [Rolling back the release that keeps a production check for each merge](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge), its own section, after the ways back of 20261206031656_next_change_follows_repo and 20261204192929_pull_requests_by_repository_and_number where they were applied, then of 20261203182606_release_suspends_claims, 20261203182604_pod_resume_claim and 20261203131223_step_suspension_and_delivery_agent, whose release reached main later, where the rollback runs them, and before the way back of every other older migration.
+20261207001429_production_check_of_each_merge fills `openedAt` into each queued `check_bound` row.
+It keys `production_checks` by `(issue, opened_at)` and adds `production_checks.task`.
+The phase-entry block touches none of these.
+A rollback past it runs [Rolling back the release that keeps a production check for each merge](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge) after these required ways back, in order:
+`20261206031656_next_change_follows_repo`, `20261204192929_pull_requests_by_repository_and_number`, `20261206053940_sign_off_wake`, `20261203182606_release_suspends_claims`, `20261203182604_pod_resume_claim` and `20261203131223_step_suspension_and_delivery_agent`.
+Run each only where the store recorded it and the destination release does not hold it.
+Run this migration's way back before every other older migration's way back.
 
 ## Rolling back the release that keeps a production check for each merge
 

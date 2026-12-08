@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "unreadablekeysettest",
+    srcs = ["unreadablekeysettest.go"],
+    # Read reads the broker's answers from internal/cipher/api's testdata (../testdata), for every
+    # test that imports it.
+    data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
+    importpath = "github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
