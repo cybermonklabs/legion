@@ -1064,6 +1064,14 @@ The checks:
   The tester writes its `test` handoff at the same head and calls `handoff_complete` without a verdict or `returnTo`, changing no file.
   Dispatch's check state moves the issue back to implementing at review round 0.
   The run reads the tester's handoff and checks that its row holds no verdict and the second implementer task names the failed check and the tested head.
+  Before instructing that tester, the driver seeds the existing loopback GitHub fixture from its real PR read.
+  The tester's unchanged result POST validates the known commit, writes the result and synchronously reads its PR association through the production read-through.
+  A successful read-through attributes and stores the PR-head row before the route publishes `result.recorded` and returns 201, so the tester's later handoff follows that storage.
+  Read-through errors are swallowed by that route: 201 alone proves neither storage nor attribution.
+  Immediately after the existing implementing-phase wait returns, before any correction push, one passive SQL SELECT keeps the stored row in `dispatch-pr-head-after-implementing-wait.json`, with its UTC observation time, expected issue and tested SHA.
+  An absent row or failed observation fails no assertion and adds no wait predicate; the read never delays or gates the tester's result/handoff sequence.
+  The SELECT observes storage at that point, not which writer stored it or whether the POST's read-through succeeded.
+  No ordinary results GET is used for observation, since its writer read-through could itself learn the missing head.
   The new step starts with the Claude Code implementer live, so the daemon reads its calls at that start:
   the check waits up to 120 s for the daemon log's `workflow: a step used a read of its agent's calls` line with `side` `start`, `kind` `step` and the implementer's claim token, and a run whose start read never comes fails here by name rather than at the reading.
   Once the step's task has reached the implementer's session and the turn that answers it has ended, with the claim idle and holding no task, the implementer is told to make that correction, commit it on the issue branch, push it to the same pull request, write its handoff with `dispatch handoff-write` and call `handoff_complete` again.
@@ -1114,6 +1122,22 @@ So no pane's environment carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `A
 `LEGION_E2E_PROOF_HUMAN_SECRET` (optional, no default) gives the run its proof human where the caller's `gh` is not it, as in a Legion issue pod (the proof human, below).
 
 The rig is scratch Postgres, NATS, Envoy listener and native Dispatch from [`lib/rig.sh`](#librigsh), the workflow's vocabulary from [`lib/workflow.sh`](#libworkflowsh), the transcript checks from [`lib/claude-transcript.sh`](#libclaude-transcriptsh) over the transcript's file on the devbox, `admission_cap: 1`, and the design gate off, so the architect's gate registration starts planning with no approval.
+Scratch Dispatch alone reads GitHub through the unchanged `packages/dispatch/e2e/fake-github.ts` on `127.0.0.1`, at a port the kernel chooses.
+The rig needs `openssl` to generate a new unregistered RSA App key at runtime, following `verification-results.sh`, with dummy client ID `Iv1.e2efake`.
+The key is 0600 inside the work directory's 0700 `dispatch-app-key/`, never in provisioning, logs, argv or evidence.
+A child shell reads it into `DISPATCH_APP_PEM_B64` immediately before exec'ing scratch Dispatch; only that service receives the dummy App configuration and explicit loopback `DISPATCH_GITHUB_API_BASE`.
+The driver and real roles keep their existing GitHub credentials and broker routes.
+The fixture's installation ID `256` and `contents`, `actions` and `pull_requests` read permissions are local test configuration, not evidence of any real installation grant.
+
+At the PR-read checkpoint before the failed tester instruction, and again after the later real correction push, the driver seeds a complete snapshot into `/__fixture/repos`.
+Each seed preserves the observed base repository name, head repository name, PR number, full body, title, head SHA/ref, base ref, state, merge fields and update time.
+It fetches the repository's actual default branch on each seed; it assumes no `main`.
+The seed declares only that observed head's PR association and existence in the repository, with no predecessor SHA, sender or lifecycle history.
+Each PUT replaces the fixture's whole repository map, so the refresh sends the complete current snapshot rather than a partial addition.
+The public seed files are `github-fixture-before-result.json` and `github-fixture-after-correction-push.json` in the evidence directory.
+The fixture supplies snapshot-backed result read-through, not external webhook delivery or signed-listener ingress.
+The rig enables no listener GitHub webhook route and publishes no PR or GitHub bus envelope.
+
 Postgres and NATS are docker containers where `docker` is on `PATH`.
 Where it is not, as in a Legion issue pod, Postgres is a private cluster of the host's `legion-testpg` (with `psql`, which creates its `dispatch` database and reads the daemon's database there, where with `docker` the run reads it with `docker exec … psql`), its data directory in the run's work directory (`LEGION_TESTPG_DIR`) and its log the evidence's `logs/postgres.log`, on a loopback port the kernel picked for user `legion_e2ecc` with no password;
 and NATS is `go run github.com/nats-io/nats-server/v2@<version>`, the version `go list -m` reads from `packages/envoy/go.mod`, waited for up to 300 s, since `go run` builds it first.
@@ -1136,7 +1160,7 @@ the secret name `LEGION_E2E_IMPLEMENT_APP_SECRET` gives), so that App's installa
 `prerequisites` runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, here on the driver, in the operator's own environment, into `$work/app-key/review/key.pem` (0600, in a directory of mode 0700 that cleanup removes on every exit), and the daemon reads it through that App's `private_key_command`, a `cat` of that file, and mints and renews that App's tokens from the key itself.
 The proxy route, where no key command is given, is a Legion issue pod's, whose secrets broker serves no review App:
 both roles act as the implement App `legion-implementer`, and `legion.yaml`'s `github_apps` names that App's id for both roles with `one_app_for_both_roles: true`, the daemon's setting that takes one App for both roles.
-Every GitHub call the run makes with a role's credential goes through the secrets broker's airlock proxy, so no process of the run holds a GitHub token or an App key, only placeholders that the proxy alone replaces.
+Every GitHub call the run makes with a role's credential goes through the secrets broker's airlock proxy, so the role processes hold no real GitHub token or deployment App key, only placeholders that the proxy alone replaces.
 Each role's `token_command` ([`write_github_apps --proxy`](#libgithub-appssh)) runs a nested `agent-secrets GITHUB_WRITE` run, or `GITHUB_READ` for a read-only request, narrowed with `--target sjawhar/legion-smoke`, and prints a release for `sjawhar` whose token is that run's placeholder, or no installation for any other account.
 The driver's proof of the App runs inside an `agent-secrets GITHUB_WRITE --target sjawhar/legion-smoke` run of its own, and the daemon starts inside one such run of six hours (`start_daemon`), whose proxy address, `NO_PROXY` and trust variables the daemon and every process it starts inherit, its panes' `gh` among them.
 Right before `legion start`, inside that run, the run's certificate bundle is copied to `airlock-bundle.pem` in the work directory, and `legion.yaml`'s `runtime.tmux.pane_env` names that copy as `GIT_SSL_CAINFO`, in the one block that also holds `ANTHROPIC_BASE_URL` where a model base URL is named, so each pane's `git` trusts the proxy:
@@ -1159,6 +1183,9 @@ and its Legion role (`LEGION_*`), all but the run's own `LEGION_E2E_*` inputs an
 Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECRETS_*` among it, and the run's notes name each variable it dropped, never a value.
 With `LEGION_ROLE` unset, as in an operator's own session, it drops nothing.
 The `EXIT` trap stops every process and container, `legion-testpg`'s cluster with `legion-testpg stop` and the `go run` of nats-server with its tree before the sweep of the run's processes, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.
+The same trap removes the dummy `dispatch-app-key/` first and unconditionally, including on a failed run that retains the work directory, checks that it is gone at teardown's end, and stops the loopback fake GitHub.
+On failure after the tested head is known, it also attempts a passive stored-row SELECT after stopping the daemon and Dispatch but before stopping Postgres.
+That `dispatch-pr-head-cleanup-after-<check>.json` is labeled with its actual teardown observation point and time; a failed read is retained in its `.err` file and changes no native exit status.
 
 ### Prebuilt public inputs
 
@@ -1173,8 +1200,10 @@ Keep a separate record for each arm.
 The checkout's Git HEAD is that arm's production revision: HEAD production for HEAD, BASE production for BASE.
 At BASE, copy only the HEAD harness files declared on this case's `scripts/e2e/check-states-move.red.txt` row.
 Do not copy HEAD programs, plugin source, dependency manifests, lockfiles or tool pins over BASE.
-The record's `fixtures` must list exactly those copies, each as `{"path":"scripts/e2e/..."}` before recording.
-The current row copies the driver, `lib/built-from.sh`, `lib/dispatch-identity.sh` and `lib/install-plugin-profile.sh`.
+The record's `fixtures` must list exactly those copies, each as `{"path":"<declared fixture path>"}` before recording.
+The current row copies the driver, `lib/built-from.sh`, `lib/dispatch-identity.sh`, `lib/install-plugin-profile.sh` and the seven Dispatch test-fixture paths listed in the provisioning payload below.
+`fake-github.ts` imports `harness-ports.ts`, which imports `harness-embedder.ts`, `harness-processes.ts`, `harness-real-broker.ts` and `harness-signin.ts`; `harness-real-broker.ts` also imports `harness-broker.ts`.
+These unchanged test fixtures are the only permitted copies outside `scripts/e2e/`; no production tree or broad `packages/` allowance is accepted.
 All other source must equal the production commit.
 
 The record has `schema: 1`, full `production_revision` and `fixture_revision` commit IDs, `fixtures`, and the following exact `outputs` keys.
@@ -1235,6 +1264,13 @@ fixtures=(
   scripts/e2e/lib/built-from.sh
   scripts/e2e/lib/dispatch-identity.sh
   scripts/e2e/lib/install-plugin-profile.sh
+  packages/dispatch/e2e/fake-github.ts
+  packages/dispatch/e2e/harness-ports.ts
+  packages/dispatch/e2e/harness-embedder.ts
+  packages/dispatch/e2e/harness-processes.ts
+  packages/dispatch/e2e/harness-real-broker.ts
+  packages/dispatch/e2e/harness-signin.ts
+  packages/dispatch/e2e/harness-broker.ts
 )
 git -C "$root" archive "$FIXTURE_REF" "${fixtures[@]}" | tar -xf - -C "$root"
 record="$out/prebuilt-inputs.json"

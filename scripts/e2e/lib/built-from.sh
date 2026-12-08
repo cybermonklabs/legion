@@ -11,9 +11,10 @@
 #   <root> --record-inputs <manifest> <fixture-ref>   after them: records each output's identity
 #   <root> --check-inputs <manifest> <fixture-ref>    before live work: refuses any mismatch
 # The manifest's production revision must be this checkout's HEAD. Only its declared scripts/e2e/
-# fixtures may differ, and each must be the file at fixture-ref. Each output carries the
-# source_tree its builder recorded when it built it, from the prepared tree; recording and checking
-# refuse an output whose tree is not that prepared tree, and a checkout that no longer holds it.
+# fixtures and the exact Dispatch test-fixture paths below may differ, each from fixture-ref.
+# Each output carries the source_tree its builder recorded when it built it, from the prepared tree;
+# recording and checking refuse an output whose tree is not that prepared tree, or a checkout that
+# no longer holds it.
 #
 # The source is the working copy's commit and its parents under jj, or HEAD under git (CI's
 # checkout). A working copy with changes also prints the sha256 of its diff and its diff --stat, so
@@ -76,6 +77,10 @@ if [ -n "$mode" ]; then
     path=$(jq -er '.path | strings' <<<"$fixture") || refuse "a fixture has no path"
     case "$path" in
       scripts/e2e/*) ;;
+      packages/dispatch/e2e/fake-github.ts | packages/dispatch/e2e/harness-ports.ts | \
+        packages/dispatch/e2e/harness-embedder.ts | packages/dispatch/e2e/harness-processes.ts | \
+        packages/dispatch/e2e/harness-real-broker.ts | packages/dispatch/e2e/harness-signin.ts | \
+        packages/dispatch/e2e/harness-broker.ts) ;;
       *) refuse "$path is not an E2E harness/fixture; production files must stay at $revision" ;;
     esac
     entry=$(git -C "$root" ls-tree "$fixture_revision" -- "$path")

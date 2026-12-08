@@ -61,7 +61,11 @@
 # refuses a credential that is not its id's App's, before the run writes anything and never in
 # this shell), and the smoke repository
 # sjawhar/legion-smoke, where the implementer pushes a branch and opens a pull request from it,
-# which the teardown closes. The roles reach GitHub by one of two routes (read_role_apps):
+# which the teardown closes.
+# Scratch Dispatch alone reads the existing loopback fake GitHub using a newly generated,
+# unregistered dummy App key. The fixture snapshots this run's real PR at its existing reads;
+# only the tester's normal result route learns and attributes the stored head.
+# The roles reach GitHub by one of two routes (read_role_apps):
 #   - the key route, where LEGION_E2E_REVIEW_APP_KEY_COMMAND is given: two Apps, the implement App's
 #     id and the name of the secrets broker github-app secret `agent-secrets` releases its
 #     installation tokens from, and the review App's id, this deployment's own unless
@@ -75,8 +79,8 @@
 #   - the proxy route, where none is given, as in a Legion issue pod, whose broker serves no review
 #     App: both roles act as the implement App (`one_app_for_both_roles: true` in legion.yaml), and
 #     every GitHub call made with a role's credential goes through the secrets broker's airlock
-#     proxy, so no process of the run holds a GitHub token or an App key, only placeholders the
-#     proxy alone replaces. Each role's token_command prints the placeholder of a nested
+#     proxy, so the role processes hold no real GitHub token or deployment App key, only placeholders
+#     the proxy alone replaces. Each role's token_command prints the placeholder of a nested
 #     `agent-secrets GITHUB_WRITE` run, or GITHUB_READ for a read-only request, narrowed to the smoke
 #     repository (lib/github-apps.sh, write_github_apps --proxy); the driver's proof of the App runs
 #     inside a proxy run of its own; the daemon starts inside one run of
@@ -204,6 +208,8 @@ plugin_legion_pack=()
 daemon_pid=
 dispatch_pid=
 listener_pid=
+fake_github_pid=
+fake_github_base=
 daemon_keeper_pid=
 watcher_pid=
 port_daemon=
@@ -291,13 +297,20 @@ cleanup() {
   # the operator's key command into $work/app-key for the daemon to read, and $work itself is kept
   # when a run fails.
   rm -rf "$work/app-key" || true
+  # The unregistered fixture App's key is private runtime material too, even on a failed run.
+  rm -rf "$work/dispatch-app-key" || true
   stop_tree "$watcher_pid"
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
+  stop_pid "$fake_github_pid"
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
+  # A postmortem SELECT cannot teach Dispatch a head, and never changes the native verdict.
+  if [ -z "${ok:-}" ] && [ -n "${tested_head:-}" ]; then
+    observe_dispatch_pr_head "cleanup-after-$check" || true
+  fi
   # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
   # end it with no shutdown of its cluster.
   stop_rig_services
@@ -316,6 +329,10 @@ cleanup() {
   # The review App's private key must be gone, whatever else the teardown did: the lib's own check
   # of the directory the removals above were to take (lib/github-apps.sh, app_key_left).
   app_key_left "$work/app-key" || exit 1
+  if [ -e "$work/dispatch-app-key" ]; then
+    printf "FAIL cleanup: the dummy fixture App's private key remains in %s\n" "$work/dispatch-app-key" >&2
+    exit 1
+  fi
   return 0
 }
 trap cleanup EXIT
@@ -415,16 +432,16 @@ stop_rig_services() {
   stop_tree "$nats_pid" || true
 }
 
-# db_value SQL prints what SQL reads from the daemon's database, one bare value a line, in place of
-# lib/workflow.sh's, which reads it inside the Postgres container alone. It picks its way by whether
-# docker is on PATH, as start_postgres does: with docker it is that same `docker exec … psql`, since
-# a host with docker need not have psql; with none it is psql on legion-testpg's cluster, through
-# the DSN start_postgres built, as start_postgres runs it.
+# db_value SQL [DATABASE] prints what SQL reads from the run's database, defaulting to the daemon's
+# legion database as lib/workflow.sh expects. The passive PR-head observation names dispatch.
+# With docker it is that same `docker exec … psql`, since a host with docker need not have psql;
+# with none it is psql on legion-testpg's cluster, through the DSN start_postgres built.
 db_value() {
+  local database=${2:-legion}
   if command -v docker >/dev/null; then
-    docker exec "$pg_container" psql -U legion -d legion -tAc "$1"
+    docker exec "$pg_container" psql -U legion -d "$database" -tAc "$1"
   else
-    psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
+    psql -X -w -tAq "$pg_url/$database?sslmode=disable" -c "$1"
   fi
 }
 
@@ -588,6 +605,67 @@ note_github_route() {
 # start_held); the daemon's by a keeper, so legion.yaml can name it before the daemon starts. Each
 # runs on rig_path, set by its env, so no service, and no pane of the daemon's, finds the driver's
 # proof-human gh (route_proof_human_gh).
+start_dispatch_github() {
+  # Like verification-results.sh: an unregistered RSA App, used only against the loopback fake.
+  # The driver never reads the PEM into a variable, argv or evidence; Dispatch's child reads it.
+  (umask 077 && mkdir -p "$work/dispatch-app-key" &&
+    openssl genrsa -out "$work/dispatch-app-key/key.pem" 2048 2>/dev/null) ||
+    fail "could not generate the dummy loopback GitHub App key"
+  start_process fake_github env -i PATH="$realbin:$rig_path" HOME="$work" TMPDIR="$work" \
+    LEGION_E2E_RUN="$work" bun "$root/packages/dispatch/e2e/fake-github.ts"
+  await_start fake_github "$fake_github_pid" 60 "the loopback fake GitHub to report its port" \
+    report_port "$evidence/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:'
+  local port
+  port=$(report_port "$evidence/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:') ||
+    fail "the fake GitHub logged no loopback port"
+  fake_github_base="http://127.0.0.1:$port"
+  note "scratch Dispatch GitHub: $fake_github_base, unregistered dummy client Iv1.e2efake; real role and driver GitHub routes unchanged"
+}
+
+# Seed the whole fixture map from one real PR snapshot. No lifecycle envelope, predecessor or
+# sender is invented. Each refresh replaces the map with only that snapshot's known head.
+seed_dispatch_github() {
+  local snapshot=$1 point=$2 actual_repo default_branch fixture=$evidence/github-fixture-$2.json
+  actual_repo=$(jq -er '.base.repo.full_name' <<<"$snapshot") ||
+    fail "the real pull request names no base repository"
+  default_branch=$(timeout 60 gh api "repos/$actual_repo" --jq .default_branch) ||
+    fail "could not read the actual default branch of $actual_repo"
+  jq --arg branch "$default_branch" '
+    . as $pr | {
+      ($pr.base.repo.full_name): {
+        installation_id: 256, contents: "read", actions: "read", pull_requests: "read",
+        default_branch: $branch, branches: [],
+        commits: [$pr.head.sha], commit_pulls: {($pr.head.sha): [$pr.number]},
+        pulls: {($pr.number | tostring): {
+          body: $pr.body, title: $pr.title, head_sha: $pr.head.sha, head_ref: $pr.head.ref,
+          head_repo: $pr.head.repo.full_name, base_ref: $pr.base.ref, state: $pr.state,
+          merged: $pr.merged, merge_commit_sha: $pr.merge_commit_sha,
+          merged_at: $pr.merged_at, updated_at: $pr.updated_at
+        }}
+      }
+    }' <<<"$snapshot" >"$fixture" || fail "could not prepare the $point PR fixture"
+  curl -fsS -X PUT -H 'Content-Type: application/json' --data-binary "@$fixture" \
+    "$fake_github_base/__fixture/repos" >/dev/null || fail "could not seed the $point PR fixture"
+  note "loopback GitHub snapshot $point: $actual_repo#$pr_number, head $(jq -r .head.sha <<<"$snapshot"), actual default branch $default_branch; installation 256/read permissions are local test configuration only ($fixture)"
+}
+
+# One SELECT, never a results GET (a writer's GET can itself learn a missing head). This is
+# evidence, not a predicate: even an absent row or failed read adds no wait and fails no check.
+observe_dispatch_pr_head() {
+  local point=$1 file=$evidence/dispatch-pr-head-$1.json
+  if db_value "select jsonb_build_object(
+      'point', '$point', 'observed_at_utc', clock_timestamp() at time zone 'UTC',
+      'expected_issue', '$issue', 'expected_sha', '$tested_head',
+      'rows', coalesce((select jsonb_agg(to_jsonb(h)) from pull_request_heads h
+        where lower(h.repo) = lower('$repo') and h.number = $pr_number), '[]'::jsonb))" dispatch \
+      >"$file" 2>"$file.err"; then
+    note "passive stored PR-head observation at $point: $file (not a 201/read-through success claim)"
+  else
+    printf 'passive stored PR-head observation unavailable at %s; see %s\n' "$point" "$file.err" >&2
+  fi
+  return 0
+}
+
 start_listener() {
   local token
   token=$(cat "$work/envoy-token")
@@ -617,7 +695,11 @@ start_dispatch() {
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
-    "$work/envoy-dispatch"
+    sh -c 'set +x
+DISPATCH_APP_PEM_B64=$(cat "$1") || exit 1
+export DISPATCH_APP_PEM_B64
+shift
+exec "$@"' sh "$work/dispatch-app-key/key.pem" "$work/envoy-dispatch"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
     curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
   dispatch_base="http://127.0.0.1:$port_dispatch"
@@ -1172,7 +1254,7 @@ if [ "$model_route" = key-file ]; then
     fail "LEGION_E2E_ANTHROPIC_KEY_FILE names $agent_key_file, which is not a readable file"
 fi
 refuse_leftovers legion-e2ecc
-for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+for tool in go jq curl python3 tmux bun mise gh jj openssl; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 # docker and claude each have a second way, which needs tools of its own (start_postgres,
 # start_nats, db_value, resolve_claude_code).
 if ! command -v docker >/dev/null; then
@@ -1300,7 +1382,8 @@ start_nats
 note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on 127.0.0.1:$port_nats"
 dispatch_identity_start "$prebuilt_issuer"
 start_listener
-start_dispatch
+start_dispatch_github
+DISPATCH_APP_CLIENT_ID=Iv1.e2efake DISPATCH_GITHUB_API_BASE="$fake_github_base" start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 if [ -n "$prebuilt_inputs" ]; then
@@ -1529,20 +1612,23 @@ wait_for_worker "$issue" tester
 pr_number=$(timeout 60 gh -R "$repo" pr list --state open --head "legion/$issue" --json number --jq '.[0].number // empty') ||
   fail "could not list the open pull requests on $repo branch legion/$issue"
 [ -n "$pr_number" ] || fail "$repo has no pull request open on legion/$issue for the tester to fail"
-tested_head=$(timeout 60 gh api "repos/$repo/pulls/$pr_number" --jq .head.sha) ||
+pr_snapshot=$(timeout 60 gh api "repos/$repo/pulls/$pr_number") ||
   fail "could not read the tested head of $repo#$pr_number"
+tested_head=$(jq -r .head.sha <<<"$pr_snapshot")
 [[ $tested_head =~ ^[0-9a-f]{40}$ ]] || fail "$repo#$pr_number reports no full tested head"
 smoke_file=$(timeout 60 gh api --paginate "repos/$repo/pulls/$pr_number/files" --jq '.[].filename') ||
   fail "could not list the files $repo#$pr_number changes"
 if [ -z "$smoke_file" ] || [ "$(wc -l <<<"$smoke_file")" != 1 ]; then
   fail "$repo#$pr_number changes the files '$(tr '\n' ' ' <<<"$smoke_file")', want the spec's one file"
 fi
+seed_dispatch_github "$pr_snapshot" before-result
 correction="claude-proof-correction-$ptoken-$RANDOM$RANDOM"
 task_offset=$(stat -c %s "$transcript")
 observed=$(single_quoted "$smoke_file needs the final line $correction. Append it below the existing lines and change nothing else.")
 test_run=$(single_quoted "Read the last line of $smoke_file at $tested_head on $repo#$pr_number.")
 send_agent "$issue" tester "Inspect the last line of $smoke_file at $tested_head on pull request #$pr_number. Record the failed before_merge check with: dispatch result --issue $issue --check $smoke_check --role tester --verdict fail --commit $tested_head --surface cli --run $test_run --observed $observed --negative-control 'A different final line does not pass.' Then write the test handoff with head $tested_head. Include the one correction in its note. Call handoff_complete with a summary and no verdict or returnTo. Change no file and start no other role."
 wait_for_phase "$issue" implementing 1200
+observe_dispatch_pr_head after-implementing-wait
 assert_handoff_record "$issue" tester testing 0
 [ "$(role_handoff "$issue" tester)" = "$tested_head" ] ||
   fail "$issue's tester handoff does not name the tested head $tested_head"
@@ -1575,6 +1661,9 @@ tip=$(timeout 60 gh api "repos/$repo/git/ref/heads/legion/$issue" --jq .object.s
   fail "could not read the tip of $repo branch legion/$issue"
 [ "$tip" = "$second_commit" ] ||
   fail "$repo branch legion/$issue is at $tip, want the commit the implementer's second completion reported, $second_commit"
+pr_snapshot=$(timeout 60 gh api "repos/$repo/pulls/$pr_number") ||
+  fail "could not refresh the real pull request $repo#$pr_number after the correction push"
+seed_dispatch_github "$pr_snapshot" after-correction-push
 last_line=$(timeout 60 gh api "repos/$repo/contents/$smoke_file?ref=$tip" --jq .content | base64 -d | tail -n 1) ||
   fail "could not read $smoke_file at $tip on $repo"
 [ "$last_line" = "$correction" ] ||
