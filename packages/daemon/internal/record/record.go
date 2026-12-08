@@ -820,11 +820,19 @@ type PhaseCopy struct {
 // when it began where the record holds that (Since). An issue whose phase is not held has none, so
 // a standing written with no hold (PhaseCopy.Hold nil) ends its reason.
 //
+// From is "" for a hold whose origin the record does not know: a hold an earlier release left with
+// no phase (issues.held_from null), which the step-run upgrade keeps unknown on its task
+// (PlanTask.HoldOriginUnknown) rather than reading the admitted of its task's place into it. Such
+// an issue stands at held itself (StandsAt, PlacedAt), and the copy writes its From as null
+// (PutStanding), so Dispatch's API names no phase for it. A known From is never "".
+//
 // Since is read from issue_holds, which each of the engine's four moves into held writes
 // (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, the stop of a task, a
 // parent's hold before its retro and the move of a task that leaves the issue held for another
 // task's hold. PutIssue never writes it: a hold that began before the release that keeps the time,
-// and one a test writes by hand, carries none.
+// and one a test writes by hand, carries none. Nor does a hold whose origin the record does not
+// know: no move of this release begins one, so a time issue_holds keeps beside it is an earlier
+// hold's, and the read takes none where the copy names no origin (issueColumns).
 type Hold struct {
 	From   phase.Phase
 	Reason HoldReason
@@ -856,15 +864,22 @@ const HoldForChildren HoldReason = "children"
 // TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
 // and whose state is state: at itself, and for a held task held from at for its hold's reason
 // (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
-// (HoldTaskStopped). It is the one reading of a task's own standing: where one task stands
-// starts from it (StandingOfTask), which keeps the issue's own states in the cases it lists; and
-// the derivation of an issue's phase from its tasks ranks it (workflow's issuePhaseOfTasks).
-func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Phase, *Hold) {
+// (HoldTaskStopped). originUnknown is PlanTask.HoldOriginUnknown: a held or stopped task whose
+// hold came from no phase the record knows is held from no phase (Hold.From ""), for the same
+// reason, never from the admitted its place at no act derives. It is the one reading of a task's
+// own standing: where one task stands starts from it (StandingOfTask), which keeps the issue's own
+// states in the cases it lists; and the derivation of an issue's phase from its tasks ranks it
+// (workflow's issuePhaseOfTasks).
+func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnknown bool) (phase.Phase, *Hold) {
+	from := at
+	if originUnknown {
+		from = ""
+	}
 	switch state {
 	case TaskHeld:
-		return phase.Held, &Hold{From: at, Reason: reason}
+		return phase.Held, &Hold{From: from, Reason: reason}
 	case TaskStopped:
-		return phase.Held, &Hold{From: at, Reason: HoldTaskStopped}
+		return phase.Held, &Hold{From: from, Reason: HoldTaskStopped}
 	}
 	return at, nil
 }
@@ -872,11 +887,12 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 // StandingOfTask is where task, a task of an issue's plan, stands, task's place on line, the line
 // of phases it walks (Line), deriving its phase (PhaseAt): the task's own phase and hold
 // (TaskStanding), with the issue's own states that no task row holds kept over it. It reads task's
-// state (PlanTask.State), place (PlanTask.Place) and hold reason (PlanTask.HoldReason), whether
-// line holds the merge (phase.Merging), and of issue its own states alone: its wait on its
-// children (ChildrenWait), its wait on a person (Awaiting) and the state of its own it was moved
-// into (OwnState). It never reads the phase or the hold the record keeps as Dispatch's copy
-// (Issue.Phase, Issue.Hold), so a copy left stale moves no reader of a task.
+// state (PlanTask.State), place (PlanTask.Place), hold reason (PlanTask.HoldReason) and whether its
+// hold's origin is unknown (PlanTask.HoldOriginUnknown), whether line holds the merge
+// (phase.Merging), and of issue its own states alone: its wait on its children (ChildrenWait), its
+// wait on a person (Awaiting) and the state of its own it was moved into (OwnState). It never reads
+// the phase or the hold the record keeps as Dispatch's copy (Issue.Phase, Issue.Hold), so a copy
+// left stale moves no reader of a task.
 //   - A running task whose phase is the start the issue's wait on its open Dispatch children holds
 //     (ChildrenWait.Start) stands in awaiting_children, its task at the place of that start
 //     (workflow's awaitChildren).
@@ -896,7 +912,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 // (workflow's TaskScope.standing), the held tasks of a plan (HeldTasks) and the completion route's
 // position of the completing task (api's handoffPosition) each read it.
 func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
-	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason)
+	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason, task.HoldOriginUnknown)
 	switch {
 	case task.State == TaskRunning && issue.ChildrenWait != nil && issue.ChildrenWait.Start == at:
 		return phase.AwaitingChildren, nil

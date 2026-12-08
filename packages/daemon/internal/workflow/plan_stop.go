@@ -32,7 +32,10 @@ import (
 // it is not, as for a parent held from merging for its children, the task moves first to the place
 // of that phase (moveTask), its retro's, where a parent so held stands on a run whose run_retros
 // row holds retro_beside_merge false, so the hold and the place agree (putScope derives the hold
-// from the place). The hold keeps the slot of the phase it is from (record.KeepsSlot reads
+// from the place). A task held at no act whose hold's origin is unknown (Walk.HoldOriginUnknown)
+// stands at held, its placedAt, so it stops where it stands, keeping that unknown origin
+// (record.Store.StopTask): the issue stays held from no phase, now for the stop, and no phase is
+// read into it. The hold keeps the slot of the phase it is from (record.KeepsSlot reads
 // record.StandsAt), and it writes no Dispatch status, since held has none (PhaseStatus). The
 // process of the step's role is stopped with its session kept (the op step_stop, whose source is
 // the daemon's, said as its reason), except for accepting, whose architect is the owner itself and

@@ -900,10 +900,13 @@ type Issue struct {
 	// reason, and the view shows it again once the tree is re-admitted.
 	HoldReason string `json:"holdReason,omitempty"`
 	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
-	// issue that is not held. Unlike HoldReason it is shown whatever the issue's tree is doing:
-	// the reason is a decision someone must act on, which a lingering tree has none of, while the
-	// phase is a fact of the record that costs one word, so a reader of this body is held to the
-	// simple rule that every issue at `phase: held` names the phase that stopped.
+	// issue that is not held and for a hold whose origin the record does not know: a hold an
+	// earlier release left with no phase, which the step-run upgrade keeps unknown
+	// (record.PlanTask.HoldOriginUnknown) rather than naming a phase for it. Unlike HoldReason it is
+	// shown whatever the issue's tree is doing: the reason is a decision someone must act on, which a
+	// lingering tree has none of, while the phase is a fact of the record that costs one word, so a
+	// reader of this body is held to the simple rule that every issue at `phase: held` names the
+	// phase that stopped wherever the record knows it.
 	HeldFrom string `json:"heldFrom,omitempty"`
 	// LingerUntil is when the linger of a tree whose work finished runs out
 	// (record.Issue.LingerUntil), and is absent for every issue that is not a lingering root:

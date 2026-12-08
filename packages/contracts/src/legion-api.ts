@@ -1070,14 +1070,16 @@ const legionIssue = z.object({
    * open Dispatch children. A caller whose contract (the one it states, else its pod's
    * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
    * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
-   * the hold took the issue out of, and is absent for an issue that is not held. The linger
-   * suppression is `holdReason`'s alone:
+   * the hold took the issue out of, and is absent for an issue that is not held and for a hold
+   * whose origin the record does not know: a hold an earlier release left with no phase, which
+   * the daemon keeps unknown rather than naming a phase for it. The linger suppression is
+   * `holdReason`'s alone:
    * the reason is absent while the issue's tree lingers or is closed, until it is re-admitted,
    * since it is a decision someone must act on and a lingering tree has none; the phase is a fact
    * of the record that costs one word, so every issue at `phase: held` names the phase that
-   * stopped, whatever its tree is doing. A caller in a pod whose plugin declares a contract
-   * below 75 is served every issue without `heldFrom` (the daemon's `withoutRecordFields`), so
-   * every reader takes it as optional. */
+   * stopped wherever the record knows it, whatever its tree is doing. A caller in a pod whose
+   * plugin declares a contract below 75 is served every issue without `heldFrom` (the daemon's
+   * `withoutRecordFields`), so every reader takes it as optional. */
   holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:

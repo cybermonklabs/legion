@@ -732,6 +732,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // release of any other hold queues the status of the phase it ends in: every later status write of
 // the issue is keyed on the record's status (Engine.status), the retro's that ends the hold among
 // them (StartHeldRetro), and finds the board at it only once this row has put it back.
+// A todo on a root held before its task's first act went out, from admitted or from no phase the
+// record knows (record.PlanTask.HoldOriginUnknown), ends the hold into the wait for that act, as a
+// task stopped there waits (retryPhase, waitAtNoAct): nothing ran to start again, the todo's
+// re-admission waits on the task for its first step, and admitted has no status to queue.
 //
 // A root whose plan holds several tasks is held where no task runs and one is held or stopped
 // (issuePhaseOfTasks), so its hold is that of its held and stopped tasks together. The todo names no
@@ -781,6 +785,14 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		w := s.walk
 		switch {
+		case !planHold(s) && w.Stored && !w.Place.Started():
+			// A task held before its first act went out has nothing of it to start again: it goes
+			// back into the wait for that act, as a task stopped there does (retryPhase, waitAtNoAct),
+			// and admitted, where its issue then stands, has no status of its own to write over the
+			// todo. A hold whose origin is unknown ends so too, and recovers none.
+			if _, err := e.retryPhase(ctx, tx, s, releaseReason, false); err != nil {
+				return err
+			}
 		case !planHold(s):
 			// A hold changes no status, so the copy the retry writes reads the status of the phase
 			// the hold is from, as a release's does (above): the one status write of the release is
@@ -3078,9 +3090,26 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 // retryPhaseAs is retryPhase that starts role, the role of the step that works s's task at the
 // phase it stands at (TaskScope.standsAt), which its caller read before any hold was cleared
 // (heldStepRole).
+//
+// A task held at no act, whose first act never went out, has no step to start again: its release
+// takes it back into the wait for that act that a task never held stands in (waitAtNoAct, as a
+// task stopped there takes it, waitForFirstStep), and the design gate, the waiting line and
+// admission start its first step (StartFirstPhase), so no role is started here and the issue
+// stands at admitted, which has no Dispatch status of its own. That holds for a hold from admitted
+// and for a hold whose origin is unknown (record.PlanTask.HoldOriginUnknown) alike: the release
+// ends the hold and recovers no origin, and it reads none from the issue's copy.
 func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, reason string, freshSession bool) (phase.Phase, error) {
 	held := s.at() == phase.Held
 	from := s.standsAt()
+	if held && s.walk.Stored && !s.walk.Place.Started() {
+		written, err := e.waitAtNoAct(ctx, tx, &s)
+		if err != nil {
+			return "", err
+		}
+		e.logOnCommit(ctx, "workflow: a task held before its first act waits for that act again", "issue", written.Key, "tree", written.Tree,
+			"task", s.walk.Task, "act", "task_released", "from", from, "reason", reason)
+		return written.Phase, nil
+	}
 	var err error
 	// The retry moves no task (moveTask): from is the phase the task's place derives
 	// (TaskScope.placedAt) wherever the run has plan rows, since its callers release or refuse a

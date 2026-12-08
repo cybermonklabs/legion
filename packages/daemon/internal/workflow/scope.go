@@ -1052,7 +1052,9 @@ func runsAt(tasks []Walk, p phase.Phase) bool {
 // holdTask holds s's task at its place for reason (record.Store.HoldTask), for a run with plan
 // rows whatever the plan's count of tasks, and sets that state on s's walk, which putScope's
 // derivation reads: every hold of a step is written on its task row, so the issue's hold is derived
-// from its tasks. A run with no plan rows has no task row to hold.
+// from its tasks. A held task takes the new reason and keeps whether its hold's origin is unknown
+// (Walk.HoldOriginUnknown), on its row and on the walk. A run with no plan rows has no task row to
+// hold.
 func (e *Engine) holdTask(ctx context.Context, tx pgx.Tx, s *TaskScope, reason record.HoldReason) error {
 	if !s.walk.Stored {
 		return nil
@@ -1064,12 +1066,14 @@ func (e *Engine) holdTask(ctx context.Context, tx pgx.Tx, s *TaskScope, reason r
 	return nil
 }
 
-// releaseTask writes s's task running again at its place with no hold reason
-// (record.Store.ReleaseTask) where it is held, and sets that state on s's walk: the scope's release
-// of its own held task, which the retry of a held step makes before it writes the issue
-// (retryPhase), so a retry releases the task it is of and no other. A task that is not held, and a
-// run with no plan rows, have nothing to release. The writes that end an issue's hold with no task
-// of their own release each held task of the issue (ReleaseHeldTasks).
+// releaseTask writes s's task free of its hold, with no hold reason and no unknown origin of its
+// hold (record.Store.ReleaseTask), where it is held, and sets that state on s's walk as the store
+// writes it: running again at its place where it stands at an act, and waiting at no act for its
+// first act where it stands at none. It is the scope's release of its own held task, which the
+// retry of a held step makes before it writes the issue (retryPhase), so a retry releases the task
+// it is of and no other. A task that is not held, and a run with no plan rows, have nothing to
+// release. The writes that end an issue's hold with no task of their own release each held task of
+// the issue (ReleaseHeldTasks).
 func (e *Engine) releaseTask(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	if !s.walk.Stored || s.walk.State != record.TaskHeld {
 		return nil
@@ -1077,6 +1081,10 @@ func (e *Engine) releaseTask(ctx context.Context, tx pgx.Tx, s *TaskScope) error
 	if err := e.store.ReleaseTask(ctx, tx, s.taskID); err != nil {
 		return err
 	}
-	s.walk.State, s.walk.HoldReason = record.TaskRunning, ""
+	released := record.TaskRunning
+	if !s.walk.Place.Started() {
+		released = record.TaskWaiting
+	}
+	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = released, "", false
 	return nil
 }

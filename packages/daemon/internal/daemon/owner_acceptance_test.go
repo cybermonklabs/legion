@@ -585,12 +585,15 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}))
 	pool := st.Pool()
 	records := record.NewStore()
-	for _, issue := range []record.Issue{
-		ownerRoot(phase.Accepting, "needs_review"),
-		{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-210", Title: "other",
-			Phase: phase.Retro, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1},
-	} {
-		putOutboxIssue(t, pool, records, issue)
+	// The two issues in the release before's columns, as that release writes them: it names no
+	// issues.issue_state and no plan task column the step runs add (plan_tasks.hold_origin_unknown),
+	// so no writer of this release seeds them. Neither holds plan rows: the step runs' fill writes
+	// each its plan of one task, default, of today's steps, standing where it stands.
+	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+		repo, default_branch, github_repo) values
+		('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'accepting', 1, 'needs_review', 'U', 1, 'acme/widgets', 'main', 'acme/widgets'),
+		('LEGION-210', 'LEGION-210', 'LEGION', 'other', 'retro', 1, 'in_progress', 'V', 1, 'acme/widgets', 'main', 'acme/widgets')`); err != nil {
+		t.Fatalf("seed the issues with the columns of the release before: %v", err)
 	}
 	before := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	for _, run := range []struct {

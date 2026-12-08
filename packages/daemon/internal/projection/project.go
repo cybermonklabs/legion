@@ -365,7 +365,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// The phase the hold took the issue out of is shown whatever the tree is doing, which is
 		// the deliberate difference: the reason is a decision to act on and a lingering tree has
 		// none, while the phase is a fact of the record, so every issue the body shows at
-		// `phase: held` names the phase that stopped.
+		// `phase: held` names the phase that stopped wherever the record knows it. A hold whose
+		// origin the record does not know (record.Hold.From "") names none, and its empty heldFrom
+		// is left out of the body (api.Issue.HeldFrom).
 		if issue.Hold != nil {
 			view.HeldFrom = string(issue.Hold.From)
 			if !lingering[issue.Tree] {

@@ -466,3 +466,136 @@ func TestTheStepRunTableRefusesAnEmptyClaim(t *testing.T) {
 		t.Fatalf("the runs of LEGION-1 = %q, want the one of a full claim alone", got)
 	}
 }
+
+// stepRunsHolds is the plan task and the copy of the hold of LEGION-221 and LEGION-222, which the
+// release before held with no phase for the hold and from admitted: where each task stands, its
+// hold's reason, whether its hold's origin is unknown, and the issue's phase, held_from and
+// hold_reason ('-' for null).
+const stepRunsHolds = `select concat_ws(' ', t.issue, t.state, quote_literal(t.running_kind), t.position, quote_literal(t.hold_reason),
+	t.hold_origin_unknown::text, i.phase, coalesce(i.held_from, '-'), coalesce(i.hold_reason, '-'))
+	from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+	where t.issue in ('LEGION-221', 'LEGION-222') order by t.issue`
+
+// stepRunsCopies is the copy of the hold of LEGION-221 and LEGION-222 alone: phase, held_from and
+// hold_reason ('-' for null).
+const stepRunsCopies = `select concat_ws(' ', key, phase, coalesce(held_from, '-'), coalesce(hold_reason, '-')) from issues
+	where key in ('LEGION-221', 'LEGION-222') order by key`
+
+// stepRunsPlans is the count of plan versions, tasks and steps LEGION-221 and LEGION-222 hold at
+// their generation, and stepRunsStamps the step of LEGION-221's implementer row.
+const (
+	stepRunsPlans = `select concat_ws(' ', i.key,
+		(select count(*) from issue_plans plan where plan.issue = i.key and plan.generation = i.generation),
+		(select count(*) from plan_tasks t where t.issue = i.key and t.generation = i.generation),
+		(select count(*) from plan_steps s where s.issue = i.key and s.generation = i.generation))
+		from issues i where i.key in ('LEGION-221', 'LEGION-222') order by i.key`
+	stepRunsStamps = `select concat_ws(' ', issue, role, quote_literal(step_task), step_place) from phases
+		where issue = 'LEGION-221' order by role`
+)
+
+// heldWithNoPhaseAndAPlan is each issue that stands held with no phase for its hold (held_from
+// null) and holds plan rows at its generation. The release before's aggregate write
+// (workflow.Engine.WriteIssue there) refuses an issue whose plan rows derive another phase or hold
+// than its copy names, and it derives a task held at no act as held from admitted, so it refuses
+// every write of such an issue: after the way back none may stand.
+const heldWithNoPhaseAndAPlan = `select i.key from issues i where i.phase = 'held' and i.held_from is null
+	and exists (select 1 from issue_plans plan where plan.issue = i.key and plan.generation = i.generation) order by i.key`
+
+// 20261207052831 keeps that the origin of a hold is unknown on the task it holds: LEGION-221, which
+// the release before held with no phase for its hold, gets its plan of one task held at no act with
+// plan_tasks.hold_origin_unknown true, and LEGION-222, held from admitted, its task held at the same
+// no act with the column false, its origin known. The table holds the column to a held or stopped
+// task at no act whose hold is not for its children (plan_tasks_hold_origin_unknown_check): it
+// refuses the task running, at a step or held for its children, and takes it stopped. The reason of
+// a hold ends with the hold, the issue's standing in held (issues_hold_reason_follows_hold): a hold
+// with no held_from keeps its reason, and an issue that leaves held loses it. The way back, run
+// twice, gives LEGION-221 back the record the release before held of it, a hold of no phase with no
+// plan rows and its implementer's phases row of no step, so no issue held with no phase holds a
+// plan the release before's writer refuses; it keeps LEGION-222's plan, drops the column and writes
+// 0020's body back, which leaves the copy as it stands until its next write clears the reason of a
+// hold with no held_from. The roll forward writes LEGION-221's plan of one task again, held, as its
+// copy, whose reason that write cleared, now says, with its origin unknown and its implementer's
+// row stamped again, and keeps the origin admitted known.
+//
+// The faults it catches are a roll forward that loses the unknown origin (its control: the
+// migration's `update plan_tasks t set hold_origin_unknown = true` read as `update plan_tasks t set
+// hold_origin_unknown = false`, under which LEGION-221's task reads false after the migration), and
+// a way back that keeps the plan of a hold of no phase (its control: the way back's delete of that
+// plan removed, under which LEGION-221 holds its plan after the way back).
+func TestTheStepRunMigrationKeepsTheUnknownOriginOfAHoldOnItsTask(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, stepRunsVersion-1)
+	execAll(t, store, `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq) values
+		('LEGION-221', 'LEGION-221', 'LEGION', 'held with no phase', 'held', null, 1, 'in_progress', 'A', 1),
+		('LEGION-222', 'LEGION-222', 'LEGION', 'held from admitted', 'held', 'admitted', 1, 'in_progress', 'B', 1)`,
+		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry_moved_back)
+			values ('LEGION-221', 'implementer', '', '', 0, '', false)`)
+	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("migrate through the step runs = %d migrations, %v; want this one", applied, err)
+	}
+	if got, want := rowsAsText(t, store, stepRunsHolds), []string{"LEGION-221 held '' 0 '' true held - -",
+		"LEGION-222 held '' 0 '' false held admitted -"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the holds after the migration = %q, want %q", got, want)
+	}
+	if got, want := rowsAsText(t, store, stepRunsStamps), []string{"LEGION-221 implementer 'default' 2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phases rows of LEGION-221 after the migration = %q, want %q: the fill stamps its task's step", got, want)
+	}
+
+	for _, refused := range []struct{ name, statement string }{
+		{"running", `update plan_tasks set state = 'running' where issue = 'LEGION-221'`},
+		{"at a step", `update plan_tasks set running_kind = 'step', position = 1 where issue = 'LEGION-221'`},
+		{"held for its children", `update plan_tasks set hold_reason = 'children' where issue = 'LEGION-221'`},
+	} {
+		if _, err := store.Pool().Exec(ctx, refused.statement); !refusedBy(err, "23514", "plan_tasks_hold_origin_unknown_check") {
+			t.Fatalf("a task whose hold's origin is unknown, %s = %v, want plan_tasks_hold_origin_unknown_check to refuse it (23514)", refused.name, err)
+		}
+	}
+	execAll(t, store, `update plan_tasks set state = 'stopped', stopped_reason = 'stopped by its owner' where issue = 'LEGION-221'`,
+		`update issues set hold_reason = 'task-stopped' where key = 'LEGION-221'`)
+	if got, want := rowsAsText(t, store, stepRunsHolds), []string{"LEGION-221 stopped '' 0 '' true held - task-stopped",
+		"LEGION-222 held '' 0 '' false held admitted -"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the holds after the stop = %q, want %q: the stopped task keeps its unknown origin, its copy its reason", got, want)
+	}
+
+	wayBack := wayBackOf(t, stepRunsVersion, stepRunsRelease)
+	execAll(t, store, wayBack, wayBack)
+	if got := rowsAsText(t, store, heldWithNoPhaseAndAPlan); len(got) != 0 {
+		t.Fatalf("the issues held with no phase and a plan after the way back = %q, want none: the release before's writer refuses each", got)
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from information_schema.columns
+		where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'hold_origin_unknown'`); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the columns hold_origin_unknown after the way back = %q, want none", got)
+	}
+	if got, want := rowsAsText(t, store, stepRunsPlans), []string{"LEGION-221 0 0 0", "LEGION-222 1 1 5"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the plan rows after the way back = %q, want %q: the hold of no phase has none, the hold from admitted keeps its plan", got, want)
+	}
+	if got, want := rowsAsText(t, store, stepRunsStamps), []string{"LEGION-221 implementer '' 0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phases rows of LEGION-221 after the way back = %q, want %q: a row of no step, as the release before held it", got, want)
+	}
+	if got, want := rowsAsText(t, store, stepRunsCopies), []string{"LEGION-221 held - task-stopped", "LEGION-222 held admitted -"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the copies after the way back = %q, want %q: the way back leaves each copy as it stands", got, want)
+	}
+	execAll(t, store, `update issues set title = title where key = 'LEGION-221'`)
+	if got, want := rowsAsText(t, store, stepRunsCopies), []string{"LEGION-221 held - -", "LEGION-222 held admitted -"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the copies after the release before's write of LEGION-221 = %q, want %q: 0020's body clears the reason of a hold with no held_from", got, want)
+	}
+
+	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("the roll forward = %d migrations, %v; want this one again", applied, err)
+	}
+	if got, want := rowsAsText(t, store, stepRunsHolds), []string{"LEGION-221 held '' 0 '' true held - -",
+		"LEGION-222 held '' 0 '' false held admitted -"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the holds after the roll forward = %q, want %q: the default task written again held with its origin unknown, the origin admitted known", got, want)
+	}
+	if got, want := rowsAsText(t, store, stepRunsStamps), []string{"LEGION-221 implementer 'default' 2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phases rows of LEGION-221 after the roll forward = %q, want %q: the fill stamps its task's step again", got, want)
+	}
+	execAll(t, store, `update issues set hold_reason = 'task-stopped' where key = 'LEGION-221'`,
+		`update issues set hold_reason = 'escalated' where key = 'LEGION-222'`,
+		`update issues set phase = 'admitted', held_from = null where key = 'LEGION-222'`)
+	if got, want := rowsAsText(t, store, stepRunsCopies), []string{"LEGION-221 held - task-stopped", "LEGION-222 admitted - -"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the copies after the roll forward's writes = %q, want %q: a reason stays while its issue stands held and ends as it leaves", got, want)
+	}
+}

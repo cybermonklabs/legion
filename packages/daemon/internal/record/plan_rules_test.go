@@ -51,25 +51,43 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 }
 
 // A task stands where its place's phase is (at), and a held or a stopped task stands held from
-// that phase: for its hold's reason, or for its stop (HoldTaskStopped). It is the one reading of a
-// task's standing, which the workflow's copy of an issue read for one task and the derivation of
-// an issue's phase from its tasks each take.
+// that phase: for its hold's reason, or for its stop (HoldTaskStopped). A held or stopped task
+// whose hold came from no phase the record knows (PlanTask.HoldOriginUnknown) stands held from no
+// phase, for the same reason, though its place at no act derives admitted, and its issue stands at
+// held (StandsAtOf), where a hold from admitted stands at admitted; the datum moves no other task.
+// It is the one reading of a task's standing, which the workflow's copy of an issue read for one
+// task and the derivation of an issue's phase from its tasks each take.
+//
+// The fault it catches is an unknown origin read as the admitted of no act (its control:
+// TaskStanding's `from = ""` read as `from = phase.Admitted`, under which the unknown rows stand
+// held from admitted and at admitted).
 func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 	for _, tc := range []struct {
-		state  TaskState
-		reason HoldReason
-		want   phase.Phase
-		hold   *Hold
+		at      phase.Phase
+		state   TaskState
+		reason  HoldReason
+		unknown bool
+		want    phase.Phase
+		hold    *Hold
+		stands  phase.Phase
 	}{
-		{TaskRunning, "", phase.Testing, nil},
-		{TaskHeld, "", phase.Held, &Hold{From: phase.Testing}},
-		{TaskHeld, HoldEscalated, phase.Held, &Hold{From: phase.Testing, Reason: HoldEscalated}},
-		{TaskStopped, "", phase.Held, &Hold{From: phase.Testing, Reason: HoldTaskStopped}},
-		{TaskWaiting, "", phase.Testing, nil},
+		{phase.Testing, TaskRunning, "", false, phase.Testing, nil, phase.Testing},
+		{phase.Testing, TaskHeld, "", false, phase.Held, &Hold{From: phase.Testing}, phase.Testing},
+		{phase.Testing, TaskHeld, HoldEscalated, false, phase.Held, &Hold{From: phase.Testing, Reason: HoldEscalated}, phase.Testing},
+		{phase.Testing, TaskStopped, "", false, phase.Held, &Hold{From: phase.Testing, Reason: HoldTaskStopped}, phase.Testing},
+		{phase.Testing, TaskWaiting, "", false, phase.Testing, nil, phase.Testing},
+		{phase.Admitted, TaskHeld, "", false, phase.Held, &Hold{From: phase.Admitted}, phase.Admitted},
+		{phase.Admitted, TaskHeld, "", true, phase.Held, &Hold{}, phase.Held},
+		{phase.Admitted, TaskHeld, HoldEscalated, true, phase.Held, &Hold{Reason: HoldEscalated}, phase.Held},
+		{phase.Admitted, TaskStopped, "", true, phase.Held, &Hold{Reason: HoldTaskStopped}, phase.Held},
+		{phase.Admitted, TaskWaiting, "", true, phase.Admitted, nil, phase.Admitted},
 	} {
-		got, hold := TaskStanding(phase.Testing, tc.state, tc.reason)
+		got, hold := TaskStanding(tc.at, tc.state, tc.reason, tc.unknown)
 		if got != tc.want || !reflect.DeepEqual(hold, tc.hold) {
-			t.Fatalf("TaskStanding(testing, %s, %q) = %s, %+v, want %s, %+v", tc.state, tc.reason, got, hold, tc.want, tc.hold)
+			t.Fatalf("TaskStanding(%s, %s, %q, unknown origin %t) = %s, %+v, want %s, %+v", tc.at, tc.state, tc.reason, tc.unknown, got, hold, tc.want, tc.hold)
+		}
+		if stands := StandsAtOf(got, hold); stands != tc.stands {
+			t.Fatalf("TaskStanding(%s, %s, %q, unknown origin %t) stands at %s, want %s", tc.at, tc.state, tc.reason, tc.unknown, stands, tc.stands)
 		}
 	}
 }

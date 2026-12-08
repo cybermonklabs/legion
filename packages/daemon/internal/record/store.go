@@ -164,8 +164,10 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // stands. Its second-last column is the time the issue's hold began (Hold.Since), read off
 // issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
 // hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
-// issue held for another task's hold); scanIssue keeps it for a held issue alone, so the lookup
-// runs for a held issue alone too. Its last column is no column of issues: it is the read of the
+// issue held for another task's hold); the lookup runs only where the copy names the phase the
+// hold came from (held_from), so a hold whose origin the record does not know, which began before
+// this release and which no move of it begins, reads no time an earlier hold left in the table
+// (Hold). Its last column is no column of issues: it is the read of the
 // issue's running steps from the plan rows of its generation (pods.RunningColumn), one row for each
 // task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
 // each statement that selects it is a package variable built once (issueByKeySQL and those beside
@@ -525,10 +527,14 @@ func (s *Postgres) putIssue(ctx context.Context, tx pgx.Tx, issue Issue, stands 
 	} else {
 		standing.Phase = phase.Admitted
 	}
+	// A hold whose origin the record does not know (Hold.From "") writes held_from as null, as the
+	// release before it left the hold, and never the empty text, which names no phase the table
+	// takes; the trigger issues_hold_reason_follows_hold keeps its reason while the issue stands in
+	// held (store migration 20261207052831_step_runs).
 	var heldFrom any
 	var holdReason HoldReason
 	if standing.Hold != nil {
-		heldFrom, holdReason = string(standing.Hold.From), standing.Hold.Reason
+		heldFrom, holdReason = nullableText(string(standing.Hold.From)), standing.Hold.Reason
 	}
 	var awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, answeredDocumentAt, sinceSeq, since any
 	var answeredBy Answer
@@ -1056,8 +1062,14 @@ func scanIssue(row scanner) (*Issue, error) {
 		return nil, fmt.Errorf("issue %s has negative generation %d: %w", issue.Key, generation, ErrIssueUnreadable)
 	}
 	issue.Phase = phase.Phase(phaseValue)
-	if heldFrom != nil {
-		issue.Hold = &Hold{From: phase.Phase(*heldFrom), Reason: HoldReason(holdReason)}
+	// A held issue has a hold whether or not the copy names the phase it came from: a null
+	// held_from in held is a hold whose origin the record does not know (Hold.From ""), with its
+	// reason, as the one writer wrote it (PutStanding), never no hold.
+	if heldFrom != nil || issue.Phase == phase.Held {
+		issue.Hold = &Hold{Reason: HoldReason(holdReason)}
+		if heldFrom != nil {
+			issue.Hold.From = phase.Phase(*heldFrom)
+		}
 		if heldSince != nil {
 			utc := heldSince.UTC()
 			issue.Hold.Since = &utc

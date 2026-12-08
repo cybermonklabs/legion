@@ -52,13 +52,12 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 			// second entry, raised at secondRun, and for the run still open at the rollback, its
 			// fail and the implementer's round that brought the work back to testing first. It
 			// writes the issue's phase itself, and moves the task to the tester's step on the plan
-			// rows as this release does (record.Store.MoveTask, whose columns the way back keeps).
+			// rows in its own columns, which the way back leaves it: this release's move
+			// (record.Store.MoveTask) names plan_tasks.hold_origin_unknown, which the way back drops.
 			secondRun := stepClock.Add(time.Hour)
 			execSQL(t, pool, `update issues set phase = 'testing' where key = 'LEGION-208'`)
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "default"), stepPlace(3), record.TaskRunning)
-			})
+			execSQL(t, pool, `update plan_tasks set running_kind = 'step', position = 3, state = 'running'
+				where issue = 'LEGION-208' and generation = 1 and task = 'default'`)
 			execSQL(t, pool, `update phases set entry = entry + 1, entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, secondRun)
 			rollForwardStepRecords(t, pool)
 			// The run open at the rollback is the one the earlier release ended first: the
@@ -185,12 +184,11 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	rollBackStepRecords(t, pool)
 	// The earlier release signs the issue off: accepting moves to the retro, whose start raises
 	// the implementer's entry. It writes the issue's phase itself, and moves the task to its retro
-	// on the plan rows as this release does (record.Store.MoveTask).
+	// on the plan rows in its own columns, which the way back leaves it: this release's move
+	// (record.Store.MoveTask) names plan_tasks.hold_origin_unknown, which the way back drops.
 	execSQL(t, pool, `update issues set phase = 'retro' where key = 'LEGION-208'`)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "default"), record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning)
-	})
+	execSQL(t, pool, `update plan_tasks set running_kind = 'retro', position = 0, state = 'running'
+		where issue = 'LEGION-208' and generation = 1 and task = 'default'`)
 	execSQL(t, pool, `update phases set entry = entry + 1 where issue = 'LEGION-208' and role = 'implementer'`)
 	rollForwardStepRecords(t, pool)
 	before := len(stepWrites(t, pool, "LEGION-208"))

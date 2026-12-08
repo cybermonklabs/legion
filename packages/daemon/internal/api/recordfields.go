@@ -221,7 +221,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "LingerUntil", Column: ColumnAgents, Keys: []string{"lingerUntil"},
 		Reason: "an absent `holdReason` means either no reason or a tree that lingers, and this is what tells the two apart, which the controller's texts turn on"},
 	{Field: "Hold", Column: ColumnAgents, Keys: []string{"holdReason", "heldFrom"},
-		Reason: "the reason is a decision someone must act on, suppressed while the tree lingers; the phase is a fact of the record, so every issue at `phase: held` names the phase that stopped"},
+		Reason: "the reason is a decision someone must act on, suppressed while the tree lingers; the phase is a fact of the record, so every issue at `phase: held` names the phase that stopped where the record knows it, and a hold whose origin the record does not know names none"},
 	{Field: "LastDispatchSeq", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "OwnState", Column: ColumnWithheld,
 		Reason: "the state of its own the issue was last moved into, admitted, verifying or done, which no task row holds: one of the inputs the workflow computes the issue's phase from, and a reader reads that phase (`phase`), never this input"},

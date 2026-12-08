@@ -62,10 +62,15 @@ type slotRuleReader struct {
 // outcome under both rules, and its row fails.
 //
 // The choice of which phases keep a slot is read once for each phase of phase.All, taken as data,
-// each row under a rule that flips the phase's membership in KeepsSlotIn alone. Its outcome is
-// whether the seeded issue keeps its slot (KeepsSlotAt), provided it is in the workflow
-// (record.InWorkflow). The three phases past the review start with a live approval binding so
-// the list decides whether the issue keeps its slot; a done issue is out of the workflow either way.
+// each row under a rule that flips the membership in KeepsSlotIn of the phase the seeded issue
+// stands at (record.StandsAt) alone: the phase itself, and for held the phase its hold is from,
+// implementing, a hold whose origin the record knows. Its outcome is whether the seeded issue keeps
+// its slot (KeepsSlotAt), provided it is in the workflow (record.InWorkflow). The three phases past
+// the review start with a live approval binding so the list decides whether the issue keeps its
+// slot; a done issue is out of the workflow either way. The entry held of the list, read where an
+// issue stands at held itself, a hold of no known origin that only the step-run upgrade leaves, is
+// read on the upgrade's own data by workflow's
+// TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade.
 func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
 	t.Parallel()
 	for _, row := range slotRuleReaders() {
@@ -279,11 +284,17 @@ func statusIn(stands phase.Phase) string {
 func slotRuleReaders() []slotRuleReader {
 	var rows []slotRuleReader
 	for _, stands := range phase.All {
-		rule := flippingSlotIn(stands)
+		// The phase the seeded issue stands at (record.StandsAt), whose choice the row flips: a held
+		// issue stands at the phase its hold is from.
+		effective := stands
+		if stands == phase.Held {
+			effective = phase.Implementing
+		}
+		rule := flippingSlotIn(effective)
 		const key = "ACME-10"
 		seed := slotPhaseIssue(key, stands)
 		keeps := func(rule record.SlotRule) string {
-			if rule.KeepsSlotAt(seed, stands) && record.InWorkflow(seed) {
+			if rule.KeepsSlotAt(seed, effective) && record.InWorkflow(seed) {
 				return key + " holds a slot"
 			}
 			return key + " holds no slot"
@@ -301,7 +312,7 @@ func slotRuleReaders() []slotRuleReader {
 				}
 				if stands == phase.Held {
 					waiting = func(issue *record.Issue) {
-						issue.Hold = &record.Hold{From: phase.Implementing}
+						issue.Hold = &record.Hold{From: effective}
 					}
 				}
 				if stands == phase.AwaitingChildren {
@@ -314,9 +325,6 @@ func slotRuleReaders() []slotRuleReader {
 					openChild(t, pool, "ACME-11", key)
 				}
 				acmeRoot(t, pool, key, stands, statusIn(stands), "a", nil, waiting)
-				if stands == phase.Held {
-					namelessHold(t, pool, key)
-				}
 				bindReaderSlot(t, pool, seed)
 				takeSlot(t, pool, key)
 				tickThrough(t, pool, ruledAdmission(t, 2, rule, silent()), "the pass")
@@ -740,39 +748,6 @@ func slotRuleReaders() []slotRuleReader {
 		},
 	)
 	return append(rows, signalRuleReaders()...)
-}
-
-// namelessHold seeds a pre-reconciliation migration snapshot, not a stable derived standing:
-// an earlier held row with held_from NULL and ended historical runs. step_runs_unplanned in
-// 20261207052831_step_runs.up.sql backfills its default task held at no act and keeps the issue
-// copy. The next Engine.WriteIssue derives held from admitted, so StandsAt then reads admitted,
-// not held. acmeRoot first supplies the default plan and runs; the writes below reproduce only
-// that migration boundary, whose held-slot policy this row reads before reconciliation.
-func namelessHold(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := t.Context(), record.NewStore()
-		open, err := records.OpenRuns(ctx, tx, []string{key})
-		if err != nil {
-			t.Fatalf("read the open runs of %s: %v", key, err)
-		}
-		for _, run := range open {
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
-				t.Fatalf("end run %+v of %s: %v", run.Ref, key, err)
-			}
-		}
-		tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = '', running_kind = '', position = 0
-			where issue = $1 and generation = 1 and task = 'default'`, key)
-		if err != nil {
-			t.Fatalf("seed the migrated default task of %s held at no act: %v", key, err)
-		}
-		if tag.RowsAffected() != 1 {
-			t.Fatalf("seed the migrated default task of %s: wrote %d tasks, want one", key, tag.RowsAffected())
-		}
-		if _, err := tx.Exec(ctx, `update issues set phase = 'held', held_from = null, hold_reason = null where key = $1`, key); err != nil {
-			t.Fatalf("stand %s in held with no phase for its hold: %v", key, err)
-		}
-	})
 }
 
 // silent is a logger that writes nowhere, for the rows that read records and outbox rows alone.

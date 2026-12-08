@@ -895,8 +895,8 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	}
 	// Only the task in hand leaves its hold here: the task keeps its place, its merge, which a hold
 	// keeps too, and the move below writes the move to verifying or done, which ends the hold on
-	// the task's row (moveTask, record.Store.MoveTask).
-	s.walk.State, s.walk.HoldReason = record.TaskRunning, ""
+	// the task's row (moveTask, record.Store.MoveTask), its reason and any unknown origin with it.
+	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = record.TaskRunning, "", false
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 		return err
 	}
