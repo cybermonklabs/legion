@@ -368,3 +368,5 @@ start_process() {
 
 # shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/lib source=process-tree.sh
 . "$root/scripts/e2e/lib/process-tree.sh"
+
+# Native Conftest wall-time probe: fixed tests, raise replica 2.
