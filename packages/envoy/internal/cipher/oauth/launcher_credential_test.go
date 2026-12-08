@@ -259,7 +259,7 @@ func (f *fixture) launcherState(t *testing.T) string {
 // invalid_grant naming `agent-secrets login`, and on a revoked sign-in invalid_grant.
 func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withGoogle, func(*oauth.Config) {})
 	ctx := context.Background()
 	signIn := narrowingRows["person-sign-in"]
 	t.Run("a read trade after the sign-in's credential lapsed is refused until an ordinary trade renews it", func(t *testing.T) {

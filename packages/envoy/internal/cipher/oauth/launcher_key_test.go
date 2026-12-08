@@ -373,7 +373,7 @@ var launcherPaths = []launcherPath{
 // credential on it, end with exactly one of them committed, fifty times over.
 func TestNoKeyIsBothAReadTokensAndALauncherCredentials(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, withCluster|withGoogle, func(*oauth.Config) {})
 	routes := newLauncherAPI(t, f.pool)
 	ctx := context.Background()
 

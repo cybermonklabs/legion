@@ -22,4 +22,6 @@ body: |-
   It retains every row, question and peak-concurrency bound.
   Grant-reader comparisons reuse one reference answer per call under one database
   snapshot, with writes rolled back before the next comparison.
+  OAuth test fixtures start and key only the issuers their checks use, including
+  listing and refusal paths; replicas keep the selected issuer objects.
 time: 2026-12-08T07:50:01Z

@@ -47,7 +47,7 @@ func (f *exchangeFixture) podTrade(t *testing.T, session string) url.Values {
 // invalid_grant naming B; the same trade proved with B's key is admitted, as is A's own with A's.
 func TestASiblingRoleCannotTradeForAnotherRolesSession(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	kA, kB := newKey(t), newKey(t)
 	f.registersBound(t, account, issuePod, roleA, thumbprint(t, kA))
 	f.registersBound(t, account, issuePod, roleB, thumbprint(t, kB))
@@ -74,7 +74,7 @@ func TestASiblingRoleCannotTradeForAnotherRolesSession(t *testing.T) {
 func TestASiblingRolesRefusedTradeLogsALineOfItsOwn(t *testing.T) {
 	// Not parallel: logtest.SetDefault
 	logs := capturedLog(t)
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	kA, kB := newKey(t), newKey(t)
 	f.registersBound(t, account, issuePod, roleA, thumbprint(t, kA))
 	f.registersBound(t, account, issuePod, roleB, thumbprint(t, kB))
@@ -114,7 +114,7 @@ func TestASiblingRolesRefusedTradeLogsALineOfItsOwn(t *testing.T) {
 // with any key, as every registration did before keys were named.
 func TestARegistrationWithNoThumbprintIsPodBound(t *testing.T) {
 	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	f.registers(t, account, issuePod, roleA)
 	for _, key := range []*ecdsa.PrivateKey{newKey(t), newKey(t)} {
 		f.introspectsAs(t, f.exchanged(t, f.podTrade(t, roleA), key), roleA, person, project)

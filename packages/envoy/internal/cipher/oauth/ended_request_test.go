@@ -160,7 +160,7 @@ func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)
 	// The exchange runs hooks.Trade alone, and only on the trade of one of the broker's own access
