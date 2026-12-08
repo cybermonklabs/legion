@@ -304,6 +304,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261207104632_graph_edges_store_class_under_row_security": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
+		"20261208164629_row_security_ask_rewrites": {},
+		"20261208164630_row_security_definitions": {},
+		"20261208164631_row_security_word_questions": {},
+		"20261208164632_row_security_event_write_ids": {},
+		"20261208164633_message_source_project": {"messages": {"AccessExclusiveLock"}},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -422,6 +427,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261202191819_projects_closing_seen_at":             "projects",
 		"20261202191856_projects_private_since":               "projects",
 		"20261202234015_limited_member_own_writes":            "projects",
+		"20261208164633_message_source_project": "messages",
 	}
 	// No admission stands without its exact lock: each admitted migration is pending, lists
 	// ACCESS EXCLUSIVE on its table in wantAboveAccessRead, and sets the lock_timeout its table's

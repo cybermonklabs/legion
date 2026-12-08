@@ -228,6 +228,12 @@
     "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
   },
   {
+    "event": "ask.edited",
+    "path": "rewrite.asked_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
     "event": "ask.follower_added",
     "path": "by",
     "kind": "actor",

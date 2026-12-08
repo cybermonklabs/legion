@@ -150,6 +150,7 @@ func TestEveryEventPayloadActorSiteFollowsItsReadersSight(t *testing.T) {
 	w.hush(t)
 	actor := map[string]any{"kind": "session", "id": sightHidden, "origin": map[string]any{"session_title": sightHiddenTitle, "host": "covered-host", "cwd": "/covered"}, "owner": rlsOwner, "proven": true}
 	act := map[string]any{"session": sightHidden, "session_proven": true, "scopes": []any{"person"}}
+	actor["act"] = act
 	contracts := actorPayloadSites(t)
 	for _, eventType := range slices.Sorted(maps.Keys(contracts)) {
 		t.Run(eventType, func(t *testing.T) {

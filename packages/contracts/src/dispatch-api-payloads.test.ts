@@ -48,6 +48,7 @@ const PAYLOAD_TYPES = [
   "AskEditEventPayload",
   "AskEventPayload",
   "AskFollowerEventPayload",
+  "AskRewriteEventPayload",
   "BlockInvalidEventPayload",
   "BlockRepairedEventPayload",
   "CarriedBodyPayload",

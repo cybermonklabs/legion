@@ -199,6 +199,11 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"moved_to_reach":      invoker,
 	"block_moved_to":      invoker,
 	"decisions_documents": invoker,
+	// Argument-only parsing; a same-document approval walk under the invoker's row security;
+	// and assignment to NEW alone. None needs owner privileges.
+	"artifact_review_named_version":   invoker,
+	"artifact_review_carried_version": invoker,
+	"artifact_reviews_carries_version": invoker,
 	// The relay reads only the deleted sources; insert triggers owe their transition rows.
 	// Their queues are class N and none needs owner privileges.
 	"refs_decisions_forms_relay":                           invoker,
@@ -554,7 +559,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issues_search_items_queue":   invoker,
 	// main's 20261203165018 gives this function the owner bump of a message as well: it calls
 	// question_owner_bump with its own row's issue keys alone, which dispatch_app may call
-	// (20261207104634_dispatch_app_role) and which runs as its owner.
+	// (20261208165141_dispatch_app_role) and which runs as its owner.
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
 
@@ -754,7 +759,7 @@ func readsOnly(answers string) string {
 //
 // The rules that the policies call are here, since the read login runs every policy, and so are
 // the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
-// table loses PUBLIC's EXECUTE in 20261207104634_dispatch_app_role instead (ownerRunWriters in
+// table loses PUBLIC's EXECUTE in 20261208165141_dispatch_app_role instead (ownerRunWriters in
 // request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
 // function that runs as its invoker calls it under the request role.
 var reviewedPublicCalls = map[string]string{

@@ -138,7 +138,7 @@
 -- answers. Rollback is an image rollback: the release before this one calls none of the new
 -- functions, and the replaced ones answer as before.
 --
--- It names no role, so it comes before 20261207104634_dispatch_app_role.
+-- It names no role, so it comes before 20261208165141_dispatch_app_role.
 
 -- The asks shadows (asof/shadows_asks.go): the ask's state events by its id (events_ask_state).
 

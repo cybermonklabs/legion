@@ -45,6 +45,8 @@ type createMessageInput struct {
 	Actor          *model.Actor `json:"actor"`
 	sendRequestKey *string
 	liveView       bool
+	// sourceProject is internal source metadata, never a client-supplied JSON field.
+	sourceProject *string
 }
 
 // messageRead is one conversation as a route answers it: its root message and every message
@@ -308,13 +310,18 @@ func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string
 // rereadMessageReply is the keyedReread of POST /api/v1/messages/{id}/reply and POST
 // /api/v2/messages/{id}/replies, whose answer is the reply, not the message the path names: the
 // reply as it stands now, read for the caller the repeat answers (freshMessage), shaped as
-// answerMessageDelivery answers it (replyRead), its duplicate mark kept from the first answer.
+// answerMessageDelivery answers it (replyRead), its duplicate mark kept from the first answer. A
+// reply to a definition's side question is kept with the definition and no message row: its kept
+// answer names the definition, and is replayed as the key kept it (replayDefinitionAnswer).
 func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
 	reply, err := s.freshMessage(r.Context(), who, id)
+	if errors.Is(err, pgx.ErrNoRows) && s.replayDefinitionAnswer(w, r, id, status, stored) {
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -470,6 +477,16 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
+	if parent.SourceProject != nil {
+		input.sourceProject = parent.SourceProject
+		if input.Target != nil {
+			if route, parseErr := model.ParseRoute(*input.Target); parseErr == nil && route.Kind == "session" {
+				if err := s.refuseSessionOutsideProjectIn(ctx, tx, route.ID, *input.sourceProject, "be sent this message"); err != nil {
+					return model.Message{}, nil, err
+				}
+			}
+		}
+	}
 	// A reply adds text under the message it answers, and a deleted post takes none: the
 	// thread reply is refused as the delivery callback's reply is (message_delivery.go's
 	// answerMessageDelivery), on the parent row this read already holds. Only the message in_reply_to
@@ -503,6 +520,9 @@ func (s *server) createStoredMessage(
 				return model.Message{}, nil, err
 			}
 			input.Target = rootTarget
+			if input.sourceProject != nil {
+				judged.project = *input.sourceProject
+			}
 			thread = messageReplyThread{
 				ReplyBody:    parent.ReplyBody,
 				ThreadTarget: messageTarget(rootTarget),
@@ -564,6 +584,7 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
+	message.SourceProject = input.sourceProject
 	message.RepliesToBlock = block.nodeID()
 	message.ReplyBlock = block.replyBlock(issueKey, "", "")
 	var directLogins []string
@@ -646,9 +667,9 @@ func (s *server) createStoredMessage(
 		}
 		graphstore.QueueNodes(b, messageNode)
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, source_project)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt, input.sourceProject)
 		// A direct Send's request key commits with its message (message_send_request_keys), so
 		// the author's read finds the key as soon as it finds the message.
 		if input.sendRequestKey != nil {
@@ -665,9 +686,9 @@ func (s *server) createStoredMessage(
 		}
 		switch dismissal {
 		case dismissAgent:
-			b.Queue("dismiss the writer's Agent thread", ownAgentDismissal, login, actor.ID, nil, root, createdAt)
+			queueOwnAgentDismissal(ctx, b, login, actor.ID, root, createdAt)
 		case dismissReply:
-			b.Queue("dismiss the writer's Reply thread", ownReplyDismissal, login, root, createdAt)
+			queueOwnReplyDismissal(ctx, b, "dismiss the writer's Reply thread", login, root, createdAt)
 		}
 		if err := indexWrite(b); err != nil {
 			return err
@@ -827,6 +848,7 @@ type messageReplyParent struct {
 	// Deleted says the parent's author withdrew it. It is read with the parent's own row, so
 	// the refusal a reply takes from it costs no read of its own.
 	Deleted bool
+	SourceProject *string
 }
 
 // messageReplyPreview is how much of a parent's body a reply's event and delivery frame carry.
@@ -852,6 +874,7 @@ func messageReplyParentOf(message model.Message) messageReplyParent {
 		Target:    message.Target,
 		InReplyTo: message.InReplyTo,
 		Deleted:   message.DeletedAt != nil,
+		SourceProject: message.SourceProject,
 	}
 }
 
@@ -888,9 +911,9 @@ func loadMessageReplyParent(
 		}
 		err = tx.QueryRow(ctx, `
 			with recursive thread as (
-				select id, body, issue_key, target, in_reply_to, deleted_at, 0 as depth from messages where id = $1
+				select id, body, issue_key, target, in_reply_to, deleted_at, source_project, 0 as depth from messages where id = $1
 				union all
-				select m.id, m.body, m.issue_key, m.target, m.in_reply_to, m.deleted_at, t.depth + 1
+				select m.id, m.body, m.issue_key, m.target, m.in_reply_to, m.deleted_at, m.source_project, t.depth + 1
 				from messages m join thread t on m.id = t.in_reply_to
 			)
 			select
@@ -898,11 +921,11 @@ func loadMessageReplyParent(
 				(select target from thread where depth = 0),
 				(select in_reply_to::text from thread where depth = 0),
 				(select deleted_at is not null from thread where depth = 0),
-				id::text
+				id::text, source_project
 			from thread
 			where in_reply_to is null and issue_key is null and target = $2
 			  and not exists (select 1 from thread where issue_key is not null)
-		`, *inReplyTo, *target).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted, &parent.RootID)
+		`, *inReplyTo, *target).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted, &parent.RootID, &parent.SourceProject)
 	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1270,11 +1293,11 @@ const agentConversationRootsCTE = `
 		-- names (message_deliveries_session). An OR spanning messages and message_deliveries can
 		-- use neither index, and Postgres reads every root there is.
 		candidates as (
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, m.source_project
 			from messages m
 			where m.in_reply_to is null and m.target = 'session:' || $3::text
 			union
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, m.source_project
 			from messages m
 			join message_deliveries d on d.message_id = m.id
 			where m.in_reply_to is null and d.session_id = $3::text
@@ -1296,7 +1319,7 @@ const agentConversationRootsCTE = `
 		roots as (
 			select c.id::text as id, c.issue_key, c.author, c.body, c.target,
 			       c.in_reply_to::text as in_reply_to, c.broadcast_id, c.created_at, c.replies_to_block,
-			       c.edited_at, c.deleted_at, c.deleted_by,
+			       c.edited_at, c.deleted_at, c.deleted_by, c.source_project,
 			       greatest(c.created_at, activity.latest) as moved,
 			       unread.root_id is not null as unread
 			from candidates c
@@ -1473,7 +1496,7 @@ func insertedMessage(id string, issueKey *string, author []byte, input createMes
 }
 
 // messageColumns is the messages select list scanMessage reads, in scan order.
-const messageColumns = `id::text, issue_key, author, body, target, in_reply_to::text, broadcast_id::text, created_at, replies_to_block, edited_at, deleted_at, deleted_by`
+const messageColumns = `id::text, issue_key, author, body, target, in_reply_to::text, broadcast_id::text, created_at, replies_to_block, edited_at, deleted_at, deleted_by, source_project`
 
 // scanMessage decodes one messageColumns row; extra receives any columns selected after them.
 func scanMessage(row pgx.Row, extra ...any) (model.Message, error) {
@@ -1482,7 +1505,7 @@ func scanMessage(row pgx.Row, extra ...any) (model.Message, error) {
 	var deletedAt *time.Time
 	dest := append([]any{
 		&message.ID, &message.IssueKey, &author, &message.Body, &message.Target, &message.InReplyTo, &message.BroadcastID, &message.CreatedAt, &message.RepliesToBlock,
-		&message.EditedAt, &deletedAt, &deletedBy,
+		&message.EditedAt, &deletedAt, &deletedBy, &message.SourceProject,
 	}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return model.Message{}, err
@@ -1512,10 +1535,10 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	}
 	rows, err := q.Query(ctx, `
 		with recursive replies as (
-			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
+			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, source_project, in_reply_to as seed_id
 			from messages where in_reply_to = any($1::uuid[])
 			union all
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, m.source_project, r.seed_id
 			from messages m join replies r on m.in_reply_to = r.id
 		)
 		select `+messageColumns+`, seed_id::text

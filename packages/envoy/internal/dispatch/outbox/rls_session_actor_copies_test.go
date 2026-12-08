@@ -131,6 +131,23 @@ func requireActorCopy(t *testing.T, item contracts.Envelope, event model.Event, 
 		if shared && hidden {
 			wantPayloadMarkers = []string{"author"}
 		}
+	case "ask.edited":
+		var rewrite struct {
+			AskedBy model.Actor `json:"asked_by"`
+		}
+		if err := json.Unmarshal(got.Payload["rewrite"], &rewrite); err != nil {
+			t.Fatal(err)
+		}
+		want := copyPersonActor()
+		if hidden {
+			want.Act = &model.ActorAct{Session: subjectHidden}
+		}
+		if !reflect.DeepEqual(rewrite.AskedBy, want) {
+			t.Errorf("rewrite.asked_by = %+v, want %+v", rewrite.AskedBy, want)
+		}
+		if shared && hidden {
+			wantPayloadMarkers = []string{"rewrite.asked_by"}
+		}
 	case "issue.role_holders_changed":
 		for _, field := range []string{"holders", "previous_holders"} {
 			var holders []map[string]any
@@ -211,8 +228,10 @@ func TestOutboxCopiesReduceOnlySessionsTheirReaderCannotSee(t *testing.T) {
 				Payload: map[string]any{"key": "T-1", "holders": copyHolders(), "previous_holders": copyHolders()}})
 			// No actor site in this payload: a header-only change still has to rewrite the event.
 			header := appendEvent(t, w.database, w.broker, model.Event{IssueKey: new("T-1"), Type: "issue.updated", Actor: copySessionActor(), Payload: map[string]any{"title": "Header only"}})
+			rewrite := appendEvent(t, w.database, w.broker, model.Event{IssueKey: new("T-1"), Type: "ask.edited", Actor: withholdAlice,
+				Payload: map[string]any{"id": "a-rewritten-ask", "quiet": true, "rewrite": model.AskRewriteEdit{AskedBy: copyPersonActor()}}})
 			publisher := w.scan(t)
-			for _, event := range []model.Event{comment, person, holders, header} {
+			for _, event := range []model.Event{comment, person, holders, header, rewrite} {
 				for _, arm := range []struct {
 					keep           func(string) bool
 					hidden, shared bool
@@ -220,7 +239,7 @@ func TestOutboxCopiesReduceOnlySessionsTheirReaderCannotSee(t *testing.T) {
 					{onTheTopic, !public, true}, {onTheSubjectOf(actorCopyNarrow), !public, false}, {onTheSubjectOf(actorCopySeeing), false, false},
 				} {
 					// These quiet event types publish only their owner-topic copy.
-					if (event.ID == header.ID || event.ID == holders.ID) && !arm.shared {
+					if (event.ID == header.ID || event.ID == holders.ID || event.ID == rewrite.ID) && !arm.shared {
 						continue
 					}
 					for _, item := range actorCopyItems(t, publisher, event, arm.keep) {

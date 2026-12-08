@@ -36,6 +36,8 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
+
 	// Migrations create dispatch_app on a fresh database. Opening the request pool is the boot
 	// check that refuses unless row security holds its role; every side pool and background loop
 	// continues to use database, the system store.

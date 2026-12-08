@@ -372,10 +372,16 @@ func (s *server) judgeMessageTarget(
 	ctx context.Context, issueKey *string, input createMessageInput, delivery string, actor model.Actor,
 ) (messageTargetJudgement, error) {
 	inherits := input.Target == nil && input.InReplyTo != nil && actor.Kind == "user"
-	if issueKey == nil || (input.Target == nil && !inherits) {
+	if input.Target == nil && !inherits {
 		return messageTargetJudgement{}, nil
 	}
-	project, err := s.projectSeenByWriter(ctx, issueKey, nil)
+	var project string
+	var err error
+	if input.sourceProject != nil {
+		project = *input.sourceProject
+	} else if issueKey != nil {
+		project, err = s.projectSeenByWriter(ctx, issueKey, nil)
+	}
 	if err != nil || project == "" {
 		return messageTargetJudgement{}, err
 	}
@@ -420,6 +426,12 @@ func (s *server) withheldFromSession(ctx context.Context, session string, issueK
 	if err != nil {
 		return sightUnreadPrefix + "could not read the project of the delivery to session " + session + ", so nothing was sent: " + err.Error()
 	}
+	return s.withheldFromProject(ctx, session, project)
+}
+
+// withheldFromProject applies the existing delivery admission rule to a known source project,
+// including a conversation-only side question that carries no issue or document owner.
+func (s *server) withheldFromProject(ctx context.Context, session, project string) string {
 	if project == "" {
 		return ""
 	}

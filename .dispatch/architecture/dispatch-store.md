@@ -31,6 +31,14 @@ The store also holds data that the related-item check reads and writes. The chec
 
 It holds the near-copy gate's record too: one `near_copy_checks` row for each answer the gate gives an issue create, unless the create is then refused for another reason or the row cannot be written (`20261115182525_near_copy_checks`), with the outcome, the reason a check was not made, the candidates it read with their scores, the two bars and the build's commit, how long the gate's read took and the step it was in when it answered or ended (`20261125005337_near_copy_checks_read_time`; both null on older rows), and the spec of a refused create alone, which no issue holds. A refusal's row is written before its `409`, a create's row after its commit or, for a refusal whose row could not be confirmed, in the create's own transaction, where it replaces a refused row under the same id; table checks keep a refused row free of an issue and every other row free of a spec.
 
+It holds what a person's Rewrite and Define record, in tables no earlier release names.
+`ask_rewrites` and `definitions` (`20261119050006_rewrites_and_definitions`) hold the latest Rewrite of each ask, the one run of it at a time, and each person's own definitions.
+`word_questions` (`20261119050003_word_questions`) holds one done row for each Define use, the person's question about those words (`store.RecordDefineUse`), and holds no text; `store.ReaderWords` reads a person's words from it.
+Its one-row cursor `word_records_cursor` is in the same migration, and nothing at this head moves it.
+`writing_check_events` (`20261119050001_writing_check_events` and `20261119050002_writing_check_events_reader`) holds one `rewrite_requested` row for each Rewrite a person asks for, with its route, its person as the reader and its project (`store.InsertWritingCheckEvent`), written in a transaction of its own outside the request's write (`store.WithoutBeforeCommit`).
+No sweep removes its rows at this head.
+None of them takes a lease, so the lease pool's count is unchanged.
+
 It holds the search record too, in two tables (`20261130120654_search_records`).
 `search_records` holds one row for each search Dispatch's search handles (`runSearch`), from the three search routes and from the answerer: the search's source, caller and client, its words (their first 1,000 UTF-16 units, with `words_cut` where they were longer), filters and page, its statement's shape, why it fell back to keywords, the vector set that answered, each step's time and outcome, its status and its pipeline version, and its ranked results as two parallel arrays of each result's kind and id, with no text, so the largest row stays under 9,000 bytes.
 `search_opened_hits` holds one row for each hit a person opened from a search in the command bar, at its rank, and references its search `on delete cascade`.
@@ -190,7 +198,7 @@ The index stays with the table `repo_projects`, which this release still holds: 
 
 The store opens two pools on one login.
 The system pool (`store.Open`) runs as the login that owns the tables, so no policy applies to it: the migrations, every separate pool, the background loops, credential resolution and `access.Resolve` run on it.
-The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261207104634_dispatch_app_role` makes `NOLOGIN`.
+The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261208165141_dispatch_app_role` makes `NOLOGIN`.
 The same migration takes `PUBLIC`'s `EXECUTE` from each function that runs as its owner and writes a table, and grants it to `dispatch_app` only where a trigger function that runs as its invoker calls it under the request role, so a role that holds `SELECT` alone, such as the read login, writes no table through one.
 Before the server serves, its open checks that the role it runs as is `dispatch_app`, not `BYPASSRLS`, no superuser and the owner of no relation of schema `public`.
 Each of its transactions begins with the viewer's settings (`store.WithViewer`), sent with the begin in one round trip, and a statement of `Query`, `QueryRow`, `Exec` or `SendBatch` runs in a transaction of its own, sent as one pipeline.
@@ -202,6 +210,10 @@ The two process registration tables, `server_process_keyword_spec_vectors` and `
 Registration, deregistration and prune write them on the system store.
 `processes.Live` reads them on its caller's store, including the request store for file writes and dashboard build reads; a document version's excerpt gate (`docs.fleetOwesExcerptsByRow`) reads the excerpt registration in that version's own transaction.
 They retain the request role's table grants and have no row-security policy, like `server_processes`.
+The rewrite table follows its ask (class K), definitions follow their visible ask or document (class O) and their requesting person, recorded words follow their source project (class P), and marked-write UUIDs follow their event (class EC).
+The word cursor, writing audit and merge-group cancellation tables are owner-only (class X); the final role migration revokes their table and identity-sequence privileges.
+Conversation-only messages that carry source-project text retain nullable internal `messages.source_project` metadata through replies and every delivery attempt.
+It is not a public JSON field and adds no issue card; sends and queued copies use it for current recipient admission and public/private transport selection.
 A table with content of a project has row security enabled, not forced, and one policy named `viewer` that passes every role but `dispatch_app`, so the owner, the release before this one and the read login read every row.
 `dispatch_app` reads and writes a row only where the viewer passes the class's rule: the fast path of an open viewer while no project is private, else a function that runs as its owner (`security definer`) and applies the project rule, `dispatch_sees_project`, through the row's parent.
 Each id-keyed rule function looks up its parent row by key first and evaluates its visibility rule only on the row the key matches (`20261203163628_row_security_keyed_lookups`): a scalar subquery in the target list wrapped in `coalesce(..., false)` where the key is unique, or an `offset 0` barrier where the key is non-unique (`document_blocks.node_id` in `dispatch_ref_visible`), so a sequential scan of the parent table does not evaluate the rule on unmatched rows.

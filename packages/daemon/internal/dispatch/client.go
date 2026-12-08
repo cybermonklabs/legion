@@ -428,6 +428,30 @@ func (c *HTTPClient) SetAcceptanceStatus(ctx context.Context, write AcceptanceWr
 	return response.issue(), nil
 }
 
+// SetStatusMarked writes the issue's status as SetStatusAt does, marked with writeID, through POST
+// /api/v2/issues/{key}/status-writes with the body {status, expected_sequence, write_id, actor}:
+// Dispatch writes the status as its PATCH does, fenced on issue.LastSeq, and stores writeID on the
+// write's own issue event (issue.updated, or issue.closed for done) and on no other. It goes
+// through Dispatch's keyed layer as SetAcceptanceStatus does, under statusWriteKey(writeID,
+// issue.LastSeq, keyRound), so its error, nil included, reads as a Verdict (VerdictOf) and a 2xx
+// that names no key back is an *Error whose verdict is Unsettled. It calls the /api/v2 path
+// because there a Dispatch that does not serve the route answers its router's own 404 NO_ROUTE
+// (NoRouteAtV2), a code no handler answers; under /api/v1 the router's code, NOT_FOUND, is a
+// handler's too.
+func (c *HTTPClient) SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error) {
+	var response issueResponse
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(issue.Key)+"/status-writes",
+		statusWriteKey(writeID, issue.LastSeq, keyRound), markedStatusWrite{
+			Status:           status,
+			ExpectedSequence: issue.LastSeq,
+			WriteID:          writeID,
+			Actor:            c.actor(issue.Key),
+		}, &response); err != nil {
+		return Issue{}, err
+	}
+	return response.issue(), nil
+}
+
 // ReleaseClaim clears the issue's Dispatch claim through DELETE /api/v1/issues/{key}/claim, as
 // the daemon's own session. The actor body is required, not an extra: Dispatch's route decodes
 // the request and refuses one that carries no Content-Type: application/json, which request sets

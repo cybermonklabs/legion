@@ -326,7 +326,8 @@ func messagesShadow(cut string) string {
 		m.deleted_at as deleted_at,
 		m.deleted_by as deleted_by,
 		m.replies_to_quote as replies_to_quote,
-		m.replies_to_occurrence as replies_to_occurrence
+		m.replies_to_occurrence as replies_to_occurrence,
+		m.source_project as source_project
 	from public.messages m
 	left join lateral public.dispatch_message_state_at(m.id::text, ` + cut + `) p on true
 	left join lateral public.dispatch_message_rewrite_after(m.id::text, ` + cut + `) f on true

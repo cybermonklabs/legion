@@ -169,6 +169,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"going_requests":                 {RowSecurityProject, reasonGoingRequests},
 	"search_text_versions":           {RowSecurityProject, reasonOwnProject},
 	"user_threads":                   {RowSecurityProject, reasonOwnProject},
+	"word_questions": {RowSecurityProject, "its source text's project column through dispatch_sees_project; a null project passes an open viewer alone, as ReaderWords keeps project filtering on request and model-record reads"},
 	"search_coverage_project_counts": {RowSecurityProjectCounters, reasonCoverageProject},
 	"search_coverage_project_deltas": {RowSecurityProjectCounters, reasonCoverageProject},
 	"question_project_revisions": {RowSecurityProject, "its own project column (project_key), through dispatch_sees_project: " +
@@ -203,6 +204,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	// O: issue or document.
 	"asks":               {RowSecurityIssueOrDocument, reasonIssueOrDocument},
 	"comments":           {RowSecurityIssueOrDocument, reasonIssueOrDocument},
+	"definitions": {RowSecurityIssueOrDocument, "its ask through dispatch_ask_visible or its document through dispatch_artifact_visible, restricted to the requesting person; the separately writer-authorized side-question reply and keyed replay use reviewed owner sections"},
 	"comment_watermarks": {RowSecurityIssueOrDocument, reasonIssueOrDocument},
 	"search_term_queue":  {RowSecurityIssueOrDocument, "the issue when issue_key is set, else the document it names, else, for a message on no issue, the message (item_id)"},
 	"question_owner_revisions": {RowSecurityIssueOrDocument, "the issue when issue_key is set, else the document no issue owns (artifact_id), " +
@@ -269,6 +271,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"ask_block_state": {RowSecurityThroughAsk, reasonThroughAsk},
 	"ask_block_refs":  {RowSecurityThroughAsk, reasonThroughAsk},
 	"user_ask_snooze": {RowSecurityThroughAsk, reasonThroughAsk},
+	"ask_rewrites": {RowSecurityThroughAsk, reasonThroughAsk},
 
 	// M: messages.
 	"messages": {RowSecurityMessages, "access.MessageClause over dispatch_viewer(): an issue's message through issues, a message on no issue through its conversation's parties (dispatch_message_visible: its node's, else those its thread root's author and target give it)"},
@@ -295,6 +298,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"project_access_changes":        {RowSecurityThroughEvent, reasonThroughEvent},
 	"outbox_role_copy_expiries":     {RowSecurityThroughEvent, reasonThroughEvent},
 	"outbox_role_undelivered_notes": {RowSecurityThroughEvent, reasonThroughEvent},
+	"event_write_ids": {RowSecurityThroughEvent, reasonThroughEvent + "; its primary key still reserves each UUID globally, including events the writer cannot read"},
 
 	// G: graph nodes.
 	"graph_nodes": {RowSecurityGraphNodes, "dispatch_node_visible, the rule of the node's kind: a project kind's node by its project, else its parties, else no viewer; an item's block by its item; a component by its address's project; a person, a session and a role by access.PersonClause, SessionClause and RoleClause; a page by its session's or role's; the block schema's nodes to every viewer"},
@@ -469,5 +473,9 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"merge_window_verdicts":                    {RowSecurityNoPrivilege, "holds the merge-window check run Dispatch last posted to each head of every project's repositories (repo, head_sha, its conclusion and title), read and written only on the system pool by the merge window's evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository or verdict through it"},
 	"merge_window_passes":                      {RowSecurityNoPrivilege, "holds the merge window evaluator's pass over each repository of every project (repo, the fingerprints of the inputs it completed and has pending, its retry), read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository through it"},
 	"merge_window_post_attempts":               {RowSecurityNoPrivilege, "holds the merge window evaluator's tries to post a check run, by installation, with the repository and head of every project's pull request each posted to, read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it or on its identity sequence (the role migration revokes both), so no request can read a private project's repository or head through it"},
+	"word_records_cursor": {RowSecurityNoPrivilege, "the reserved deployment-wide event-classification cursor, no request reader or writer; only owner work may advance it"},
+	"writing_check_events": {RowSecurityNoPrivilege, "owner-run writing and rewrite audit rows containing actor, session, reader and project details; InsertWritingCheckEvent writes them outside the request transaction"},
+	"merge_group_cancel_events": {RowSecurityNoPrivilege, "the cancellation intake and worker's durable repository and merge-group event records, read and written only on the system pool"},
+	"merge_group_cancel_calls": {RowSecurityNoPrivilege, "the cancellation worker's durable GitHub force-cancel attempts, read and written only on the system pool"},
 	"search_coverage_project_filled":           {RowSecurityNone, "the fill marker of the search coverage counts by project: one row, the moment the fill ended, with no project column for a predicate to read"},
 }

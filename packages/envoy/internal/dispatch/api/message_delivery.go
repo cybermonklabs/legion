@@ -495,7 +495,7 @@ func (s *server) recordPendingMessageDelivery(
 		`, message.ID).Scan(&target, &message.Body, &message.EditedAt, &deleted); err != nil {
 			return pendingMessageDelivery{}, err
 		}
-	} else if err := tx.QueryRow(ctx, `select target from messages where id = $1 for no key update`, message.ID).Scan(&target); err != nil {
+	} else if err := tx.QueryRow(ctx, `select target, coalesce(source_project, '') from messages where id = $1 for no key update`, message.ID).Scan(&target, &project); err != nil {
 		return pendingMessageDelivery{}, err
 	}
 	// An unbound send is a Retry (retryMessageDelivery), which resumes or opens an attempt of the
@@ -1008,9 +1008,11 @@ func (s *server) deliverMessageWith(
 				return outcome.failure
 			}
 			// A session that does not see the message's project is sent nothing.
-			if withheld := s.withheldFromDelivery(ctx, pending.resolved, message.IssueKey, nil); withheld != "" {
-				outcome = sendOutcome{failure: withheld}
-				return outcome.failure
+			if pending.resolved.ResolveError == "" && pending.resolved.SessionID != nil {
+				if withheld := s.withheldFromProject(ctx, *pending.resolved.SessionID, pending.project); withheld != "" {
+					outcome = sendOutcome{failure: withheld}
+					return outcome.failure
+				}
 			}
 			outcome = s.sendResolvedDelivery(
 				ctx, pending.resolved, messageTarget(message.Target), message.Body, key, pending.urgency, wanted, pending.frame, connectedOnly,
@@ -1316,6 +1318,13 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 
 	if followUpErr != nil {
 		s.writeHandlerError(w, r, followUpErr)
+		return
+	}
+	// A reply to a definition's side question names the definition's id: it is the asking
+	// session's answer, kept with the definition, and no message (definitions.go). Only /api/v1's
+	// route reaches here with such an id: /api/v2's reads the message its path names first
+	// (requireMessageV2), and a definition's id names none.
+	if s.answerDefinitionFrame(w, r, actor, input) {
 		return
 	}
 	// The message's target and the session its attempt names are read before the transaction,
@@ -1645,10 +1654,10 @@ func (s *server) insertSessionReply(
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, plan.node)
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, source_project)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 			returning `+messageColumns+`
-		`, plan.id, parent.IssueKey, author, plan.body, parent.Target, parent.ID, plan.block.nodeID(), quote, occurrence, plan.createdAt).QueryRow(func(row pgx.Row) error {
+		`, plan.id, parent.IssueKey, author, plan.body, parent.Target, parent.ID, plan.block.nodeID(), quote, occurrence, plan.createdAt, parent.SourceProject).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = scanMessage(row)
 			return err
