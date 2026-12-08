@@ -302,8 +302,12 @@ function goReadsAsDirective(line: string): boolean {
 }
 
 /** The engine's own reader: the parse list's syntax extensions (`./remark-plugins`), whose
- *  transforms `parse` runs none of. */
-const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
+ *  transforms `parse` runs none of. The list is registered on the processor itself, which keeps
+ *  its own type for `parse`. Its dollars read as text (`math: false`), as in a build that creates
+ *  no math: it is asked only how a paragraph's lines read around HTML. */
+const engineReader = unified().use(remarkParse);
+applyParseRemarkPlugins(engineReader, {
+  math: false,
   rawHtml: "refuse",
   softBreaks: "space",
   typedBlocks: { mode: "none" },
