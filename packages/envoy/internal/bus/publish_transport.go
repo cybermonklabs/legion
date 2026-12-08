@@ -7,6 +7,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -54,6 +56,13 @@ func (c *Client) publishTakesJetStream(ctx context.Context, topic string) bool {
 	}
 	c.rereadForTransport(ctx)
 	return c.DeployedStreamCaptures(topic)
+}
+
+// transportReadsSubjects reports whether PublishTakesJetStream judges topic on a read of the
+// deployed subjects (rereadForTransport), which can wait on its ctx: a topic the subjects the
+// client holds leave on core NATS that is no role lane, on a client that is not nil.
+func (c *Client) transportReadsSubjects(topic string) bool {
+	return c != nil && c.UsesCoreTransport(topic) && !subjectsCapture(roleLaneSubjects, topic)
 }
 
 // rereadForTransport is a publish transport's read of the deployed subjects again
@@ -122,7 +131,19 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 // subjects that started after this call confirms, this returns the zero StoredAck and an error
 // wrapping ErrSubjectNotDeployed before anything is sent, so no core subscriber is handed a copy
 // the stream does not hold and no sender is answered as if it were stored (PublishAckOn).
+//
+// A message past the server's max payload is ErrTooLarge before anything waits or reads ctx. A
+// judgement made on a read of the deployed subjects waits on ctx (transportReadsSubjects), and the
+// header the message carries turns on it, so before that read the message is held to the bound by
+// TooLargeToPublish, which counts no header for such a topic and so refuses only what either
+// transport would; PublishAckOn then checks it with the header the judged transport puts on it.
+// Any other topic's judgement reads nothing, and PublishAckOn makes the one check.
 func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
+	if c.transportReadsSubjects(item.Topic) {
+		if err := c.TooLargeToPublish(item); err != nil {
+			return StoredAck{}, err
+		}
+	}
 	return c.PublishAckOn(ctx, item, c.PublishTakesJetStream(ctx, item.Topic))
 }
 
@@ -141,12 +162,25 @@ func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) 
 // otherwise, the read that captures it and the read that could not be made alike
 // (undeployedOnFreshRead): the subjects the client holds can be a minute old, and a refusal on
 // them alone would reject, during a roll, a message the newer build's stream stores.
+//
+// The message is checked before that read and before anything else waits or reads ctx
+// (envelopeToSend): its subject, and its size against the server's max payload with the headers
+// the transport puts on it, the Nats-Msg-Id the envelope earns (storedMsgID) on JetStream and none
+// on core NATS. The envelope is encoded once, for the check and the send.
 func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
+	var header nats.Header
+	if jetStream {
+		header = msgIDHeader(storedMsgID(item))
+	}
+	msg, err := c.envelopeToSend(item.Topic, item, header)
+	if err != nil {
+		return StoredAck{}, err
+	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}
 	if !jetStream {
-		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
+		return StoredAck{}, c.publishCore(ctx, msg)
 	}
-	return c.publishJetStream(ctx, item)
+	return c.publishJetStream(ctx, msg)
 }

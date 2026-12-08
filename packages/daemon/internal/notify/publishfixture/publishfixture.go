@@ -19,9 +19,9 @@ import (
 )
 
 // inlineBodyLimit is the largest request body a fixture holds inline. Write saves a larger one,
-// such as the 4.5 MiB and 1.5 MiB publishes of 413-body and 413-forward-too-large, gzipped in a
-// file of its own beside the fixture, which keeps every fixture under the repository's 2 MiB file
-// bound.
+// such as the 4.5 MiB, 1.5 MiB and 1 MiB publishes of 413-body, 413-too-large-before-role and
+// 413-forward-too-large, gzipped in a file of its own beside the fixture, which keeps every
+// fixture under the repository's 2 MiB file bound.
 const inlineBodyLimit = 256 << 10
 
 // Fixture is one answer the listener's publish route gave, the request that drew it, and where

@@ -31,13 +31,23 @@ const capturedAnswersDir = "testdata/publish"
 const capturedAnswersDirVariable = "LEGION_TEST_PUBLISH_FIXTURES"
 
 // The listeners the answers were captured from: every answer of the listener at
-// capturedListener, which confirms a role message before it answers, and the receipt_timeout of
-// the older listener at capturedReceiptListener, which waited for its holder's receipt and which
-// Publish still reads (the 504 with ReasonReceiptTimeout).
+// capturedListener, which confirms a role message before it answers, but the two 413s of a
+// message past the server's max payload; those two of the listener at capturedTooLargeListener,
+// which refuses an envelope past that bound before it resolves the role, and answers the
+// forward's own 413 only to an envelope within it; and the receipt_timeout of the older listener
+// at capturedReceiptListener, which waited for its holder's receipt and which Publish still reads
+// (the 504 with ReasonReceiptTimeout).
 const (
-	capturedListener        = "1917c68c619e8ead89046ff83011df4e392d5810"
-	capturedReceiptListener = "d05a4bb416e691aafc56df0016894fd367116e2a"
+	capturedListener         = "1917c68c619e8ead89046ff83011df4e392d5810"
+	capturedTooLargeListener = "43f31250427b7084ac960d97b0d37d2947e3cfbb"
+	capturedReceiptListener  = "d05a4bb416e691aafc56df0016894fd367116e2a"
 )
+
+// capturedPastMaxPayload is what the error of each 413 of a message past the server's max payload
+// holds: the words of the listener's one size refusal (packages/envoy/internal/bus's
+// pastMaxPayload, "a message of N bytes, its headers included, against the server's max payload
+// of M bytes"), which an older listener's words ("an envelope of N bytes against ...") do not hold.
+const capturedPastMaxPayload = "bytes, its headers included, against the server's max payload of"
 
 // capturedNamed is the value of a body member that holds some non-empty string, the session a
 // holder's answer names.
@@ -63,8 +73,19 @@ type capturedAnswerRule struct {
 // (packages/envoy/cmd/listener: apiauth.go's apiAuth and refuseIdentityToken, starting_gate.go's
 // refuse, body_limit.go's readAPIBody, api.go's publishHandler and writeBusUnavailable,
 // confirmed.go's roleSend, role_holder.go's writeRoleHolderError and writeRoleClaimUnreadable),
-// and the 504 receipt_timeout of the listener at capturedReceiptListener. A change of the route's
-// answers to this request is a change of this list and of its fixtures.
+// the two 413s of a message past the server's max payload as the listener at
+// capturedTooLargeListener writes them (api.go's refuseTooLargeToPublish, confirmed.go's
+// roleSend.refused), and the 504 receipt_timeout of the listener at capturedReceiptListener. A
+// change of the route's answers to this request is a change of this list and of its fixtures.
+//
+// 413-too-large-before-role and 413-forward-too-large are one answer from two places: the 413
+// that writeBusUnavailable writes for bus.ErrTooLarge, in pastMaxPayload's words.
+// refuseTooLargeToPublish refuses an envelope past the server's max payload as the route builds
+// it, before the role is resolved; roleSend.refused answers the forward's own refusal of an
+// envelope within that bound which the forward's dedupe key and Nats-Msg-Id header take past it.
+// No member or word of the answer tells the two apart, only the size its error names against the
+// request's own: capture.sh sends each a request on its own side of the bound
+// (testdata/publish/README.md), and Publish reads both as ErrMessageRefused.
 //
 // The list holds no 400-forward-refused, the 400 that roleSend answers to a forward whose holder's
 // agent subject NATS does not accept (bus.ErrInvalidSubject). No session can hold an id whose
@@ -96,8 +117,10 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 403, fields: map[string]any{"reason": "capability", "holder": capturedNamed}},
 	"403-publish-denied": {listener: capturedListener, reading: readPublishDenied,
 		status: 403, errorHas: publishDeniedPrefix},
-	"413-forward-too-large": {listener: capturedListener, reading: readMessageRefused,
-		status: 413, errorHas: "max payload"},
+	"413-too-large-before-role": {listener: capturedTooLargeListener, reading: readMessageRefused,
+		status: 413, errorHas: capturedPastMaxPayload},
+	"413-forward-too-large": {listener: capturedTooLargeListener, reading: readMessageRefused,
+		status: 413, errorHas: capturedPastMaxPayload},
 	"500-claim-unreadable": {listener: capturedListener, reading: readRetried,
 		status: 500, errorHas: "malformed role claim"},
 	"503-bus-unanswered": {listener: capturedListener, reading: readRetried,

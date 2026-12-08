@@ -292,7 +292,7 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
 // that leave cmd/listener to the race lane (.github/go-legs.yaml); a guard raised past it moves it.
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s
-// (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
+// (session.KnownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
 // Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,
 // the defaults bus.WithRequestWait's doc names for its request wait, 10 s for its bucket reads and
 // 36 s for the start's hang guard, a registration the route's budget (3.5 s) and its consumer call

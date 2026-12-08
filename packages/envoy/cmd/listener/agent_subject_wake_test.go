@@ -1450,6 +1450,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}
+			t.Cleanup(registrar.StopWatch)
 			if err := registrar.Put(sessionID, session.SessionEntry{
 				SelfSubscribed: true, MachineID: aloneNoListener, Delivery: session.DeliveryConsumer, Epoch: "e",
 			}); err != nil {

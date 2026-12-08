@@ -78,6 +78,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -245,6 +246,17 @@ type relaySockets struct {
 	// now is the clock a socket judges its token's expiry by; a test moves it with the
 	// verifier's.
 	now func() time.Time
+	// clock is what the watch's check ticker runs on (watch), and nothing else: clock.Real(),
+	// which only a test changes, so a row makes each check by moving its fake. Every network
+	// deadline stays on the real clock (a data frame's write, a ping's and the close's, the
+	// close's grace and the reader's pong wait), and so do the token's expiry timer and now.
+	clock clock.Clock
+	// checkContext gives each check's ask of the broker its context (verdict): one that ends
+	// relaySocketCheckWait from now (relaySocketCheckContext), which only a test changes.
+	checkContext func() (context.Context, context.CancelFunc)
+	// writeControl writes a close (end) or a ping (ping) to a socket's client: gorilla/websocket's
+	// own WriteControl, which only a test wraps, so a row reads each control write as it is made.
+	writeControl func(conn *websocket.Conn, messageType int, data []byte, deadline time.Time) error
 
 	mu   sync.Mutex
 	open map[string]map[*relaySocket]struct{}
@@ -280,6 +292,9 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
 		budget:                relaySocketReplicaPendingBytes,
 		callerBudget:          relaySocketCallerPendingBytes,
 		now:                   time.Now,
+		clock:                 clock.Real(),
+		checkContext:          relaySocketCheckContext,
+		writeControl:          (*websocket.Conn).WriteControl,
 		open:                  map[string]map[*relaySocket]struct{}{},
 		callers:               map[string]*relayCaller{},
 	}
@@ -930,7 +945,7 @@ func (socket *relaySocket) end(code int, reason string) {
 		// write by the deadline (the client read too little of the fragment, or of the close
 		// itself, in the grace) is not sent, and the connection is dropped at once.
 		deadline := time.Now().Add(socket.sockets.closeGrace)
-		if err := socket.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), deadline); err != nil {
+		if err := socket.sockets.writeControl(socket.conn, websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), deadline); err != nil {
 			_ = socket.conn.Close()
 			return
 		}
@@ -942,13 +957,14 @@ func (socket *relaySocket) end(code int, reason string) {
 // the broker about the socket's token and closes it on the verdict; it closes it 1013
 // nats_unavailable once a subscription has ended under it (its connection closed and was
 // replaced); and otherwise pings the client (ping). It writes nothing itself, so a write blocked on
-// a client that reads nothing never holds back a check. One ask is in flight at a time: a tick's
-// ask that is still waiting on the broker when the token's expiry passes holds the expiry's check
-// back until it returns, up to relaySocketCheckWait, so the 4401 can come that much after the
-// expiry.
+// a client that reads nothing never holds back a check. Each tick is armed on the sockets' clock
+// once the work of the tick before it is done (clock.Ticker), so a test that sees it armed knows
+// that work has returned. One ask is in flight at a time: a tick's ask that is still waiting on the
+// broker when the token's expiry passes holds the expiry's check back until it returns, up to
+// relaySocketCheckWait, so the 4401 can come that much after the expiry.
 func (socket *relaySocket) watch() {
-	ticker := time.NewTicker(socket.sockets.relaySocketCheckEvery)
-	defer ticker.Stop()
+	ticks := clock.NewTicker(socket.sockets.clock, socket.sockets.relaySocketCheckEvery, false)
+	defer ticks.Stop()
 	// A token closes at its expiry, not at the next tick after it, so its client trades for a
 	// fresh one at once.
 	var expiry <-chan time.Time
@@ -958,10 +974,13 @@ func (socket *relaySocket) watch() {
 		expiry = timer.C
 	}
 	for {
+		ticked := false
 		select {
 		case <-socket.done:
 			return
-		case <-ticker.C:
+		case <-ticks.C():
+			ticks.Took()
+			ticked = true
 		case <-expiry:
 			expiry = nil
 		}
@@ -974,6 +993,9 @@ func (socket *relaySocket) watch() {
 			return
 		}
 		socket.ping()
+		if ticked {
+			ticks.Next()
+		}
 	}
 }
 
@@ -988,7 +1010,7 @@ func (socket *relaySocket) ping() {
 	}
 	go func() {
 		defer socket.pinging.Store(false)
-		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
+		if err := socket.sockets.writeControl(socket.conn, websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
 			socket.end(0, "")
 		}
 	}()
@@ -1033,7 +1055,7 @@ func (socket *relaySocket) subscribed() bool {
 //     check apiAuth makes of the broker's answer;
 //   - the broker could not be asked: 1013, and every upgrade meanwhile is refused 503 by apiAuth.
 func (socket *relaySocket) verdict() (int, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
+	ctx, cancel := socket.sockets.checkContext()
 	defer cancel()
 	verifier := socket.sockets.brokers.verifier.Load()
 	caller, until, err := verifier.LiveUntil(ctx, socket.check)
@@ -1071,6 +1093,12 @@ func (socket *relaySocket) verdict() (int, string) {
 	socket.sockets.logger.Warn("listener: the relay socket's token no longer admits it; it is closed",
 		slog.String("session_id", socket.session), slog.String("why", why))
 	return relaySocketCloseRefused, relaySocketReasonRefused
+}
+
+// relaySocketCheckContext is a check's context outside a test (relaySockets.checkContext): one
+// that ends relaySocketCheckWait from now.
+func relaySocketCheckContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), relaySocketCheckWait)
 }
 
 // sameRelayCaller reports whether a later answer names the caller the socket was admitted as.

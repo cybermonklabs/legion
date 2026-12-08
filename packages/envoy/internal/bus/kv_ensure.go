@@ -73,7 +73,7 @@ func namedRequest(request string, err error) error {
 // nats.MaxWait(10 * time.Second) (brokerTokens.open in cmd/listener/brokerauth.go, cistore.Open,
 // session.OpenSessionRegistry, store.Open, and the client's own context, Client.install), and
 // legionagents.Open opens its own with nats.MaxWait(openTimeout), the same ten seconds; the
-// known-session bucket's open waits 2 s (internal/session/known.go, knownBucketOpenWait). That
+// known-session bucket's open waits 2 s (internal/session/known.go, KnownBucketOpenWait). That
 // wait bounds one send and not one step of this call: a step is sent again until it is answered,
 // ctx ends or the guard passes, and a send in flight then is abandoned with its answer dropped
 // (Bounded). So where the server answers nothing at all, the call costs its hang guard and ends
