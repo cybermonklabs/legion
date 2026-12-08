@@ -700,51 +700,12 @@ func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role, mark str
 	r.note("%s runs the %s arm's prompt: the file its own command line names %s the head's sentence %q", token, r.arm, said, mark)
 }
 
-// launchedPrompt is the prompt token's Oh My Pi was started with: the contents of the file its one
-// `--append-system-prompt` word names, read from /proc as role_prompt_rule_live_test.go reads it.
-// The pid the locator carries is the shim's, whose child is Oh My Pi, and the launch writes that
-// file before the process starts and never while it runs (runtime.WriteSystemPrompt). A file that
-// cannot be read stops the run, since Oh My Pi would then have taken the path as the prompt's text.
+// launchedPrompt is the prompt token's Oh My Pi was started with, read by the same live-child
+// discovery and prompt-file reader as the role-prompt proof. It reads the agent after any wrapper
+// exec, never the shim's argv or a configured prompt path.
 func (r *sessionsRun) launchedPrompt(token claim.Token) string {
-	t := r.t
-	t.Helper()
-	held := r.claim(token)
-	if held.Locator == nil {
-		t.Fatalf("%s is %s with no locator", token, held.State)
-	}
-	shim, _, err := parseLocalIncarnation(held.Locator.Incarnation)
-	if err != nil {
-		t.Fatalf("the locator of %s names no pid: %v", token, err)
-	}
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		status, err := os.ReadFile("/proc/" + entry.Name() + "/status")
-		if err != nil || parentOf(string(status)) != shim {
-			continue
-		}
-		raw, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
-		if err != nil {
-			continue
-		}
-		argv := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-		if argv[0] != r.omp {
-			continue
-		}
-		for i := len(argv) - 2; i >= 0; i-- {
-			if argv[i] == promptWord {
-				text, err := os.ReadFile(argv[i+1])
-				if err != nil {
-					t.Fatalf("%s's Oh My Pi was launched with %s %s, which could not be read: %v", token, promptWord, argv[i+1], err)
-				}
-				return string(text)
-			}
-		}
-	}
-	t.Fatalf("the shim of %s (pid %d) has no Oh My Pi child launched with %s", token, shim, promptWord)
-	return ""
+	r.t.Helper()
+	return r.launchedPromptOf(token).prompt
 }
 
 // deliver gives role on member task through the operator's route, as `legion claims deliver`

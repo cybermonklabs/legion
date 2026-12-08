@@ -11,8 +11,9 @@
 # Once every pane has registered and reported ready, the driver reads each pane's own Oh My Pi
 # command line from /proc/<pid>/cmdline, takes the word after `--append-system-prompt`, the path
 # of the prompt file, and reads that file. The pid the claim's locator carries is the
-# `legion worker-shim`'s, which starts Oh My Pi as a child, so the driver walks /proc for that
-# shim's child whose argv[0] is LEGION_OMP_PATH and reads it. Each role's prompt must be the bytes
+# `legion worker-shim`'s, which starts Oh My Pi as a direct child, so the driver walks /proc for that
+# live child whose argv[0] is LEGION_OMP_PATH or the native .real sibling its wrapper execs,
+# and reads the child's argv, never the shim's. Each role's prompt must be the bytes
 # of every part the composer gives that role, read from the composer's snapshot below the state
 # directory, in the composer's order, followed by a blank line and the addressing the launch
 # carried, and nothing after it; and the child's architect's addressing must name the root's

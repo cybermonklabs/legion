@@ -15,9 +15,9 @@
 // and the file its one `--append-system-prompt` word names. The pid the claim's locator carries is
 // the `legion worker-shim`'s (parseLocalIncarnation, over the incarnation
 // localruntime_live_test.go's launch mints), and the shim starts Oh My Pi as a child rather than
-// exec'ing into it (internal/shim/shim.go's exec.Command), so the proof walks /proc for the child
-// of that shim whose argv[0] is LEGION_OMP_PATH and reads that child. Reading the shim's own argv
-// would pass a shim that dropped or rewrote the prompt, which is not what this proof claims. The
+// exec'ing into it (internal/shim/shim.go's exec.Command), so the proof walks /proc for that
+// shim's own agent child, including the native sibling a wrapper execs, and reads that child.
+// Reading the shim's own argv would pass a shim that dropped or rewrote the prompt. The
 // argv is NUL-separated, and the word after `--append-system-prompt` is the path of the file that
 // holds the whole prompt the agent runs under: Oh My Pi reads a value with no newline as a path
 // and appends the file's contents, and the launch writes that file before the process starts and
@@ -498,14 +498,14 @@ func (r *rolePromptRuleLive) launchOf(token claim.Token) runtime.SpawnSpec {
 // The pid the claim's locator carries is the shim's, not the agent's: localruntime_live_test.go
 // launches `legion worker-shim … -- omp --mode rpc --append-system-prompt <prompt file>` and
 // records that process's pid, and the shim starts Oh My Pi as a child (internal/shim/shim.go's
-// exec.Command) rather than exec'ing into it. So this walks /proc for the shim's own child whose
-// argv[0] is the Oh My Pi this run launches, and reads that child. A shim that dropped or
-// rewrote the prompt fails here, where a read of the shim's own argv would pass it.
+// exec.Command) rather than exec'ing into it. So this reads the shim's own agent child
+// (ompChildOf), including the native sibling a wrapper execs. A shim that dropped or rewrote the
+// prompt fails here, where a read of the shim's own argv would pass it.
 //
 // A shim with no such child, a command line it cannot read, an argv with no prompt word, and a
 // prompt file that cannot be read — which Oh My Pi would have taken as the prompt's text — each
 // end the proof naming what it found.
-func (r *rolePromptRuleLive) launchedPromptOf(token claim.Token) launchedPrompt {
+func (r *liveAgentProof) launchedPromptOf(token claim.Token) launchedPrompt {
 	t := r.t
 	t.Helper()
 	held := r.claim(token)
@@ -549,13 +549,14 @@ func (r *rolePromptRuleLive) launchedPromptOf(token claim.Token) launchedPrompt 
 }
 
 // ompChildOf is the pid of the Oh My Pi the shim at pid shim started: the live process whose
-// PPid is that shim and whose argv[0] is the binary LEGION_OMP_PATH names. /proc is walked
-// rather than /proc/<pid>/task/<tid>/children read, because that file lists only the children
-// one thread of the process forked, and the Go shim forks from whichever of its threads runs
-// exec.Command: measured in a gVisor pod, the shim's main thread listed no child while another
-// of its threads listed its Oh My Pi. A process that ends between the two reads is passed over,
-// as a walk of /proc must do.
-func (r *rolePromptRuleLive) ompChildOf(token claim.Token, shim int) int {
+// PPid is that shim and whose argv[0] is the configured Oh My Pi or its native .real sibling.
+// The image's omp wrapper execs that sibling, retaining the shim as its parent but changing
+// argv[0]. No other child or descendant stands in for that agent. /proc is walked rather than
+// /proc/<pid>/task/<tid>/children read, because that file lists only the children one thread
+// forked, and the Go shim forks from whichever thread runs exec.Command: measured in a gVisor
+// pod, the main thread listed no child while another listed Oh My Pi. A process that ends
+// between the two reads is passed over, as a walk of /proc must do.
+func (r *liveAgentProof) ompChildOf(token claim.Token, shim int) int {
 	t := r.t
 	t.Helper()
 	entries, err := os.ReadDir("/proc")
@@ -580,12 +581,12 @@ func (r *rolePromptRuleLive) ompChildOf(token claim.Token, shim int) int {
 		if len(argv) == 0 {
 			continue
 		}
-		if argv[0] == r.omp {
+		if argv[0] == r.omp || argv[0] == r.omp+".real" {
 			return pid
 		}
 		ofTheShim = append(ofTheShim, fmt.Sprintf("%d %s", pid, argv[0]))
 	}
-	t.Fatalf("the shim of %s (pid %d) has no live child whose argv[0] is %s, the Oh My Pi this run launches; its children are %v, and that pane's own output is under %s",
+	t.Fatalf("the shim of %s (pid %d) has no live child whose argv[0] is %s or its native .real sibling; its children are %v, and that pane's own output is under %s",
 		token, shim, r.omp, ofTheShim, r.rt.paneLogs)
 	return 0
 }
